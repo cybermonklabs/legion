@@ -19,7 +19,10 @@ go_library(
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/upkeep",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/asks/rows",
@@ -79,6 +82,7 @@ go_test(
     services = ["postgres"],
     shards = 16,  # keep
     deps = [
+        "//dispatch/internal/itemblocks",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
@@ -94,7 +98,6 @@ go_test(
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",

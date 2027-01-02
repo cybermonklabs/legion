@@ -14,7 +14,10 @@ go_library(
         "table_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",

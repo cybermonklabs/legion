@@ -147,7 +147,7 @@ The steps, by check:
 - `c-snippet`
 
   `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/` (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
-  `go-github`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githubapp/ ./internal/dispatch/github/`, both packages whole;
+  `go-github`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githubapp/ ../../dispatch/internal/github/`, both packages whole;
   `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ ./internal/dispatch/api/tests/github/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/closes/ ./internal/dispatch/api/tests/issuestate/ ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/workflow/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/`;
   `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/artifacts/ ./internal/dispatch/api/tests/issuelists/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/projects/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/`;
   `ui-list` and `ui`, `e2e/github-line-snippets.e2e.ts` under the verified profile;

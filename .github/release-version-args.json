@@ -248,7 +248,7 @@
       "packages/envoy/internal/ctxlock/",
       "packages/envoy/internal/dispatch/blockwire/",
       "packages/envoy/internal/dispatch/bytelru/",
-      "packages/envoy/internal/dispatch/itemblocks/",
+      "dispatch/internal/itemblocks/",
       "packages/envoy/internal/dispatch/memorybudget/",
       "packages/envoy/internal/dispatch/model/",
       "packages/envoy/internal/dispatch/pmdoc/",

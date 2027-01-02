@@ -20,7 +20,7 @@ depends_on:
   dispatch-text: build
 paths:
   - packages/envoy/internal/dispatch/asks
-  - packages/envoy/internal/dispatch/answerswindow
+  - dispatch/internal/answerswindow
   - packages/envoy/internal/dispatch/model/asks_model.go
   - packages/envoy/internal/dispatch/api/apicode/asks_codes.go
   - packages/envoy/internal/dispatch/api/apicode/asks_conditions.go

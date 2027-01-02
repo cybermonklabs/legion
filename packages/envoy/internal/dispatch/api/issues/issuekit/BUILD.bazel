@@ -78,8 +78,12 @@ go_library(
         "task_dependent_notices.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/issues",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
@@ -110,7 +114,6 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
-        "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",

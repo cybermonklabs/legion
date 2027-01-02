@@ -130,8 +130,12 @@ go_library(
         "windowed.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/github",
         "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -154,7 +158,6 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/githubsend",
@@ -495,6 +498,8 @@ go_test(
     ],  # keep
     tools = ["git"],  # keep
     deps = [
+        "//dispatch/internal/github",
+        "//dispatch/internal/github/githubtest",
         "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -520,8 +525,6 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/github",
-        "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -680,6 +683,7 @@ exports_files(
         "testdata/dev-only-run-jobs.json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )

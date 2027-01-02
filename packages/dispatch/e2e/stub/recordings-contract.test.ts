@@ -362,7 +362,7 @@ const proxyContract = JSON.parse(
   readFileSync(
     fileURLToPath(
       new URL(
-        "../../../envoy/internal/dispatch/githubapi/testdata/proxy-contract.json",
+        "../../../../dispatch/internal/githubapi/testdata/proxy-contract.json",
         import.meta.url
       )
     ),

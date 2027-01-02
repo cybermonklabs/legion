@@ -43,7 +43,7 @@ paths:
   - packages/envoy/internal/dispatch/readiness
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
-  - packages/envoy/internal/dispatch/config
+  - dispatch/internal/config
   - packages/envoy/internal/dispatch/platform/refusalform
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
@@ -54,7 +54,7 @@ paths:
   - packages/envoy/internal/dispatch/platform/ownerrule
   - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/platform/serverlog
-  - packages/envoy/internal/dispatch/horizontest
+  - dispatch/internal/horizontest
   - packages/envoy/internal/dispatch/pgchannels
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
@@ -62,8 +62,8 @@ paths:
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
   - packages/envoy/internal/dispatch/api/apicode
-  - packages/envoy/internal/dispatch/api/indexretirement
-  - packages/envoy/internal/dispatch/api/continuation
+  - dispatch/internal/api/indexretirement
+  - dispatch/internal/api/continuation
   - packages/envoy/internal/dispatch/apirefusal
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes

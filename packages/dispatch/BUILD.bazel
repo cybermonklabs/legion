@@ -420,8 +420,8 @@ bun_test(
     srcs = ["e2e/stub/recordings-contract.test.ts"],
     bun_args = ["e2e/stub/recordings-contract.test.ts"],
     data = _LANE_DATA + [
+        "//dispatch/internal/githubapi:reads_dispatch",
         "//packages/contracts:reads_dispatch_harness",
-        "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
     ],
     overlay = API_GENERATED,
     script = "test:harness",
@@ -2960,7 +2960,10 @@ exports_files(
         "e2e/fixtures/acme-1098-premortem.json",
         "web/src/features/refs/ReferencedBy.tsx",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 # keep

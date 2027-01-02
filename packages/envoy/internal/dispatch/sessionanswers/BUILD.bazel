@@ -17,7 +17,10 @@ go_library(
         "sessionanswers.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
@@ -60,11 +63,11 @@ go_test(
     services = ["postgres_dispatch"],
     shards = 1,  # keep
     deps = [
+        "//dispatch/internal/answerswindow",
+        "//dispatch/internal/benchtime",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

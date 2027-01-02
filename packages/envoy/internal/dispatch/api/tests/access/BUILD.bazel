@@ -28,6 +28,9 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/internal/api/callerheadertest",
+        "//dispatch/internal/cipher",
+        "//dispatch/internal/modeltest",
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertest",
@@ -50,7 +53,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
-        "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/legionkit",
@@ -69,7 +71,6 @@ go_test(
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
@@ -79,7 +80,6 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/routing",

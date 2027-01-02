@@ -29,6 +29,7 @@ filegroup(
     name = "ci_lane_examples",
     srcs = glob(["ci_lane_examples/*.json"]),
     visibility = [
+        "//dispatch:__subpackages__",
         "//packages/daemon:__subpackages__",
         "//packages/envoy:__subpackages__",
     ],

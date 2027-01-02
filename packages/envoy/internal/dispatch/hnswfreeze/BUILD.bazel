@@ -7,7 +7,10 @@ go_library(
         "freeze.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/store",
@@ -29,8 +32,8 @@ go_test(
     embed = [":hnswfreeze"],
     services = ["postgres_dispatch"],
     deps = [
+        "//dispatch/internal/horizontest",
         "//packages/envoy/dispatchlog",
-        "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",

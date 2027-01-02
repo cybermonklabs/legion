@@ -9,7 +9,7 @@ depends_on:
   weborigin: build
 paths:
   - packages/envoy/internal/dispatch/blockwire
-  - packages/envoy/internal/dispatch/itemblocks
+  - dispatch/internal/itemblocks
   - packages/envoy/internal/dispatch/rank
   - packages/envoy/internal/dispatch/bytelru
   - packages/envoy/internal/dispatch/credentialtext
@@ -19,7 +19,7 @@ paths:
   - packages/envoy/internal/dispatch/retry
   - packages/envoy/internal/dispatch/reviewbasis
   - packages/envoy/internal/dispatch/roles
-  - packages/envoy/internal/dispatch/modelpace
+  - dispatch/internal/modelpace
   - packages/envoy/internal/dispatch/modelrun
   - packages/envoy/internal/dispatch/prompttags
   - packages/envoy/internal/dispatch/subjectnames

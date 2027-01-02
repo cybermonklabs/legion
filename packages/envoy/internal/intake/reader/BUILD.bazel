@@ -9,7 +9,10 @@ go_library(
         "retry.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/intake/reader",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bodybudget",
