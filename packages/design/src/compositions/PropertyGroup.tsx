@@ -21,8 +21,6 @@ export interface PropertyProps {
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
 }
 
-// From 1280 px a control keeps the height of its line by touch too, and its press area of 44 px goes
-// 12 px past it, so the first and the last line of a row stand 12 px from the next row.
 const ROW =
   "grid min-h-9 min-w-0 grid-cols-1 content-center items-baseline gap-2 py-1 md:min-h-7 any-pointer-coarse:min-h-11 xl:any-pointer-coarse:py-3 @2xs/property-group:grid-cols-[7.8125rem_minmax(0,1fr)]";
 

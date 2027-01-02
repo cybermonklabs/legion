@@ -19,7 +19,6 @@ export function DrawerDock({ onDock }: { onDock: (dock: HTMLElement | null) => v
   useDockTop(box);
   const open = useMarginDrawer()?.open === true;
   const [width] = useMarginWidth();
-  // The drawer that fills the dock is loaded after the page, so the dock takes its width first.
   return (
     <div
       className="hidden shrink-0 self-stretch min-[1280px]:block"

@@ -29,7 +29,6 @@ async function topOf(target: Locator): Promise<number> {
   return target.evaluate((element) => element.getBoundingClientRect().top);
 }
 
-/** The open tab's words, from its tab in the row or from the one control that names it. */
 async function openTab(page: Page): Promise<string> {
   const tabs = page.getByTestId("issue-tabs");
   const selected = tabs.getByRole("tab", { includeHidden: true, selected: true });

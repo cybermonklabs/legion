@@ -142,7 +142,6 @@ test("with the browser's font at 32 px the line that opens a check's earlier res
 });
 
 // SLOW(>=2s): the whole issue seeded with a second pass, the one page loaded and walked by the
-// keyboard, then the Verification tab loaded at its own address.
 test("the Verification tab is worked by the keyboard alone, on the one page", async ({ page }) => {
   const seeded = await seedWholeIssue();
   await recordCheckResult(
@@ -346,7 +345,6 @@ async function seedFamily(): Promise<{ checked: string; key: string; unchecked: 
 }
 
 // SLOW(>=2s): a parent and two children seeded and waited for in their results reads, then the
-// Verification tab loaded at two widths and its link to the child followed.
 test("a parent's Verification tab draws its child's checks after its own, under a line that links the child, and no line for a child with no checks, on the one page", async ({
   page,
 }) => {
@@ -467,7 +465,6 @@ async function liveAnswer(seeded: LiveCheckSeed) {
 }
 
 // SLOW(>=2s): an issue with a merged pull request, a check and a pass seeded and waited for in the
-// results read, then a deploy and a second load of the Verification tab.
 test("the Verification tab reads a production check after the merge by the deploy of its program, on the one page", async ({
   page,
 }) => {
