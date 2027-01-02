@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { type Test, test } from "bun:test";
 import { createReader, type Params } from "./store";
 
 const loopback = (host: string) =>
@@ -27,7 +27,40 @@ export function testStore(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefined
 }
 
 const settings = testStore(process.env);
-export const storeTest = test.skipIf(settings === undefined);
+const skip = settings === undefined;
+
+/**
+ * A case that sends SQL to the test store; it skips when `ACTIVITY_TEST_STORE_URL` names none.
+ * Each registration calls `test.skipIf(skip)` at once, so the repository's timeout scan can read
+ * it, and a case has the target's own time limit.
+ */
+export function storeTest(title: string, fn: Parameters<typeof test>[1]) {
+  test.skipIf(skip)(title, fn);
+}
+
+/** `test.each` for store cases: `storeTest.each(rows)(title, fn)`. */
+storeTest.each =
+  <T extends Readonly<[unknown, ...unknown[]]>>(table: readonly T[]) =>
+  (title: string, fn: Parameters<Test<T>>[1]) => {
+    test.skipIf(skip).each(table)(title, fn);
+  };
+
+// The reader names the `transcripts` database, which a new test server, such as the one that
+// bun_test_clickhouse starts, does not have yet. The first stand-in run creates it, empty.
+let transcripts: Promise<void> | undefined;
+function transcriptsDatabase(url: string) {
+  transcripts ??= fetch(url, {
+    method: "POST",
+    body: "CREATE DATABASE IF NOT EXISTS transcripts",
+    signal: AbortSignal.timeout(25_000),
+  }).then(async (reply) => {
+    if (!reply.ok)
+      throw new Error(
+        `The test store did not create the transcripts database: ${await reply.text()}`
+      );
+  });
+  return transcripts;
+}
 
 export const quote = (v: string) =>
   `'${v
@@ -99,7 +132,9 @@ export async function runOn(
   const production = /\b(?:events|transcripts|system)\s*\./i;
   if (production.test(names) || production.test(withoutComments))
     throw new Error("literal SQL fixture still names a production relation");
-  if (!settings) throw new Error("the stand-in runs need ACTIVITY_TEST_STORE_URL");
+  if (!settings?.ACTIVITY_TRANSCRIPT_STORE_URL)
+    throw new Error("the stand-in runs need ACTIVITY_TEST_STORE_URL");
+  await transcriptsDatabase(settings.ACTIVITY_TRANSCRIPT_STORE_URL);
   const store = createReader(settings);
   const decode = (raw: unknown) => raw as Record<string, unknown>;
   return Array.fromAsync(store(local, params, decode, AbortSignal.timeout(25_000)));

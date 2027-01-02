@@ -56,8 +56,8 @@ export const generationMembers = (generation: SurfaceStepContext["generation"]) 
 /**
  * The ID the scoped merge facts read is asked for, for an experiment of the read model: the one
  * place that chooses it. A launch gives its ID, unchanged, when every member session carries the
- * launcher's evidence `experiment_path` and the ID matches the launcher's rule
- * `^[a-z][a-z0-9-]{1,29}$`. A project's label, keyed `<KEY>/experiment:<id>`
+ * launcher's evidence, `experiment_path` or `experiment_tag`, and the ID matches the launcher's
+ * rule `^[a-z][a-z0-9-]{1,29}$`. A project's label, keyed `<KEY>/experiment:<id>`
  * (`experimentLabelKey`), gives the label's ID when every member session carries the label's
  * evidence `issue_label`. Any other experiment, such as one named by a repository path, a trial
  * folder or mixed evidence, has none, and `reason` says why: it has no launcher or project label,
@@ -72,22 +72,26 @@ export function experimentIdOf(
 ): ExperimentId {
   const label = labelKeyOf(id);
   const sessions = db
-    .query<{ sessions: number; labelled: number | null }, [string, string]>(
+    .query<{ sessions: number; labelled: number | null }, [string, string, string]>(
       `SELECT count(*) AS sessions,
          sum(CASE WHEN json_valid(evidence) THEN
            CASE WHEN json_array_length(evidence) > 0 AND NOT EXISTS (
-             SELECT 1 FROM json_each(evidence) WHERE value IS NOT ?2
+             SELECT 1 FROM json_each(evidence) WHERE value IS NOT ?2 AND value IS NOT ?3
            ) THEN 1 ELSE 0 END
          ELSE 0 END) AS labelled
        FROM (${members}) WHERE experiment_id = ?1`
     )
-    .get(id, label === null ? "experiment_path" : "issue_label");
+    .get(
+      id,
+      label === null ? "experiment_path" : "issue_label",
+      label === null ? "experiment_tag" : "issue_label"
+    );
   if (!sessions || sessions.sessions === 0 || sessions.labelled !== sessions.sessions)
     return {
       experimentId: null,
       reason:
         label === null
-          ? `${id} has no launcher label: not every member session carries the launcher's experiment_path evidence`
+          ? `${id} has no launcher label: not every member session carries the launcher's experiment_path or experiment_tag evidence`
           : `${id} has no project label: not every member session carries the label's issue_label evidence`,
     };
   if (label !== null) return { experimentId: label.experimentId, reason: null };

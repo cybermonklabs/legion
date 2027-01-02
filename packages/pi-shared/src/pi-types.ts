@@ -56,6 +56,7 @@ export interface SessionContext {
     readonly getHeader?: () => {
       readonly title?: string;
       readonly titleSource?: "auto" | "user";
+      readonly timestamp?: string;
       readonly parentSession?: string;
       readonly journalId?: string;
     } | null;
@@ -68,6 +69,7 @@ export interface SessionContext {
     readonly loadedMalformedRecords?: number;
     readonly loadHistory?: () => Promise<void>;
     readonly isHistoryLoaded?: () => boolean;
+    readonly flushSyncThenConfirm?: () => Promise<void> | undefined;
     readonly getJournalBinding?: () => JournalBinding;
     readonly getEntryReference?: (binding: JournalBinding, entryId: string) => EntryReference;
     readonly confirmEntry?: (reference: EntryReference) => Promise<DurableEntry>;

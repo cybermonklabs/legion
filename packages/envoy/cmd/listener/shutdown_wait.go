@@ -59,14 +59,19 @@ func (f *inflight) Go(work func()) {
 	}()
 }
 
-func (f *inflight) TryGo(work func()) bool {
+func (f *inflight) TryAdd() bool {
 	f.mu.Lock()
-	if f.closed {
-		f.mu.Unlock()
+	defer f.mu.Unlock()
+	if !f.closed {
+		f.addLocked()
+	}
+	return !f.closed
+}
+
+func (f *inflight) TryGo(work func()) bool {
+	if !f.TryAdd() {
 		return false
 	}
-	f.addLocked()
-	f.mu.Unlock()
 	go func() {
 		defer f.Done()
 		work()
@@ -82,6 +87,12 @@ func (f *inflight) CloseAdmission() {
 
 func (f *inflight) Wait() {
 	f.wait(context.Background())
+}
+
+func (f *inflight) none() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.n == 0
 }
 
 func (f *inflight) wait(ctx context.Context) bool {

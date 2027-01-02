@@ -9,6 +9,7 @@ import {
 } from "./contract";
 
 export const activityResolutionMs = 60_000;
+export const timelineCompactionsParam = "compactions";
 
 const countFormat = new Intl.NumberFormat();
 
@@ -120,6 +121,7 @@ const evidence = z.enum([
   "experiment_path",
   "experiment_repository",
   "trial_folder",
+  "experiment_tag",
   "other",
 ]);
 /**
@@ -241,6 +243,7 @@ export const timelineSchema = summarySchema
     density: buckets,
     issues: pageSchema(issueRowSchema),
     experiments: pageSchema(experimentRowSchema).optional(),
+    recordedCompactions: count.optional(),
   })
   .refine(({ density, issues, experiments, receipt }) => {
     if (
@@ -276,7 +279,9 @@ const agentHours = z.strictObject({ activeMs: count, sessions: count }).nullable
 const issueHoursSchema = z
   .strictObject({
     own: agentHours,
+    ownReason: z.string().min(1).optional(),
     subagents: agentHours,
+    subagentsReason: z.string().min(1).optional(),
     sharedSessionMs: count,
   })
   .refine(

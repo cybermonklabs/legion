@@ -12,9 +12,14 @@ paths:
   .github/workflows/{ci,main-cache,test-target-run}.yaml:
     ignore:
       - '^unexpected key "background" for step to run shell command\.'
-  .github/workflows/{dispatch-ci-inputs,release}.yaml:
+  .github/workflows/{alpine-tools-mirror,dispatch-ci-inputs,release}.yaml:
     ignore:
       - 'unexpected key "cache-mode" for "workflow" section'
   .github/workflows/{release,worker-image,release-envoy-listener,release-envoy-infra,aws-provider}.yaml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/ci-replaced-head.yaml:
+    ignore:
+      # The one job never runs on purpose: the run only joins the replaced head's concurrency group
+      # (.github/scripts/ci_concurrency_test.py, CancellerShapeTest).
+      - 'constant expression "false" in condition'

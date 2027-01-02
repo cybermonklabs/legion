@@ -38,17 +38,7 @@ func holdingRegistry(held string, counts *heldCalls, work func(cievents.HeldMess
 
 func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 	t.Parallel()
-	holdFor := func(progress bool) func(cievents.HeldMessage) {
-		return func(h cievents.HeldMessage) {
-			for range 10 {
-				testwait.Span(t, 500*time.Millisecond, "the held work's length is the fact under test: no state of the intake shows the work running, only its acknowledgement after it")
-				if progress {
-					_ = h.InProgress()
-				}
-			}
-			_ = h.Ack()
-		}
-	}
+	const ackWait, span, spans = 3 * time.Second, 500 * time.Millisecond, 10
 	for _, row := range []struct {
 		name       string
 		progress   bool
@@ -61,7 +51,23 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			counts := &heldCalls{}
-			r := newCIRig(t, holdingRegistry("held-1", counts, holdFor(row.progress)), ciRigOptions{ackWait: 2 * time.Second})
+			tick, release := make(chan struct{}), make(chan struct{})
+			work := func(h cievents.HeldMessage) {
+				if row.progress {
+					_ = h.InProgress()
+				}
+				for {
+					select {
+					case <-tick:
+						_ = h.InProgress()
+					case <-release:
+						_ = h.Ack()
+						return
+					}
+				}
+			}
+			r := newCIRig(t, holdingRegistry("held-1", counts, work), ciRigOptions{ackWait: ackWait})
+			free := sync.OnceFunc(func() { close(release) })
 			r.rowsTable()
 			if row.failCommit {
 				var failed atomic.Bool
@@ -71,33 +77,45 @@ func TestAHeldMessageIsNeitherAckedNorNakedAndItsCopyIsSkipped(t *testing.T) {
 					}
 					return nil
 				}
-				r.tuning.beforeCommit.Store(&failOnce)
+				setBeforeCommit(t, r.tuning, &failOnce)
 			}
 			heldSeq := r.publishDelivery(ciTestKind, "held-1", `{}`)
 			var last uint64
 			for i := range 50 {
 				last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
 			}
-			began := time.Now()
 			r.start()
+			t.Cleanup(free)
 			testwait.Until(t, "the 50 other messages to apply while the message is held", func() (int, bool) {
 				return len(r.rows()), len(r.rows()) == 50
 			})
-			if counts.acked.Load() == 0 {
-				if info := r.consumer(); info.AckFloor.Stream >= heldSeq {
-					t.Errorf("before its holder acknowledged it, the floor passed the held message: %d", info.AckFloor.Stream)
+			testwait.Until(t, "the held work to start", func() (int64, bool) { return counts.started.Load(), counts.started.Load() == 1 })
+			if row.progress {
+				for range spans {
+					testwait.Span(t, span, "the held work's length past the ack wait is the fact under test: no state of the intake shows the work running, only its acknowledgement after it")
+					tick <- struct{}{}
 				}
-			}
-			if !row.progress {
+			} else {
 				testwait.Until(t, "a copy of the held message delivered again while it is held", func() (int, bool) {
 					info := r.consumer()
-					return info.NumRedelivered, info.NumRedelivered >= 1 && counts.acked.Load() == 0
+					return info.NumRedelivered, info.NumRedelivered >= 1
+				})
+				fetched := r.fetches.Load()
+				testwait.Until(t, "the intake to finish the fetch that took the copy", func() (int64, bool) {
+					n := r.fetches.Load()
+					return n, n > fetched
 				})
 			}
-			r.awaitAckFloor(last)
-			if took := time.Since(began); took < 5*time.Second {
-				t.Errorf("the floor passed the held message after %s, before its holder's 5 s", took)
+			info := r.consumer()
+			if info.AckFloor.Stream >= heldSeq {
+				t.Errorf("before its holder acknowledged it, the floor passed the held message: %d", info.AckFloor.Stream)
 			}
+			if row.progress && !row.failCommit && info.NumRedelivered != 0 {
+				t.Errorf("while its work acknowledged progress for %s past a %s ack wait, the held message was delivered again (%d redelivered), want no copy",
+					spans*span, ackWait, info.NumRedelivered)
+			}
+			free()
+			r.awaitAckFloor(last)
 			wantCalls := int64(1)
 			if row.failCommit {
 				wantCalls = 2
@@ -192,7 +210,7 @@ func TestTheStopWaitsForHeldWorkWithinItsBudget(t *testing.T) {
 		counts := &heldCalls{}
 		var r *ciRig
 		r = newCIRig(t, holdingRegistry("held-1", counts, func(h cievents.HeldMessage) {
-			testwait.Span(t, 500*time.Millisecond, "the held work's length is the fact under test: no state of the intake shows the work running, only its acknowledgement after it")
+			testwait.Span(t, 500*time.Millisecond, "the work has to last: a stop that does not wait for it, or whose budget cuts it short, returns before its row is written")
 			if _, err := r.pool.Exec(context.Background(), `insert into ci_rig_rows (delivery, stream_epoch, stream_seq, published_at)
 				values ('held-1', 0, $1, now())`, int64(h.StreamSeq)); err != nil {
 				t.Errorf("the held work's write: %v", err)

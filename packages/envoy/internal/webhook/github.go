@@ -47,7 +47,7 @@ func githubSenderField(payload map[string]any, field string) string {
 	}
 	s, ok := v.(string)
 	if !ok {
-		return fmt.Sprintf("<non-string %s: %T=%v>", field, v, v)
+		return fmt.Sprintf("<non-string %s: %T>", field, v)
 	}
 	return s
 }
@@ -74,6 +74,12 @@ func WithMergeState(observer MergeStateObserver) GitHubOption {
 	return func(o *githubOptions) { o.mergeState = observer }
 }
 
+// WithRepositoryCache publishes a repository's moved branch or changed identity once more, on
+// listenerwire.GitHubRepositoryCacheSubject.
+func WithRepositoryCache(on bool) GitHubOption {
+	return func(o *githubOptions) { o.repositoryCache = on }
+}
+
 const githubMaxBody = 25 << 20
 
 const githubPublishAction = "github publish"
@@ -85,7 +91,10 @@ var (
 	githubHandleDeadline = 15 * time.Second
 )
 
-const githubResponseWriteReserve = 500 * time.Millisecond
+const (
+	githubResponseWriteReserve = 500 * time.Millisecond
+	githubRecordReserve        = 5 * time.Second
+)
 
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
@@ -156,7 +165,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				targetType, targetID,
 				delivery, event)
 		}
-		answer, cancelAnswer := context.WithDeadline(r.Context(), workBy)
+		answer, cancelAnswer := context.WithDeadline(bus.ShareLeaderAsks(r.Context()), workBy)
 		defer cancelAnswer()
 		publishedLine := func(key, fields string) func(topic string, duplicate, resent bool) {
 			return func(topic string, duplicate, resent bool) {
@@ -165,11 +174,17 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, fields)
 			}
 		}
-		publishCopy := func() (copied, ok bool) {
-			input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
-			return options.publishCICopy(answer, w, failures, publisher, input, body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
+		store, cancelStore := context.WithDeadline(answer, workBy.Add(-githubRecordReserve))
+		defer cancelStore()
+		stored, refused := options.storeCICopy(store, failures, publisher, contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload},
+			body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
 			}, line.published)
+		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
+		if laneStored {
+			if laneRefused := options.storeCILane(store, failures, delivery, targetID, event, action, payload, body, line.published); refused == nil {
+				refused = laneRefused
+			}
 		}
 		logRecorded := func(o contracts.CIObservation, held bool) {
 			text := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
@@ -181,8 +196,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Print(text)
 		}
 		notes, _ := ci.(ciSuiteNotes)
+		refusedBeside := func(action string, err error) {
+			if beside, ok := errors.AsType[*cistore.UnreadBesideRefusal](err); ok {
+				failures.logFailure(action, beside.Refused, failedOn{delivery: delivery, event: event})
+			}
+		}
 		recordFailed := func(action string, err error) bool {
 			on := failedOn{delivery: delivery, event: event}
+			refusedBeside(action, err)
 			if errors.Is(err, contracts.ErrCIRecordBound) {
 				failures.logFailure(action, err, on)
 				return false
@@ -195,11 +216,23 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		obs := contracts.GithubCIObservations(event, payload, verdictAppID)
 		recorded := 0
+		var unread error
+		unreadAction := ""
+		namedRecordFailed := func(action string, err error) bool {
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				refusedBeside(action, err)
+				if unread == nil {
+					unread, unreadAction = err, action
+				}
+				return false
+			}
+			return recordFailed(action, err)
+		}
 		if len(obs) > 0 {
 			for _, o := range obs {
 				if o.CheckName == "" {
 					decision, err := ci.RecordSuite(answer, o)
-					if recordFailed("github ci suite record", err) {
+					if namedRecordFailed("github ci suite record", err) {
 						return
 					}
 					if err == nil {
@@ -213,15 +246,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					if notes != nil {
 						decision, err := notes.NoteDroppedRun(answer, o)
 						line.recorded(decision, false)
-						if (errors.Is(err, contracts.ErrCIRecordBound) || !errors.Is(err, bus.ErrRefused)) &&
-							recordFailed("github dropped CI run note", err) {
+						if (errors.Is(err, bus.ErrTooLarge) || !errors.Is(err, bus.ErrRefused)) &&
+							namedRecordFailed("github dropped CI run note", err) {
 							return
 						}
 					}
 					continue
 				}
 				decision, err := ci.Record(answer, o)
-				if recordFailed("github ci record", err) {
+				if namedRecordFailed("github ci record", err) {
 					return
 				}
 				if err == nil {
@@ -260,20 +293,22 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					line.recorded(decision, false)
 				}
 			}
-			if errors.Is(err, contracts.ErrCIRecordBound) {
-				recordFailed("github ci suite event record", err)
-				continue
-			}
 			if errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
 				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
 				continue
 			} else if err != nil {
-				failures.deliveryFailed(w, "github ci suite event record", err, failedOn{delivery: delivery, event: event})
-				return
+				if namedRecordFailed("github ci suite event record", err) {
+					return
+				}
+				continue
 			}
 			if o.Number != "" {
 				logSuiteEvent(o, o.Number, false)
 			}
+		}
+		if unread != nil {
+			failures.deliveryFailed(w, unreadAction, unread, failedOn{delivery: delivery, event: event})
+			return
 		}
 		if notes != nil {
 			if job, ok := contracts.GithubJobAttempt(event, payload); ok {
@@ -349,11 +384,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					input.BodyProjection = string(body)
 				} else {
 					projection, err := githubbody.Project(event, body)
+					var slim string
+					if err == nil {
+						slim, err = githubbody.ProjectSlim(event, body)
+					}
 					if err != nil {
 						failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
 						return
 					}
-					input.BodyProjection = projection
+					input.BodyProjection, input.SlimBody = projection, slim
 				}
 			}
 		}
@@ -397,6 +436,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
+		cachePublished := false
+		if ordinary && options.repositoryCache {
+			if item, ok := contracts.GithubRepositoryCacheEnvelope(input); ok {
+				item.EventID = id.New()
+				if _, ok := publish(item, false); !ok {
+					return
+				}
+				cachePublished = true
+			}
+		}
 		readinessPublished := false
 		if readiness {
 			if item, ok := contracts.GithubReadinessEnvelope(input); ok {
@@ -406,8 +455,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				readinessPublished = true
 			}
 		}
-		copied, ok := publishCopy()
-		if !ok {
+		if !options.tellCIFollowers(answer, w, failures, stored, event, delivery, line.published) {
+			return
+		}
+		if refused != nil {
+			refused.write(w)
 			return
 		}
 		if len(obs) > 0 {
@@ -420,17 +472,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			_, _ = w.Write([]byte("ok"))
 			return
 		}
-		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
-		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body, line.published) {
-			return
-		}
 		// The body copy is the delivery's last record, after the CI copy's and the CI lane's, so a
 		// reader that takes it has every other record of the delivery before it. It is the envelope
-		// the stream holds for the delivery on the body subject, its body or omitted marker included,
-		// so a retry's copy repeats the attempt that stored the delivery and not its own; an original
-		// stored with no body has no copy. Its write is required work: a write that fails for any
-		// cause but its size fails the delivery, and GitHub's redelivery can store the copy, which is
-		// its readers' one source of the body. A copy past the hub's limit now (the limit fell since
+		// the stream holds for the delivery on the body subject, under its identity, so a retry's copy
+		// repeats the attempt that stored the delivery and not its own: where that envelope carries
+		// the cut body, the copy carries the whole one (a marker where it is past the hub's limit);
+		// where it carries the marker, the copy repeats it; an original stored with no body has no
+		// copy. Its write is required work: a write that fails for any cause but its size fails the
+		// delivery, and GitHub's redelivery can store the copy, which is its readers' one source of
+		// the whole body. A copy the hub refuses for its size even as the marker (the limit fell since
 		// the attempt that stored the delivery) no redelivery can store: it is left out, and the
 		// delivery goes. What its refusal leads to (leftOut) is the delivery's optional step, which
 		// runs after the required work.
@@ -439,12 +489,23 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if bodyCopy != nil && (original.GithubBody != "" || original.GithubBodyOmitted != nil) {
 			held := original
 			held.Topic = bodyCopy.Topic
+			if held.GithubBody != "" {
+				held.GithubBody = bodyCopy.GithubBody
+				held = carried.prepare(answer, publisher, held)
+			}
 			stored := false
-			line := publishedLine(held.DedupeKey, carried.fields(held))
-			err := publisher.PublishEachWithin(answer, held, func(topic string, duplicate, resent bool) {
-				stored = stored || topic == held.Topic && !duplicate
-				line(topic, duplicate, resent)
-			})
+			send := func(copied contracts.Envelope) error {
+				line := publishedLine(copied.DedupeKey, carried.fields(copied))
+				return publisher.PublishEachWithin(answer, copied, func(topic string, duplicate, resent bool) {
+					stored = stored || topic == copied.Topic && !duplicate
+					line(topic, duplicate, resent)
+				})
+			}
+			err := send(held)
+			if errors.Is(err, bus.ErrTooLarge) && held.GithubBody != "" {
+				held = carried.omit(held, err.Error())
+				err = send(held)
+			}
 			switch {
 			case errors.Is(err, bus.ErrTooLarge):
 				leftOut, leftCopy = err, held
@@ -458,7 +519,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		effect := "ignored"
 		switch {
-		case len(items) > 0 || laneStored || (copied && copyIsThePublish(event)):
+		case len(items) > 0 || cachePublished || laneStored || (stored != nil && copyIsThePublish(event)):
 			effect = "published"
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"
@@ -882,13 +943,13 @@ var errCopyReadSkipped = fmt.Errorf("not read: the required work left less than 
 // its size. It runs in the delivery's optional step, after the required work, with ctx the
 // delivery's work deadline: its read takes at most the time left on ctx less
 // githubCopyAnswerReserve, and never more than githubCopyReadBound; with no time left it reads
-// nothing (failed is passed errCopyReadSkipped). The copy it can find is the one the attempt that
-// stored the delivery's envelope stored: that attempt stored it within its own time, from the
+// nothing (failed is passed errCopyReadSkipped). It finds a copy by its message id among those the
+// stream stored within the time of the attempt that stored the delivery's envelope, from the
 // envelope's issue time to githubHandleDeadline after, which the read widens by
-// githubCopyClockSlack on each side and reads the body subject over. A copy a later attempt stored
-// (the attempt that stored the envelope failed before its copy, and a retry stored it), a publisher
-// that cannot read the stream, a read skipped and a read that fails (passed to failed) all read as
-// no copy.
+// githubCopyClockSlack on each side and reads the body subject over. A copy stored outside that
+// window (a retry may store it there, when the attempt that stored the envelope failed before its
+// copy), a publisher that cannot read the stream, a read skipped and a read that fails (passed to
+// failed) all read as no copy.
 func copyHeld(ctx context.Context, publisher Publisher, copied contracts.Envelope, failed func(error)) bool {
 	reader, ok := publisher.(heldCopies)
 	if !ok {

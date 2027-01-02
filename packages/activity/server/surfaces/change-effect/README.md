@@ -1,16 +1,19 @@
 # Change effect
 
 Change effect compares one repository before and after a selected merge or deployment.
-The Activity shell retains its issue scope and window for navigation.
+The Activity shell carries its scope and window to this page.
+Under a narrower scope, the page asks the reader to switch to all projects before comparing a repository.
 The comparison uses its own repository, UTC windows and evidence cutoff.
 
 Get case IDs from `GET /api/change-effect/cases`.
 Send a case ID or the full comparison input to `POST /api/change-effect`.
+The case list, comparison and merge lookup routes refuse Activity scope and window query parameters.
 The Activity OpenAPI document gives the JSON shapes.
 
 ## Open a comparison from a marker
 
-A merged pull request marker in the Timeline inspector opens this page with the change filled in.
+Below a merged pull request marker in the Timeline inspector, **Measure change effect** opens this page with the selected change.
+If the page asks the reader to switch to all projects, the switch keeps the selected change and its inputs.
 Build such links with `changeEffectHref` in `web/src/surfaces/change-effect/link.ts`.
 For a pull request number without a revision, the page reads `GET /api/change-effect/merge`.
 That route returns the merge revision, the merge time, the base branch and the push workflows that started on that revision.

@@ -50,6 +50,15 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 			t.Fatalf("after the request %s's record holds %v, want %s still there", privIntruder, topics, epochLane(role))
 		}
 	}
+	renewed := func(t *testing.T, registry *store.Registry, sessionID, role string, before store.RoleClaim, what string) {
+		t.Helper()
+		if after := epochLeaderClaim(t, registry, role); after.Revision <= before.Revision || after.HolderEpoch() != before.HolderEpoch() || !after.HeldByClaimant(sessionID, holdingProcess) {
+			t.Errorf("after %s the leader holds %+v for %s, want %+v renewed at its epoch", what, after, role, before)
+		}
+		if failure, failed := registry.RenewalFailedWithin(role, sessionID, time.Hour); failed {
+			t.Errorf("after %s %s has the renewal failure %v, want none", what, role, failure.Err)
+		}
+	}
 	unsubscribe := func(t *testing.T, rig *privateRig, token, instance string, topics []string, epochs map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		encoded, err := json.Marshal(listenerwire.UnsubscribeRequest{SessionID: privIntruder, Topics: topics, ClientInstanceID: instance})
@@ -99,7 +108,7 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 			t.Fatal("the known-session copy has no record of the registration before the outage")
 		}
 		recorded.Principal = "earlier@example.com"
-		recorded.Scope = session.NewKnownScope(recorded.Principal, []string{"INFRA"})
+		recorded.Scope = session.NewKnownScope(recorded.Principal, session.TokenProjects{Named: []string{"INFRA"}})
 		admission, err := rig.deps.known.AdmitRegistration(testwait.Context(t), privIntruder, recorded.Principal, nil, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -211,8 +220,9 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 
 		answer := rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(encoded))
 
-		requirePrivateListOutage(t, answer, "the registration stating "+role+"'s epoch, whose list turned unreadable before its renewal")
-		stood(t, rig, role, before, true)
+		what := "the registration stating " + role + "'s epoch, whose list turned unreadable before its renewal"
+		requirePrivateListOutage(t, answer, what)
+		renewed(t, rig.deps.registry, privIntruder, role, before, what)
 	})
 	t.Run("E1 on the unchanged path whose list turns unreadable between the statement and the renewal", func(t *testing.T) {
 		t.Parallel()
@@ -253,18 +263,8 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		})
 
 		requirePrivateListOutage(t, answer, what)
-		if after := epochLeaderClaim(t, registry, role); !reflect.DeepEqual(after, before) {
-			t.Errorf("after %s the leader holds %+v for %s, want %+v at its revision: the unjudged renewal writes no claim", what, after, role, before)
-		}
-		if failure, failed := registry.RenewalFailedWithin(role, s.id, time.Hour); !failed || !errors.Is(failure.Err, errPrivateProjectsUnknown) {
-			t.Errorf("after %s the renewal failure of %s is %v (recorded %t), want the private-list outage", what, role, failure.Err, failed)
-		}
-		if after := epochLeaderClaim(t, registry, infraRole); after.Revision <= judged.Revision {
-			t.Fatalf("UNKNOWN: after %s %s stands at revision %d, %d before, so the heartbeat did not renew it", what, infraRole, after.Revision, judged.Revision)
-		}
-		if failure, failed := registry.RenewalFailedWithin(infraRole, s.id, time.Hour); failed {
-			t.Errorf("after %s %s has the renewal failure %v, want none: the renewal judged it, since the token names its project", what, infraRole, failure.Err)
-		}
+		renewed(t, registry, s.id, role, before, what)
+		renewed(t, registry, s.id, infraRole, judged, what)
 		if lines := strings.Count(c.a.harness.logs.String(), "listener registration accepted") - accepted; lines != 0 {
 			t.Errorf("%s wrote %d lines that the registration was accepted, want none: the 503 answers in place of the unchanged path's 200", what, lines)
 		}
@@ -306,7 +306,7 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 			t.Fatalf("UNKNOWN: %s made no admission read that turned the list stale, so the row tests nothing", what)
 		}
 		if after := epochLeaderClaim(t, rig.deps.registry, privRole); !reflect.DeepEqual(after, before) {
-			t.Errorf("after %s the leader holds %+v for %s, want %+v at its revision: no stated role is written without its judgement", what, after, privRole, before)
+			t.Errorf("after %s the leader holds %+v for %s, want %+v at its revision: a role stated with an older epoch is not written", what, after, privRole, before)
 		}
 		requirePrivateListOutage(t, answer, what)
 	})

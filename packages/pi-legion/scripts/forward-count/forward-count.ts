@@ -1517,7 +1517,7 @@ export async function headOf(
 ): Promise<string | null> {
   if (record.report !== null && record.report !== "") {
     try {
-      const handoff = await dispatch.get<{ body: string }>(`/api/v1/handoffs/${record.report}`);
+      const handoff = await dispatch.get<{ body: string }>(`/api/v2/handoffs/${record.report}`);
       const report: unknown = JSON.parse(handoff.body);
       const head = isObject(report) ? report.head : undefined;
       if (typeof head === "string" && COMMIT_ID_PATTERN.test(head)) return head;

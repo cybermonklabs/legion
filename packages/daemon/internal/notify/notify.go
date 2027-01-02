@@ -39,10 +39,7 @@ const (
 	StateUnresponsive  = fault.EnvoyUnresponsive
 )
 
-const (
-	ReasonReceiptTimeout = fault.EnvoyReceiptTimeout
-	ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
-)
+const ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
 
 // EndedError is the answer to a send whose first attempt the side kept, and which ended before a session read it.
 // The send is over: it goes out again under no key.
@@ -83,19 +80,26 @@ const (
 	AnswerUnreadable = "unreadable"
 )
 
-// UndecidedError is an outcome that says nothing about a send or about who holds a role: no answer, one that cannot
-// be read, or the role service's `unavailable`. Answer is one word for what came: AnswerNone, AnswerUnreadable, the
-// service's own word, or its error. After is the time that the answer asks its caller to wait, or 0 where it asks none.
+// UndecidedError is an outcome that decides nothing: no answer, one that cannot be read, the role service's
+// `unavailable`, or a status of the listener that is no refusal. A send has it from either side, the question who holds
+// a role from the role service alone. Answer is one word for what came: AnswerNone, AnswerUnreadable, the side's own
+// word, or its error. AfterMS is the wait in milliseconds that the answer asks of its caller, as the contract carries
+// it, since a time.Duration does not hold the longest one. It is 0 where the answer asks none.
 type UndecidedError struct {
-	Role   string
-	Answer string
-	After  time.Duration
-	Err    error
+	Role    string
+	Answer  string
+	AfterMS uint64
+	Err     error
 }
 
 func (e *UndecidedError) Error() string { return e.Err.Error() }
 
 func (e *UndecidedError) Unwrap() error { return e.Err }
+
+// NotBefore is the earliest time of another attempt after one that got this answer at now.
+func (e *UndecidedError) NotBefore(now time.Time) time.Time {
+	return time.Unix(now.Unix()+int64(e.AfterMS/1000), int64(now.Nanosecond())+int64(e.AfterMS%1000)*int64(time.Millisecond)).UTC()
+}
 
 type ErrNotDelivered struct {
 	Reason  string
@@ -169,8 +173,9 @@ func (s Side) Freed(role string) string {
 		" after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails"
 }
 
-// Roles sends messages to roles and asks who holds one. Where WaitsForAnswer is true, a send without an answer can
-// still reach its role, so a sender's own time limit ends a message only with an answer that refuses it.
+// Roles sends messages to roles and asks who holds one. Where WaitsForAnswer is true, the daemon keeps for every role
+// message what it waits for, and opens an alert where that takes long. Where it is false, the daemon does so only for
+// a message past its hour.
 type Roles interface {
 	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
@@ -231,17 +236,20 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	if p.token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
+	undecided := func(answer string, err error) error {
+		return &UndecidedError{Role: roleOf(topic), Answer: answer, Err: err}
+	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return Published{}, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		return Published{}, undecided(AnswerNone, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err)))
 	}
 	defer response.Body.Close()
 	op := fault.EnvoyPublish
 	if keep {
 		op = fault.EnvoyPublishKept
 	}
-	answer, _ := fault.EnvoyStatus(op, response.StatusCode)
-	switch answer {
+	status, _ := fault.EnvoyStatus(op, response.StatusCode)
+	switch status {
 	case fault.EnvoyWithBody:
 		return Published{Holder: storedFor(response.Body)}, nil
 	case fault.EnvoyKept:
@@ -252,10 +260,18 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		_, readErr = io.Copy(io.Discard, response.Body)
 	}
 	if readErr != nil {
-		return Published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		return Published{}, undecided(AnswerUnreadable, unreadAnswer("publish notice to "+topic, response.Status, readErr))
 	}
-	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
-	return Published{}, publishRefusal(op, response.StatusCode, answered, refusal)
+	answer := publishRefusal(op, response.StatusCode, answered,
+		fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut)))
+	if errors.Is(answer, ErrPublishRefused) {
+		return Published{}, answer
+	}
+	word := errorAnswer(response.StatusCode)
+	if notDelivered := (ErrNotDelivered{}); errors.As(answer, &notDelivered) {
+		word = notDelivered.Reason
+	}
+	return Published{}, undecided(word, answer)
 }
 
 func storedFor(body io.Reader) string {
@@ -354,7 +370,7 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 		session, response.Status, excerpt(body, cut))
 }
 
-// WaitsForAnswer is false: a sender of the listener's stacks ends a message at its time limit before the next send.
+// WaitsForAnswer is false: on the listener's side only a message past its hour opens an alert.
 func (p *HTTPPublisher) WaitsForAnswer() bool { return false }
 
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, error) {
@@ -493,6 +509,7 @@ type Message struct {
 	Target         string
 	SourceSession  string
 	Text           string
+	Payload        string
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
@@ -507,6 +524,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
 		TargetSession: m.Target,
+	}
+	if m.Payload != "" {
+		send.Payload = &m.Payload
 	}
 	if m.InReplyTo != "" {
 		send.InReplyTo = &m.InReplyTo

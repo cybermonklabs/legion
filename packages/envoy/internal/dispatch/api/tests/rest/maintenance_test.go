@@ -1,0 +1,185 @@
+//go:build testhooks
+
+package rest_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	second := storetest.SecondProcess(t, database)
+	const keySweep = "delete from request_keys"
+	var recorders [2]storetest.StatementRecorder
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	timing := maintenanceTickClock{Fake: clocktest.New(start), deadlines: clocktest.New(start)}
+	ticks := timing.Fake
+	for i, process := range []*store.Store{database, second} {
+		pool := storetest.Traced(t, process.Pool, &recorders[i], nil)
+		leases := apitest.SweepLeases(t, process)
+		apitest.RunSweep(t, func(ctx context.Context) {
+			api.RunMaintenanceSweepOnForTest(ctx, timing, pool, api.MaintenanceSweepInterval, leases)
+		})
+	}
+
+	const periods = 6
+	for period := 1; period <= periods; period++ {
+		due := start.Add(time.Duration(period) * api.MaintenanceSweepInterval)
+		ticks.AwaitArmedCountAt(t, fmt.Sprintf("both runners' ticks of period %d", period), due, 2)
+		ticks.Set(due)
+		ticks.AwaitArmedCountAt(t, fmt.Sprintf("both runners' ticks after period %d", period), due.Add(api.MaintenanceSweepInterval), 2)
+		sweeps := countStatements(recorders[0].Statements(), keySweep) + countStatements(recorders[1].Statements(), keySweep)
+		if sweeps != period {
+			t.Fatalf("%d sweeps across the two runners after %d periods; want %d", sweeps, period, period)
+		}
+	}
+}
+
+type maintenanceTickClock struct {
+	*clocktest.Fake
+	deadlines *clocktest.Fake
+}
+
+func (c maintenanceTickClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	return c.deadlines.WithDeadline(ctx, at)
+}
+
+func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
+	t.Parallel()
+	for _, after := range []string{"delete from request_keys", "delete from request_invocation_steps", "delete from request_invocations", "delete from dpop_proofs", "from going_requests r", "delete from going_requests"} {
+		t.Run(after, func(t *testing.T) {
+			t.Parallel()
+			_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+			rig := testserver.SweepRig{T: t, Database: database}
+			rig.Exec(apitest.SeedExpiredSweepKeys, 1)
+			rig.Exec(`insert into dpop_proofs values ('gone', 'https://dispatch.test/', now() - interval '1 hour')`)
+			rig.Exec(`insert into going_requests (author, project, words, ends_at)
+				values ('{"kind":"user","id":"alice"}', 'OPEN', 'answer this', now() - interval '1 second')`)
+			rig.Exec(seedGoingRunsPastTheHour, 1)
+			record := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"})[0]
+			apitest.AgeSearchRecord(t, database, record, "91 days")
+			ticks := clocktest.New(time.Now())
+			var crossed atomic.Bool
+			var late []string
+			trace := &apitest.SweepQueryTrace{
+				Match: func(_ context.Context, sql string) bool {
+					return strings.HasPrefix(sql, "delete from ") || strings.Contains(sql, "from going_requests r") ||
+						strings.HasPrefix(sql, "insert into going_events")
+				},
+				Start: func(sql string) {
+					if crossed.Load() {
+						late = append(late, sql)
+					}
+				},
+				End: func(sql string, data pgx.TraceQueryEndData) {
+					if strings.Contains(sql, after) && data.Err == nil && crossed.CompareAndSwap(false, true) {
+						ticks.Advance(api.MaintenanceSweepInterval)
+					}
+				},
+			}
+			testserver.OneTickOfMaintenance(t, ticks, storetest.Traced(t, database.Pool, trace, nil), apitest.SweepLeases(t, database))
+			if !crossed.Load() || len(late) != 0 {
+				t.Errorf("cutoff crossed=%t; statements started after it: %v", crossed.Load(), late)
+			}
+			if left := testserver.SearchRecordsLeft(t, database); len(left) != 1 || left[0] != record {
+				t.Errorf("search records after the cutoff: %v, want [%s]", left, record)
+			}
+		})
+	}
+}
+
+func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ table, seed string }{
+		{"request_keys", apitest.SeedExpiredSweepKeys},
+		{"dpop_proofs", `insert into dpop_proofs
+			select n::text, 'https://dispatch.test/', now() - interval '1 hour' from generate_series(1, $1) n`},
+		{"request_invocations", `insert into request_invocations (login, invocation_id, generation, digest, created_at)
+			select 'alice', 'call-' || n, gen_random_uuid(), repeat('a', 64), now() - interval '25 hours' from generate_series(1, $1) n`},
+		{"request_invocation_steps", apitest.SeedExpiredInvocationSteps},
+	} {
+		t.Run(test.table, func(t *testing.T) {
+			t.Parallel()
+			_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+			rig := testserver.SweepRig{T: t, Database: database}
+			rig.Exec(test.seed, 2500)
+			ticks := clocktest.New(time.Now())
+			var batches []int64
+			trace := &apitest.SweepQueryTrace{
+				Match: func(_ context.Context, sql string) bool { return strings.HasPrefix(sql, "delete from "+test.table+" ") },
+				End: func(_ string, data pgx.TraceQueryEndData) {
+					batches = append(batches, data.CommandTag.RowsAffected())
+					if len(batches) == 1 {
+						ticks.Advance(api.MaintenanceSweepInterval)
+					}
+				},
+			}
+			pool := storetest.Traced(t, database.Pool, trace, nil)
+			testserver.OneTickOfMaintenance(t, ticks, pool, apitest.SweepLeases(t, database))
+			if len(batches) != 1 || batches[0] != 1000 {
+				t.Errorf("rows deleted per statement in the stopped pass: %v, want [1000]", batches)
+			}
+			if left := rig.Count("select count(*) from " + test.table); left != 1500 {
+				t.Errorf("rows left in the database after the cutoff: %d, want 1500", left)
+			}
+			api.MaintenancePassForTest(context.Background(), pool)
+			if len(batches) != 3 || batches[1] != 1000 || batches[2] != 500 {
+				t.Errorf("rows deleted per statement across both passes: %v, want [1000 1000 500]", batches)
+			}
+			if left := rig.Count("select count(*) from " + test.table); left != 0 {
+				t.Errorf("rows left after the next pass: %d, want 0", left)
+			}
+		})
+	}
+}
+
+const seedGoingRunsPastTheHour = `
+	with made as (
+		insert into going_requests (author, project, words, created_at, ends_at)
+		select '{"kind":"user","id":"alice"}', 'OPEN', 'answer this',
+		       now() - interval '2 days', now() - interval '2 days'
+		from generate_series(1, $1) returning id
+	) insert into going_events (request_id, sequence, name, data) select id, 1, 'end', '{}' from made`
+
+func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) {
+	t.Parallel()
+	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	rig := testserver.SweepRig{T: t, Database: database}
+	const backlog = going.GoingGoneBatchForTest + 50
+	rig.Exec(seedGoingRunsPastTheHour, backlog)
+	var batches []int64
+	trace := &apitest.SweepQueryTrace{
+		Match: func(_ context.Context, sql string) bool { return strings.HasPrefix(sql, "delete from going_requests ") },
+		End: func(_ string, data pgx.TraceQueryEndData) {
+			batches = append(batches, data.CommandTag.RowsAffected())
+		},
+	}
+	api.MaintenancePassForTest(context.Background(), storetest.Traced(t, database.Pool, trace, nil))
+	if len(batches) != going.GoingGoneBatchForTest {
+		t.Errorf("the pass ran %d deletes of going_requests, want %d, one a run of its batch", len(batches), going.GoingGoneBatchForTest)
+	}
+	for index, rows := range batches {
+		if rows != 1 {
+			t.Errorf("delete %d of going_requests removed %d rows, want the 1 of its run", index+1, rows)
+		}
+	}
+	if left := rig.Count("select count(*) from going_requests"); left != backlog-going.GoingGoneBatchForTest {
+		t.Errorf("runs left after one pass: %d, want %d", left, backlog-going.GoingGoneBatchForTest)
+	}
+}

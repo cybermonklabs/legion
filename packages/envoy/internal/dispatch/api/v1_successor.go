@@ -7,41 +7,22 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/url"
+
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-type successorValues struct {
-	values map[string][]string
-}
-
-type successorValuesKey struct{}
-
-func successorValue(r *http.Request, name, value string) {
-	holder, held := r.Context().Value(successorValuesKey{}).(*successorValues)
-	if !held {
-		return
-	}
-	if holder.values == nil {
-		holder.values = map[string][]string{}
-	}
-	if !slices.Contains(holder.values[name], value) {
-		holder.values[name] = append(holder.values[name], value)
-	}
-}
-
-const storedSuccessorValue = "successor value "
-
 func withSuccessorValues(r *http.Request, headers http.Header) http.Header {
-	holder, held := r.Context().Value(successorValuesKey{}).(*successorValues)
-	if !held || len(holder.values) == 0 {
+	holder, held := r.Context().Value(core.SuccessorValuesKey{}).(*core.SuccessorValues)
+	if !held || len(holder.Values) == 0 {
 		return headers
 	}
-	stored := make(http.Header, len(headers)+len(holder.values))
+	stored := make(http.Header, len(headers)+len(holder.Values))
 	maps.Copy(stored, headers)
-	for name, values := range holder.values {
-		stored[storedSuccessorValue+name] = values
+	for name, values := range holder.Values {
+		stored[core.StoredSuccessorValue+name] = values
 	}
 	return stored
 }
@@ -49,7 +30,7 @@ func withSuccessorValues(r *http.Request, headers http.Header) http.Header {
 func takeSuccessorValues(stored http.Header) map[string][]string {
 	var values map[string][]string
 	for key, recorded := range stored {
-		name, kept := strings.CutPrefix(key, storedSuccessorValue)
+		name, kept := strings.CutPrefix(key, core.StoredSuccessorValue)
 		if !kept || key == storedFilePickerUpload {
 			continue
 		}
@@ -62,76 +43,49 @@ func takeSuccessorValues(stored http.Header) map[string][]string {
 	return values
 }
 
-func recordStoredSuccessorValues(r *http.Request, values map[string][]string) {
-	for name, recorded := range values {
-		for _, value := range recorded {
-			successorValue(r, name, value)
-		}
-	}
-}
-
-const successorRel = `; rel="successor-version"`
-
-type linkSource int
-
-const (
-	fromText linkSource = iota
-	fromPath
-	fromQuery
-	fromHandler
-)
-
-type linkPart struct {
-	source  linkSource
-	text    string
-	inQuery bool
-}
-
-type successorLink struct {
-	path, query []linkPart
-	resolves    string
-	unfilled    string
-	none        string
-}
-
-func newSuccessorLink(route apiRoute) *successorLink {
+func newSuccessorLink(route core.ApiRoute) *core.SuccessorLink {
 	next := route.Successor
 	if next.Method == "" {
-		return &successorLink{unfilled: "</api/v2>" + successorRel}
+		return &core.SuccessorLink{Unfilled: "</api/v2>" + core.SuccessorRel}
 	}
-	carried := PatternWildcards(route.Pattern)
-	link := &successorLink{unfilled: "</api/v2>" + successorRel + `; title="` + next.Method + " /api/v2" + next.Pattern + `"`}
+	carried := core.PatternWildcards(route.Pattern)
+	link := &core.SuccessorLink{Unfilled: "</api/v2>" + core.SuccessorRel + `; title="` + next.Method + " /api/v2" + next.Pattern + `"`}
 	if next.None != "" {
-		link.none = "</api/v2" + next.None + ">" + successorRel
+		link.None = "</api/v2" + next.None + ">" + core.SuccessorRel
 	}
-	fromRequest := func(inQuery bool) func(string) []linkPart {
-		return func(name string) []linkPart {
+	if next.Threads != "" {
+		threads := route
+		threads.Successor = core.SuccessorIs(next.Method, next.Threads)
+		link.Threads = newSuccessorLink(threads)
+	}
+	fromRequest := func(inQuery bool) func(string) []core.LinkPart {
+		return func(name string) []core.LinkPart {
 			if slices.Contains(carried, name) {
-				return []linkPart{{source: fromPath, text: name, inQuery: inQuery}}
+				return []core.LinkPart{{Source: core.FromPath, Text: name, InQuery: inQuery}}
 			}
-			return []linkPart{{source: fromQuery, text: name, inQuery: inQuery}}
+			return []core.LinkPart{{Source: core.FromQuery, Text: name, InQuery: inQuery}}
 		}
 	}
-	link.path = templateParts(next.Pattern, func(name string) []linkPart {
+	link.Path = templateParts(next.Pattern, func(name string) []core.LinkPart {
 		if binding, bound := next.Path[name]; bound {
 			return templateParts(binding, fromRequest(false))
 		}
 		if slices.Contains(carried, name) {
-			return []linkPart{{source: fromPath, text: name}}
+			return []core.LinkPart{{Source: core.FromPath, Text: name}}
 		}
-		link.resolves = name
-		return []linkPart{{source: fromHandler, text: name}}
+		link.Resolves = name
+		return []core.LinkPart{{Source: core.FromHandler, Text: name}}
 	})
-	link.query = templateParts(next.Query, fromRequest(true))
+	link.Query = templateParts(next.Query, fromRequest(true))
 	return link
 }
 
-func templateParts(template string, value func(name string) []linkPart) []linkPart {
-	var parts []linkPart
+func templateParts(template string, value func(name string) []core.LinkPart) []core.LinkPart {
+	var parts []core.LinkPart
 	for template != "" {
 		text, rest, found := strings.Cut(template, "{")
 		if text != "" {
-			parts = append(parts, linkPart{text: text})
+			parts = append(parts, core.LinkPart{Text: text})
 		}
 		if !found {
 			break
@@ -143,83 +97,12 @@ func templateParts(template string, value func(name string) []linkPart) []linkPa
 	return parts
 }
 
-func (link *successorLink) values(r *http.Request, recorded map[string][]string, status int) []string {
-	if link.resolves == "" {
-		if filled, ok := link.fill(r, ""); ok {
-			return []string{filled}
-		}
-		return link.unfilledFor(status)
-	}
-	resolved := recorded[link.resolves]
-	if len(resolved) == 0 {
-		return link.unfilledFor(status)
-	}
-	links := make([]string, 0, len(resolved))
-	for _, value := range resolved {
-		filled, ok := link.fill(r, value)
-		if !ok {
-			return link.unfilledFor(status)
-		}
-		links = append(links, filled)
-	}
-	return links
-}
-
-func (link *successorLink) unfilledFor(status int) []string {
-	if link.none != "" && status < http.StatusBadRequest {
-		return []string{link.none}
-	}
-	return []string{link.unfilled}
-}
-
-func (link *successorLink) fill(r *http.Request, resolved string) (string, bool) {
-	var text strings.Builder
-	text.WriteString("</api/v2")
-	if !writeParts(&text, link.path, r, resolved) {
-		return "", false
-	}
-	if len(link.query) > 0 {
-		text.WriteByte('?')
-		if !writeParts(&text, link.query, r, resolved) {
-			return "", false
-		}
-	}
-	text.WriteString(">" + successorRel)
-	return text.String(), true
-}
-
-func writeParts(text *strings.Builder, parts []linkPart, r *http.Request, resolved string) bool {
-	for _, part := range parts {
-		var value string
-		switch part.source {
-		case fromText:
-			text.WriteString(part.text)
-			continue
-		case fromPath:
-			value = r.PathValue(part.text)
-		case fromQuery:
-			value = r.URL.Query().Get(part.text)
-		case fromHandler:
-			value = resolved
-		}
-		if value == "" {
-			return false
-		}
-		if part.inQuery {
-			text.WriteString(url.QueryEscape(value))
-		} else {
-			text.WriteString(url.PathEscape(value))
-		}
-	}
-	return true
-}
-
-func linkSuccessor(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+func linkSuccessor(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	link := newSuccessorLink(route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &successorWriter{ResponseWriter: w, link: link, request: r}
-		if link.resolves != "" {
-			r = r.WithContext(context.WithValue(r.Context(), successorValuesKey{}, &answer.recorded))
+		if link.Resolves != "" {
+			r = r.WithContext(context.WithValue(r.Context(), core.SuccessorValuesKey{}, &answer.recorded))
 		}
 		handler(answer, r)
 	}
@@ -227,9 +110,9 @@ func linkSuccessor(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 
 type successorWriter struct {
 	http.ResponseWriter
-	link     *successorLink
+	link     *core.SuccessorLink
 	request  *http.Request
-	recorded successorValues
+	recorded core.SuccessorValues
 	linked   bool
 }
 
@@ -238,7 +121,7 @@ func (w *successorWriter) setLink(status int) {
 		return
 	}
 	w.linked = true
-	w.Header()["Link"] = w.link.values(w.request, w.recorded.values, status)
+	w.Header()["Link"] = w.link.Values(w.request, w.recorded.Values, status)
 }
 
 func (w *successorWriter) WriteHeader(status int) {

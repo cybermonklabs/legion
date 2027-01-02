@@ -146,46 +146,81 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     if (created) await statement(`DROP DATABASE ${database}`);
   });
 
-  test("an open load on a selected host withholds the item cost and tool time", async () => {
-    using model = experimentModel(span);
-    model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
-    await statement(`INSERT INTO ${database}.load_starts VALUES
-      ('box-2', 1, '2026-12-27 01:55:00.000')`);
-    await publish(model);
-    expect(model.db.query("SELECT host FROM experiment_read_hosts ORDER BY host").all()).toEqual([
-      { host: "box-1" },
-    ]);
-    const before = await item(model, window);
-    model.db.run("DELETE FROM experiment_read_hosts WHERE host = 'box-1'");
-    const unread = await item(model, window);
-    model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
-    await statement(`INSERT INTO ${database}.load_starts VALUES
-      ('box-1', 3, '2026-12-27 01:57:00.000')`);
-    await publish(model);
-    const during = await item(model, window);
-    await statement(`INSERT INTO ${database}.loads VALUES
-      ('box-1', 3, '2026-12-27 02:00:00.001')`);
-    await publish(model);
-    const after = await item(model, window);
-    expect(before.cost?.usd).toBe(17);
-    expect(before.tools).toMatchObject({ state: "costed", from: window.from, through: window.to });
-    expect(before.total.sessions).toBe(1);
-    expect(during.cost).toBeNull();
-    expect(during.tools).toMatchObject({ state: "notRead", hosts: ["box-1"] });
-    expect(unread.cost).toBeNull();
-    expect(unread.tools).toMatchObject({ state: "notRead", hosts: ["box-1"] });
-    const duringReason = during.tools.state === "notRead" ? during.tools.reason : null;
-    const unreadReason = unread.tools.state === "notRead" ? unread.tools.reason : null;
-    expect(typeof duringReason).toBe("string");
-    expect(typeof unreadReason).toBe("string");
-    expect(duringReason).not.toBe(unreadReason);
-    expect(after.cost).toEqual(before.cost);
-    expect(after.tools).toEqual(before.tools);
+  // One model goes through an open load's steps, one case per step, so that no single case does
+  // every publication and item read within its own time limit. Each step needs the ones before it.
+  describe("an open load", () => {
+    let model: Model;
+    let before: Experiment | undefined;
+    let unreadReason: string | null = null;
+    beforeAll(() => {
+      model = experimentModel(span);
+      model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    });
+    afterAll(() => model?.close());
+    const first = () => {
+      if (!before) throw new Error("The first step read no item.");
+      return before;
+    };
 
-    await publish(model, experimentWindow.observedAt + 1);
-    const advanced = await item(model, window);
-    expect(advanced.cost).toEqual({ usd: 118, usdReason: null, unpriced: 0, uncosted: 0 });
-    expect(advanced.tools).toEqual(before.tools);
+    test("on a host outside the experiment leaves the item cost and tool time", async () => {
+      await statement(`INSERT INTO ${database}.load_starts VALUES
+        ('box-2', 1, '2026-12-27 01:55:00.000')`);
+      await publish(model);
+      expect(model.db.query("SELECT host FROM experiment_read_hosts ORDER BY host").all()).toEqual([
+        { host: "box-1" },
+      ]);
+      before = await item(model, window);
+      expect(before.cost?.usd).toBe(17);
+      expect(before.tools).toMatchObject({
+        state: "costed",
+        from: window.from,
+        through: window.to,
+      });
+      expect(before.total.sessions).toBe(1);
+    });
+
+    test("a host that the publication did not read withholds the item cost and tool time", async () => {
+      model.db.run("DELETE FROM experiment_read_hosts WHERE host = 'box-1'");
+      let unread: Experiment;
+      try {
+        unread = await item(model, window);
+      } finally {
+        model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
+      }
+      expect(unread.cost).toBeNull();
+      expect(unread.tools).toMatchObject({ state: "notRead", hosts: ["box-1"] });
+      unreadReason = unread.tools.state === "notRead" ? unread.tools.reason : null;
+      expect(typeof unreadReason).toBe("string");
+    });
+
+    test("on a selected host withholds the item cost and tool time, for a reason of its own", async () => {
+      await statement(`INSERT INTO ${database}.load_starts VALUES
+        ('box-1', 3, '2026-12-27 01:57:00.000')`);
+      await publish(model);
+      const during = await item(model, window);
+      expect(during.cost).toBeNull();
+      expect(during.tools).toMatchObject({ state: "notRead", hosts: ["box-1"] });
+      const duringReason = during.tools.state === "notRead" ? during.tools.reason : null;
+      expect(typeof duringReason).toBe("string");
+      expect(typeof unreadReason).toBe("string");
+      expect(duringReason).not.toBe(unreadReason);
+    });
+
+    test("that commits after the publication's time leaves the item as before the load", async () => {
+      await statement(`INSERT INTO ${database}.loads VALUES
+        ('box-1', 3, '2026-12-27 02:00:00.001')`);
+      await publish(model);
+      const after = await item(model, window);
+      expect(after.cost).toEqual(first().cost);
+      expect(after.tools).toEqual(first().tools);
+    });
+
+    test("a later publication counts the usage that a committed load wrote", async () => {
+      await publish(model, experimentWindow.observedAt + 1);
+      const advanced = await item(model, window);
+      expect(advanced.cost).toEqual({ usd: 118, usdReason: null, unpriced: 0, uncosted: 0 });
+      expect(advanced.tools).toEqual(first().tools);
+    });
   });
 
   test("the store writer clips both edges and counts a start only within the window", async () => {

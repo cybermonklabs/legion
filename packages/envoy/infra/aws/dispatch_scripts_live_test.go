@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const PostgresClientImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
@@ -390,6 +391,44 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.False(t, ok)
 		require.Contains(t, out, `permission denied for database "dispatch"`)
 	})
+
+	t.Run("the request roles", func(t *testing.T) {
+		for role, inherits := range map[string]string{"dispatch_app": "f", "dispatch_open": "f", "dispatch_row_limited": "t"} {
+			require.Equal(t, role+"|f|f|f|f|f|"+inherits, r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls, rolinherit FROM pg_roles WHERE rolname = '`+role+`'`))
+		}
+		for _, role := range []string{"dispatch_app", "dispatch_open"} {
+			require.Equal(t, "t|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', '`+role+`', 'SET'), pg_has_role('`+login.username+`', '`+role+`', 'USAGE')`), role)
+		}
+		require.Equal(t, "f", r.sql(t, "postgres", `SELECT pg_has_role('dispatch_open', 'dispatch_app', 'MEMBER')`))
+		require.Equal(t, "f", r.sql(t, "postgres", `SELECT rolcreaterole FROM pg_roles WHERE rolname = '`+login.username+`'`))
+		code, out := r.run(t, []string{"psql", login.url, "-v", "ON_ERROR_STOP=1", "-c", "CREATE ROLE service_must_not_create_roles"}, nil)
+		require.NotZero(t, code)
+		require.Contains(t, out, "permission denied to create role")
+	})
+
+	for _, role := range []string{"dispatch_app", "dispatch_open"} {
+		for attribute, held := range map[string]string{"CREATEROLE": "rolcreaterole", "LOGIN": "rolcanlogin"} {
+			t.Run("an existing "+role+" with "+attribute, func(t *testing.T) {
+				r.sql(t, "postgres", `ALTER ROLE `+role+` `+attribute)
+				defer r.sql(t, "postgres", `ALTER ROLE `+role+` NO`+attribute)
+				code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+				require.NotZero(t, code)
+				require.Contains(t, out, "The role "+role+" holds LOGIN, SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+				require.Equal(t, "t", r.sql(t, "postgres", `SELECT `+held+` FROM pg_roles WHERE rolname = '`+role+`'`))
+				require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+			})
+		}
+
+		t.Run("an unsafe membership of "+role, func(t *testing.T) {
+			r.sql(t, "postgres", `CREATE ROLE unsafe_parent CREATEROLE; GRANT unsafe_parent TO `+role+` WITH INHERIT FALSE, SET TRUE`)
+			defer r.sql(t, "postgres", `REVOKE unsafe_parent FROM `+role+`; DROP ROLE unsafe_parent`)
+			code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+			require.NotZero(t, code)
+			require.Contains(t, out, "The role "+role+" holds LOGIN, SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+			require.Equal(t, "t", r.sql(t, "postgres", `SELECT pg_has_role('`+role+`', 'unsafe_parent', 'MEMBER')`))
+			require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+		})
+	}
 
 	t.Run("the state a failed first run left", func(t *testing.T) {
 		r.sql(t, "postgres", "SET ROLE "+masterRole+"; CREATE ROLE half_done LOGIN PASSWORD 'old'")
@@ -832,6 +871,8 @@ func TestTheRestoreAsRendered(t *testing.T) {
 		require.Equal(t, dumped, d.state(t))
 		require.Contains(t, dumped, "before the dump [1,2,3]")
 		require.Contains(t, dumped, "| "+masterRole+" |", "the master keeps pgvector")
+		d.asService(t, `SET ROLE dispatch_app; SELECT 1`)
+		d.asService(t, `SET ROLE dispatch_open; SELECT 1`)
 	})
 }
 
@@ -1151,27 +1192,22 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, strings.Join(entry, "
 // shellQuote is s as one single-quoted sh word.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Dispatch's start command, run as rendered: it writes DISPATCH_LEGION_ENVOY_CONFIG to the
-// envoy.json Dispatch reads, followed by one newline, and runs nothing between that write and the
-// exec of the server, so a failed write stops the start rather than starting a server without it.
 func TestTheStartCommandAsRendered(t *testing.T) {
 	t.Parallel()
-	children := renderedDispatch(t)
-	start := renderedContainerOf(t, children, "dispatch-task", "dispatch")
-	config := start.env()["DISPATCH_LEGION_ENVOY_CONFIG"]
-	require.NotEmpty(t, config)
+	start := renderedContainerOf(t, renderedDispatch(t), "dispatch-task", "dispatch")
 	r := newScriptRig(t)
-	// The server stands in for envoy-dispatch: it prints the file it was started after.
-	r.run(t, []string{"/bin/sh", "-ec", "printf '#!/bin/sh\\necho started; cat /home/envoy/.config/legion/envoy.json\\n' > /usr/local/bin/envoy-dispatch && chmod +x /usr/local/bin/envoy-dispatch && rm -rf /home/envoy"}, nil)
-	code, out := r.script(t, start, nil)
+	executable := r.paths.Replace("/usr/local/bin/envoy-dispatch")
+	require.NoError(t, testexec.WriteFile(executable, []byte(`#!/bin/sh
+test "$#" -eq 0 || exit 2
+printf 'started\n%s\n%s\n' "$DISPATCH_SERVER_URL" "$NATS_URLS"
+`), 0o755))
+	entry := append(r.scriptEntry(start), start.Command...)
+	require.NotEmpty(t, entry)
+	entry[0] = r.paths.Replace(entry[0])
+	env := start.env()
+	require.NoError(t, os.MkdirAll(r.paths.Replace("/home/envoy/.config/legion/envoy.json"), 0o755))
+	code, out := r.run(t, entry, env)
 	require.Zero(t, code, out)
-	require.Equal(t, "started\n"+config+"\n", out)
-	_, written := r.run(t, []string{"cat", "/home/envoy/.config/legion/envoy.json"}, nil)
-	require.Equal(t, config+"\n", written)
-
-	// A write that fails stops the start: the server is never run.
-	r.run(t, []string{"/bin/sh", "-ec", "rm -rf /home/envoy && mkdir -p /home/envoy/.config/legion/envoy.json"}, nil)
-	code, out = r.script(t, start, nil)
-	require.NotZero(t, code)
-	require.NotContains(t, out, "started")
+	inputs := readOracleValues(t, "oracle/dispatch.values.json")
+	require.Equal(t, "started\nhttps://"+inputs.str(t, "config.hostname")+"\n"+inputs.str(t, "refs.get.envoy_nats_internal_url")+"\n", out)
 }

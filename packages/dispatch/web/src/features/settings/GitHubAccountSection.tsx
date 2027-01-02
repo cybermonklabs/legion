@@ -33,7 +33,7 @@ export function GitHubAccountSection(): ReactNode {
     inline: true,
     label: () => "Disconnect GitHub",
     method: "DELETE",
-    write: (_input: void, bounds) => api.disconnectGitHubAccount(bounds),
+    write: (_variables, bounds) => api.disconnectGitHubAccount(bounds),
     onMutate: pressOfWrite,
     onSuccess: (status, _input, press: WritePress) => {
       invalidateGitHubSnippets();
@@ -60,7 +60,7 @@ export function GitHubAccountSection(): ReactNode {
       ) : account.isError ? (
         <QueryError
           message={apiErrorMessage(account.error, "Couldn't read the GitHub account.")}
-          onRetry={() => void account.refetch()}
+          onRetry={() => account.refetch()}
           retrying={account.isFetching}
         />
       ) : status === undefined ? null : (

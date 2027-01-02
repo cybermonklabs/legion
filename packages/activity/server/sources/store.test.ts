@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { settled } from "@legion/test-fixtures/wait";
+import type { Socket } from "bun";
 import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
 import { withReplicaScope } from "./replica";
@@ -682,42 +683,55 @@ test("a reader with retry repeats a read whose connection the store closed, and 
   }
 });
 
-test("a store failure after the first row is not tried again, even one a retry could fix", async () => {
+// One row, then a reset inside the chunked body when the test calls `reset`, once the reader has
+// the row: Bun's fetch drops the part of a body its reader has not taken when its connection
+// closes.
+function rowThenReset() {
   let connections = 0;
-  // One row, then the connection closes inside the chunked body. The close waits a moment so
-  // that the row reaches the reader first.
+  let newest: Socket | undefined;
   const door = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
     socket: {
-      data(socket) {
+      open(socket) {
         connections++;
+        newest = socket;
+      },
+      data(socket) {
         socket.write(
           'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"2"}\r\n\r\nc\r\n{"value":1}\n\r\n'
         );
-        setTimeout(() => socket.terminate(), 50);
       },
     },
   });
+  return {
+    url: `http://127.0.0.1:${door.port}/`,
+    connections: () => connections,
+    reset: () => newest?.terminate(),
+    stop: () => door.stop(true),
+  };
+}
+
+test("a store failure after the first row is not tried again, even one a retry could fix", async () => {
+  const store = rowThenReset();
   try {
-    const read = createReader(
-      { TRANSCRIPT_STORE_URL: `http://127.0.0.1:${door.port}/` },
-      { retry: { delaysMs: [1, 1] } }
-    );
+    const read = createReader({ TRANSCRIPT_STORE_URL: store.url }, { retry: { delaysMs: [1, 1] } });
     const rows: unknown[] = [];
     let failure: unknown;
     try {
-      for await (const row of read("SELECT 1 AS value", {}, decode, new AbortController().signal))
+      for await (const row of read("SELECT 1 AS value", {}, decode, new AbortController().signal)) {
         rows.push(row);
+        store.reset();
+      }
     } catch (error) {
       failure = error;
     }
     // A reset before the first row is tried again; after it, a retry would repeat the row.
     expect((failure as { code?: unknown } | undefined)?.code).toBe("ECONNRESET");
     expect(rows).toEqual([{ value: 1 }]);
-    expect(connections).toBe(1);
+    expect(store.connections()).toBe(1);
   } finally {
-    door.stop(true);
+    store.stop();
   }
 });
 
@@ -852,16 +866,20 @@ test("a request whose store read the door refused answers 503 with Retry-After, 
 });
 
 test("a request whose store read fails after rows came back answers 500, not a partial result", async () => {
-  // One row, then the connection closes inside the chunked body.
+  // One row, then the connection closes inside the chunked body, once the reader has decoded the
+  // row. The row comes 100 ms after the head, as it can on a loaded machine: a close at a fixed
+  // time after the head (50 ms, before) comes first then, and no row comes back.
+  const { promise: rowDecoded, resolve: decodedRow } = Promise.withResolvers<void>();
   const door = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
     socket: {
       data(socket) {
         socket.write(
-          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"2"}\r\n\r\nc\r\n{"value":1}\n\r\n'
+          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"2"}\r\n\r\n'
         );
-        setTimeout(() => socket.terminate(), 50);
+        setTimeout(() => socket.write('c\r\n{"value":1}\n\r\n'), 100);
+        void rowDecoded.then(() => socket.terminate());
       },
     },
   });
@@ -876,7 +894,11 @@ test("a request whose store read fails after rows came back answers 500, not a p
             createReader({ TRANSCRIPT_STORE_URL: `http://127.0.0.1:${door.port}/` })(
               "SELECT 1 AS value",
               {},
-              decode,
+              (raw) => {
+                const row = decode(raw);
+                decodedRow();
+                return row;
+              },
               signal
             )
           ),
@@ -1083,20 +1105,21 @@ test("an answer whose body ends in the server's exception text fails as invalid"
 
 test("an answer whose connection closes before its last chunk fails, after the rows already read", async () => {
   const body = lines(500);
+  let connection: Socket | undefined;
   const raw = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
     socket: {
+      open(socket) {
+        connection = socket;
+      },
       data(socket) {
         socket.write(
           "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n" +
             `X-ClickHouse-Summary: ${summary(1000)}\r\n\r\n` +
             `${Buffer.byteLength(body).toString(16)}\r\n${body}\r\n`
         );
-        setTimeout(() => socket.end(), 20);
       },
-      // The test needs no other socket events.
-      open() {},
     },
   });
   try {
@@ -1104,8 +1127,10 @@ test("an answer whose connection closes before its last chunk fails, after the r
     const rows: unknown[] = [];
     let error: unknown = null;
     try {
-      for await (const row of read("SELECT value", {}, decode, new AbortController().signal))
+      for await (const row of read("SELECT value", {}, decode, new AbortController().signal)) {
         rows.push(row);
+        if (rows.length === 500) connection?.end();
+      }
     } catch (cause) {
       error = cause;
     }

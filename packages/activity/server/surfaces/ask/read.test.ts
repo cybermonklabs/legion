@@ -1,11 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type Model, openModel } from "../../model";
 import { admit, ReaderError, type ReadRequest, readModel } from "./read";
 
-const temp = temporaryDirectories("activity-ask-read");
+const temp = temporaryDirectories("activity-ask-read", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 const generation = "read-generation";
 const at = Date.parse("2025-01-02T00:00:00.000Z");
 const models: Model[] = [];

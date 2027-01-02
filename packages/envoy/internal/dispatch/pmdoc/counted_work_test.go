@@ -112,6 +112,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds":                                 runsAndLabelsShapes,
 	"TestParseIsLinearInATableOfEscapedPipes":                                            escapedPipeTableShapes,
 	"TestParseIsLinearInFootnoteReferences":                                              footnoteReferenceShapes,
+	"TestParseIsLinearInLinkTitlesAndFootnoteLabels":                                     linkTitleShapes,
 	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
 	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
 	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,
@@ -133,7 +134,8 @@ type countedStages struct {
 
 func readCountedStages() countedStages {
 	work := countedBuiltinRead()
-	return countedStages{Parse: ParseWork(), Render: RenderWork(), Update: UpdateWork(), Scan: ScanWork(),
+	parsed, rendered, updated, scanned := countedOwnWork()
+	return countedStages{Parse: parsed, Render: rendered, Update: updated, Scan: scanned,
 		Std: work[stdSearch], Moved: work[stdMoved], Compared: work[stdCompared], Cleared: work[stdCleared],
 		MapSteps: work[stdMapSteps], MapHashed: work[stdMapHashed], Spawned: work[stdSpawned]}
 }
@@ -226,7 +228,7 @@ func buildCounted(t *testing.T) error {
 		}
 		return countedStdLive(t, countedBuild.binary)
 	}
-	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-tags", testcheckout.Tags, "-race=false", "-deps",
+	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-tags", "testhooks", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
@@ -249,7 +251,7 @@ func buildCounted(t *testing.T) error {
 	if err != nil {
 		return err
 	}
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", toolchain.env, toolchain.binary, "test", "-c", "-tags", testcheckout.Tags, "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", toolchain.env, toolchain.binary, "test", "-c", "-tags", "testhooks", "-race=false",
 		"-overlay="+toolchain.overlay, "-cover", "-covermode=count", "-coverpkg="+strings.Join(slices.Concat(packages, countedStdPackages), ","),
 		"-o", countedBuild.binary, "."); err != nil {
 		return err

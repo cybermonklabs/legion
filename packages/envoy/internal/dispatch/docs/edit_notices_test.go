@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -80,22 +81,15 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 			sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background()))
 			swept <- sweepResult{sent, err}
 		}()
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			waiting, err := storetest.CountLockWaits(context.Background(), service.store, "%as owner_lock%")
-			if err != nil {
-				t.Errorf("count the sweep's lock waits: %v", err)
-				return nil
-			}
-			if waiting > 0 {
-				return nil
-			}
-			if time.Now().After(deadline) {
-				t.Error("the sweep never waited on the document owner's lock the settlement holds")
-				return nil
-			}
-			time.Sleep(5 * time.Millisecond)
+		var unread error
+		if err := testwait.InHelper(t.Name(), "the sweep to wait on the document owner's lock the settlement holds", func() bool {
+			var waiting int
+			waiting, unread = storetest.CountLockWaits(context.Background(), service.store, "%as owner_lock%")
+			return waiting > 0 || unread != nil
+		}); err != nil || unread != nil {
+			t.Errorf("the sweep was never seen waiting on the owner's lock: %v", errors.Join(err, unread))
 		}
+		return nil
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	service.afterSettleVersionWrite = nil

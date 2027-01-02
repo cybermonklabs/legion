@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  An architect, root or child, no longer fails when its launches, deaths or prompt retires reach
+  their limits. It keeps launching at a capped interval until it starts or a stop ends it.
+  Each time its failed launches in a row reach a multiple of `launch_failure_limit`, its issue gets
+  one `worker-died` notice with the failure facts. A child architect's notice goes to its current
+  parent and is dropped if the child starts first. A failed root architect's notice stays on its
+  own issue, with the failure facts, and no copy goes to the controller.
+  A worker or controller that spends its budget now ends in the claim state `exhausted`, apart
+  from `failed`. API readers at the new contract entry see `exhausted`; older readers see the
+  value they saw before. The claim is stored as `failed` with the new column `claims.exhausted_at`,
+  so a daemon of the previous release reads it as failed.
+time: 2026-12-31T06:26:05Z
+custom:
+  Issue: INFRA-3570

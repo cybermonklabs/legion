@@ -1,0 +1,23 @@
+# nats-sweep-batch-chosen-for-each-row: each row of the table is compared with the whole batch.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestASweepIsPlannedForTheRowsThatAreThereNow/DPoP_proofs/20
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -66,13 +66,10 @@
+ // A row that a request or another broker's sweep holds is left out: this sweep does not wait for it, and a later one deletes it.
+ // The lock tests a row that changed meanwhile once more, so a row that was renewed stays.
+ func sweepDelete(table, spent string, key ...string) string {
+-	same := make([]string, len(key))
+-	for i, column := range key {
+-		same[i] = "t." + column + " = spent." + column
+-	}
+-	return `with spent as materialized (select ` + strings.Join(key, ", ") + ` from ` + table + `
+-		where ` + spent + ` order by expires_at limit $1 for update skip locked)
+-		delete from ` + table + ` t using spent where ` + strings.Join(same, " and ")
++	columns := "(" + strings.Join(key, ", ") + ")"
++	return `delete from ` + table + ` where ` + columns + ` in (select ` + strings.Join(key, ", ") + ` from ` + table + `
++		where ` + spent + ` order by expires_at limit $1)
++		and ` + spent
+ }
+ 
+ const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens

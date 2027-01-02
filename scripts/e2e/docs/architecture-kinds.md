@@ -28,7 +28,7 @@ dropdb -h 127.0.0.1 -p 5433 -U legion_test "$db"
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker.
 It proves on the wire that each `depends_on` edge of the architecture notes carries its kind from the note to every reader:
 the notes' parser (`notes.Parse`, `packages/envoy/internal/dispatch/architecture/notes/parse.go`) takes the kind each note's front matter writes and refuses an edge with none, the importer stores it, and the architecture tree (`architecture_tree.go`) and both references reads (`references.go`, in `packages/envoy/internal/dispatch/api`) answer it.
-`TestTheHeadsNotesImportWithTheirKinds` (`packages/envoy/internal/dispatch/api/architecture_head_notes_test.go`) makes the same comparison against the server's handler, and is what CI runs; this script makes it against the running binary.
+`TestTheHeadsNotesImportWithTheirKinds` (`packages/envoy/internal/dispatch/api/tests/checks/architecture_head_notes_test.go`) makes the same comparison against the server's handler, and is what CI runs; this script makes it against the running binary.
 
 Each item below names an input and its default, then what it means.
 
@@ -83,13 +83,13 @@ A step of the setup that fails exits 2 naming it.
 
 Each item below names a case and how it is driven, then what must hold for it to pass.
 
-- `the-source-takes-the-notes` — `PUT /api/v1/projects/ACME/architecture-sources/acme/architecture` with the branch `main`, then `POST …/sync`, then `GET /api/v1/projects/ACME/architecture-sources` and the tree
+- `the-source-takes-the-notes` — `PUT /api/v2/projects/ACME/architecture-sources/acme/architecture` with the branch `main`, then `POST /api/v2/projects/ACME/architecture-syncs`, then `GET /api/v2/projects/ACME/architecture-sources` and the tree
 
   the sync's answer and the listed row each hold no `last_error`, the fake's commit as `last_commit` and one component per note, and the tree's components are the notes' ids exactly.
   When it fails, the run stops there, since every later case reads what the sync imported:
   a note that writes an edge with no kind fails here, with the parser's refusal as `last_error`
 
-- `the-tree-answers-each-kind` — `GET /api/v1/projects/ACME/architecture`
+- `the-tree-answers-each-kind` — `GET /api/v2/projects/ACME/architecture`
 
   each component's `dependencies` is its note's edges, each `{id, kind}` with the kind its note writes, compared as a whole set per note, and no edge answers a kind other than `build` or `runtime`.
   A component that answers no `dependencies` reads as each of its `depends_on` targets with no kind

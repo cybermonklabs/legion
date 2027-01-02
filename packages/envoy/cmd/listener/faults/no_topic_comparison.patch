@@ -1,0 +1,17 @@
+--- a/packages/envoy/cmd/listener/delivery.go
++++ b/packages/envoy/cmd/listener/delivery.go
+@@ -371,12 +371,12 @@
+ 		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject}, msg) {
+ 			return
+ 		}
+-		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
++		frame, refusal := copyrules.ReadStoredFrame("", msg.Data)
+ 		if refusal != "" {
+ 			refuseDelivery(cfg, coreDelivery, msg, refusal)
+ 			return
+ 		}
+-		handler(deliveryMessage{frame: frame, mode: coreDelivery, subject: frame.Subject()})
++		handler(deliveryMessage{frame: frame, mode: coreDelivery, subject: msg.Subject})
+ 	}
+ }
+ 

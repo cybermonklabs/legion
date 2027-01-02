@@ -30,8 +30,7 @@ const SESSION_STATE_GUIDE =
   "It is then `unresponsive` through one hour after `last_seen`. " +
   `It is \`gone\` after more than an hour or if it has no registration. ${UNRESPONSIVE_RULE}`;
 
-const DELIVERY_CONTRACT =
-  "Ignore repeated deliveries only when they share a known `id`. Use `at` for freshness, not to order deliveries across topics.";
+const DELIVERY_CONTRACT = "Use `at` for freshness, not to order deliveries across topics.";
 
 const PUBLISH_COUNTS =
   "`recipients` counts other subscribed sessions, including stopped sessions. " +
@@ -51,9 +50,10 @@ const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"]
 export const PUBLISHED_DELIVERY =
   "Use `envoy_send` to message a session directly. " +
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
-  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
-  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
-  "`notifications.envoy.brokerwake.`, `notifications.envoy.notice.` and `notifications.envoy.list.` prefixes. " +
+  "It refuses `notifications.team.program.`, which is kept for programs. " +
+  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake`, `notifications.legion.<project>.reports` " +
+  "and `notifications.legion.<project>.input.v1.`. " +
+  "It refuses every topic under `notifications.envoy.`, where Envoy's own programs write. " +
   "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",

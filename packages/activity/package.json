@@ -8,7 +8,7 @@
     "build:server": "bun server/build.ts",
     "start": "bun server/index.ts",
     "test": "bun test",
-    "typecheck": "bun x --no-install tsgo --noEmit"
+    "typecheck": "bun x --no-install tsgo --noEmit && bun scripts/typed-design.ts"
   },
   "dependencies": {
     "@legion/design": "workspace:*",

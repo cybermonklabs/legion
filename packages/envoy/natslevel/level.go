@@ -17,6 +17,7 @@ const (
 	queueLevel0 = "envoy-auth"
 	userPrefix  = MetadataKey + "-"
 	tagPrefix   = MetadataKey + ":"
+	offerPrefix = "levels="
 )
 
 // Queue is the queue group that a hub at level lets its login service subscribe to.
@@ -44,6 +45,9 @@ func UserName(level int) string { return userPrefix + strconv.Itoa(level) }
 // Tag is the user tag of a client that a login service signed whose highest level is level.
 func Tag(level int) string { return tagPrefix + strconv.Itoa(level) }
 
+// IsTag reports whether tag is a level tag, whatever it says of the level.
+func IsTag(tag string) bool { return strings.HasPrefix(tag, tagPrefix) }
+
 // ParseTags is the level that a client's tags name, and false unless exactly one of them is a
 // level tag and it holds a level's number.
 func ParseTags(tags []string) (int, bool) {
@@ -60,6 +64,32 @@ func ParseTags(tags []string) (int, bool) {
 		level, found = parsed, true
 	}
 	return level, found
+}
+
+// OfferName is the name of the connection of a login service that calls itself service and offers the
+// levels from lowest to highest.
+func OfferName(service string, lowest, highest int) string {
+	return service + " " + offerPrefix + strconv.Itoa(lowest) + "-" + strconv.Itoa(highest)
+}
+
+// ParseOffer are the lowest and the highest level that a login service offers, as the name of its
+// connection says. offers is false for a name without exactly one such word: that service offers no
+// level.
+func ParseOffer(name string) (lowest, highest int, offers bool) {
+	for _, word := range strings.Fields(name) {
+		text, found := strings.CutPrefix(word, offerPrefix)
+		if !found {
+			continue
+		}
+		first, last, _ := strings.Cut(text, "-")
+		low, lowOK := ParseNumber(first)
+		high, highOK := ParseNumber(last)
+		if offers || !lowOK || !highOK || low > high {
+			return 0, 0, false
+		}
+		lowest, highest, offers = low, high, true
+	}
+	return lowest, highest, offers
 }
 
 // ParseNumber is the level that text spells. A level has one spelling: decimal digits with no sign

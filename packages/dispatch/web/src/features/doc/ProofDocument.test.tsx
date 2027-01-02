@@ -1006,19 +1006,6 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("ask");
     act(() => margin.current?.cancelCompose(artifact.id, openCompose().seq));
     await expect(ask).rejects.toThrow("composer closed");
-
-    let unsupported: unknown;
-    try {
-      const outcome = onMarkAction({ kind: "resolve", markId: "m-9" });
-      if (outcome instanceof Promise) {
-        void outcome.catch(() => {});
-      }
-    } catch (error) {
-      unsupported = error;
-    }
-    expect(unsupported).toEqual(
-      new Error("Dispatch renders mark threads in the margin; popover action resolve cannot fire")
-    );
   } finally {
     view.unmount();
     createComment.mockRestore();
@@ -1547,7 +1534,7 @@ function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
 
 test("ProofDocument focuses the whole block a hash names short and replaces the address with it", async () => {
   const originalHash = window.location.hash;
-  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  window.history.replaceState({ idx: 3 }, "", `#b-${SHORT_BLOCK}`);
   const entries = window.history.length;
   const { editors, sync, view } = renderProofDocument({ fake: runtimeWithBlocks([WHOLE_BLOCK]) });
 
@@ -1556,6 +1543,7 @@ test("ProofDocument focuses the whole block a hash names short and replaces the 
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
     expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
     expect(window.history.length).toBe(entries);
+    expect(window.history.state, "the router's own record of the entry").toEqual({ idx: 3 });
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();

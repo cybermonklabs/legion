@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -334,7 +333,9 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 func (r *Reconciler) queueRequests(places []verifyPlace, reads []contracts.CIReadRequest) answerQueue {
 	queue := answerQueue{waiting: make([]waitingRequest, 0, len(places)+len(reads))}
 	for _, place := range places {
-		queue.waiting = append(queue.waiting, r.waitingVerify(place.Request, place.At()))
+		waiting := r.waitingVerify(place.Request, place.At())
+		waiting.alreadyAnswered = place.Answered
+		queue.waiting = append(queue.waiting, waiting)
 	}
 	for _, request := range reads {
 		waiting := waitingRequest{at: request.Created, head: request.Head, revision: request.Revision, read: true, readRequest: request}
@@ -379,9 +380,7 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 			if queue.busy == 0 {
 				break
 			}
-			if hooks := r.hooks; hooks != nil && hooks.answersWait != nil {
-				hooks.answersWait(queue.busy)
-			}
+			r.hooks.runBeforeAnswerWait(queue.busy)
 			queue.end(<-ended)
 			continue
 		}
@@ -400,13 +399,17 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 				queue.requeue(r.waitingVerify(request, written))
 				continue
 			}
-			answer = func(ctx context.Context) bool { return r.verify(ctx, writer, request) }
+			answer = func(ctx context.Context) bool {
+				if taken.alreadyAnswered {
+					r.doneVerifying(ctx, writer, request)
+					return true
+				}
+				return r.verify(ctx, writer, request)
+			}
 		}
 		end := heads.begin(taken.head)
 		queue.start(taken.limited)
-		if hooks := r.hooks; hooks != nil && hooks.takenUp != nil {
-			hooks.takenUp(taken.head, taken.read)
-		}
+		r.hooks.runAfterTakenUp(taken.head, taken.read)
 		var limitedBy time.Time
 		if taken.limited {
 			limitedBy = startBy
@@ -495,16 +498,17 @@ func (r *Reconciler) finishAttempt(ctx context.Context, request waitingRequest, 
 }
 
 type waitingRequest struct {
-	at          time.Time
-	due         time.Time
-	tried       time.Time
-	head        contracts.CIHead
-	revision    uint64
-	read        bool
-	limited     bool
-	taken       bool
-	verify      contracts.CIVerifyRequest
-	readRequest contracts.CIReadRequest
+	at              time.Time
+	due             time.Time
+	tried           time.Time
+	head            contracts.CIHead
+	revision        uint64
+	read            bool
+	limited         bool
+	taken           bool
+	alreadyAnswered bool
+	verify          contracts.CIVerifyRequest
+	readRequest     contracts.CIReadRequest
 }
 
 type answerQueue struct {
@@ -702,7 +706,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 			if ctx.Err() != nil {
 				return requestedRead{stopped: true}
 			}
-			return requestedRead{what: "the pull request's head was not read under its lock", err: err}
+			return requestedRead{what: "the pull request's head was not read under its lock, or the lock ended before the write did", err: err}
 		}
 		if !wrote {
 			return requestedRead{changed: true, standing: standing}

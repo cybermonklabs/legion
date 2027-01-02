@@ -86,7 +86,7 @@ declare -A owned=() built=()
 for owned_name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_E2E_CASE_RECEIPTS LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
   LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_IMAGE_HELPER_ABSENT LEGION_PREPUSH_STRACE DISPATCH_TEST_DATABASE_URL \
   DISPATCH_TEST_DATABASE_URL_FROM DISPATCH_PG_STAT_DATABASE_URL BROKER_TEST_DATABASE_URL JOB_NATS_SERVER RUNFILES_DIR \
-  CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET "${template_names[@]}"; do
+  CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET LEGION_TEST_WAIT_LIST_CHILDREN "${template_names[@]}"; do
   owned[$owned_name]=1
 done
 build_json='[]'
@@ -615,11 +615,14 @@ if [ "$dry" = false ]; then
     GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- "$nats_mod" "$nats_sum" ||
       refuse "the tree the Job tests holds no $nats_mod and $nats_sum to build its nats-server from"
     mkdir -p "$nats_tree/packages/envoy"
+    mapfile -t nats_stamp < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- packages/envoy/scripts/nats-server-stamp.sh bazel/go/nats_server_stamp.bzl)
+    GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- "${nats_stamp[@]}" ||
+      refuse "could not write the tested tree's nats-server stamp"
     nats_recipe=$({ declare -f daemon_go_nats_copy; bash -c '. "$1" && declare -f daemon_go_nats_build' _ "$here/lib/daemon-go-job-run.sh"; }) ||
       refuse "lib/daemon-go-job-run.sh defines no daemon_go_nats_build"
     nats_go=$(GOWORK=off go -C "$nats_tree/$nats_dir" env GOVERSION) ||
       refuse "go could not name the Go release that builds nats-server from the tested tree's $nats_mod (go's error is above)"
-    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/$nats_mod" "$nats_tree/$nats_sum"; } | sha256sum | cut -d ' ' -f1)
+    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/$nats_mod" "$nats_tree/$nats_sum" "${nats_stamp[@]/#/$nats_tree/}"; } | sha256sum | cut -d ' ' -f1)
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_key/nats-server"
     nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" fixed daemon_go_nats_copy) ||
       refuse "no copy of nats-server at $nats_object"

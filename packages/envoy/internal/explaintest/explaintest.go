@@ -37,8 +37,10 @@ type planNode struct {
 	RowsRemovedByIndexRecheck float64    `json:"Rows Removed by Index Recheck"`
 	SharedHitBlocks           float64    `json:"Shared Hit Blocks"`
 	SharedReadBlocks          float64    `json:"Shared Read Blocks"`
+	TempWrittenBlocks         float64    `json:"Temp Written Blocks"`
 	CTEName                   string     `json:"CTE Name"`
 	FunctionName              string     `json:"Function Name"`
+	FunctionCall              string     `json:"Function Call"`
 	Alias                     string     `json:"Alias"`
 	Command                   string     `json:"Command"`
 	OrderBy                   string     `json:"Order By"`
@@ -52,7 +54,7 @@ type planNode struct {
 func (n planNode) asNode() Node {
 	found := Node{
 		Type: n.NodeType, Relation: n.RelationName, Index: n.IndexName,
-		CTE: n.CTEName, Alias: n.Alias, OrderBy: n.OrderBy, Subplan: n.subplan, FunctionName: n.FunctionName,
+		CTE: n.CTEName, Alias: n.Alias, OrderBy: n.OrderBy, Subplan: n.subplan, FunctionName: n.FunctionName, FunctionCall: n.FunctionCall,
 		Parent: n.parent, SubplanName: n.SubplanName, Output: n.Output,
 		Loops: n.ActualLoops, Rows: n.ActualRows,
 		Filter: n.Filter, RecheckCond: n.RecheckCond,
@@ -61,6 +63,7 @@ func (n planNode) asNode() Node {
 		RowsRemovedByFilter: n.RowsRemovedByFilter, RowsRemovedByJoinFilter: n.RowsRemovedByJoinFilter,
 		RowsRemovedByIndexRecheck: n.RowsRemovedByIndexRecheck,
 		SharedHitBlocks:           n.SharedHitBlocks, SharedReadBlocks: n.SharedReadBlocks,
+		TempWrittenBlocks: n.TempWrittenBlocks,
 	}
 	if n.IndexCond != nil {
 		found.IndexCond = *n.IndexCond
@@ -248,7 +251,7 @@ func ScanReads(t testing.TB, planJSON json.RawMessage) []ScanRead {
 
 type Node struct {
 	Type, Relation, Index, CTE, Alias, OrderBy, Subplan string
-	FunctionName                                        string
+	FunctionName, FunctionCall                          string
 	Parent                                              int
 	SubplanName                                         string
 	Output                                              []string
@@ -259,6 +262,7 @@ type Node struct {
 	RowsRemovedByFilter, RowsRemovedByJoinFilter        float64
 	RowsRemovedByIndexRecheck                           float64
 	SharedHitBlocks, SharedReadBlocks                   float64
+	TempWrittenBlocks                                   float64
 }
 
 func (n Node) String() string {

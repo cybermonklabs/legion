@@ -27,14 +27,40 @@ import (
 type readCall func(ctx context.Context, tx pgx.Tx) error
 
 var listedFencedReads = []string{
-	"record Postgres.ControllerNoticePending",
 	"record Postgres.Issues", "record Postgres.LiveIssues", "record Postgres.QueuedRootsUnder",
 	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
-	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
+	"record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
 	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
 	"record FlowRepositoriesTx", "record FlowIssueFactsTx",
+	"record Postgres.SparedThroughLinger",
+	"record Postgres.SelectedClaimWork", "record Postgres.SelectedClaimIssues", "store Store.ShownIssuesTx",
+}
+
+const selectedClaimSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('A', 'A', 'TEST', 'a', 'implementing', 1, 'done', 'A', 1);
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+	('claim-a', 'test', 'A', 'A', 'implementer', 1, '', '', 'queued', 0, 0, 0, 0);
+insert into selected_claim_states (project, issue, trees) values ('TEST', 'B-1', '{A}'), ('PEER', 'C-1', '{A}')`
+
+func selectedClaimWorkCall(records *Postgres, seed string, want SelectedClaimWork) readCall {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if seed != "" {
+			if _, err := tx.Exec(ctx, seed); err != nil {
+				return err
+			}
+		}
+		got, err := records.SelectedClaimWork(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(got, want) {
+			return fmt.Errorf("the publication work = %+v, want %+v", got, want)
+		}
+		return nil
+	}
 }
 
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
@@ -63,12 +89,47 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := FlowIssueFactsTx(ctx, tx, testpg.Project, time.Now())
 			return err
 		},
+		"record Postgres.PutDispatchIssues": func(ctx context.Context, tx pgx.Tx) error {
+			return records.PutDispatchIssues(ctx, tx, []DispatchReading{
+				{Key: "A-2", Project: "A", Seq: 1, Status: Carry("done"), ClaimedBy: "session-1", ClaimSeq: 1},
+			})
+		},
+		"record Postgres.DispatchIssuesApplied": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.DispatchIssuesApplied(ctx, tx, []string{"A-2"})
+			return err
+		},
+		"record Postgres.BeginDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.BeginDispatchRecovery(ctx, tx, "A", "listing")
+			return err
+		},
+		"record Postgres.StageDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			generation, err := records.BeginDispatchRecovery(ctx, tx, "A", "listing")
+			if err != nil {
+				return err
+			}
+			return records.StageDispatchRecovery(ctx, tx, generation, []DispatchReading{
+				{Key: "A-2", Project: "A", Seq: 1, Status: Carry("done")},
+			})
+		},
+		"record Postgres.PublishDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			generation, err := records.BeginDispatchRecovery(ctx, tx, "A", "listing")
+			if err != nil {
+				return err
+			}
+			return records.PublishDispatchRecovery(ctx, tx, generation)
+		},
+		"record Postgres.AbandonDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			return records.AbandonDispatchRecovery(ctx, tx, "A")
+		},
+		"record Postgres.ReclaimDispatchRecovery": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ReclaimDispatchRecovery(ctx, tx, "A", 1)
+			return err
+		},
 		"record Postgres.RecentClaimIssues": func(ctx context.Context, tx pgx.Tx) error {
 			now := time.Now()
 			_, err := records.RecentClaimIssues(ctx, tx, "TEST", now.Add(-time.Hour), now)
 			return err
 		},
-		"record HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
 		"record Postgres.BaselineAgentTold": func(ctx context.Context, tx pgx.Tx) error {
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, fenceSeed+`;
@@ -82,6 +143,17 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"record Postgres.ClaimStopSeen": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ClaimStopSeen(ctx, tx, "A-1", "OTHER-1", 1, time.Now())
 			return err
+		},
+		"record Postgres.HoldStopSeq": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.HoldStopSeq(ctx, tx, "A-1", "OTHER-1", 1)
+			return err
+		},
+		"record Postgres.ResumeOwnStop": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ResumeOwnStop(ctx, tx, "A-1", "session:session-a", 1)
+			return err
+		},
+		"record Postgres.LockCheckWakeLease": func(ctx context.Context, tx pgx.Tx) error {
+			return records.LockCheckWakeLease(ctx, tx, "A-1", 1, "lease-1", time.Now())
 		},
 		"record Postgres.AncestorsOf": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
@@ -201,8 +273,8 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record RunsAStep": func(ctx context.Context, tx pgx.Tx) error { _, err := RunsAStep(ctx, tx, "agent"); return err },
-		"record Postgres.countIntakeGiveUp": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.countIntakeGiveUp(ctx, tx, "TEST", NoticeGiveUp{ID: 1, Consumer: "legion-go-TEST-dispatch"}, time.Now())
+		"record Postgres.tellGiveUp": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.tellGiveUp(ctx, tx, "TEST-1", 1, time.Now())
 			return err
 		},
 		"record Postgres.PauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
@@ -213,6 +285,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.MarkPauseHeldRows(ctx, tx, "TEST", 1, time.Now())
 			return err
 		},
+		"record Postgres.StartsOfIssueWaitingForPod": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.StartsOfIssueWaitingForPod(ctx, tx, "TEST", "TEST-1")
+			return err
+		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
 			return err
@@ -220,6 +296,62 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"store OpenPauseStopsTx": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := store.OpenPauseStopsTx(ctx, tx, 1)
 			return err
+		},
+		"record Postgres.SelectedClaimWork": selectedClaimWorkCall(records,
+			selectedClaimSeed+";\n"+outboxRow("state_change", "PENDING"),
+			SelectedClaimWork{Dirty: true, Tokens: []string{"test"}, Projects: []string{"PEER", "TEST", "PENDING"}, PendingProjects: []string{"PENDING"}}),
+		"record Postgres.SelectedClaimIssues": func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, selectedClaimSeed); err != nil {
+				return err
+			}
+			got, err := records.SelectedClaimIssues(ctx, tx, "TEST", "test")
+			if err != nil {
+				return err
+			}
+			if want := []string{"A", "B-1"}; !slices.Equal(got, want) {
+				return fmt.Errorf("the changed issues = %v, want %v", got, want)
+			}
+			return nil
+		},
+		"record Postgres.SelectedClaimRecordedIssues": func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, selectedClaimSeed); err != nil {
+				return err
+			}
+			got, err := records.SelectedClaimRecordedIssues(ctx, tx, "TEST", []string{"A", "B-1"})
+			if err != nil {
+				return err
+			}
+			if want := map[string]bool{"A": true}; !maps.Equal(got, want) {
+				return fmt.Errorf("the recorded issues = %v, want %v", got, want)
+			}
+			return nil
+		},
+		"store Store.ShownIssuesTx": func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, selectedClaimSeed); err != nil {
+				return err
+			}
+			got, err := st.ShownIssuesTx(ctx, tx, "test", "TEST", []string{"A"}, time.Now())
+			if err != nil {
+				return err
+			}
+			if shown := got["A"].Claims; len(shown) != 1 || !shown[0].Over {
+				return fmt.Errorf("the shown issues = %+v, want the over claim of A shown", got)
+			}
+			return nil
+		},
+		"record Postgres.ScheduleSelectedClaimRefresh": func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, selectedClaimSeed+`;
+				update issues set linger_until = '2026-12-29T01:00:00Z' where key = 'A'`); err != nil {
+				return err
+			}
+			got, err := records.ScheduleSelectedClaimRefresh(ctx, tx, "TEST", []string{"A"}, time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC))
+			if err != nil {
+				return err
+			}
+			if want := []string{"A"}; !slices.Equal(got, want) {
+				return fmt.Errorf("the scheduled roots = %v, want %v", got, want)
+			}
+			return nil
 		},
 	}
 }
@@ -248,6 +380,7 @@ var silentRefusals = []string{
 	"record Postgres.EnqueueProjectController",
 	"record Postgres.EnqueueStart",
 	"record Postgres.EnqueueStateChange",
+	"record Postgres.EnqueueUnder",
 	"record Postgres.EndRun",
 	"record Postgres.EndRunWait",
 	"record Postgres.FillIssueRepository",
@@ -323,6 +456,7 @@ var silentRefusals = []string{
 	"store Store.RecordProjectRelease",
 	"store Store.ReleaseIdleIssue",
 	"store Store.Resume",
+	"store Store.StartKeptPod",
 	"store Store.StartProjectRelease",
 	"store Store.TakeProject",
 }
@@ -575,6 +709,72 @@ func checkFenceRead(t *testing.T, st *store.Store, trace *sqlcheck.Tracer, name 
 	return fenced
 }
 
+func TestSparedThroughLingerKeepsHistoricalRootAndGenerationAndRefusesTreeScopes(t *testing.T) {
+	t.Parallel()
+	st, trace, _ := fenceReadCalls(t)
+	records := NewStore()
+	root := Issue{Key: "A", Generation: 1}
+	next := Issue{Key: "A", Generation: 2}
+	other := Issue{Key: "B", Generation: 1}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(t.Context(), fenceSeed+`; update issues set tree = 'A' where key = 'B-1'`)
+		must(t, err)
+		must(t, SpareThroughLinger(t.Context(), tx, root, []string{"A-1", "B-1"}))
+		must(t, SpareThroughLinger(t.Context(), tx, next, []string{"B-1"}))
+		must(t, SpareThroughLinger(t.Context(), tx, other, []string{"B-1"}))
+		_, err = tx.Exec(t.Context(), `update issues set tree = 'B' where key = 'B-1'`)
+		must(t, err)
+	})
+	exclusive := treelock.Exclusive()
+	for _, tc := range []struct {
+		name string
+		root Issue
+		want map[string]bool
+	}{
+		{"historical members", root, map[string]bool{"A-1": true, "B-1": true}},
+		{"next generation", next, map[string]bool{"B-1": true}},
+		{"other root", other, map[string]bool{"B-1": true}},
+		{"no matching generation", Issue{Key: "A", Generation: 3}, map[string]bool{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got map[string]bool
+			sent, err := readUnder(st, trace, &exclusive, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				got, err = records.SparedThroughLinger(ctx, tx, tc.root)
+				return err
+			})
+			if sent != 1 || err != nil || !maps.Equal(got, tc.want) {
+				t.Fatalf("spared members of %s at generation %d: %d statements, got %v, err=%v; want one statement and %v",
+					tc.root.Key, tc.root.Generation, sent, got, err, tc.want)
+			}
+			err = store.TransactWith(t.Context(), st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				before := trace.Sent()
+				got, err := records.SparedThroughLinger(ctx, tx, tc.root)
+				if sent := trace.Sent() - before; sent != 1 || err != nil || !maps.Equal(got, tc.want) {
+					t.Fatalf("read-only spared members of %s at generation %d without a held scope: %d statements, got %v, err=%v; want one statement and %v",
+						tc.root.Key, tc.root.Generation, sent, got, err, tc.want)
+				}
+				return err
+			})
+			must(t, err)
+		})
+	}
+	for _, tree := range []string{"A", "B"} {
+		t.Run("refuse tree "+tree, func(t *testing.T) {
+			scope := treelock.ForTrees(tree)
+			var got map[string]bool
+			sent, err := readUnder(st, trace, &scope, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				got, err = records.SparedThroughLinger(ctx, tx, root)
+				return err
+			})
+			if sent != 0 || !errors.Is(err, treelock.ErrNeedsExclusive) || got != nil {
+				t.Fatalf("spared members under ForTrees(%s): %d statements, got %v, err=%v; want ErrNeedsExclusive and no result before SQL", tree, sent, got, err)
+			}
+		})
+	}
+}
+
 func TestStopClaimUsesTheRecipientsTreeAndRefusesInvalidSourceSequencesBeforeSQL(t *testing.T) {
 	t.Parallel()
 	st, trace, _ := fenceReadCalls(t)
@@ -612,6 +812,140 @@ func TestStopClaimUsesTheRecipientsTreeAndRefusesInvalidSourceSequencesBeforeSQL
 		t.Fatalf("claim outside its recipient's tree: %d statements, claimed=%t, err=%v; want the table's fence refusal: %s", sent, claimed, err, why)
 	}
 	t.Log("positive sequence: one statement under Exclusive and its recipient's tree; another tree refused it. Zero and negative sequences sent no SQL.")
+}
+
+func TestPublicationReadsCrossTreesOnlyUnderTheBarrierOrItsException(t *testing.T) {
+	t.Parallel()
+	st, trace, calls := fenceReadCalls(t)
+	exclusive, trees := treelock.Exclusive(), treelock.ForTrees("A")
+	for _, test := range []struct {
+		name     string
+		withheld int
+	}{
+		{"record Postgres.SelectedClaimWork", 2},
+		{"record Postgres.SelectedClaimIssues", 1},
+		{"record Postgres.SelectedClaimRecordedIssues", 1},
+		{"store Store.ShownIssuesTx", 1},
+		{"record Postgres.ScheduleSelectedClaimRefresh", 2},
+	} {
+		read := calls[test.name]
+		sent, err := readUnder(st, trace, &exclusive, read)
+		if err != nil {
+			t.Errorf("%s under Exclusive(): %v", test.name, err)
+			continue
+		}
+		refused, err := readUnder(st, trace, &trees, read)
+		if !errors.Is(err, treelock.ErrNeedsExclusive) || refused != sent-test.withheld {
+			t.Errorf("%s under ForTrees(A) sent %d statements and answered %v, want %d and %v",
+				test.name, refused, err, sent-test.withheld, treelock.ErrNeedsExclusive)
+		}
+		allowed, err := readUnder(st, trace, &trees, func(ctx context.Context, tx pgx.Tx) error {
+			return read(treelock.AllowProjectRead(ctx, "publish each owning lane without deciding tree state"), tx)
+		})
+		if err != nil || allowed != sent {
+			t.Errorf("%s under ForTrees(A) with the publication's exception sent %d statements and answered %v, want %d and no error",
+				test.name, allowed, err, sent)
+		}
+	}
+}
+
+func TestSelectedClaimWorkReadsSettingsBeforeItsConditionalTableQueries(t *testing.T) {
+	t.Parallel()
+	st, trace, _ := fenceReadCalls(t)
+	records := NewStore()
+	exclusive, trees := treelock.Exclusive(), treelock.ForTrees("A")
+	at := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name, seed string
+		want       SelectedClaimWork
+		sent       int
+		withheld   int
+	}{
+		{"clean", "", SelectedClaimWork{}, 1, 0},
+		{"settings only", `select set_config('legion.selected_claims_boot', 'boot-run', true),
+			set_config('legion.selected_claims_disable', 'on', true),
+			set_config('legion.selected_claims_at', '2026-12-29T00:00:00Z', true)`,
+			SelectedClaimWork{BootRun: "boot-run", Disable: true, At: at}, 2, 0},
+		{"pending only", outboxRow("state_boot", "PENDING"),
+			SelectedClaimWork{Projects: []string{"PENDING"}, PendingProjects: []string{"PENDING"}}, 3, 1},
+		{"dirty only", selectedClaimSeed,
+			SelectedClaimWork{Dirty: true, Tokens: []string{"test"}, Projects: []string{"PEER", "TEST"}}, 3, 1},
+		{"dirty and pending", selectedClaimSeed + ";\n" + outboxRow("state_admission", "PENDING"),
+			SelectedClaimWork{Dirty: true, Tokens: []string{"test"}, Projects: []string{"PEER", "TEST", "PENDING"}, PendingProjects: []string{"PENDING"}}, 4, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			read := selectedClaimWorkCall(records, test.seed, test.want)
+			sent, err := readUnder(st, trace, &exclusive, read)
+			if err != nil || sent != test.sent {
+				t.Fatalf("under Exclusive(): sent %d statements, error %v; want %d and no error", sent, err, test.sent)
+			}
+			mark := trace.Mark()
+			sent, err = readUnder(st, trace, &trees, read)
+			if test.withheld == 0 {
+				if err != nil {
+					t.Errorf("settings-only work under ForTrees(A): %v", err)
+				}
+			} else if !errors.Is(err, treelock.ErrNeedsExclusive) {
+				t.Errorf("table work under ForTrees(A) = %v, want %v", err, treelock.ErrNeedsExclusive)
+			}
+			if want := test.sent - test.withheld; sent != want {
+				t.Errorf("under ForTrees(A): sent %d statements, want %d", sent, want)
+			}
+			for _, read := range trace.Since(mark) {
+				if read.Refused {
+					t.Errorf("under ForTrees(A): sent a project-wide table read before refusing: %s", read)
+				}
+			}
+			sent, err = readUnder(st, trace, &trees, func(ctx context.Context, tx pgx.Tx) error {
+				return read(treelock.AllowProjectRead(ctx, "publish each owning lane without deciding tree state"), tx)
+			})
+			if err != nil || sent != test.sent {
+				t.Errorf("under the publication exception: sent %d statements, error %v; want %d and no error", sent, err, test.sent)
+			}
+		})
+	}
+}
+
+func TestSelectedClaimRefreshGuardsItsEligibilityReadEvenWhenNothingQualifies(t *testing.T) {
+	t.Parallel()
+	st, trace, _ := fenceReadCalls(t)
+	exclusive, trees := treelock.Exclusive(), treelock.ForTrees("A")
+	for _, seed := range []string{"", selectedClaimSeed} {
+		read := func(ctx context.Context, tx pgx.Tx) error {
+			if seed != "" {
+				if _, err := tx.Exec(ctx, seed); err != nil {
+					return err
+				}
+			}
+			got, err := NewStore().ScheduleSelectedClaimRefresh(ctx, tx, "TEST", []string{"A"}, time.Now())
+			if err == nil && len(got) != 0 {
+				return fmt.Errorf("ineligible roots scheduled %v, want none", got)
+			}
+			return err
+		}
+		want := 1
+		if seed != "" {
+			want++
+		}
+		if sent, err := readUnder(st, trace, &exclusive, read); err != nil || sent != want {
+			t.Errorf("eligibility under Exclusive(): sent %d statements, error %v; want %d and no error", sent, err, want)
+		}
+		mark := trace.Mark()
+		if sent, err := readUnder(st, trace, &trees, read); !errors.Is(err, treelock.ErrNeedsExclusive) || sent != want-1 {
+			t.Errorf("eligibility under ForTrees(A): sent %d statements, error %v; want %d and %v",
+				sent, err, want-1, treelock.ErrNeedsExclusive)
+		}
+		for _, read := range trace.Since(mark) {
+			if read.Refused {
+				t.Errorf("eligibility sent a project-wide read before refusing: %s", read)
+			}
+		}
+		if sent, err := readUnder(st, trace, &trees, func(ctx context.Context, tx pgx.Tx) error {
+			return read(treelock.AllowProjectRead(ctx, "publish each owning lane without deciding tree state"), tx)
+		}); err != nil || sent != want {
+			t.Errorf("eligibility under the publication exception: sent %d statements, error %v; want %d and no error", sent, err, want)
+		}
+	}
 }
 
 func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, read readCall) (sent int, err error) {

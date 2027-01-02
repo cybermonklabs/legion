@@ -5,7 +5,7 @@ import (
 )
 
 type RelatedAsk struct {
-	State string `json:"state" enum:"open,answered,resolved"`
+	State string `json:"state" closedset:"ask_state,v1"`
 }
 
 // RelatedChecksReport is GET /api/v1/related-checks, and the report GET /api/v2/related-check-stats
@@ -88,9 +88,6 @@ const (
 	// RewriteFailed is a person's Rewrite that failed or was not applied; the text is as it was.
 	RewriteFailed = "failed"
 )
-
-// RewriteStates are the states a rewrite may hold.
-var RewriteStates = []string{RewriteRewriting, RewriteRewritten, RewriteFailed}
 
 // TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
 // written or failed: its state (RewriteRewriting, RewriteRewritten,

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { until } from "@legion/test-fixtures/wait";
+import type { Subprocess } from "bun";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import type { BoundParameters } from "../../sources/sql-workload";
@@ -427,65 +430,254 @@ export type Census = {
   visits: NativeRow[];
 };
 
-/** Open an isolated physical fixture. The same parts persist across all local invocations. */
-export function nativeFixture(binary: string) {
-  const path = mkdtempSync(join(tmpdir(), "activity-skills-replacement-"));
-  function run(sql: string, params: BoundParameters = []) {
-    const result = Bun.spawnSync(
-      [
-        binary,
-        "local",
-        "--path",
-        path,
-        "--max_threads=2",
-        "--multiquery",
-        ...params.map(([name, value]) => `--param_${name}=${value}`),
-        "--query",
-        sql,
-      ],
-      { timeout: 15_000 }
-    );
-    assert.equal(
-      result.exitCode,
-      0,
-      `ClickHouse local failed for ${sql}\n${result.stderr.toString()}`
-    );
-    return result.stdout.toString();
+function serverConfig(root: string, port: number, name: string) {
+  return `<clickhouse>
+  <logger><level>warning</level><log>${root}/server.log</log><errorlog>${root}/error.log</errorlog><console>0</console></logger>
+  <display_name>${name}</display_name>
+  <listen_host>127.0.0.1</listen_host>
+  <http_port>${port}</http_port>
+  <path>${root}/data/</path>
+  <tmp_path>${root}/tmp/</tmp_path>
+  <user_files_path>${root}/user_files/</user_files_path>
+  <timezone>UTC</timezone>
+  <!-- The container's cgroup holds other work: track this server's own memory. -->
+  <memory_worker_use_cgroup>0</memory_worker_use_cgroup>
+  <max_thread_pool_free_size>32</max_thread_pool_free_size>
+  <!-- Parts merge only when a row runs OPTIMIZE, so each row sees the parts its statements made. -->
+  <merge_tree>
+    <max_bytes_to_merge_at_max_space_in_pool>1</max_bytes_to_merge_at_max_space_in_pool>
+    <max_bytes_to_merge_at_min_space_in_pool>1</max_bytes_to_merge_at_min_space_in_pool>
+  </merge_tree>
+  <profiles><default><max_threads>2</max_threads></default></profiles>
+  <users><default><password></password><networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota></default></users>
+  <quotas><default/></quotas>
+</clickhouse>`;
+}
+
+function freePort() {
+  const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const { port } = listener;
+  listener.stop(true);
+  return port;
+}
+
+// The server runs under this shell: its first argument is the server's data directory, the rest
+// is the server command. The shell ignores SIGTERM, which Bun sends to every live child of the test
+// process when a row times out, so the server outlives that row. A watcher reads the shell's
+// stdin, which only the test process holds open: when that process ends, even by SIGKILL, or
+// `stop` closes it, the read ends and the watcher kills the server. The shell exits with the
+// server's exit code, and removes the server's data when the server was killed.
+const supervisor = `root=$1; shift
+trap '' TERM
+exec 3<&0
+(trap - TERM; exec "$@") <&- 3<&- </dev/null >"$root/stdout.log" 2>"$root/stderr.log" &
+server=$!
+(while read -r _; do :; done; kill -KILL "$server" 2>/dev/null) <&3 3<&- &
+watcher=$!
+exec 3<&-
+wait "$server"
+code=$?
+kill -KILL "$watcher" 2>/dev/null
+if [ "$code" -eq 137 ]; then rm -rf -- "$root"; fi
+exit "$code"`;
+
+type Launch = { root: string; child: Subprocess<"pipe", "ignore", "ignore">; url: string };
+type LaunchState = { stopped: boolean; child?: Subprocess<"pipe", "ignore", "ignore"> };
+
+function running(child: Subprocess) {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+function tail(root: string, name: string) {
+  try {
+    return readFileSync(join(root, name), "utf8").slice(-2_000).trim();
+  } catch {
+    return "";
   }
-  function census(): Census {
-    return JSON.parse(run(`${censusQuery} FORMAT JSONEachRow`));
+}
+
+/** Start a ClickHouse server on a free loopback port, with its data in a new tmpfs directory. */
+async function launch(binary: string, state: LaunchState): Promise<Launch> {
+  const root = mkdtempSync(join(memoryRoot(), "activity-skills-clickhouse-"));
+  const exits: string[] = [];
+  try {
+    // Another process can take the free port before the server binds it: start again on a new one.
+    for (let attempt = 1; attempt <= 3 && !state.stopped; attempt++) {
+      const port = freePort();
+      // The server answers with this name, so a foreign listener on the port is not taken for it.
+      const name = `activity-skills-${randomUUID()}`;
+      writeFileSync(join(root, "config.xml"), serverConfig(root, port, name));
+      const child = Bun.spawn(
+        ["sh", "-c", supervisor, "sh", root, binary, "server", "--config-file=config.xml"],
+        {
+          cwd: root,
+          env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" },
+          stdio: ["pipe", "ignore", "ignore"],
+        }
+      );
+      state.child = child;
+      const url = `http://127.0.0.1:${port}/`;
+      const outcome = await until<"answers" | "exited" | "stopped" | false>(
+        `the ClickHouse server on port ${port} answers as ${name}`,
+        () => {
+          if (state.stopped) return "stopped";
+          if (!running(child)) return "exited";
+          return fetch(`${url}?query=${encodeURIComponent("SELECT displayName()")}`, {
+            signal: AbortSignal.timeout(1_000),
+          })
+            .then(async (answer) =>
+              answer.ok && (await answer.text()).trim() === name ? "answers" : false
+            )
+            .catch(() => false as const);
+        }
+      );
+      if (outcome === "answers") return { root, child, url };
+      exits.push(outcome === "exited" ? `exit ${child.exitCode ?? child.signalCode}` : outcome);
+    }
+    throw new Error(`The ClickHouse server did not start (${exits.join(", ") || "stopped"})`);
+  } catch (error) {
+    state.child?.stdin.end();
+    await state.child?.exited;
+    const logs = [
+      ["stderr", tail(root, "stderr.log")],
+      ["error log", tail(root, "error.log")],
+    ]
+      .filter(([, text]) => text)
+      .map(([source, text]) => `${source}:\n${text}`);
+    rmSync(root, { recursive: true, force: true });
+    throw new Error([String(error instanceof Error ? error.message : error), ...logs].join("\n"), {
+      cause: error,
+    });
+  }
+}
+
+/** One ClickHouse server that a file's native rows share, with its data on tmpfs. */
+export type NativeServer = {
+  /** Resolves to the server's URL once it answers, or rejects with its output and error log. */
+  readonly ready: Promise<string>;
+  /** Starts a new server when the current one has exited, for example killed by a crash. */
+  revive(): Promise<void>;
+  /** Runs one statement and returns its output. */
+  query(sql: string, params?: BoundParameters): Promise<string>;
+  /** Kills the server and removes its data. */
+  stop(): Promise<void>;
+  /** The native fixture that holds the server's databases. */
+  holder?: object;
+};
+
+/** Start the file's ClickHouse server. */
+export function startNativeServer(binary: string): NativeServer {
+  let state: LaunchState = { stopped: false };
+  let current = launch(binary, state);
+  // A start that `stop` ends may have no waiter left; its rejection is expected then.
+  current.catch(() => undefined);
+  async function end(launching: Promise<Launch>, of: LaunchState) {
+    of.stopped = true;
+    of.child?.stdin.end();
+    const started = await launching.catch(() => undefined);
+    if (started === undefined) return;
+    await started.child.exited;
+    rmSync(started.root, { recursive: true, force: true });
   }
   return {
-    prepare: () => run(setup.join(";\n")),
+    get ready() {
+      return current.then(({ url }) => url);
+    },
+    async revive() {
+      const started = await current.catch(() => undefined);
+      if (started !== undefined && running(started.child)) return;
+      assert(!state.stopped, "The ClickHouse server was stopped");
+      await end(current, state);
+      state = { stopped: false };
+      current = launch(binary, state);
+      current.catch(() => undefined);
+      await current;
+    },
+    async query(sql: string, params: BoundParameters = []) {
+      const { child, url: base } = await current;
+      const url = new URL(base);
+      url.searchParams.set("wait_end_of_query", "1");
+      for (const [name, value] of params) url.searchParams.set(`param_${name}`, value);
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: "POST",
+          body: sql,
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (error) {
+        const server = running(child)
+          ? "the server is running"
+          : `the server exited (${child.exitCode ?? child.signalCode})`;
+        throw new Error(`ClickHouse request failed for ${sql} (${server}): ${String(error)}`, {
+          cause: error,
+        });
+      }
+      const text = await response.text();
+      assert.equal(response.status, 200, `ClickHouse failed for ${sql}\n${text}`);
+      return text;
+    },
+    async stop() {
+      await end(current, state);
+    },
+  };
+}
+
+const resetDatabases = [
+  "DROP DATABASE IF EXISTS transcripts SYNC",
+  "DROP DATABASE IF EXISTS events SYNC",
+];
+
+/**
+ * Give one row the server's `transcripts` and `events` databases, built again from the setup.
+ * The same parts persist across the row's statements. A later row's fixture takes them over.
+ */
+export function nativeFixture(server: NativeServer) {
+  const fixture = {};
+  function run(sql: string, params: BoundParameters = []) {
+    assert.equal(server.holder, fixture, "A later row holds the ClickHouse databases");
+    return server.query(sql, params);
+  }
+  async function runAll(statements: readonly string[]) {
+    for (const sql of statements) await run(sql);
+  }
+  async function census(): Promise<Census> {
+    return JSON.parse(await run(`${censusQuery} FORMAT JSONEachRow`));
+  }
+  return {
+    async prepare() {
+      server.holder = fixture;
+      // A new server when the current one has exited, so one row's loss does not fail the rest.
+      await server.revive();
+      await runAll([...resetDatabases, ...setup]);
+    },
     read: (sql: string, params: BoundParameters) => run(`${sql} FORMAT JSONEachRow`, params),
     census,
-    addVisit(key: string, id: string) {
-      run(insert("events.stage_visits_public", [visit(key, id, [id])]));
+    async addVisit(key: string, id: string) {
+      await run(insert("events.stage_visits_public", [visit(key, id, [id])]));
     },
-    addIssueLink(key: string, id: string) {
-      run(insert("events.issue_sessions", [link(id, null, -1, 0, key)]));
+    async addIssueLink(key: string, id: string) {
+      await run(insert("events.issue_sessions", [link(id, null, -1, 0, key)]));
     },
-    addTranscript(
+    async addTranscript(
       id: string,
       batch: number,
       timing: { start: number | null; end: number } = { start: inside, end: to - 1 }
     ) {
-      run(
-        [
-          insert("transcripts.sessions", [
-            session(id, null, batch, host, timing.start, "runner", timing.end),
-          ]),
-          insert("events.session_batches", [[host, batch, id]]),
-        ].join(";\n")
-      );
+      await runAll([
+        insert("transcripts.sessions", [
+          session(id, null, batch, host, timing.start, "runner", timing.end),
+        ]),
+        insert("events.session_batches", [[host, batch, id]]),
+      ]);
     },
-    startLoad(onHost: string, batch: number) {
-      run(insert("transcripts.load_starts", [[onHost, batch, utc(observedAt + 2)]]));
+    async startLoad(onHost: string, batch: number) {
+      await run(insert("transcripts.load_starts", [[onHost, batch, utc(observedAt + 2)]]));
     },
-    finishLoad(onHost: string, batch: number) {
-      run(insert("transcripts.loads", [[onHost, batch, utc(observedAt + 3)]]));
+    async finishLoad(onHost: string, batch: number) {
+      await run(insert("transcripts.loads", [[onHost, batch, utc(observedAt + 3)]]));
     },
-    compact(before: Census) {
+    async compact(before: Census) {
       const callPart = before.calls
         .find(([h, id, , batch]) => h === host && id === "partial-call" && batch === 1)
         ?.at(-1);
@@ -520,10 +712,13 @@ export function nativeFixture(binary: string) {
         ),
         ...detach.map(([table, part]) => `ALTER TABLE ${table} ATTACH PART ${literal(part)}`),
       ];
-      run(statements.join(";\n"));
+      await runAll(statements);
       return statements.map((sql) => ({ sql, exitCode: 0 }));
     },
-    close: () => rmSync(path, { recursive: true, force: true }),
+    /** Release the databases. The next row's `prepare` drops them. */
+    close() {
+      if (server.holder === fixture) server.holder = undefined;
+    },
   };
 }
 
@@ -596,9 +791,22 @@ const sources: Sources = {
 export type Selector = Record<string, string>;
 export type Route = "skills" | "skill-subagents" | "workflow-skill-sessions";
 export type ReadSql = (sql: string, params: BoundParameters) => string | Promise<string>;
+export type RouteFixture = {
+  generation: string;
+  /** Answer the store's later reads from `next`. */
+  use(next: ReadSql): void;
+  get(
+    route: Route,
+    selector?: Selector
+  ): Promise<{ path: string; status: number; text: string; body: unknown }>;
+  close(): Promise<void>;
+};
 
 /** Keep one published Timeline generation while changing only its local store snapshot. */
-export async function routeFixture(initialRead: ReadSql, coverage = sources.coverage) {
+export async function routeFixture(
+  initialRead: ReadSql,
+  coverage = sources.coverage
+): Promise<RouteFixture> {
   const model = openModel(":memory:", migrations);
   let read = initialRead;
   let failure: unknown;

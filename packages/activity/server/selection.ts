@@ -4,16 +4,19 @@ import {
   type Receipt,
   type Scope,
   type Selection,
+  spanMembershipSource,
   workComparisonSource,
   workNotMeasuredSource,
   workRemeasurementSource,
 } from "../shared/contract";
 import { nanosPerMs, utcNanos } from "../shared/experiment-window";
+import { issueSnapshotsSource } from "../shared/issue-coverage";
 import { workTimeParts } from "../shared/timeline";
 import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation";
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
+import { issueTreeGap } from "./model/issue-tree";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./model/session-spans";
 import { workDayMs } from "./model/work-comparison";
 import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
@@ -535,8 +538,8 @@ export function windowedExperimentMembers(db: Database, generation: string, memb
  * Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
  * experiments, or the selected label's rows (`experimentLabelKey`), whose sessions belong to them in
  * the window, with their `from_at` and `to_at`. With `launched`, an experiment ID selects only the
- * rows whose evidence is the launcher's transcript path: the API design's top-level item "takes the
- * sessions whose transcript path holds the ID on the `linux-experiments` host", so a row kept from
+ * rows the launch itself names: the launcher's transcript path, or the `experiment:<id>` tag of a
+ * pod's span, which names the same launch for a session that no transcript holds. A row kept from
  * another rule, such as a repository's working folder, selects nothing.
  */
 export function experimentScopeSql(
@@ -549,7 +552,8 @@ export function experimentScopeSql(
 ): { members: string; bindings: Bindings } {
   const evidence =
     launched && scope.kind === "experiments"
-      ? ` AND EXISTS (SELECT 1 FROM json_each(evidence) WHERE value = 'experiment_path')`
+      ? ` AND EXISTS (SELECT 1 FROM json_each(evidence)
+          WHERE value IN ('experiment_path', 'experiment_tag'))`
       : "";
   return {
     members: `scoped_experiment_members AS (${windowedExperimentMembers(
@@ -654,7 +658,8 @@ function resolveSelection(
     .query<CoverageRow, [number]>(`
     SELECT *, NULL AS versions FROM coverage
     WHERE CASE
-      WHEN source IN ('experiment membership', 'legacy trial membership') THEN ?1
+      WHEN source IN ('experiment membership', 'legacy trial membership', '${spanMembershipSource}')
+        THEN ?1
       WHEN source IN ('dispatch', 'memberships', 'issue links', 'issue snapshots', 'stage_visits', 'stage marks', 'pull_requests')
         THEN NOT ?1 AND host IS NULL
       ELSE host IS NULL
@@ -662,7 +667,21 @@ function resolveSelection(
     ORDER BY source, host
   `)
     .all(scope.kind === "experiments" || scope.kind === "label" ? 1 : 0);
-  const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => coverageAt(row, to));
+  // The issue-snapshot receipt proves the parents; an issue tree's count also needs the read
+  // model's ancestor links to agree with them, which this read checks.
+  const treeGap = scope.kind === "roots" ? issueTreeGap(model.db, scope.roots) : undefined;
+  const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => {
+    const read = coverageAt(row, to);
+    if (treeGap === undefined || read.source !== issueSnapshotsSource || read.host !== null)
+      return read;
+    const complete = read.state === "complete";
+    return {
+      ...read,
+      state: complete ? ("partial" as const) : read.state,
+      through: complete ? null : read.through,
+      detail: [read.detail, treeGap].filter(Boolean).join(" "),
+    };
+  });
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
   coverage.push({

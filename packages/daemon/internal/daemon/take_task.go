@@ -97,7 +97,7 @@ func originalTaskKey(source dispatch.WorkflowSnapshot, task string) string {
 }
 
 func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTaskCapabilityCheck {
-	launch := launchSpecs(s.cfg, &s.plan, s.log, false, nil, nil, nil)
+	baseLaunch := launchSpecs(s.cfg, &s.plan, s.log, false, nil, nil, nil)
 	return func(ctx context.Context, issue string, task dispatch.WorkflowTask, repo ghrepo.Repository) error {
 		role := taskRuntimeRole(task.Role)
 		if !claim.IsRole(role) || !s.cfg.Deployment().Lists(task.Model) {
@@ -120,17 +120,27 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 				return fmt.Errorf("%w: the worker pod lacks %s", api.ErrTaskTakeRefused, lack.Names(agent, role))
 			}
 		}
-		var branch string
-		if !claim.IsBuiltin(role) {
-			read, err := w.defaultBranches.Fresh(ctx, repo)
+		launch := taskLaunchSpec{Definition: task, Outside: true}
+		if launch.usesRepositoryRole(role) {
+			var err error
+			launch.DefaultBranch, launch.RepositoryRole, err = w.readOutsideTaskRole(ctx, repo, 0, role)
 			if err != nil {
 				return err
 			}
-			branch = read.DefaultBranch
+		} else if !claim.IsBuiltin(role) {
+			read, err := w.defaultBranches.Fresh(ctx, repo)
+			if err != nil {
+				return takeRepositoryReadError(repo, err)
+			}
+			launch.DefaultBranch = read.DefaultBranch
 		}
 		worker := supervise.Claim{Issue: issue, Role: role}
-		resolved, err := launch.resolveTaskRole(ctx, worker, taskLaunchSpec{Definition: task}, repo, branch)
+		resolved, err := baseLaunch.resolveTaskRole(ctx, worker, launch, repo, launch.DefaultBranch)
 		if err != nil {
+			var undefinedRole undefinedTaskRoleError
+			if errors.As(err, &undefinedRole) {
+				return fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, err)
+			}
 			return err
 		}
 		if _, err := runtime.LookupBackend(runtime.Backend(resolved.def.Backend)); err != nil {
@@ -140,7 +150,7 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 			return appauth.Planned{Defines: resolved.source == stepplan.SourcePlan, Type: resolved.def.Type}, nil
 		}}
 		credential := appauth.GitHubCredential(w.apps, w.repositories.servesRepository, s.cfg.RepositoryRenames, s.plan.installed, s.plan.left, apps, s.log)
-		scoped, err := launch.scopesTaskRepository(ctx, issue, repo)
+		scoped, err := baseLaunch.scopesTaskRepository(ctx, issue, repo)
 		if err != nil {
 			return err
 		}
@@ -171,16 +181,66 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		served := w.repositories.serving(repo)
 		read, err := ghbranch.Read(ctx, githubrest.Client{Token: token, API: githubrest.RepositoryAPI(w.githubAPI, served)}, served)
 		if err != nil {
-			var answer *githubrest.Answer
-			if errors.As(err, &answer) && answer.Status == http.StatusForbidden && !answer.RateLimited {
-				return fmt.Errorf("%w: the launch credential was denied access to %s", api.ErrTaskTakeRefused, repo)
-			}
-			return err
+			return takeRepositoryReadError(repo, err)
 		}
 		if !strings.EqualFold(read.Name.String(), served.String()) {
 			return fmt.Errorf("the launch credential answered for %s instead of %s", read.Name, served)
 		}
-		_, err = launch.repositoryRole(ctx, worker, repo, read.DefaultBranch)
+		_, err = baseLaunch.repositoryRole(ctx, worker, repo, read.DefaultBranch)
 		return err
 	}
+}
+
+func (w *workflowRuntime) readOutsideTaskRole(ctx context.Context, repo ghrepo.Repository, repositoryID int64, role claim.Role) (string, *stepplan.PlanRole, error) {
+	read, err := w.defaultBranches.fetch(ctx, repo)
+	if err != nil {
+		return "", nil, takeRepositoryReadError(repo, err)
+	}
+	served := w.repositories.serving(repo)
+	if !strings.EqualFold(read.Name.String(), served.String()) {
+		return "", nil, fmt.Errorf("the repository role source answered for %s instead of %s", read.Name, served)
+	}
+	if repositoryID > 0 && read.ID != uint64(repositoryID) {
+		return "", nil, fmt.Errorf("the repository role source answered for repository ID %d instead of %d", read.ID, repositoryID)
+	}
+	if w.roleFiles == nil {
+		return "", nil, fmt.Errorf("read task role %q of %s: the daemon has no repository role reader", role, repo)
+	}
+	definitions, refused, err := w.roleFiles.readDefinitions(ctx, repo, read.DefaultBranch, []string{string(role)}, true)
+	if err != nil {
+		return "", nil, takeRoleReadError(repo, err)
+	}
+	if refusal, bad := refused[string(role)]; bad {
+		return "", nil, fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, refusal.Reason)
+	}
+	if len(definitions) == 0 {
+		return read.DefaultBranch, nil, nil
+	}
+	return read.DefaultBranch, &definitions[0], nil
+}
+
+func takeRepositoryReadError(repo ghrepo.Repository, err error) error {
+	if errors.Is(err, appauth.ErrNotInstalled) {
+		return fmt.Errorf("%w: no GitHub App credential to read %s", api.ErrTaskTakeRefused, repo)
+	}
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) {
+		_, limited := answerLimit(answer)
+		if !limited && (answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound) {
+			return fmt.Errorf("%w: the daemon's credential was denied access to %s", api.ErrTaskTakeRefused, repo)
+		}
+	}
+	return err
+}
+
+// takeRoleReadError refuses the Take when GitHub denies a read of the role's files after the
+// repository read passed. A 404 there stays retryable: the branch or the file can move between reads.
+func takeRoleReadError(repo ghrepo.Repository, err error) error {
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) {
+		if _, limited := answerLimit(answer); !limited && answer.Status == http.StatusForbidden {
+			return fmt.Errorf("%w: the daemon's credential was denied the role files of %s", api.ErrTaskTakeRefused, repo)
+		}
+	}
+	return err
 }

@@ -26,30 +26,25 @@ type SystemMessage struct {
 	Body     string
 }
 
-// The reasons a role.undelivered event gives (RoleUndeliveredEventPayload.Reason).
-const (
-	// RoleUndeliveredExpired: each of the copy's keeps ended its hour with no session taking it.
-	RoleUndeliveredExpired = "expired"
-	// RoleUndeliveredCopyGone: the stream no longer held the copy that expired, so those builds,
-	// which kept the stored copy again and not the event, had nothing to keep again.
-	RoleUndeliveredCopyGone = "copy_gone"
-)
-
-// RoleUndeliveredReasons are the reasons an undelivered role copy may be recorded.
-var RoleUndeliveredReasons = []string{RoleUndeliveredExpired, RoleUndeliveredCopyGone}
+// RoleUndeliveredCopyGone is the reason (RoleUndeliveredEventPayload.Reason) of a role.undelivered
+// event whose expired copy the stream no longer held: the builds that wrote these events kept the
+// stored copy again and not the event, so they had nothing to keep again. The other reason that a
+// stored event gives is "expired": each kept copy ended its hour with no session taking it.
+const RoleUndeliveredCopyGone = "copy_gone"
 
 // RoleUndeliveredEventPayload is the payload of role.undelivered (RoleUndeliveredEventType): the
 // event whose copy reached no session (EventID, EventType), the role it was routed to, how many
 // times its copy was kept on the role's kept lane, when the last copy was kept and when Envoy
 // dropped it, and why the outbox stopped.
 type RoleUndeliveredEventPayload struct {
-	EventID   int64     `json:"event_id"`
-	EventType string    `json:"event_type"`
-	Role      string    `json:"role"`
-	Keeps     int       `json:"keeps"`
-	KeptAt    time.Time `json:"kept_at"`
-	DroppedAt time.Time `json:"dropped_at"`
-	Reason    string    `json:"reason"`
+	EventID       int64     `json:"event_id"`
+	EventType     string    `json:"event_type"`
+	Role          string    `json:"role"`
+	Keeps         int       `json:"keeps"`
+	KeptAt        time.Time `json:"kept_at"`
+	DroppedAt     time.Time `json:"dropped_at"`
+	Reason        string    `json:"reason"`
+	EventProjects []string  `json:"event_projects,omitempty"`
 }
 
 // ThreadFollowerEventPayload is the payload of thread.follower_added and thread.follower_removed:
@@ -151,9 +146,6 @@ const (
 // later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
 // builds serve one store while a release rolls, so its words are a stored format.
 const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
-
-// DeliveryStates are the states a comment or message delivery attempt may hold.
-var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
 // (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
@@ -472,9 +464,7 @@ const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.pay
 // pulling it up into the filter on the earlier events, where it ran once for each of them and read
 // the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
-// TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer keyedwrite,
-// internal/lint/keyedwrite).
+// TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder.
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (
@@ -525,8 +515,7 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 // session's own key - a route moved to the session, which a batch then records - and the second
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
-// internal/dispatch/outbox). Its one reader is copyrule.Holder (the code-rule analyzer copyrule,
-// internal/lint/copyrule).
+// internal/dispatch/outbox). Its one reader is copyrule.Holder.
 const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
 	select ''::text as role_topic, id, publish_error from holder
 	union all
@@ -609,9 +598,6 @@ type MessageDelivery struct {
 }
 
 const connectedOnlyMark = "connected_only"
-
-// ConnectedOnlyMarks are the non-null markers for connected-only message delivery.
-var ConnectedOnlyMarks = []string{connectedOnlyMark}
 
 // ConnectedOnlySQL reads message_deliveries.connected_only as a bool, for a select list or a
 // returning clause over that table.
