@@ -1,0 +1,5 @@
+**Still running at this head, f91ba5ddd16b, on the remote route:** 251 web, command, contract, docs, type and lint targets; 22 Go targets; 22 browser shards; and the picture comparison `//packages/dispatch:e2e_visual`. Their results come here when they end.
+
+**Passed on this head, in the pod:** the three type checks of the web app, the format, the generators (they change no file), the daemon's tests of the acceptance guidance, and 427 web tests near the files solved by hand.
+
+**On the two heads before it:** at `292efc1fe976`, 151 of 152 browser shards and 249 of 251 web and command targets passed; at `222e123aee01`, 9 of 10 browser shards and 24 of 25 Go targets. Two command tests, one browser test and one fixture failed and are repaired. The last is `steps.e2e.ts:911` in shard 1070, where the fold "Referenced by (1)" did not open after a tap: the same shard passed in six earlier runs, and it runs again here.
