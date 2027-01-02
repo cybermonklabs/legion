@@ -493,41 +493,11 @@ func newPlanDocuments(read func(context.Context, string, int) (dispatch.Document
 
 func (p *planDocuments) versions(ctx context.Context, artifact string, versions []int) map[int]planDocumentRead {
 	found := make(map[int]planDocumentRead, len(versions))
-	var missing []int
-	p.mu.Lock()
-	now := p.now()
-	for _, version := range versions {
-		if read, ok := p.held[planDocumentKey{artifact, version}]; ok && (read.err == nil || now.Before(read.until)) {
-			found[version] = read
-			continue
-		}
-		missing = append(missing, version)
-	}
-	p.mu.Unlock()
-	if len(missing) == 0 {
-		return found
-	}
 	bounded, cancel := context.WithTimeout(ctx, p.bound)
 	defer cancel()
-	reads := make([]planDocumentRead, len(missing))
-	var all sync.WaitGroup
-	for i, version := range missing {
-		all.Go(func() {
-			reads[i].doc, reads[i].err = p.read(bounded, artifact, version)
-		})
-	}
-	all.Wait()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for i, version := range missing {
-		read := reads[i]
-		switch {
-		case read.err == nil:
-			p.held[planDocumentKey{artifact, version}] = read
-		case !dispatch.Missing(read.err) && ctx.Err() == nil:
-			read.until = p.now().Add(p.cooldown)
-			p.held[planDocumentKey{artifact, version}] = read
-		}
+	for _, version := range versions {
+		var read planDocumentRead
+		read.doc, read.err = p.read(bounded, artifact, version)
 		found[version] = read
 	}
 	return found
