@@ -55,7 +55,7 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 
 func movesAndComesBack(t *testing.T, group movedGroup) {
 	t.Helper()
-	b := startMoveBench(t, startHub(t, roles.GroupListener), group)
+	b := startMoveBench(t, startSingleHub(t), group)
 	hidden := b.p.newAgentAs(t, "ses_hidden", privateWorkerAccount, launcherAccount)
 	hidden.takesRole(t, b.hidden)
 	heard := b.holderAsHeard(t, hidden.role)

@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -29,7 +28,7 @@ const sendPace = 250 * time.Millisecond
 
 func TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain(t *testing.T) {
 	t.Parallel()
-	b := startStillBench(t, startHub(t, roles.GroupListener), allOtherRoles)
+	b := startStillBench(t, startSingleHub(t), allOtherRoles)
 	b.helper.listeners = []*programs{b.p}
 	b.traffic.sends(t, b.p, b.here.role)
 	b.traffic.sends(t, b.p, b.there.role)
