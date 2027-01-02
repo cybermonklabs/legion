@@ -629,9 +629,11 @@ func (s *Server) WriteKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 }
 
 func (s *Server) WriteKeyCommitted(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, key string, held core.HeldRequestKey) {
-	s.RefuseKeyed(w, r, route, core.Errorf(apicode.KeyCommitted,
-		"the write under %s %q (%s %s) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote",
-		contracts.IdempotencyKeyHeader, key, held.Method, held.Path), nil)
+	message := "the write under %s %q (%s %s) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote"
+	if held.Status != nil {
+		message = "Dispatch ran the request under %s %q (%s %s) and has no answer that it can repeat, so it is not run again: read what stands now"
+	}
+	s.RefuseKeyed(w, r, route, core.Errorf(apicode.KeyCommitted, message, contracts.IdempotencyKeyHeader, key, held.Method, held.Path), nil)
 }
 
 const answerEndedQuery = `
@@ -834,6 +836,9 @@ func (s *Server) SettleRequestKey(
 	FilterKeyedHeaders(headers)
 	delete(headers, core.TokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
+	if settlement.NoPoint {
+		headers[core.StoredNoPoint] = []string{}
+	}
 	var response []byte
 	if !answer.Passed {
 		if apirefusal.IsProblem(headers) {
@@ -892,7 +897,7 @@ func (s *Server) SettleRequestKey(
 	}); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
-	if route, mounted := core.MountedRoute(r.Context()); pointless && status/100 == 2 && mounted && route.Keyed().NeedsPoint {
+	if route, mounted := core.MountedRoute(r.Context()); mounted && pointless && settlement.NeedsPoint && status/100 == 2 {
 		s.Log().Error("dispatch: a write that its Recovery answers kept no recovery point", "method", route.Method, "route", route.Pattern)
 	}
 }

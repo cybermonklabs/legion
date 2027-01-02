@@ -73,7 +73,12 @@ func (route KeyedRoute) JudgingKeptSuccess(judge func(http.ResponseWriter, *http
 
 // JudgesStoredSuccess is whether the route itself decides who gets this kept success.
 func (route KeyedRoute) JudgesStoredSuccess(held HeldRequestKey) bool {
-	return route.authorizeStoredSuccess != nil && held.Kept && held.Succeeded()
+	return route.JudgesSuccesses() && held.Kept && held.Succeeded()
+}
+
+// JudgesSuccesses is whether the route itself decides who gets each success that its keys keep.
+func (route KeyedRoute) JudgesSuccesses() bool {
+	return route.authorizeStoredSuccess != nil
 }
 
 func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route KeyedRoute, err error, recovery json.RawMessage) {
@@ -175,6 +180,7 @@ type HeldRequestKey struct {
 	Expired          bool                              `json:"-" dispatch:"private"`
 	ChargedSession   string                            `json:"-" dispatch:"private"`
 	Writer           string                            `json:"-" dispatch:"private"`
+	NoPoint          bool                              `json:"-" dispatch:"private"`
 
 	// AnsweredBeforeReadCheck is whether the answer went to somebody who had not been let through to the row of the
 	// path, or from whom the gate had marked it as hidden, so that it tells nothing of that row.
@@ -189,12 +195,12 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyReused
 	case held.Problem != nil && held.atSuccessStatus():
 		return KeyAnswered
+	case route.NeedsPoint && held.Succeeded() && held.Recovery == nil && !(held.NoPoint && route.JudgesStoredSuccess(held)):
+		return KeyCommitted
 	case route.Resumes:
 		return held.resumedState()
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
 		return KeyRecovered
-	case route.NeedsPoint && held.Succeeded():
-		return KeyCommitted
 	case held.Status != nil:
 		return KeyAnswered
 	case !held.Lapsed:

@@ -122,6 +122,12 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 	lookup := func(context.Context, PathValues) (string, bool, error) { return "", false, nil }
 	every := func(OperationFacts) HookNeeds { return HookNeeds{Project: true, DocumentOwner: true, ID: true} }
 	all := Hooks{Project: lookup, DocumentOwner: lookup, ID: func(context.Context, any, PathValues, string, string) (string, error) { return "", nil }}
+	judged := func(replays Replays) Binding {
+		hooks := all
+		hooks.Recovery = Recover(func(context.Context, *Request, keptPoint) (*boundOutput, error) { return nil, nil }, replays)
+		hooks.AuthorizeStoredSuccess = func(context.Context, *Request, []byte) ([]byte, error) { return nil, nil }
+		return Bind(scoped, handler, hooks)
+	}
 	cases := []struct {
 		name    string
 		binding Binding
@@ -133,10 +139,8 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 		{"a policy that reads the project with no Project hook", Bind(scoped, handler, Hooks{DocumentOwner: lookup, ID: all.ID}), every, "the Project hook"},
 		{"a policy that reads the document's owner with no DocumentOwner hook", Bind(scoped, handler, Hooks{Project: lookup, ID: all.ID}), every, "the DocumentOwner hook"},
 		{"a policy that resolves an ID with no ID hook", Bind(scoped, handler, Hooks{Project: lookup, DocumentOwner: lookup}), every, "the ID hook"},
-		{"a Recovery beside a judge of the kept answer", Bind(scoped, handler, Hooks{
-			Recovery:               Recover(recoverNothing[boundOutput], ReplaysEach),
-			AuthorizeStoredSuccess: func(context.Context, *Request, []byte) ([]byte, error) { return nil, nil },
-		}), nil, "a Recovery and AuthorizeStoredSuccess"},
+		{"a Recovery of lost answers beside a judge of the kept one", judged(ReplaysLost), nil, "a Recovery and AuthorizeStoredSuccess"},
+		{"a Recovery that merges the kept answer beside its judge", judged(ReplaysMerged), nil, "a Recovery and AuthorizeStoredSuccess"},
 		{"a Recovery of another operation's answer", Bind(scoped, handler, Hooks{
 			Recovery: Recover(recoverNothing[generatedOutput], ReplaysEach),
 		}), nil, "routing.generatedOutput"},
@@ -172,9 +176,10 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 	recovered := all
 	recovered.Recovery = Recover(recoverNothing[boundOutput], ReplaysMerged)
 	for name, binding := range map[string]Binding{
-		"a binding with every hook its policy reads":  Bind(scoped, handler, all),
-		"a typed binding with a Recovery":             Bind(scoped, handler, recovered),
-		"a binding of generated code with a Recovery": BindHandler(generated, func(http.ResponseWriter, *http.Request) {}, recovered),
+		"a binding with every hook its policy reads":                     Bind(scoped, handler, all),
+		"a typed binding with a Recovery":                                Bind(scoped, handler, recovered),
+		"a binding of generated code with a Recovery":                    BindHandler(generated, func(http.ResponseWriter, *http.Request) {}, recovered),
+		"a Recovery of each repeat beside a judge of the answer it kept": judged(ReplaysEach),
 		"a Recovery of a word, which adds nothing": Bind(word, func(context.Context, *BoundInput) (*recoveredPaint, error) { return nil, nil }, Hooks{
 			Project: lookup, DocumentOwner: lookup, ID: all.ID, Recovery: Recover(recoverNothing[recoveredPaint], ReplaysEach),
 		}),
