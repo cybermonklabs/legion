@@ -110,6 +110,7 @@ spec:
             - {name: ENVOY_ALLOW_REMOTE_NATS, value: "1"}
             - {name: NATS_SERVICE_TOKEN_FILE, value: "/var/run/secrets/envoy-nats/token"}
             - {name: ENVOY_MESSAGE_ID_KEY_FILE, value: "/var/run/secrets/envoy-message-id/key"}
+            - {name: ENVOY_DISPATCH_IDENTITY, value: "<the machine id of Dispatch, or none>"}
           volumeMounts:
             - {name: token, mountPath: /var/run/secrets/envoy-nats, readOnly: true}
             - {name: message-id-key, mountPath: /var/run/secrets/envoy-message-id, readOnly: true}
@@ -132,6 +133,7 @@ spec:
 | `ENVOY_ALLOW_REMOTE_NATS` | `1`, since the servers run on other machines |
 | `NATS_SERVICE_TOKEN_FILE` | The token of the command's identity. `NATS_SERVICE_GOOGLE_AUDIENCE` stands in its place where the identity is one of Google |
 | `ENVOY_MESSAGE_ID_KEY_FILE` | The key for message ids, the same one that the listeners have |
+| `ENVOY_DISPATCH_IDENTITY` | The name under which Dispatch signs in at the role service: `<machine id>` in the entry `dispatch/<machine id>/*=<account>` of the auth service's `BROKER_NATS_SERVICES`. On a stack without a Dispatch it is the word `none`. **Take it from that entry.** With a wrong name, a message that Dispatch repeats after the move reaches its role twice, and nothing else shows the mistake. The command prints the name in its first lines |
 
 Start it, and read what it prints:
 
@@ -145,6 +147,18 @@ Take the Job away when you have read the result, above all before anybody moves 
 ```sh
 kubectl delete job envoy-role-move
 ```
+
+### When a connection is lost
+
+**The command starts anew by itself** if it loses a connection, cannot make one, or hears no answer that it needs.
+It closes everything, waits ten seconds, signs in again and goes on from where the move was.
+Its log says each time why.
+A new Job is not needed for that, so `backoffLimit` is 0.
+
+A missing answer on the very first try ends it with code 4, since a wrong setting can be the cause.
+
+It does so for 27 minutes at most, and then ends with code 1.
+The half hour of `activeDeadlineSeconds` leaves it the time for its last line.
 
 ## The result
 
@@ -162,7 +176,7 @@ result=moved group=small side=service unfinished=no exit=0
 | --- | --- | --- | --- |
 | 0 | `moved` | The group is at the side that you named | Nothing |
 | 0 | `already` | It was there before, and nothing was written | Nothing |
-| 1 | `unfinished` | The command was ended from outside, or servers gave no answer | Look whether the servers run, and start the same call again. It goes on from where it was |
+| 1 | `unfinished` | The command was ended from outside, or its 27 minutes were over. The lines before say what it waited for | Look whether the servers run, and start the same call again. It goes on from where it was |
 | 2 | `bad_call` | An argument, a setting or a file is wrong. The line before says which one. No server was asked | Correct the Job |
 | 3 | `not_confirmed` | An argument of "Before you start" is missing | Look at that point, and add the argument |
 | 4 | `blocked` | Something stands in the way. The group is at its old side, and is served | Find each line in "What can stand in the way", then start the same call again |
@@ -170,6 +184,12 @@ result=moved group=small side=service unfinished=no exit=0
 | 6 | `three_stops` | The command stopped the group three times and had to let the old side go on. The group is served | Read the cause of each in the lines before, take it away, and start the same call again |
 | 7 | `operator` | The records do not say who serves the group | "When the records do not say who serves the group" |
 | 8 | `later_release` | A newer release of the command has written the record, or this release cannot move a group | Use the image of the newer release |
+
+**If a move ends without `moved` or `already`, start the same call again** once you have done what the table says.
+
+After `three_stops`, messages can wait on the side that does not serve: senders stored them there while it was open for a moment.
+Nobody reads them there, and the same call brings them together once it ends with `moved`.
+A call to the side that serves leaves them where they are, and its log says how many they are.
 
 Two runs at once do no harm.
 The servers take a change of the record only from a run that has read the last one, so one run goes on and the other ends with code 5.
@@ -189,7 +209,10 @@ It prints:
 
 - whether a move is open, and since when,
 
-- while a move is open, how many unread messages and holders the new side does not have yet.
+- while a move is open, how many unread messages and holders the new side does not have yet,
+
+- while none is open, how many unread messages wait on the side that does not serve.
+  The same call as before brings them together once it ends with `moved`.
 
 It ends with code 1 if it could not read a part, and names that part.
 A count is missing then: it prints no number that it does not know.
@@ -200,11 +223,12 @@ Between two looks these metrics show the same: `envoy_role_service_group_side` s
 
 The command names everything that it finds at once.
 It looks before it writes anything, and once more right before it stops the group.
+What it finds ends the command with code 4, except for a missing answer after the command has started anew by itself.
 
 | The line speaks of | What to do |
 | --- | --- |
 | A server that does not say which build it runs, or calls itself by another name | Correct the address or the name in the two settings with the servers' addresses, or repair that server |
-| A build that this release does not know | Give the server a build that the command accepts. Other builds take a write whose condition they could not check, so a message could be lost or come twice |
+| A build that this release does not know | Give the server a build that the command accepts ([The hub's nats-server build](../../README.md#the-hubs-nats-server-build)). Other builds take a write whose condition they could not check, so a message could be lost or come twice |
 | A list of connections that is not whole | One server gave no answer, or one answered that no setting names. Repair or name it, since an old listener can hang on it |
 | A listener that does not say which rules it knows, or says fewer than a move needs | Replace it by one of the present release, or stop it. This counts for the listener beside Dispatch too |
 | A listener with `role-keys=no` | It signs in without a credential of its own, and serves every role whatever the record says. Give it one, or stop it |
@@ -217,7 +241,7 @@ It looks before it writes anything, and once more right before it stops the grou
 | Unread messages that cannot be read, with a stream and two numbers | Bring back the server that has them, or restore the stream |
 | A native session that holds a role | This is only on the way back: the listeners cannot serve such a session. Let it release the role, or wait until it has ended |
 | A copy that no server can read | "The way back past a copy that no server can read" |
-| A store or a side that gives no answer | Wait until the servers have a leader for it again |
+| A store or a side that gives no answer | Wait until the servers have a leader for it again. Once the command has started anew by itself, it waits for that without you |
 | The clock | The clock of the machine and that of the servers differ. Correct the one that is wrong |
 
 ## The way back
@@ -302,6 +326,10 @@ The command prints both records.
 
 3. Look at the status, and start the move again if you still want it.
 
+While the records differed, both sides could give out a role.
+If both sides name different holders under one epoch, the number of a role's claim, or one of them says that the role was released, nobody holds the role after the move.
+An agent that still believes it holds the role at the listener claims it again by itself at its next heartbeat, within 90 seconds.
+
 ## When the first store of the records is lost
 
 The store `envoy_role_groups` decides during a move.
@@ -313,5 +341,8 @@ Once you know that it does not come back, start the last call with `--first-stor
 ```
 
 It ends the open move by the record in the second store, and begins none.
+If the new side was open already, the move comes to its end there.
+Else the group stays at its old side, and the command ends with code 4.
 It needs no confirmation.
+
 Then make the store again ("The two buckets of the groups' records" in the [guide](README.md#the-two-buckets-of-the-groups-records)).

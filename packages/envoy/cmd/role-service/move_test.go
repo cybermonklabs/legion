@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -32,16 +34,17 @@ var (
 	reviewer   = rolelease.Role{Project: "ACME", Name: "reviewer"}
 )
 
-// moveRig is a stack in memory, with what its servers show. It counts the writes of each mover.
+// moveRig is a stack in memory, with what its servers show. It counts the writes of each mover. Meets is what a start of a call
+// meets as it connects, and reading hears of each reading of the groups' records in a call.
 type moveRig struct {
-	t      *testing.T
-	world  *rolemovetest.World
-	found  movecheck.Found
-	asked  int
-	opened int
-	writes int
-	files  string
-	env    []string
+	t       *testing.T
+	world   *rolemovetest.World
+	found   movecheck.Found
+	meets   func(start int, lost func(error)) error
+	reading func(n int)
+	writes  atomic.Int64
+	files   string
+	env     []string
 }
 
 // onStack runs a test at a time that a group's record can hold. Waits end at once there.
@@ -57,11 +60,12 @@ func onStack(t *testing.T, test func(t *testing.T, r *moveRig)) {
 			Connections: []natscensus.Connection{{Server: "log-1", ClientName: "envoy-listener one role-rules=2 role-keys=yes"}},
 			Sessions:    movecheck.Store{Name: movecheck.SessionStore, State: movecheck.StoreReady},
 		}}
-		r.world.Fate = func(rolemove.Action) rolemovetest.Fate { r.writes++; return rolemovetest.Arrives }
+		r.world.Fate = func(rolemove.Action) rolemovetest.Fate { r.writes.Add(1); return rolemovetest.Arrives }
+		r.reading = func(int) {}
 		r.env = []string{
 			"NATS_URLS=nats://127.0.0.1:4222", "NATS_SERVICE_TOKEN_FILE=" + r.file("token", "a token"),
 			"NATS_SERVER_ADDRESSES=log-1=127.0.0.1:4222,log-2=127.0.0.2:4222", "NATIVE_NATS_SERVER_ADDRESSES=none",
-			"ENVOY_MESSAGE_ID_KEY_FILE=" + r.file("key", strings.Repeat("ab", 32)),
+			"ENVOY_MESSAGE_ID_KEY_FILE=" + r.file("key", strings.Repeat("ab", 32)), "ENVOY_DISPATCH_IDENTITY=none",
 		}
 		test(t, r)
 	})
@@ -74,22 +78,12 @@ func (r *moveRig) file(name, text string) string {
 	return path
 }
 
-func (r *moveRig) reach() moveReach {
-	return moveReach{
-		builds: func(context.Context, ...[]movecheck.Server) []movecheck.Build { return r.found.Builds },
-		open: func(context.Context, moveCall) (moveStores, error) {
-			r.opened++
-			return moveStores{
-				notes: r.world.Notes, listener: r.world.Listener, service: r.world.Service, close: func() {},
-				ask: func(context.Context) movecheck.Found { r.asked++; return r.found },
-			}, nil
-		},
-	}
-}
-
-// ended is what a person and a program see of one call.
+// ended is what a person and a program see of one call. Starts is how often it connected to the stores, or tried to, and asked
+// is what it took from its arguments and settings.
 type ended struct {
 	code     int
+	starts   int
+	asked    moveCall
 	out, err string
 	word     string
 	standing
@@ -102,11 +96,46 @@ func (r *moveRig) call(args ...string) ended {
 	return r.callFor(r.t.Context(), args...)
 }
 
+// heardNotes tells of each reading of the groups' records before it.
+type heardNotes struct {
+	rolemove.Notes
+	before func()
+}
+
+func (n heardNotes) Read(ctx context.Context) rolemove.NotesRead {
+	n.before()
+	return n.Notes.Read(ctx)
+}
+
 func (r *moveRig) callFor(ctx context.Context, args ...string) ended {
 	r.t.Helper()
+	starts, connected, readings := 0, 0, 0
+	var asked moveCall
+	reach := moveReach{
+		builds: func(context.Context, ...[]movecheck.Server) []movecheck.Build { return r.found.Builds },
+		open: func(_ context.Context, call moveCall, lost func(error)) (moveStores, error) {
+			require.Zero(r.t, connected, "the start before has left its connections open")
+			starts++
+			asked = call
+			if r.meets != nil {
+				if err := r.meets(starts, lost); err != nil {
+					return moveStores{}, err
+				}
+			}
+			connected++
+			return moveStores{
+				notes:    heardNotes{r.world.Notes, func() { readings++; r.reading(readings) }},
+				listener: r.world.Listener, service: r.world.Service, close: func() { connected-- },
+				ask: func(context.Context) movecheck.Found { return r.found },
+			}, nil
+		},
+	}
 	var out, errs bytes.Buffer
-	code := runMove(ctx, args, r.env, &out, &errs, r.reach())
-	return read(r.t, code, out.String(), errs.String())
+	code := runMove(ctx, args, r.env, &out, &errs, reach)
+	require.Zero(r.t, connected, "the call has left its connections open")
+	end := read(r.t, code, out.String(), errs.String())
+	end.starts, end.asked = starts, asked
+	return end
 }
 
 func read(t *testing.T, code int, out, errs string) ended {
@@ -121,7 +150,7 @@ func (r *moveRig) send(side *rolemovetest.Side, ids ...string) {
 	r.t.Helper()
 	for _, id := range ids {
 		time.Sleep(time.Millisecond)
-		sent := side.Send(rolemovetest.NewMessage(reviewer, "a sender", id, time.Now()), side.Cutoff(side.MailStore(reviewer)).Revision)
+		sent := side.Send(rolemovetest.NewMessage(reviewer, "ses-sender", id, time.Now()), side.Cutoff(side.MailStore(reviewer)).Revision)
 		require.Equal(r.t, rolemove.WriteDone, sent.State, sent.Cause)
 	}
 }
@@ -130,8 +159,22 @@ func (r *moveRig) claim(side *rolemovetest.Side, epoch uint64) {
 	r.t.Helper()
 	_, revision := side.Holder(reviewer)
 	require.True(r.t, side.SetHolder(rolemove.Holder{RenewedAt: time.Now(), Lease: rolelease.Lease{
-		Role: reviewer, Epoch: epoch, Holder: &rolelease.Holder{Session: "a holder", Process: "p", ClaimedAt: time.Now().UTC().Truncate(time.Millisecond)},
+		Role: reviewer, Epoch: epoch, Holder: &rolelease.Holder{Session: "ses-holder", Process: "p", ClaimedAt: time.Now().UTC().Truncate(time.Millisecond)},
 	}}, revision))
+}
+
+// untilTheServiceIsOpen ends a move to the role service as soon as both records name that.
+func (r *moveRig) untilTheServiceIsOpen() ended {
+	r.t.Helper()
+	ctx, cancel := context.WithCancel(r.t.Context())
+	defer cancel()
+	r.world.Fate = func(a rolemove.Action) rolemovetest.Fate {
+		if a.Kind == rolemove.ActionNote && a.Note.Store == 1 && a.Note.Record.Side == roles.GroupService {
+			cancel()
+		}
+		return rolemovetest.Arrives
+	}
+	return r.callFor(ctx, toService...)
 }
 
 // waiting are the messages that the side still has to give out.
@@ -159,13 +202,13 @@ func TestAGroupMovesToTheRoleServiceAndBack(t *testing.T) {
 		require.Equal(t, []string{"m1", "m2"}, r.waiting(r.world.Service))
 		moved, _ := r.world.Service.Holder(reviewer)
 		require.NotNil(t, moved.Lease.Holder)
-		require.Equal(t, "a holder", moved.Lease.Holder.Session)
+		require.Equal(t, "ses-holder", moved.Lease.Holder.Session)
 
-		wrote := r.writes
+		wrote := r.writes.Load()
 		again := r.call(toService...)
 		require.Equal(t, "already", again.word, again.out)
 		require.Zero(t, again.code)
-		require.Equal(t, wrote, r.writes, "a second start writes nothing")
+		require.Equal(t, wrote, r.writes.Load(), "a second start writes nothing")
 
 		r.send(r.world.Service, "m3")
 		back := r.call(toListener...)
@@ -188,41 +231,57 @@ func TestEachConfirmationThatIsMissingKeepsAMoveFromStarting(t *testing.T) {
 			}
 			require.Equal(t, 3, r.call(append(rest, flag+"=false")...).code)
 		}
-		require.Equal(t, 3, r.call("--group=rest", "--to=service").code)
-		require.Zero(t, r.opened, "no server was asked")
-		require.Zero(t, r.writes)
+		bare := r.call("--group=rest", "--to=service")
+		require.Equal(t, 3, bare.code)
+		require.Zero(t, bare.starts, "no server was asked")
+		require.Zero(t, r.writes.Load())
 	})
 }
 
-func TestAMoveEndsByTheSecondStoreOnceAPersonSaysThatTheFirstIsGone(t *testing.T) {
+var byTheSecondStore = []string{"--group=rest", "--to=service", "--first-store-gone"}
+
+func TestWithoutTheFirstStoreAMoveThatHasStoppedNothingIsGivenUp(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
-		byTheSecond := []string{"--group=rest", "--to=service", "--first-store-gone"}
 		r.send(r.world.Listener, "m1")
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		require.Equal(t, "unfinished", r.callFor(ctx, toService...).word)
-		require.Equal(t, "blocked", r.call(byTheSecond...).word, "the first store answers")
+		require.Equal(t, "blocked", r.call(byTheSecondStore...).word, "the first store answers")
+		require.Equal(t, "yes", r.call(showRest...).unfinished)
 
 		for _, silence := range []rolemove.ReadState{rolemove.ReadMissing, rolemove.ReadUnknown} {
 			r.world.Notes.Answer(0, silence)
-			wrote := r.writes
+			wrote := r.writes.Load()
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			alone := r.callFor(ctx, toService...)
 			cancel()
 			require.NotZero(t, alone.code, "nobody said that the first store is gone: %s", alone.out)
-			require.Equal(t, wrote, r.writes)
+			require.Equal(t, wrote, r.writes.Load())
 		}
 
-		end := r.call(byTheSecond...)
+		end := r.call(byTheSecondStore...)
+		require.Equal(t, "blocked", end.word, end.out)
+		require.Equal(t, standing{"listener", "no"}, end.standing)
+		require.Equal(t, []string{"m1"}, r.waiting(r.world.Listener))
+
+		wrote := r.writes.Load()
+		require.Equal(t, "blocked", r.call(byTheSecondStore...).word)
+		require.Equal(t, wrote, r.writes.Load())
+	})
+}
+
+func TestWithoutTheFirstStoreAMoveThatHasOpenedTheNewSideEnds(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		r.send(r.world.Listener, "m1")
+		require.Equal(t, standing{"service", "yes"}, r.untilTheServiceIsOpen().standing)
+		r.world.Notes.Answer(0, rolemove.ReadUnknown)
+		end := r.call(byTheSecondStore...)
 		require.Equal(t, "moved", end.word, end.out)
 		require.Equal(t, standing{"service", "no"}, end.standing)
 		require.Equal(t, []string{"m1"}, r.waiting(r.world.Service))
-		require.Equal(t, "already", r.call(byTheSecond...).word)
-
-		wrote := r.writes
-		require.NotZero(t, r.call("--group=rest", "--to=listener", "--first-store-gone").code, "it begins no move")
-		require.Equal(t, wrote, r.writes)
+		require.Equal(t, "already", r.call(byTheSecondStore...).word)
 	})
 }
 
@@ -265,6 +324,10 @@ func TestACallThatIsWrongAsksNoServer(t *testing.T) {
 			{"no key on the way back", toListener, with("ENVOY_MESSAGE_ID_KEY_FILE", ""), "ENVOY_MESSAGE_ID_KEY_FILE"},
 			{"an empty key", toListener, with("ENVOY_MESSAGE_ID_KEY_FILE", r.file("empty", "")), "ENVOY_MESSAGE_ID_KEY_FILE"},
 			{"a key of blanks", toListener, with("ENVOY_MESSAGE_ID_KEY_FILE", r.file("blank", strings.Repeat(" ", 64))), "ENVOY_MESSAGE_ID_KEY_FILE"},
+			{"nobody says whether there is a Dispatch", showRest, with("ENVOY_DISPATCH_IDENTITY", ""), "ENVOY_DISPATCH_IDENTITY"},
+			{"a Dispatch with a slash", toListener, with("ENVOY_DISPATCH_IDENTITY", "dispatch/example"), "dispatch/example"},
+			{"two of them", toListener, with("ENVOY_DISPATCH_IDENTITY", "one,two"), "one,two"},
+			{"a Dispatch with a blank", toListener, with("ENVOY_DISPATCH_IDENTITY", "one two"), "one two"},
 		} {
 			r.env = row.env
 			end := r.call(row.args...)
@@ -272,8 +335,8 @@ func TestACallThatIsWrongAsksNoServer(t *testing.T) {
 			require.Equal(t, "bad_call", end.word, row.name)
 			require.Contains(t, end.err, row.says, row.name)
 			require.Equal(t, unknownStanding, end.standing, row.name)
+			require.Zero(t, end.starts, "no server was asked")
 		}
-		require.Zero(t, r.opened, "no server was asked")
 	})
 }
 
@@ -286,11 +349,12 @@ func TestWhatStandsInTheWayIsNamedAtOnceAndNothingIsWritten(t *testing.T) {
 		end := r.call(toService...)
 		require.Equal(t, 4, end.code, end.out)
 		require.Equal(t, "blocked", end.word)
+		require.Equal(t, 1, end.starts)
 		require.Equal(t, standing{"listener", "no"}, end.standing)
 		for _, named := range []string{"old", "log-2", movecheck.SessionStore, reviewer.Key()} {
 			require.Contains(t, end.out, named)
 		}
-		require.Zero(t, r.writes)
+		require.Zero(t, r.writes.Load())
 		require.Equal(t, uint64(1), r.world.Notes.Group(bus.RoleGroupRest).Number)
 	})
 }
@@ -304,7 +368,6 @@ func TestWhatComesIntoTheWayBeforeTheStopEndsTheMoveWithoutOne(t *testing.T) {
 			if a.Kind == rolemove.ActionCutoff && !isOld {
 				isOld = true
 				r.found.Connections = append(r.found.Connections, natscensus.Connection{Server: "log-2", ClientName: "envoy-listener old"})
-				time.Sleep(2 * time.Minute)
 			}
 			stopped = stopped || a.Kind == rolemove.ActionNote && a.Note.Record.Side == roles.GroupMoving
 			return rolemovetest.Arrives
@@ -333,13 +396,15 @@ func TestOnTheWayBackTheServersOnlyWarn(t *testing.T) {
 	})
 }
 
+const legionRole = "legion-acme-12-architect"
+
 func TestARoleOfLegionKeepsTheSmallGroupFromTheRoleService(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
 		r.world.Group = bus.RoleGroupSmall
 		small := func(side roles.GroupSide, started time.Time, number uint64) {
 			for store := range 2 {
-				record := roles.Group{Side: side, Number: number, StartedAt: started, Roles: []string{"ACME.reviewer", "INFRA.legion-infra-12-architect"}}
+				record := roles.Group{Side: side, Number: number, StartedAt: started, Roles: []string{"ACME.reviewer", legionRole}}
 				if !started.IsZero() {
 					record.Goal = roles.GroupService
 				}
@@ -350,14 +415,42 @@ func TestARoleOfLegionKeepsTheSmallGroupFromTheRoleService(t *testing.T) {
 		small(roles.GroupListener, time.Time{}, 7)
 		end := r.call(there...)
 		require.Equal(t, "blocked", end.word, end.out)
-		require.Contains(t, end.out, "INFRA.legion-infra-12-architect")
+		require.Contains(t, end.out, legionRole)
 		require.NotContains(t, end.out, "ACME.reviewer")
-		require.Zero(t, r.writes)
+		require.Zero(t, r.writes.Load())
 
 		small(roles.GroupListener, time.Now().UTC().Truncate(time.Millisecond), 8)
 		require.Equal(t, "moved", r.call(there...).word, "a move that is under way ends all the same")
 		require.Equal(t, "moved", r.call("--group=small", "--to=listener").word)
 	})
+}
+
+func TestARoleOfLegionIsSeenThoughTheFirstReadingHadNoAnswer(t *testing.T) {
+	t.Parallel()
+	for silent := range 2 {
+		t.Run(fmt.Sprintf("store %d", silent), func(t *testing.T) {
+			t.Parallel()
+			onStack(t, func(t *testing.T, r *moveRig) {
+				r.world.Group = bus.RoleGroupSmall
+				for store := range 2 {
+					r.world.Notes.Put(store, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 7, Roles: []string{legionRole}})
+				}
+				r.reading = func(n int) {
+					state := rolemove.ReadFound
+					if n == 1 {
+						state = rolemove.ReadUnknown
+					}
+					r.world.Notes.Answer(silent, state)
+				}
+				end := r.call(append([]string{"--group=small"}, toService[1:]...)...)
+				require.Equal(t, "blocked", end.word, end.out)
+				require.Contains(t, end.out, legionRole)
+				require.Contains(t, end.out, unseenConditions[0])
+				require.Equal(t, standing{"listener", "no"}, end.standing)
+				require.Zero(t, r.writes.Load())
+			})
+		})
+	}
 }
 
 func TestTheSameCallFinishesAMoveThatWasEnded(t *testing.T) {
@@ -385,16 +478,7 @@ func TestAMoveEndsThoughAnOldListenerCameAfterTheNewSideWasOpen(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
 		r.send(r.world.Listener, "m1")
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		r.world.Fate = func(a rolemove.Action) rolemovetest.Fate {
-			if a.Kind == rolemove.ActionNote && a.Note.Store == 1 && a.Note.Record.Side == roles.GroupService {
-				cancel()
-			}
-			return rolemovetest.Arrives
-		}
-		cut := r.callFor(ctx, toService...)
-		require.Equal(t, standing{"service", "yes"}, cut.standing, cut.out)
+		require.Equal(t, standing{"service", "yes"}, r.untilTheServiceIsOpen().standing)
 
 		r.found.Connections = append(r.found.Connections, natscensus.Connection{Server: "log-2", ClientName: "envoy-listener old"})
 		end := r.call(toService...)
@@ -409,14 +493,14 @@ func TestANativeHolderKeepsTheGroupAtTheRoleService(t *testing.T) {
 		require.Equal(t, "moved", r.call(toService...).word)
 		r.claim(r.world.Service, 1)
 		holder, revision := r.world.Service.Holder(reviewer)
-		holder.Lease.Holder.Context = "a native session"
+		holder.Lease.Holder.Context = "ctx-native"
 		require.True(t, r.world.Service.SetHolder(holder, revision))
-		wrote := r.writes
+		wrote := r.writes.Load()
 		end := r.call(toListener...)
 		require.Equal(t, "blocked", end.word, end.out)
 		require.Equal(t, standing{"service", "no"}, end.standing)
 		require.Contains(t, end.out, reviewer.Key())
-		require.Equal(t, wrote, r.writes)
+		require.Equal(t, wrote, r.writes.Load())
 
 		r.world.Service.Silence(true)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -424,7 +508,7 @@ func TestANativeHolderKeepsTheGroupAtTheRoleService(t *testing.T) {
 		silent := r.callFor(ctx, toListener...)
 		require.NotZero(t, silent.code, silent.out)
 		require.Equal(t, standing{"service", "no"}, silent.standing)
-		require.Equal(t, wrote, r.writes)
+		require.Equal(t, wrote, r.writes.Load())
 	})
 }
 
@@ -440,6 +524,7 @@ func TestTwoAtOnceDoNotBothMove(t *testing.T) {
 		lost := <-first
 		require.Equal(t, 5, lost.code, lost.out)
 		require.Equal(t, "superseded", lost.word)
+		require.Equal(t, 1, lost.starts)
 		require.Equal(t, []string{"m1"}, r.waiting(r.world.Service))
 	})
 }
@@ -462,6 +547,7 @@ func TestThreeStopsThatAreGivenUpEndTheRun(t *testing.T) {
 		require.Equal(t, "three_stops", end.word)
 		require.Equal(t, standing{"listener", "no"}, end.standing)
 		require.Equal(t, 3, stops)
+		require.Equal(t, 1, end.starts)
 	})
 }
 
@@ -480,7 +566,29 @@ func TestRecordsThatNobodyCanGoByEndTheRun(t *testing.T) {
 		end = r.call(toService...)
 		require.Equal(t, 8, end.code, end.out)
 		require.Equal(t, "later_release", end.word)
-		require.Zero(t, r.writes)
+		require.Equal(t, 1, end.starts)
+		require.Zero(t, r.writes.Load())
+	})
+}
+
+// Two lists of the small group under one number leave open which group serves a role. What the servers show beside that does not
+// hide it.
+func TestTwoListsUnderOneNumberEndTheRun(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		r.world.Group = bus.RoleGroupSmall
+		for store, list := range [][]string{{"ACME.reviewer"}, {"ACME.reviewer", legionRole}} {
+			r.world.Notes.Put(store, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 7, Roles: list})
+		}
+		there := append([]string{"--group=small"}, toService[1:]...)
+		for _, state := range []movecheck.StoreState{movecheck.StoreReady, movecheck.StoreAbsent} {
+			r.found.Sessions.State = state
+			end := r.call(there...)
+			require.Equal(t, "operator", end.word, end.out)
+			require.Equal(t, unknownStanding, end.standing)
+		}
+		require.Equal(t, unknownStanding, r.call("--group=small", "--status").standing)
+		require.Zero(t, r.writes.Load())
 	})
 }
 
@@ -496,7 +604,7 @@ func TestTheStatusWritesNothingAndHidesNothing(t *testing.T) {
 		defer cancel()
 		require.Equal(t, "unfinished", r.callFor(ctx, toService...).word)
 		r.send(r.world.Listener, "m2", "m3")
-		wrote := r.writes
+		wrote := r.writes.Load()
 		open := r.call(showRest...)
 		require.Zero(t, open.code, open.out)
 		require.Equal(t, standing{"listener", "yes"}, open.standing)
@@ -515,7 +623,7 @@ func TestTheStatusWritesNothingAndHidesNothing(t *testing.T) {
 		require.Equal(t, 1, half.code, half.out)
 		require.Contains(t, half.out, bus.RoleGroupsCopyBucket+" gives no answer")
 		require.Equal(t, unknownStanding, half.standing)
-		require.Equal(t, wrote, r.writes)
+		require.Equal(t, wrote, r.writes.Load())
 	})
 }
 
@@ -541,7 +649,7 @@ func TestAGroupGoesBackPastCopiesThatNobodyCanRead(t *testing.T) {
 		require.Equal(t, 4, stopped.code, stopped.out)
 		require.Equal(t, "service", stopped.side)
 		first := r.leaveLine(stopped.out)
-		require.Contains(t, first, `"message":"m2","sender":"a sender"`)
+		require.Contains(t, first, `"message":"m2","sender":"ses-sender"`)
 		require.Contains(t, first, `"sender":"sender unknown"`)
 		require.NotContains(t, first, "m1")
 
@@ -565,7 +673,13 @@ func TestAGroupGoesBackPastCopiesThatNobodyCanRead(t *testing.T) {
 			require.Contains(t, second, `"`+id+`"`)
 		}
 
-		end := r.call(append(slices.Clone(toListener), "--leave="+r.file("second", second+"\n"))...)
+		withAll := append(slices.Clone(toListener), "--leave="+r.file("second", second+"\n"))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		cut := r.callFor(ctx, withAll...)
+		require.Equal(t, standing{"service", "yes"}, cut.standing, cut.out)
+
+		end := r.call(withAll...)
 		require.Equal(t, "moved", end.word, end.out)
 		require.Equal(t, standing{"listener", "no"}, end.standing)
 		require.Equal(t, []string{"m1", "m3"}, r.waiting(r.world.Listener))
@@ -580,16 +694,35 @@ func TestWithoutAWayToTheStoresNothingMoves(t *testing.T) {
 		code := run(t.Context(), append([]string{moveGroup}, toService...), r.env, &out, &errs)
 		require.Equal(t, 8, code, out.String()+errs.String())
 		require.Equal(t, "later_release", read(t, code, out.String(), errs.String()).word)
+	})
+}
 
-		reach := r.reach()
-		reach.open = func(context.Context, moveCall) (moveStores, error) {
-			return moveStores{}, errors.New("connection refused")
+func TestTheNameOfDispatchIsPrintedAndHandedOn(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		require.Empty(t, r.call(showRest...).asked.dispatch, "the word for a stack without a Dispatch is no name")
+		r.env = append(r.env, "ENVOY_DISPATCH_IDENTITY=dispatch-example")
+		for _, args := range [][]string{showRest, toService} {
+			end := r.call(args...)
+			require.Contains(t, end.out, "dispatch-example")
+			require.Equal(t, "dispatch-example", end.asked.dispatch)
 		}
-		out.Reset()
-		code = runMove(t.Context(), toService, r.env, &out, &errs, reach)
-		require.Equal(t, "unfinished", read(t, code, out.String(), errs.String()).word)
-		require.Equal(t, 1, code)
-		require.Contains(t, errs.String(), "connection refused")
+	})
+}
+
+func TestMessagesOnTheSideThatDoesNotServeAreShown(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		r.send(r.world.Service, "m1", "m2")
+		status := r.call(showRest...)
+		require.Zero(t, status.code, status.out)
+		require.Contains(t, status.out, "2 messages")
+		already := r.call(toListener...)
+		require.Equal(t, "already", already.word, already.out)
+		require.Contains(t, already.out, "2 messages")
+		require.Equal(t, "moved", r.call(toService...).word)
+		require.NotContains(t, r.call(showRest...).out, "2 messages")
+		require.Equal(t, []string{"m1", "m2"}, r.waiting(r.world.Service))
 	})
 }
 

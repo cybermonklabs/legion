@@ -27,6 +27,7 @@ go_library(
         "open.go",
         "presence.go",
         "projects.go",
+        "public.go",
         "read_group.go",
         "seen.go",
         "write_group.go",

@@ -38,6 +38,7 @@ func TestRecordsOfOthers(t *testing.T) {
 	client := r.client(t, r.cluster.URL())
 	t.Run("groups", func(t *testing.T) { groupRecords(t, r, client) })
 	t.Run("projects", func(t *testing.T) { projectsWithoutAWholeList(t, r, client) })
+	t.Run("the projects alone", func(t *testing.T) { publicAlone(t, r) })
 	t.Run("a list without its mark", func(t *testing.T) { projectsWithoutTheirMark(t, r) })
 	t.Run("a list of several pages", func(t *testing.T) { projectsOfEachPage(t, r) })
 	t.Run("a project that nobody can judge", func(t *testing.T) { projectThatNobodyCanJudge(t, r) })
@@ -51,6 +52,28 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("a cutoff", func(t *testing.T) { cutoffStands(t, r) })
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
 	t.Run("a stream that is away", func(t *testing.T) { refusalWritesItsLine(t, r) })
+}
+
+func publicAlone(t *testing.T, r *rig) {
+	r.empty(t, projectsStream)
+	client := r.client(t, r.cluster.URL())
+	public, err := rolestore.PublicOn(t.Context(), client, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string, want map[string]rolelease.Answer) {
+		t.Helper()
+		for project, answer := range want {
+			if got := public(project); got != answer {
+				t.Errorf("%s, %s is read as %d, want %d", when, project, got, answer)
+			}
+		}
+	}
+	check("without a list", map[string]rolelease.Answer{"ACME": rolelease.Unknown, "INFRA": rolelease.Unknown})
+	rolestoretest.Private(t, r.conn, "ACME")
+	check("with a list", map[string]rolelease.Answer{"ACME": rolelease.No, "INFRA": rolelease.Yes})
+	client.Close()
+	check("without a connection", map[string]rolelease.Answer{"CORE": rolelease.Unknown})
 }
 
 func (r *rig) listsAnswered(t *testing.T, bucket string, swap func(request []byte) []byte) (roleservice.Stores, *atomic.Int64) {

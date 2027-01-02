@@ -34,36 +34,36 @@ type standing struct{ side, unfinished string }
 var unknownStanding = standing{wordUnknown, wordUnknown}
 
 // standingOf is what both stores say together. A store without a record leaves that to the other one. One that gives no answer
-// may hold a newer record, unless a person says that the first one is gone.
-func standingOf(s rolemove.Status, firstGone bool) standing {
-	stores := s.Stores[:]
+// may hold a newer record, unless a person says that the first one is gone. Of two different records under one number nobody
+// can say which one counts.
+func standingOf(group string, notes rolemove.NotesRead, firstGone bool) standing {
+	stores := notes.Rest[:]
+	if group == bus.RoleGroupSmall {
+		stores = notes.Small[:]
+	}
 	if firstGone {
 		stores = stores[1:]
 	}
-	var newest rolemove.StoreStatus
+	var newest roles.Group
 	for _, store := range stores {
+		said, record := store.Answer.Said, store.Answer.Group
 		switch {
-		case store.Said == roles.GroupAbsent || store.Said == roles.GroupSpoiled:
-		case store.Said != roles.GroupGood || store.Number == newest.Number && store.Side != newest.Side:
+		case store.State != rolemove.ReadFound:
 			return unknownStanding
-		case store.Number > newest.Number:
-			newest = store
+		case said == roles.GroupAbsent || said == roles.GroupSpoiled:
+		case said != roles.GroupGood || newest.Number > 0 && record.Number == newest.Number && !record.Equal(newest):
+			return unknownStanding
+		case record.Number > newest.Number:
+			newest = record
 		}
 	}
 	switch {
 	case newest.Number == 0:
 		return unknownStanding
-	case s.StartedAt.IsZero():
+	case newest.StartedAt.IsZero():
 		return standing{string(newest.Side), wordNo}
 	}
 	return standing{string(newest.Side), wordYes}
-}
-
-func otherSide(side rolelease.Side) string {
-	if side == rolelease.SideListener {
-		return string(rolelease.SideService)
-	}
-	return string(rolelease.SideListener)
 }
 
 func sideWord(side rolelease.Side) string {
@@ -92,6 +92,14 @@ func (p *movePrinter) list(head string, lines []string) {
 	for _, line := range lines {
 		fmt.Fprintf(p.out, "  - %s.\n", line)
 	}
+}
+
+func (p *movePrinter) dispatch(name string) {
+	if name == "" {
+		p.say("By the settings this stack has no Dispatch.")
+		return
+	}
+	p.say("By the settings Dispatch signs in at the role service as %s. With a wrong name, a message that it repeats after the move reaches its role twice.", name)
 }
 
 func (p *movePrinter) servers(builds []movecheck.Build, hasOwn bool) {
@@ -137,13 +145,16 @@ func (p *movePrinter) showStatus(s rolemove.Status) {
 	}
 	if s.StartedAt.IsZero() {
 		p.say("By what was read, no move is open.")
+		if s.Difference != "" {
+			p.say("But look at this: %s.", s.Difference)
+		}
 		return
 	}
 	p.say("A move to %s is open since %s.", sideWord(rolelease.Side(s.Goal)), s.StartedAt.UTC().Format(time.RFC3339))
 	if len(s.Unread) > 0 {
 		return
 	}
-	p.say("%s lacks %d unread messages and %d holders that the other side has.", sideWord(rolelease.Side(s.Goal)), s.Messages, s.Holders)
+	p.say("The other side has %d unread messages and %d holders that are not at %s yet.", s.Messages, s.Holders, sideWord(rolelease.Side(s.Goal)))
 	if s.Difference != "" {
 		p.say("The two sides differ also in this: %s.", s.Difference)
 	}

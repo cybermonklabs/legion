@@ -5,17 +5,24 @@ go_library(
     srcs = [
         "change_group.go",
         "main.go",
+        "move.go",
+        "move_call.go",
+        "move_print.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/role-service",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/movecheck",
+        "//packages/envoy/internal/rolemove",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
     ],
 )
 
@@ -44,6 +51,8 @@ go_test(
         "change_group_test.go",
         "failure_linux_test.go",
         "main_test.go",
+        "move_anew_test.go",
+        "move_test.go",
     ],
     data = [":role-service"],  # keep
     embed = [":role-service_lib"],
@@ -58,6 +67,9 @@ go_test(
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/movecheck",
+        "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/rolemovetest",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/rolestore",
@@ -66,6 +78,9 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscensus",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ] + select({

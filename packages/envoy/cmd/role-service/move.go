@@ -20,8 +20,17 @@ import (
 
 const moveGroup = "move"
 
-// lastLook bounds the reading for the last line, which also a run that is ended from outside prints.
-const lastLook = 5 * time.Second
+const (
+	// moveLasts leaves a Job of half an hour the time for the last line.
+	moveLasts  = 27 * time.Minute
+	beforeAnew = 10 * time.Second
+	lastLook   = 5 * time.Second
+)
+
+var (
+	errTimeIsOver = fmt.Errorf("the %v that this command takes at most are over", moveLasts)
+	errStopped    = errors.New("the command was ended from outside")
+)
 
 // moveStores is what a move reads and writes, over connections that close ends. Ask says what the servers show beside it.
 type moveStores struct {
@@ -31,10 +40,11 @@ type moveStores struct {
 	close             func()
 }
 
-// moveReach is how the command gets to the servers. Without open it has no way to the stores of the two sides.
+// moveReach is how the command gets to the servers. No connection that open makes comes back after a loss: it says lost then.
+// Without open the command has no way to the stores of the two sides.
 type moveReach struct {
 	builds func(ctx context.Context, sets ...[]movecheck.Server) []movecheck.Build
-	open   func(ctx context.Context, call moveCall) (moveStores, error)
+	open   func(ctx context.Context, call moveCall, lost func(error)) (moveStores, error)
 }
 
 // moveResult is how a call ended. Its word stands in the last line, and its code is the exit code of the program.
@@ -58,8 +68,8 @@ var (
 )
 
 var resultOf = map[rolemove.EndReason]moveResult{
-	rolemove.EndDone:         resultMoved,
 	rolemove.EndHolderLost:   resultUnfinished,
+	rolemove.EndUnanswered:   resultBlocked,
 	rolemove.EndBlocked:      resultBlocked,
 	rolemove.EndSuperseded:   resultSuperseded,
 	rolemove.EndStops:        resultThreeStops,
@@ -71,7 +81,7 @@ var resultOf = map[rolemove.EndReason]moveResult{
 var nextStep = map[moveResult]string{
 	resultUnfinished:   "Start the same call again: it goes on from there.",
 	resultNotConfirmed: "Check each condition on this stack, and add its argument.",
-	resultBlocked:      "Nothing is stopped. Do what the lines above say, and start the same call again.",
+	resultBlocked:      "Nothing is stopped. Do what the lines above say, and start the move again.",
 	resultSuperseded:   "Another mover or a person wrote the group's record. Look at --status, and let the other one go on.",
 	resultThreeStops:   "The group stays where it was. Take the cause away, and start the same call again.",
 	resultOperator:     "Write the group's record with change-group --side, by the side that served last.",
@@ -99,91 +109,171 @@ func runMove(ctx context.Context, args, environ []string, stdout, stderr io.Writ
 		p.say("This release has no way to the stores of the two sides, so it moves no group.")
 		return p.ends(call, resultLaterRelease, unknownStanding)
 	}
-	p.servers(reach.builds(ctx, call.log, call.own), len(call.own) > 0)
-	stores, err := reach.open(ctx, call)
+	p.dispatch(call.dispatch)
+	if call.isStatus {
+		return call.status(ctx, p, reach, stderr)
+	}
+	ctx, end := context.WithTimeoutCause(ctx, moveLasts, errTimeIsOver)
+	defer end()
+	for isFirst := true; ; isFirst = false {
+		result, now, anew := call.start(ctx, p, reach, isFirst)
+		if anew == nil {
+			return p.ends(call, result, now)
+		}
+		if ctx.Err() == nil {
+			p.say("This start ends: %v. The next one comes in %v, over new connections, and goes on as a second call would.", anew, beforeAnew)
+			select {
+			case <-time.After(beforeAnew):
+			case <-ctx.Done():
+			}
+		}
+		if ctx.Err() != nil {
+			why := context.Cause(ctx)
+			if !errors.Is(why, errTimeIsOver) {
+				why = errStopped
+			}
+			p.say("It ends here: %v. If the group is stopped, a replica of the role service lets its old side go on.", why)
+			return p.ends(call, resultUnfinished, now)
+		}
+	}
+}
+
+func (c moveCall) status(ctx context.Context, p *movePrinter, reach moveReach, stderr io.Writer) int {
+	p.servers(reach.builds(ctx, c.log, c.own), len(c.own) > 0)
+	stores, err := reach.open(ctx, c, func(error) {})
 	if err != nil {
-		fmt.Fprintf(stderr, "%s %s: no connection to the stores, and nothing is written: %v\n", name, moveGroup, err)
-		return p.ends(call, resultUnfinished, unknownStanding)
+		fmt.Fprintf(stderr, "%s %s: no connection to the stores: %v\n", name, moveGroup, err)
+		return p.ends(c, resultUnfinished, unknownStanding)
 	}
 	defer stores.close()
-	m := move{moveCall: call, moveStores: stores, movePrinter: p}
-	if call.isStatus {
-		return m.status(ctx)
+	notes, sides := stores.read(ctx, c.group)
+	status := rolemove.StatusOf(c.group, notes, sides)
+	p.showStatus(status)
+	result := resultStatus
+	if len(status.Unread) > 0 || slices.ContainsFunc(status.Stores[:], func(s rolemove.StoreStatus) bool { return s.Said == roles.GroupUnread }) {
+		result.code = resultUnfinished.code
 	}
-	result := m.run(ctx)
-	last, stop := context.WithTimeout(context.WithoutCancel(ctx), lastLook)
-	defer stop()
-	if call.goal == rolelease.SideListener && result.code != 0 {
-		m.printUnreadable(last)
+	return p.ends(c, result, standingOf(c.group, notes, false))
+}
+
+// start is one run over connections of its own. An error says why the next start goes on.
+func (c moveCall) start(ctx context.Context, p *movePrinter, reach moveReach, isFirst bool) (moveResult, standing, error) {
+	p.servers(reach.builds(ctx, c.log, c.own), len(c.own) > 0)
+	ctx, lost := context.WithCancelCause(ctx)
+	defer lost(nil)
+	stores, err := reach.open(ctx, c, lost)
+	if err != nil {
+		return resultUnfinished, unknownStanding, fmt.Errorf("no connection to the stores: %w", err)
 	}
-	return p.ends(call, result, standingOf(rolemove.StatusOf(call.group, m.notes.Read(last), [2]rolemove.SideRead{}), call.firstGone))
+	defer stores.close()
+	records := &lastNotes{Notes: stores.notes}
+	stores.notes = records
+	m := &move{moveCall: c, moveStores: stores, movePrinter: p, isFirst: isFirst, records: records}
+	result, anew := m.run(ctx)
+	if c.goal == rolelease.SideListener && result == resultBlocked {
+		m.printUnreadable(ctx)
+	}
+	last, end := context.WithTimeout(context.WithoutCancel(ctx), lastLook)
+	defer end()
+	return result, standingOf(c.group, m.notes.Read(last), c.firstGone), anew
 }
 
 type move struct {
 	moveCall
 	moveStores
 	*movePrinter
+	records   *lastNotes
+	isFirst   bool
+	isSilence bool
 }
 
-func (m move) state() rolemove.State {
+// lastNotes keeps the last reading of the groups' records, whoever asked for it.
+type lastNotes struct {
+	rolemove.Notes
+	last rolemove.NotesRead
+}
+
+func (n *lastNotes) Read(ctx context.Context) rolemove.NotesRead {
+	n.last = n.Notes.Read(ctx)
+	return n.last
+}
+
+func (m *move) state() rolemove.State {
 	return rolemove.State{Group: m.group, Goal: m.goal, FirstGone: m.firstGone, Key: m.key, Leave: m.leave}
 }
 
 // read asks for the groups' records, and then for what both sides hold by them.
-func (m move) read(ctx context.Context) (rolemove.NotesRead, [2]rolemove.SideRead) {
-	notes := m.notes.Read(ctx)
-	request := rolemove.RequestOf(m.group, notes)
+func (s moveStores) read(ctx context.Context, group string) (rolemove.NotesRead, [2]rolemove.SideRead) {
+	notes := s.notes.Read(ctx)
+	request := rolemove.RequestOf(group, notes)
 	var sides [2]rolemove.SideRead
 	var reads sync.WaitGroup
-	for i, side := range []rolemove.Side{m.listener, m.service} {
+	for i, side := range []rolemove.Side{s.listener, s.service} {
 		reads.Go(func() { sides[i] = side.Read(ctx, request) })
 	}
 	reads.Wait()
 	return notes, sides
 }
 
-func (m move) status(ctx context.Context) int {
-	notes, sides := m.read(ctx)
-	status := rolemove.StatusOf(m.group, notes, sides)
-	m.showStatus(status)
-	result := resultStatus
-	if len(status.Unread) > 0 || slices.ContainsFunc(status.Stores[:], func(s rolemove.StoreStatus) bool { return s.Said == roles.GroupUnread }) {
-		result.code = resultUnfinished.code
-	}
-	return m.ends(m.moveCall, result, standingOf(status, false))
-}
-
-func (m move) run(ctx context.Context) moveResult {
+// run ends with an error where new connections can help. A server that starts again gives no answer for a moment, so from the
+// second start on a missing answer is such an end. On the first one a person hears of it at once.
+func (m *move) run(ctx context.Context) (moveResult, error) {
 	m.say("The group %s goes to %s.", groupWord(m.group), sideWord(m.goal))
-	notes, sides := m.read(ctx)
+	notes, sides := m.read(ctx, m.group)
 	status := rolemove.StatusOf(m.group, notes, sides)
 	m.showStatus(status)
-	if why := m.before(ctx, standingOf(status, m.firstGone), notes, sides); len(why) > 0 {
+	if why := m.before(ctx, standingOf(m.group, notes, m.firstGone), notes, sides); len(why) > 0 && ctx.Err() == nil {
 		m.list("The move does not start:", why)
-		return resultBlocked
+		if m.isSilence && !m.isFirst {
+			return resultUnfinished, errors.New("servers gave no answer")
+		}
+		return resultBlocked, nil
 	}
 	mover := rolemove.Mover{
 		Notes: m.notes, Listener: m.listener, Service: m.service, State: m.state(), Report: m.report,
-		Check: func(ctx context.Context) []string { return movecheck.Obstacles(m.ask(ctx)) },
+		Check: func(ctx context.Context) []string { return m.check(ctx, m.movePrinter.own.StartedAt.IsZero()) },
 	}
 	last, err := mover.Run(ctx)
+	isUnanswered := last.End == rolemove.EndUnanswered || last.End == rolemove.EndBlocked && m.isSilence
 	switch {
-	case err != nil:
-		m.say("This run was ended from outside. If the group is stopped, a replica of the role service lets its old side go on.")
-		return resultUnfinished
-	case last.End == rolemove.EndDone && !m.hasWritten:
-		return resultAlready
-	case last.Cause != "":
+	case err != nil, isUnanswered && ctx.Err() != nil:
+		return resultUnfinished, fmt.Errorf("a connection was lost: %w", context.Cause(ctx))
+	case last.End == rolemove.EndHolderLost, isUnanswered && !m.isFirst:
+		return resultUnfinished, errors.New(last.Cause)
+	}
+	if last.Cause != "" {
 		m.say("It ends here: %s.", last.Cause)
 	}
-	return resultOf[last.End]
+	switch {
+	case last.End != rolemove.EndDone:
+		return resultOf[last.End], nil
+	case rolelease.Side(last.State.Own.Side) != m.goal:
+		m.say("No move is open any more, and the group stays with %s: none begins while the store %s is gone. Make that store again, and leave --first-store-gone out.", sideWord(rolelease.Side(last.State.Own.Side)), bus.RoleGroupsBucket)
+		return resultBlocked, nil
+	case !m.hasWritten:
+		return resultAlready, nil
+	}
+	return resultMoved, nil
+}
+
+// check asks what stands in the way. A role of Legion keeps only a fresh move from its start, and not one that is open.
+func (m *move) check(ctx context.Context, isFresh bool) []string {
+	found := m.ask(ctx)
+	why := movecheck.Obstacles(found)
+	m.isSilence = len(why) > 0 && movecheck.OnlySilence(found)
+	if m.group != bus.RoleGroupSmall || !isFresh {
+		return why
+	}
+	ofLegion := movecheck.LegionRoles(rolemove.RequestOf(m.group, m.records.last).Small)
+	m.isSilence = m.isSilence && len(ofLegion) == 0
+	return append(why, ofLegion...)
 }
 
 // before is what the servers show against a move that is about to begin, with everything else that keeps it from that, so that
-// a person hears all of it at once. A group that another mover has stopped, or whose records are at fault, is the steps' to
-// judge first. On the way back the same answers are only a warning.
-func (m move) before(ctx context.Context, now standing, notes rolemove.NotesRead, sides [2]rolemove.SideRead) []string {
-	if m.firstGone || now.side != otherSide(m.goal) {
+// a person hears all of it at once. A group that another mover has stopped, or whose records leave open who serves it, is the
+// steps' to judge, and they ask the same before they begin. On the way back the same answers are only a warning.
+func (m *move) before(ctx context.Context, now standing, notes rolemove.NotesRead, sides [2]rolemove.SideRead) []string {
+	if m.firstGone || now.side == string(m.goal) || now.side == string(roles.GroupMoving) {
 		return nil
 	}
 	if m.goal == rolelease.SideListener {
@@ -192,11 +282,13 @@ func (m move) before(ctx context.Context, now standing, notes rolemove.NotesRead
 		}
 		return nil
 	}
-	m.list("The servers show none of these conditions. Whoever starts the move answers for them:", unseenConditions)
-	why := movecheck.Obstacles(m.ask(ctx))
-	if m.group == bus.RoleGroupSmall && now.unfinished == wordNo {
-		why = append(why, movecheck.LegionRoles(rolemove.RequestOf(m.group, notes).Small)...)
+	if m.isFirst {
+		m.list("The servers show none of these conditions. Whoever starts the move answers for them:", unseenConditions)
 	}
+	if now == unknownStanding {
+		return nil
+	}
+	why := m.check(ctx, now.unfinished == wordNo)
 	if len(why) == 0 {
 		return nil
 	}
@@ -205,9 +297,8 @@ func (m move) before(ctx context.Context, now standing, notes rolemove.NotesRead
 
 // printUnreadable prints the file for --leave, if the role service's side has a copy that no server can read and that the
 // person does not leave behind yet.
-func (m move) printUnreadable(ctx context.Context) {
-	_, sides := m.read(ctx)
-	unread := sides[1].Unreadable
+func (m *move) printUnreadable(ctx context.Context) {
+	unread := m.service.Read(ctx, rolemove.RequestOf(m.group, m.notes.Read(ctx))).Unreadable
 	if !slices.ContainsFunc(unread, func(u rolemove.Unreadable) bool { return !slices.Contains(m.leave, u.StoredID) }) {
 		return
 	}

@@ -7,6 +7,7 @@
 package movecheck
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -77,6 +78,21 @@ func Obstacles(found Found) []string {
 // know.
 func Doubts(found Found) []string {
 	return slices.Concat(builds(found.Rule, found.Builds), listeners(found.Connections, found.ConnectionsErr))
+}
+
+// OnlySilence says that nothing but missing answers can keep a group from going to the role service. A server that starts anew
+// gives none for a moment.
+func OnlySilence(found Found) bool {
+	heard := slices.DeleteFunc(slices.Clone(found.Builds), func(b Build) bool { return b.Err != nil })
+	why := builds(found.Rule, heard)
+	if !errors.Is(found.ConnectionsErr, natscensus.ErrServerSilent) {
+		why = append(why, listeners(found.Connections, found.ConnectionsErr)...)
+	}
+	why = append(why, strays(slices.DeleteFunc(slices.Clone(found.Strays), func(s Store) bool { return s.State == StoreUnknown }))...)
+	if found.Sessions.State != StoreUnknown && found.Sessions.State != StoreLeaderless {
+		why = append(why, sessions(found.Sessions)...)
+	}
+	return len(why) == 0
 }
 
 func builds(rule natsversion.HubRule, all []Build) []string {

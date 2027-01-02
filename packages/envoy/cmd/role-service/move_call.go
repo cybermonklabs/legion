@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/movecheck"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -22,12 +23,15 @@ const (
 	logServersSetting    = "NATS_SERVER_ADDRESSES"
 	ownServersSetting    = "NATIVE_NATS_SERVER_ADDRESSES"
 	noServersOfItsOwn    = "none"
+	dispatchSetting      = "ENVOY_DISPATCH_IDENTITY"
+	noDispatch           = "none"
 	leaveFileVersion     = 1
 	nobodyKnowsTheSender = "sender unknown"
 )
 
 // moveCall is what one call of move asks for. Log are the servers of the notification log, and own the role service's own
-// ones, none where the stack has one set.
+// ones, none where the stack has one set. Dispatch is the name under which Dispatch signs in at the role service, and empty
+// where the stack has none.
 type moveCall struct {
 	group     string
 	goal      rolelease.Side
@@ -36,10 +40,12 @@ type moveCall struct {
 	leaveFile string
 	confirmed map[string]bool
 
-	leave    []string
-	key      []byte
-	log, own []movecheck.Server
-	values   server.Values
+	leave       []string
+	key         []byte
+	log, own    []movecheck.Server
+	dispatch    string
+	values      server.Values
+	environment func(name string) (string, bool)
 }
 
 // confirmations are the conditions that no server shows. Each is an argument of its own, so that whoever reads the call reads
@@ -117,6 +123,10 @@ func (c moveCall) withSettings(environ []string) (moveCall, error) {
 		name, value, _ := strings.Cut(entry, "=")
 		set[name] = value
 	}
+	c.environment = func(name string) (string, bool) {
+		value, isSet := set[name]
+		return value, isSet
+	}
 	var err error
 	if c.values, err = server.ReadSettings(environ); err != nil {
 		return c, err
@@ -139,13 +149,20 @@ func (c moveCall) withSettings(environ []string) (moveCall, error) {
 			return c, fmt.Errorf("%s and %s both hold %s=%s", logServersSetting, ownServersSetting, server.Name, server.Address)
 		}
 	}
+	switch c.dispatch = set[dispatchSetting]; {
+	case c.dispatch == "":
+		return c, fmt.Errorf("%s is required, and is %s on a stack without a Dispatch", dispatchSetting, noDispatch)
+	case c.dispatch == noDispatch:
+		c.dispatch = ""
+	default:
+		if _, err := native.RoleServiceDispatchScope(c.dispatch); err != nil || strings.ContainsAny(c.dispatch, "/,") {
+			return c, fmt.Errorf("%s: %q is not the <machine id> of an entry dispatch/<machine id>/*=<account> of BROKER_NATS_SERVICES", dispatchSetting, c.dispatch)
+		}
+	}
 	if c.isStatus {
 		return c, nil
 	}
-	key, err := bus.LoadMessageIDKey(func(name string) (string, bool) {
-		value, isSet := set[name]
-		return value, isSet
-	})
+	key, err := bus.LoadMessageIDKey(c.environment)
 	switch {
 	case err != nil:
 		return c, err

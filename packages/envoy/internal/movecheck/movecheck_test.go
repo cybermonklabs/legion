@@ -132,6 +132,47 @@ func TestNoAnswerAndARefusalHaveWordsOfTheirOwn(t *testing.T) {
 	require.Len(t, said, len(states))
 }
 
+func TestOnlyAMissingAnswerIsSilence(t *testing.T) {
+	t.Parallel()
+	silent := map[string]func(*movecheck.Found){
+		"a server that says no build": func(f *movecheck.Found) { f.Builds[1].Err = errors.New("connection refused") },
+		"a list of connections without one server's answer": func(f *movecheck.Found) {
+			f.Connections, f.ConnectionsErr = nil, fmt.Errorf("log-2: %w", natscensus.ErrServerSilent)
+		},
+		"a store of the role service without an answer": func(f *movecheck.Found) { f.Strays[1].State = movecheck.StoreUnknown },
+		"the store of the sessions without an answer":   func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreUnknown },
+		"the store of the sessions without a leader":    func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreLeaderless },
+	}
+	real := map[string]func(*movecheck.Found){
+		"a build that nobody knows": func(f *movecheck.Found) { f.Builds[0].Build.GitCommit = "" },
+		"a server of another name":  func(f *movecheck.Found) { f.Builds[0].Said = "log-9" },
+		"an old listener": func(f *movecheck.Found) {
+			f.Connections = append(f.Connections, connected("log-1", "envoy-listener old"))
+		},
+		"no listener":                              func(f *movecheck.Found) { f.Connections = nil },
+		"a server that no setting names":           func(f *movecheck.Found) { f.ConnectionsErr = errors.New("log-9 is not declared") },
+		"a store that is on the wrong servers":     func(f *movecheck.Found) { f.Strays[0].State = movecheck.StoreReady },
+		"one of those without a leader":            func(f *movecheck.Found) { f.Strays[0].State = movecheck.StoreLeaderless },
+		"a store that nobody may ask for":          func(f *movecheck.Found) { f.Strays[0].State = movecheck.StoreForbidden },
+		"no store of the sessions":                 func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreAbsent },
+		"a store of the sessions behind a refusal": func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreForbidden },
+	}
+	for name, change := range silent {
+		found := ready()
+		change(&found)
+		require.NotEmpty(t, movecheck.Obstacles(found), name)
+		require.True(t, movecheck.OnlySilence(found), name)
+	}
+	for name, change := range real {
+		found := ready()
+		change(&found)
+		require.NotEmpty(t, movecheck.Obstacles(found), name)
+		require.False(t, movecheck.OnlySilence(found), name)
+		silent["a server that says no build"](&found)
+		require.False(t, movecheck.OnlySilence(found), "%s, beside a missing answer", name)
+	}
+}
+
 func TestEverythingInTheWayIsNamedAtOnce(t *testing.T) {
 	t.Parallel()
 	found := ready()
