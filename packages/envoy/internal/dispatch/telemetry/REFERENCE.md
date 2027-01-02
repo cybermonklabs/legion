@@ -105,6 +105,45 @@ A failed pass guarantees no correction.
 - The reader's NATS login, with the info, pull and acknowledgement of its two durables and every reply inbox (`natsgrant.ClickHouse`): a user and password for `eventstoreaccess.ReaderConfig`, or a static nkey user, its seed in a file, for `eventstoreaccess.ReaderNkeyConfig`.
 - The users of `legion_reader` and `legion_dispatch_reader`.
 
+## The worker's check of the store's copies
+
+A Dispatch process whose roles include `worker` checks each copy of the store (`StoreCheck`, `storecheck.go`; its runner is `cmd/dispatch/event_store_check.go`) and publishes counts alone on its `/metrics`. It reads each URL of `DISPATCH_CLICKHOUSE_REPLICA_URLS`, copy 0 first, or `DISPATCH_CLICKHOUSE_URL` alone as copy 0 where that setting is unset, as the schema login, through a client that takes no proxy from the environment and follows no redirect (`eventstoreaccess.NewPinnedClient`). It sends the fixed statements of `CheckStatements` and no other; none takes a value from a row or from a caller. It writes no log line. Nothing waits for it: it takes no migration key, and neither the migrations nor a pass of the projects reads what it does.
+
+Its phases:
+
+- `boot`: each copy once at the process's start, beside the migrations. A version this release holds that a copy does not record yet counts as `pending`, which is no drift, and a copy's definitions are `partial` rather than `fail` while it has pending versions.
+- `done`: each copy once, after the migrations have all applied and the first pass of the projects' visibility after them has succeeded. One read of Dispatch's visibility of each project goes to every copy.
+- `rewrite`: while migration `20261227035900`'s change of `events.github_deliveries` is open on a copy, the rewrite and the open changes, at most once a minute, for at most an hour. It ends at a failure on any copy. A change still open at the hour's end is `unknown`; a reading that fails after one that did not keeps the last counts, `stale`.
+
+Each phase reads each copy for at most 60 seconds and all copies for at most 3 minutes. The items, and the kinds of difference each one counts:
+
+| Item | Kinds | What it reads |
+| --- | --- | --- |
+| `versions` | `pending` (boot), `absent` (done), `unknown`, `mismatched`, `duplicate` | `events.legion_schema_versions`, judged by the migrator's own judge (`pgmigrate.CheckRecorded`) |
+| `definitions` | `absent`, `different`, `extra` | each object of `events` in `system.tables` but the inner tables of materialized views, its `create_table_query` without its `DEFINER` clause hashed (`DefinitionHash`) and compared with `storecheck_definitions.tsv` |
+| `rights` | `missing`, `extra`, `role`, `definer` | the schema login's own `SHOW GRANTS` against `eventstoreaccess.SchemaGrants`, a grant of a role (`role`, no drift, and the item then `partial`), and each object whose `DEFINER` is not `currentUser()` |
+| `keeper` | `no_session` | `system.zookeeper_connection` |
+| `replicas` | `readonly`, `session_expired`, `lost_parts`, `inactive` | `system.replicas` of `events`; measures `queue_age_seconds` and `delay_seconds` |
+| `changes` | `open`, `failed`, `unfinished_ddl` | `system.mutations` of `events`, and `system.distributed_ddl_queue` of the cluster `events` |
+| `rewrite` | `absent`, `open`, `failed`, `old_parts` | migration `20261227035900`'s row of `system.mutations` and the active parts of `github_deliveries` it has still to rewrite; measure `parts_to_do`. A change the store no longer lists is `absent` and `unknown` |
+| `visibility` | `missing`, `extra`, `stale`, `different` | each project's visibility and repositories as the copy holds them, against Dispatch's read (`stale`: the copy's newest event id is below Dispatch's) |
+| `versions_between`, `definitions_between`, `visibility_between` | `different` | each copy after the first against copy 0 |
+
+A read that ClickHouse refuses (for a right the login lacks, code 497, or any other) or that does not end in time is `unknown`, and is not sent again in that phase; a copy that does not answer is `unavailable`.
+
+Its metrics, each labelled `phase` (`boot`, `done`, `rewrite`) and `copy` (the copy's ordinal), and the first five `item`:
+
+- `envoy_dispatch_event_store_check_outcome`: 1 for the item's outcome, 0 for each other, over `state`: `missing` (not run in this process), `partial` (some reads unknown, or the rewrite still open), `unavailable`, `unknown`, `stale`, `fail` (a difference counted) and `pass` (every read read, no difference). Every item starts `missing`.
+- `envoy_dispatch_event_store_check_differences`: the count of each `kind` above.
+- `envoy_dispatch_event_store_check_coverage`: the share of the item's reads, 0 to 1, that were read.
+- `envoy_dispatch_event_store_check_measure`: each `measure` above.
+- `envoy_dispatch_event_store_check_error_code`: the ClickHouse exception code of the item's first refused read, 0 for none.
+- `envoy_dispatch_event_store_check_duration_seconds`: how long the phase's last run read the copy.
+- `envoy_dispatch_event_store_check_completed_timestamp_seconds`: when the phase's last run ended on the copy, in Unix seconds, 0 before its first.
+- `envoy_dispatch_event_store_check_control`, labelled `phase` alone: 1 where the `done` phase's visibility control held: Dispatch's read and each copy read hold projects, and at least one project matched on each. A `visibility` pass with the control at 0 compared nothing.
+
+A reader sees the check work where `done`'s `outcome{state="pass"}` is 1 for each item and copy, with `coverage` 1 and `control` 1. Drift shows as `state="fail"` with the `differences` of the kind that differs.
+
 ## Tables
 
 ### events.legion_schema_versions
