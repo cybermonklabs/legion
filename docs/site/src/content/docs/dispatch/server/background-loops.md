@@ -55,6 +55,9 @@ Passes run about a minute apart, so a notice comes at most about a minute after 
 The workflow snapshot sends that `received_at` with each attempt's report, so a daemon that reads it measures a report's age on the same clock; a snapshot from a Dispatch before that field has none, and the daemon reads no time.
 Each issue waits at most five seconds for its turn at the owner lock, and the issues go in a new order each pass, so an issue whose lock another writer holds delays the others by no more and gets its notice on a later pass; the notices themselves are written under the pass's deadline of a minute.
 The deploy fan-out also scans on a timer, because a pass that failed, or a deploy whose notification reached no process, would otherwise wait for the next deploy, restart or listener reconnect.
+The timer also sets the pace for the issues that wait for their first live result of the deployed program.
+They hear the deploy after the issues that have a live result, and each pass tells at most 5 of them, because each event can start an agent's session and one deploy can concern tens of them.
+Who was told is read from the events, so a restart leaves no issue out.
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
 A settlement that was stopped at its time limit stores there how often that happened and when it is due again, and the resumption goes by that time.

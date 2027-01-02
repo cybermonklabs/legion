@@ -21,6 +21,7 @@ depends_on:
   dispatch-refs: build
   dispatch-store: build
   dispatch-text: build
+  dispatch-versions: build
   envoy: build
   envoy-ci-evidence: build
   envoy-eventline: build

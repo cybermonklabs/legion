@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -19,7 +20,7 @@ func (c *ComparisonReader) ReadCloseDeliveryCoverage(ctx context.Context, check 
 			c.holds(ctx, repository, commit, merge)
 		}
 	}
-	if ReadsTheLiveDeploy(check) {
+	if docs.ReadsTheLiveDeploy(check) {
 		if deploy := check.PassStands.Deploy; deploy != nil {
 			read(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit)
 		}
@@ -58,7 +59,7 @@ func closeBuildDeliveryCoverage(repo, commit, repository, merge string, holds ma
 
 // CloseDeliveryCoverageError reports an unread comparison that can affect a delivery's verdict.
 func CloseDeliveryCoverageError(check displaymodel.CheckBlock, repository, merge string, holds map[[3]string]core.HoldRead) error {
-	if ReadsTheLiveDeploy(check) {
+	if docs.ReadsTheLiveDeploy(check) {
 		if deploy := check.PassStands.Deploy; deploy != nil &&
 			closeBuildDeliveryCoverage(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit, repository, merge, holds) == delivery.HoldUnknown {
 			return fmt.Errorf("read whether deployed build %s in %s contains merge %s", deploy.Commit, repository, merge)
@@ -74,7 +75,7 @@ func CloseDeliveryCoverageError(check displaymodel.CheckBlock, repository, merge
 }
 
 func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merge string, holds map[[3]string]core.HoldRead) displaymodel.CheckPassStands {
-	if ReadsTheLiveDeploy(check) {
+	if docs.ReadsTheLiveDeploy(check) {
 		if deploy := check.PassStands.Deploy; deploy != nil &&
 			closeBuildDeliveryCoverage(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit, repository, merge, holds) == delivery.Holds {
 			return check.PassStands
