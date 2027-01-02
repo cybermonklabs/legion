@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a project that does not exist, and for a private project the caller may not read, with one body for both.",
 			contracts.IssueTitleMax, relatedExcludeLimit, SearchOwnWindowBudgetDescription(core.RelatedVectorArmsLead)),
 		Handler:    (&Server{Server: s}).postRelatedSearchV2,
-		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms, store.OwnerPicksSearchCandidates},
 		Resource:   "related-searches", Kind: routing.KindComputation, DelegationRead: true,
 		Query: relatedSearchV2Query{},
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: RelatedRequest{}},

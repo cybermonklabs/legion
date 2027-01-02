@@ -58,7 +58,15 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound
 	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound), searchBM25ReadPlanReset)
 }
 
-func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (searchBM25Read, error) {
+func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (read searchBM25Read, err error) {
+	err = store.AsOwner(ctx, tx, store.OwnerPicksSearchCandidates, func(tx pgx.Tx) error {
+		read, err = pickBM25Candidates(ctx, tx, parameters, deadline, reset)
+		return err
+	})
+	return read, err
+}
+
+func pickBM25Candidates(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (searchBM25Read, error) {
 	boundClock := parameters.boundClock()
 	var engine searchEngine
 	if parameters.Engine != nil {

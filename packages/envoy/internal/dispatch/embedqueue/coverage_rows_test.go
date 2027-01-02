@@ -365,8 +365,7 @@ func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
 					switch {
 					case sent.sql == mainCoverageQuery || sent.sql == mainRouteCoverageStatement:
 						t.Errorf("identity %q: the route sent main's coverage statement", identity)
-					case strings.HasPrefix(text, "begin"), strings.HasPrefix(text, "set local"), text == "rollback",
-						text == "lock table public.search_upkeep_switched in row share mode":
+					case strings.HasPrefix(text, "begin"), strings.HasPrefix(text, "set local"), text == "rollback":
 					case strings.Contains(text, "from search_upkeep_state where id"), strings.Contains(text, "from server_processes"):
 					case strings.HasPrefix(text, "select"), strings.HasPrefix(text, "with"):
 						reads++

@@ -1853,7 +1853,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The window writer is repaired in a separate deployment before the migration that replaces the compatibility probe, because an invocation already open can retain the preceding function body.
   An image rollback keeps the newer schema, so the older release must read queued window text and restore current text and covers before it settles a vector.
   Before the switch, the server's fold and coverage read use objects of the older upkeep.
-  Each of their transactions first takes the record's table in `row share` mode (`HoldKeptTriggers` and `HoldUpkeepSwitch` in `internal/dispatch/upkeep/gate.go`), so a removal of those objects that takes it in `exclusive` mode waits for that work.
+  Each of their transactions first takes the record's table in `row share` mode (`HoldKeptTriggers` and `HoldUpkeepSwitchSQL` in `internal/dispatch/upkeep/gate.go`), so a removal of those objects that takes it in `exclusive` mode waits for that work.
+  The coverage read takes it in the message of its begin, in front of the statement that takes its snapshot, which on a request pool is the one that gives it its reader.
 
 - The holder of the search upkeep and that of the embedding queue ask once a second whether they may run, and not before each batch, because a batch can come many times a second and the answer seldom changes.
   Each write still proves the hold and the marking state in its own transaction, so an answer that no longer holds can cost a look or a model call, but never a write.
@@ -2412,6 +2413,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A boot that finds the extension, or creates it, ranks with BM25 at once, and an answer is marked `indexes_building` while a search index is not built, other than `search_items_author`, whose lack leaves nothing out, and the `search_items_project_kind_*` ones, which only the lists and the counts of a filtered meaning search read, unless the question holds stop words alone or the answer's meaning half already marked it.
   So a database moves from one ranking to the other with no state of its own: the mark says what an answer can miss, as in every other index build.
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
+  Each route that reaches the keyword candidates of a search, their count or the match of the related-item check declares `store.OwnerPicksSearchCandidates`, so that those reads still pick in `search_items` and the tables that only its writes keep once they are closed to requests; they take the caller's projects as their filter and answer no text, and the page reads each candidate again at its source row.
+  The page itself still reads `search_items` for an issue that the search names by its key, for the words that a candidate of the meaning list must hold (`searchkit/search_bm25_page.go`), and for an exact phrase (`searchkit/search_exact_number.go`).
 
 - Each search of the present turns `pg_textsearch`'s shared cache of an index's unwritten rows off for its whole transaction (`pg_textsearch.memtable_cache_enabled`), because a search that finds a row which the cache lacks waits there for every other search that reads the index.
   The search then reads those rows from the index's own pages, with the same scores.
