@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -645,5 +646,43 @@ func TestNoClaimGetsFreeWhileTheReadServiceIsAway(t *testing.T) {
 				t.Errorf("another agent's claim of the free issue: status=%d body=%s, want 200", taken.Code, taken.Body.String())
 			}
 		})
+	}
+}
+
+func TestARefusedClaimDoesNotTellWhetherAHiddenHolderRuns(t *testing.T) {
+	t.Parallel()
+	sessions := &apitest.NativeSessions{}
+	listener := httptest.NewServer(http.NotFoundHandler())
+	testcleanup.Add(t, listener.Close)
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		EnvoyURL: listener.URL, EnvoyDirectory: testserver.NativeDirectory(sessions),
+	}), nil)
+	apitest.SeedExec(t, f.Rig.Database, "give the claim to the hidden session", `
+		update issues set claimed_at = now(), claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text) where key = $1`,
+		f.Seen.Issue, apitest.SightHiddenSession)
+	agent := f.Rig.AgentOf(t, apitest.SightControl, apitest.SightSeen)
+	for _, write := range []struct{ name, method, version string }{
+		{"a claim", http.MethodPost, "v1"},
+		{"a claim of version 2", http.MethodPut, "v2"},
+		{"a release", http.MethodDelete, "v1"},
+		{"a release of version 2", http.MethodDelete, "v2"},
+	} {
+		answer := func(stored map[string]time.Time) string {
+			sessions.Stand(apitest.ReadServiceAway(), stored)
+			response := agent(write.method, "/api/"+write.version+"/issues/"+f.Seen.Issue+"/claim", map[string]any{})
+			return strconv.Itoa(response.Code) + " " + response.Body.String()
+		}
+		live := answer(map[string]time.Time{apitest.SightHiddenSession: time.Now()})
+		if !strings.HasPrefix(live, "409 ") || !strings.Contains(live, `"ISSUE_CLAIMED"`) {
+			t.Errorf("%s while the hidden holder is live: %s, want 409 ISSUE_CLAIMED", write.name, live)
+		}
+		for name, stored := range map[string]map[string]time.Time{
+			"ended":               nil,
+			"silent for too long": {apitest.SightHiddenSession: time.Now().Add(-30 * time.Minute)},
+		} {
+			if got := answer(stored); got != live {
+				t.Errorf("%s while the hidden holder is %s: %s, want what a live one gives: %s", write.name, name, got, live)
+			}
+		}
 	}
 }

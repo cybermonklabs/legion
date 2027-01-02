@@ -27,7 +27,9 @@ const (
 	serviceRecordWait     = time.Second
 )
 
-var errAbsenceUnknown = errors.New("nothing says that the session stopped: the read service, which writes the presence of native sessions, is away or not back for long enough")
+// ErrAbsenceUnknown reports a session that nothing says is live, while nothing can say that it ended either.
+// Session and SessionPlugin give it, and it is ErrUnavailable and ErrUnreachable too.
+var ErrAbsenceUnknown = errors.New("nothing says that the session stopped: the read service, which writes the presence of native sessions, is away or not back for long enough")
 
 // SessionsClient is what a Direct needs of envoybus.DispatchSessions, whose comments say what each
 // error means.
@@ -197,7 +199,7 @@ func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session,
 			switch {
 			case errors.Is(err, ErrNotFound):
 				return nil
-			case errors.Is(err, errAbsenceUnknown):
+			case errors.Is(err, ErrAbsenceUnknown):
 				unknown.Store(true)
 				return nil
 			}
@@ -244,6 +246,9 @@ func (d *Direct) SessionPlugin(ctx context.Context, sessionID string) (plugin, v
 func (d *Direct) sessionFailure(sessionID string, err error) error {
 	if err == nil || errors.Is(err, ErrNotFound) {
 		return err
+	}
+	if errors.Is(err, ErrAbsenceUnknown) {
+		return unreachable(fmt.Errorf("%w: the session %s: %w", ErrUnavailable, sessionID, err))
 	}
 	return d.failure("the session "+sessionID, err)
 }
@@ -292,9 +297,9 @@ func (d *Direct) judged(ctx context.Context, sessionID string, handoff bool) (Se
 	case present && found.State == StateLive:
 		return found, record, nil
 	case unread != nil || !service.AbsenceKnown(now):
-		cause := errAbsenceUnknown
+		cause := ErrAbsenceUnknown
 		if unread != nil {
-			cause = fmt.Errorf("%w: %w", errAbsenceUnknown, unread)
+			cause = fmt.Errorf("%w: %w", ErrAbsenceUnknown, unread)
 		}
 		return Session{}, native.Presence{}, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: cause}
 	case present:

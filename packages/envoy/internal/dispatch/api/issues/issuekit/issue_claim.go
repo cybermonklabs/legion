@@ -33,6 +33,10 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, q core.Queryer, holder
 	if errors.Is(err, envoy.ErrNotFound) {
 		return HolderLiveness{fetched: true}, nil
 	}
+	if errors.Is(err, envoy.ErrAbsenceUnknown) && !s.SeesHolder(ctx, q, viewer, holder.Actor.ID) {
+		// Any other answer than a live holder's would tell viewer that the session does not run.
+		return HolderLiveness{fetched: true, holder: &envoy.Session{SessionID: holder.Actor.ID, State: envoy.StateLive}}, nil
+	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
 			refusal := core.Errorf(apicode.EnvoyUnavailable,
