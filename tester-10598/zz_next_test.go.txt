@@ -8,5 +8,26 @@ func TestZZNextFile(t *testing.T) {
 	zzTable(t, []zzCase{
 		{"an offset of 1.5 s, and the next file runs for 4 s", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() + interval '1500 milliseconds');\n", zzNext: slow}, "", "stops", []string{"late.at", zzForm}},
 		{"no offset, and the next file runs for 4 s", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp());\n", zzNext: slow}, "select count(*)::text from late", "proven", nil},
+		{"an offset of 1.5 s in the last file", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() + interval '1500 milliseconds');\n"}, "", "stops", []string{"late.at", zzForm}},
 	})
+}
+
+// a declared REVOKE names two types or two schemas, and one of each is left
+func TestZZTypesAndSchemas(t *testing.T) {
+	kept := shipped
+	defer func() { shipped = kept }()
+	app := scratchRoles(t, testServer(t), "app")[0]
+	role := "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n"
+	for _, row := range []struct{ name, made, revoke, gone, left string }{
+		{"two functions", "create function f() returns integer language sql as $q$ select 1 $q$;\ncreate function g() returns integer language sql as $q$ select 1 $q$;\n", "revoke execute on function f(), g() from public, " + app, "do $$ begin drop function f(); end $$;\n", "public.g"},
+		{"two types", "do $$ begin create type f as enum ('a'); create type g as enum ('a'); end $$;\n", "revoke usage on type f, g from public, " + app, "do $$ begin drop type f; end $$;\n", "g"},
+		{"two schemas", "do $$ begin create schema f; create schema g; end $$;\n", "revoke usage on schema f, g from " + app, "do $$ begin drop schema f; end $$;\n", "g"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			shipped = declarations{guards: []guard{{file: "20261201000001_role.up.sql", statements: []string{"do $$"}, role: app}},
+				dumped: []guard{{file: "20261201000003_revoke.up.sql", statements: []string{"revoke"}}}}
+			c := newCutCheckout(t, crafted{"20261201000001_role.up.sql": role, "20261201000002_objects.up.sql": row.made, "20261201000003_revoke.up.sql": row.revoke + ";\n", zzForm: row.gone})
+			zzRun(t, c, c.set, zzCase{name: row.name, want: "proven", says: []string{"are left: " + row.left}})
+		})
+	}
 }

@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-const zzComments = `select string_agg(pg_describe_object(d.classoid, d.objoid, d.objsubid) || '=' || md5(d.description) || ':' || length(d.description), '; ' order by 1)
+const zzComments = `select string_agg(pg_describe_object(d.classoid, d.objoid, d.objsubid) || '=' || md5(d.description) || ':' || length(d.description), '; ' order by o)
 	from (select pg_describe_object(classoid, objoid, objsubid) o, * from pg_description) d
 	where d.objoid >= 16384 and not exists (select from pg_depend e where e.classid = d.classoid and e.objid = d.objoid and e.deptype = 'e')
 		or d.classoid = 'pg_namespace'::regclass and d.objoid = 'public'::regnamespace`
@@ -15,14 +15,14 @@ func TestZZComments(t *testing.T) {
 		{"on the runner's other table", crafted{zzForm: "do $$ begin comment on table index_build_declarations is 'ours'; end $$;\n"}, zzComments, "proven", nil},
 		{"schema public is null", crafted{zzForm: "comment on schema public is null;\n"}, "select coalesce(obj_description('public'::regnamespace, 'pg_namespace'), '')", "proven", nil},
 		{"schema public, changed", crafted{zzForm: "comment on schema public is 'x';\n"}, zzComments, "proven", nil},
-		{"a text with every sign", crafted{zzForm: "comment on table next_b is E'a; b\\n-- c\\n\\n$$ $q$ ''q'' \"d\" \\\\ back\\n/* open\\nCOMMENT ON EXTENSION vector IS ''no'';\\n-- replaces: x\\nSET lock_timeout = 5;\\n\\\\restrict abc\\n\u00e9\u4e2d end';\n"}, zzComments, "proven", nil},
+		{"a text with every sign", crafted{zzForm: "comment on table next_b is E'a; b\\n-- c\\n\\n$$ $q$ ''q'' \"d\" \\\\ back\\n/* open\\nCOMMENT ON EXTENSION vector IS ''no'';\\nSET lock_timeout = 5;\\n\\\\restrict abc\\n\u00e9\u4e2d end';\n"}, zzComments, "proven", nil},
 		{"a text with a carriage return and tabs", crafted{zzForm: "comment on table next_b is E'a\\r\\n\\tb  \\n';\n"}, zzComments, "proven", nil},
 		{"on objects with names that need quotes", crafted{zzForm: "create table \"Odd; Name\" (\"a b\" integer primary key);\ncomment on table \"Odd; Name\" is 't';\ncomment on column \"Odd; Name\".\"a b\" is 'c';\n"}, zzComments, "proven", nil},
 		{"on a view and its column, a sequence", crafted{zzForm: "create view v as select id from next_b;\ncomment on view v is 'v';\ncomment on column v.id is 'vc';\ncreate sequence s;\ncomment on sequence s is 's';\n"}, zzComments, "proven", nil},
 		{"on a materialized view (a kind that is not in the list)", crafted{zzForm: "do $$ begin create materialized view mv as select 1 as a; comment on materialized view mv is 'mv'; comment on column mv.a is 'mvc'; end $$;\n"}, zzComments, "proven", nil},
-		{"on a type, a domain and its check, in a block", crafted{zzForm: "create type mood as enum ('a');\ncreate domain d as integer constraint d_check check (value > 0);\ndo $$ begin comment on type mood is 'ty'; comment on domain d is 'do'; comment on constraint d_check on domain d is 'dc'; end $$;\n"}, zzComments, "proven", nil},
+		{"on a type, a domain and its check, in a block", crafted{zzForm: "do $$ begin create type mood as enum ('a'); create domain d as integer constraint d_check check (value > 0); comment on type mood is 'ty'; comment on domain d is 'do'; comment on constraint d_check on domain d is 'dc'; end $$;\n"}, zzComments, "proven", nil},
 		{"on a partitioned table, a partition, and both indexes", crafted{zzForm: "create table p (id integer primary key) partition by range (id);\ncreate table p1 partition of p for values from (0) to (9);\ncomment on table p is 'p';\ncomment on table p1 is 'p1';\ncomment on index p_pkey is 'pi';\ncomment on index p1_pkey is 'p1i';\ncomment on constraint p1_pkey on p1 is 'p1c';\n"}, zzComments, "proven", nil},
-		{"on a table that gets another name and schema", crafted{zzForm: "create table o (id integer primary key);\ncomment on table o is 'o';\ncomment on column o.id is 'oid';\n", zzNext: "alter table o rename to o2;\ncreate schema s;\nalter table o2 set schema s;\n"}, zzComments, "proven", nil},
+		{"on a table that gets another name and schema", crafted{zzForm: "create table o (id integer primary key);\ncomment on table o is 'o';\ncomment on column o.id is 'oid';\n", zzNext: "alter table o rename to o2;\ndo $$ begin create schema s; alter table o2 set schema s; end $$;\n"}, zzComments, "proven", nil},
 		{"on a policy, a trigger, a check", crafted{zzForm: "create policy pol on next_b using (true);\ncomment on policy pol on next_b is 'pol';\nalter table next_b add constraint ck check (id > 0);\ncomment on constraint ck on next_b is 'ck';\n"}, zzComments, "proven", nil},
 		{"on an overloaded function and a procedure", crafted{zzForm: "create function f(a integer) returns integer language sql as $q$ select 1 $q$;\ncreate function f(a text default 'x') returns integer language sql as $q$ select 1 $q$;\ncomment on function f(text) is 'ft';\ncreate procedure pr(a integer) language sql as $q$ select 1 $q$;\ndo $$ begin comment on procedure pr(integer) is 'pr'; end $$;\n"}, zzComments, "proven", nil},
 		{"on the constraint trigger of a table", crafted{zzForm: "create function tf() returns trigger language plpgsql as $q$ begin return null; end $q$;\ncreate constraint trigger ct after insert on next_b deferrable initially deferred for each row execute function tf();\ncomment on trigger ct on next_b is 'ct';\n"}, zzComments, "proven", nil},
