@@ -776,13 +776,10 @@ func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time
 		if event.kind == expertPressListenerFirstByte && event.sql == "POST /v1/messages/send" {
 			sawSend = true
 		}
-		if event.kind != expertPressQuery {
-			continue
-		}
 		switch sql := strings.TrimSpace(event.sql); {
-		case from.IsZero() && strings.HasPrefix(sql, "select comment_id::text") && strings.HasSuffix(sql, "for update"):
+		case from.IsZero() && strings.HasPrefix(sql, "update comment_deliveries set claimed_at"):
 			from = event.start
-		case sawSend && strings.HasPrefix(sql, "update comment_deliveries d"):
+		case sawSend && strings.HasPrefix(sql, "update comment_deliveries") && strings.Contains(sql, "set envelope_id"):
 			settlePID = event.pid
 		case !from.IsZero() && settlePID != 0 && event.pid == settlePID && sql == "commit":
 			t.Logf("first_attempt_client_bounds offset=%s elapsed=%s start=attempt_claim_start end=settle_commit_end settle_backend_pid=%d",

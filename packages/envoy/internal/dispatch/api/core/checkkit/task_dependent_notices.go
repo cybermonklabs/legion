@@ -103,7 +103,7 @@ func owedCheckDefectNotices(ctx context.Context, q core.Queryer, issue string, c
 	var owed []string
 	if err := q.QueryRow(ctx, `select coalesce(array_agg(defect order by position), '{}')
 		from unnest($1::text[]) with ordinality as owed(defect, position)
-		where not exists (select 1 from delivery_intents notice where notice.dedupe_id = $2 || defect)`,
+		where not exists (select 1 from comment_deliveries notice where notice.send_key = $2 || defect)`,
 		results, core.CheckDefectNoticeKeyPrefix).Scan(&owed); err != nil {
 		return nil, fmt.Errorf("read the check defects of %s owed a notice: %w", issue, err)
 	}

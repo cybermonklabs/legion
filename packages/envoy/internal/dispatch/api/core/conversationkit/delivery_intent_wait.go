@@ -53,10 +53,11 @@ func (s *Server) AwaitRelayOutcome(
 
 func (s *Server) relayReceipts(ctx context.Context, write core.DeliveryWrite, intents []string) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select receipt_event_id from delivery_intents
-		where id = any($1::uuid[]) and receipt_event_id is not null
-		order by receipt_event_id
-	`, intents)
+		select send_receipt_event_id from comment_deliveries
+		where comment_id = $1 and delivery_attempt_wait_key(comment_id, target, attempt) = any($2::text[])
+		  and send_receipt_event_id is not null
+		order by send_receipt_event_id
+	`, write.PostID, intents)
 	if err == nil {
 		var receipts []int64
 		if receipts, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err == nil {

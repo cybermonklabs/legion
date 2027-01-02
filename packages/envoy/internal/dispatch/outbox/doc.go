@@ -14,8 +14,8 @@
 // (sessionanswers.List) lists what a person wrote to a session from two sources. One is the
 // session's event_recipients rows: recordBatch, or lateCopies once the event is published, records
 // one for an event with no mark once a copy reached the session, and a broker writes them at the
-// commit unless events.Broker.LeaveRecipients told it not to. The other is the session's mentions and messages: their intents while
-// pending, and their attempts once Envoy took them. A reader with commandOutcomes also gets each
+// commit unless events.Broker.LeaveRecipients told it not to. The other is the attempts to deliver the session's mentions and
+// messages, those that wait in the queue and those that Envoy took. A reader with commandOutcomes also gets each
 // command that the session accepted and that failed with a recorded outcome or the exact stopped
 // receipt; any other reader gets such a command only where another source lists it. The Claude Code
 // plugin shows that list to its agents when a session starts and when a subagent starts, and the

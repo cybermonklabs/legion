@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/releaseonepin"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type statementLog struct {
@@ -181,7 +181,7 @@ func TestReleaseOneTakesWhatEachGuardSkipLeaves(t *testing.T) {
 		post := baseRecordedKeptAttempt(t, rig)
 		var read bool
 		if err := rig.Database.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from kept_delivery_expiries k join comment_deliveries d on `+store.KeptAttemptQueuedSQL+` where k.post_id = $1::uuid)`,
+			select exists (select 1 from comment_deliveries d where d.comment_id = $1::uuid and `+attempts.KeptCopyEndedSQL("d")+`)`,
 			post).Scan(&read); err != nil {
 			t.Fatalf("read the kept ends release 1 settles: %v", err)
 		}

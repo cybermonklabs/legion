@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -99,24 +100,19 @@ func TestTheRenewalOfClaimsRunsBesideAWriterOfTheAttemptsOfTwoIssues(t *testing.
 func TestTheEndOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 	const role, envelope = "kept-copy-of-a-relay", "kept-by-the-relay"
 	for _, tc := range []struct {
-		name string
-		end  func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error
+		name     string
+		recorded bool
+		end      func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error
 	}{
-		{"read from its notice", func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
+		{"read from its notice", false, func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
 			return inHolderTransaction(ctx, outbox.deps, outbox.instance, "the notice of a kept copy",
 				func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 					written, _, err := settleKeptDelivery(ctx, outbox.deps, tx, post, bus.KeptCopyExpiry{EventID: envelope, Role: role})
 					return written, err
 				})
 		}},
-		{"recorded before", func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
-			end := store.KeptDeliveryExpiry{EnvelopeID: envelope, Role: role, PostKind: post.Kind, PostID: post.ID}
-			if _, err := outbox.deps.Store.Pool.Exec(ctx, `
-				insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ($1, $2, $3, $4)`,
-				end.EnvelopeID, end.Role, end.PostKind, end.PostID); err != nil {
-				return err
-			}
-			return settleRecordedKeptEnd(ctx, outbox.deps, outbox.instance, end)
+		{"recorded before", true, func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
+			return settleRecordedKeptEnd(ctx, outbox.deps, outbox.instance, attempts.KeptCopy{PostID: post.ID, Role: role, EnvelopeID: envelope})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,6 +122,11 @@ func TestTheEndOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 			post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
 			pending := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: sqlNull, state: model.DeliveryStatePending, failure: sqlNull}
 			seedRoleAttempts(t, rig.database, post, role, pending)
+			if tc.recorded {
+				seedExec(t, rig.database, "the end of the copy, recorded before the relay's commit", `
+					insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ($1, $2, $3, $4)`,
+					envelope, role, post.Kind, post.ID)
+			}
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			relay := beginBeside(t, rig.database)
 			if _, err := relay.Exec(ctx, `update comment_deliveries set state = 'queued', envelope_id = $2 where comment_id = $1`, post.ID, envelope); err != nil {

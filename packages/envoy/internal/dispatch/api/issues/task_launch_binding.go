@@ -185,7 +185,7 @@ func (s *Server) refuseUncheckedTaskLaunch(ctx context.Context, write *runReport
 	}
 	key := "task-launch-check:" + attempt + ":" + architect
 	var sent bool
-	if err := write.tx.QueryRow(ctx, `select exists(select 1 from delivery_intents where dedupe_id = $1)`, key).Scan(&sent); err != nil || sent {
+	if err := write.tx.QueryRow(ctx, `select exists(select 1 from comment_deliveries where send_key = $1)`, key).Scan(&sent); err != nil || sent {
 		return refused, err
 	}
 	notices := []legionkit.TaskNoticeMessage{{Session: architect, Body: reason, DedupeID: key}}
