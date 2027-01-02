@@ -154,7 +154,9 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	var names []string
 	for range 3 {
 		if len(names) != 0 {
+			waited := time.Now()
 			afterTheSecondOf(t, names[len(names)-1])
+			t.Logf("DIAG wait %s", time.Since(waited))
 		}
 		before := bucket.names()
 		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
@@ -169,7 +171,9 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 
 	last := names[len(names)-1]
 	for _, page := range []string{`{not valid JSON}`, `{"items": [{"name": "events/2026`, `{"items": [{"name": 7}]}`, ``} {
+		waited := time.Now()
 		afterTheSecondOf(t, last)
+		t.Logf("DIAG wait %s", time.Since(waited))
 		bucket.setLaterPage(page)
 		before := bucket.names()
 		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
@@ -182,6 +186,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 	bucket.clearLaterPage()
 	t.Logf("the seven runs of the backup script took %s", time.Since(backingUp))
+	t.Logf("DIAG backups:\n%s", source.query(t, "default", "", "SELECT name, status, toString(start_time), toString(end_time) FROM system.backups ORDER BY start_time FORMAT TSV"))
 	source.stop(t)
 
 	started := time.Now()
@@ -326,7 +331,10 @@ func runBackup(t *testing.T, script string, s *server, client, endpoint, api str
 	t.Helper()
 	bin := t.TempDir()
 	require.NoError(t, os.Symlink(s.binary, filepath.Join(bin, "clickhouse")))
-	cmd := exec.CommandContext(t.Context(), "bash", script)
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", `PS4='+ ${EPOCHREALTIME} '; BASH_XTRACEFD=3; set -x; . "$0"`, script)
+	trace, err := os.CreateTemp(t.TempDir(), "xtrace")
+	require.NoError(t, err)
+	cmd.ExtraFiles = []*os.File{trace}
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+":"+os.Getenv("PATH"),
 		eventstore.BackupHostEnv+"=127.0.0.1",
@@ -342,6 +350,8 @@ func runBackup(t *testing.T, script string, s *server, client, endpoint, api str
 	began := time.Now()
 	out, err := cmd.CombinedOutput()
 	t.Logf("the backup script, %s: %s", time.Since(began), out)
+	traced, _ := os.ReadFile(trace.Name())
+	t.Logf("DIAG xtrace:\n%s", traced)
 	return string(out), err
 }
 
