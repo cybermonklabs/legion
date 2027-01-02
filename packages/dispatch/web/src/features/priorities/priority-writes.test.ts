@@ -10,11 +10,11 @@ import { answerPriorityPatches, PRIORITY_TITLE_CHANGED } from "../../__tests__/s
 import { ApiError, api } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import type { WriteAnswer } from "../../components/field-arrival";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { ofKind } from "../writes/write-kind";
 import type { Write } from "../writes/write-rows";
-import type { WriteAnswer } from "./field-arrival";
 import { priorityTextWrite } from "./priority-write-kinds";
 import {
   aheadOf,

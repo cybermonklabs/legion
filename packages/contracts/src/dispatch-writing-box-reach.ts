@@ -267,7 +267,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
   {
     box: "priority-title",
     covered: false,
-    files: ["packages/dispatch/web/src/features/priorities/InPlaceField.tsx"],
+    files: ["packages/dispatch/web/src/components/InPlaceField.tsx"],
     reach: "/priorities/<ID>, the Title heading",
     reason: "A title is one line of text that holds no markup, so the box takes no picker.",
     write: "priority-title",
