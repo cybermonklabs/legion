@@ -56,9 +56,9 @@ ROWS = (
      'image': ('opt/legion/pi-legion/', 'opt/legion/claude-envoy/legion/')},
     {'row': 'versions', 'says': 'Version checks between daemon and plugins', 'estimate': 10457,
      'counts': rf'{API}(contract_\w+|contracts|shaping|version)\.go|{SUPERVISE}plugin\.go|{CONTRACTS}src/(legion-api|daemon-contract)\.ts',
-     'files': (API + 'contract_', API + 'contracts.go', API + 'shaping.go', API + 'version.go', SUPERVISE + 'plugin.go', CONTRACTS + 'fixtures/daemon-api/',
-               CONTRACTS + 'src/daemon-contract.ts', 'scripts/check-daemon-api-contract.sh', 'scripts/daemon-contract.sh'),
-     'words': {'stale_plugin': CODE, 'daemonApiVersion': CODE, 'LegionOwedRequest': CODE, 'LegionTurnOutcomeRequest': CODE,
+     'files': (API + 'contract_', API + 'contracts.go', API + 'shaping.go', SUPERVISE + 'plugin.go', CONTRACTS + 'fixtures/daemon-api/contracts/',
+               'scripts/check-daemon-api-contract.sh'),
+     'words': {'stale_plugin': CODE, 'LegionOwedRequest': CODE, 'LegionTurnOutcomeRequest': CODE,
                'LegionClaimTaskRequest': CODE}},
     {'row': 'api', 'says': "The daemon's HTTP API for agents", 'estimate': 7923, 'counts': rf'{API}(?!contract_|contracts\.|shaping\.|version\.)\w+\.go',
      'files': tuple(f'{API}{name}.go' for name in ('claim_task', 'handoff', 'owed', 'wait')),
@@ -362,7 +362,7 @@ def self_test():
         before, after, old_image, clean_image = commit(old), commit(clean), image(files, commands, words), image()
         whole('the control alone', 'EVERY ROW FOUND', '', before, old_image, None, None)
         good = whole('everything gone', 'PASS', '', before, old_image, after, clean_image)
-        if good['now'] and good['now']['new']["the daemon's side"] != 2 or good['control'] and good['control']['lines']['versions'] != 6:
+        if good['now'] and good['now']['new']["the daemon's side"] != 2 or good['control'] and good['control']['lines']['versions'] != 4:
             faults.append(f"the lines are wrong: {good['now']['new']} and {good['control']['lines']}")
         whole('nothing gone', 'FAIL', 'acp_roles', before, old_image, before, old_image)
         whole('no image', 'UNKNOWN', 'no image was read', before, old_image, after, None)

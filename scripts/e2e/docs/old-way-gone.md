@@ -9,6 +9,7 @@ The script has one row for each part of Legion v1:
 
 - Legion's parts of the plugins for Oh My Pi, Claude Code and Codex.
 - The version checks between the daemon and these plugins.
+  The one version number that the daemon still sends, `daemonApiVersion`, does not count.
 - The daemon's HTTP API for agents.
   Each route of `packages/daemon/internal/api` counts, except those of the controller, the operator and a health or state read, which the script lists in `KEPT`.
   So a new route for an agent counts too.
