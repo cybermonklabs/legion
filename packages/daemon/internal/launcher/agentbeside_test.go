@@ -172,6 +172,56 @@ func TestAProgramBesideFindsWhatItsLastStartKept(t *testing.T) {
 	}
 }
 
+func TestTheEarlierFilesOfAProgramBesideAreTakenOnceAndFromTheirOwnPlace(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		before func(t *testing.T, home, state string)
+		want   string
+	}{
+		"at the first start of this release": {before: func(*testing.T, string, string) {}, want: "earlier"},
+		"not after a start that kept nothing": {before: func(t *testing.T, _, state string) {
+			if err := os.MkdirAll(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"not through a link": {before: func(t *testing.T, home, _ string) {
+			agent := filepath.Join(home, "agent")
+			if err := os.Rename(agent, agent+"-elsewhere"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(agent+"-elsewhere", agent); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := agentManager(t)
+			m.role = "a"
+			home := t.TempDir()
+			settings := agentrun.Settings{Journal: filepath.Join(home, "agent", "journal")}
+			earlier, state := besideStateOf(settings), m.besideState(settings)
+			if err := os.MkdirAll(earlier, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(earlier, "kept"), []byte("earlier"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tc.before(t, home, state)
+			if err := m.makeBesideState(settings, 7); err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Lstat(state); err != nil || !info.IsDir() {
+				t.Fatalf("the program's own directory %s is not there: %v", state, err)
+			}
+			found, err := os.ReadFile(filepath.Join(state, "kept"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) || string(found) != tc.want {
+				t.Errorf("the program finds %q (%v), want %q", found, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestBesideOutlivesTheRun(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

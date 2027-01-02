@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/legionacp"
@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -69,14 +70,28 @@ func (m *manager) besideState(settings agentrun.Settings) string {
 
 func (m *manager) makeBesideState(settings agentrun.Settings, generation uint64) error {
 	state, earlier := m.besideState(settings), besideStateOf(settings)
-	if err := rolefile.MakeDirectories(state, 0o700); err != nil || state == earlier || generation == 1 {
+	_, missing := os.Lstat(state)
+	if err := rolefile.MakeDirectories(state, 0o700); err != nil || state == earlier || generation == 1 || !errors.Is(missing, fs.ErrNotExist) {
 		return err
 	}
-	err := syscall.Rename(earlier, state)
-	if err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, syscall.EEXIST) {
+	if err := moveBesideState(earlier, state); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		m.logf("launcher: role %s: what the programs beside the agent kept under an earlier release stays in %s, and they start without it: %v", m.role, earlier, err)
 	}
 	return nil
+}
+
+func moveBesideState(earlier, state string) error {
+	from, earlierName, err := rolefile.Walk(earlier)
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(from)
+	to, stateName, err := rolefile.Walk(state)
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(to)
+	return unix.Renameat(from, earlierName, to, stateName)
 }
 
 type besidePrograms struct {
