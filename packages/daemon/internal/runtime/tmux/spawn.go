@@ -79,7 +79,7 @@ var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true, shimwire.ProcessKeyFileVariable: true}
 
 var ownedNames = func() map[string]bool {
-	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}
+	owned := map[string]bool{"PATH": true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
 		for name := range set {
 			owned[name] = true
@@ -463,7 +463,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
-	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
+	prompt, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -547,7 +547,6 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		return runtime.Locator{}, runtime.NoProcessStarted(err)
 	}
 	host := Host{StateDir: r.stateDir, Modes: r.pane.Modes()}
-	var backendPairs []string
 	if runner, ok := launcher.(agentRunner); ok {
 		*start, err = runner.agentRun(spec, host, paneRun{promptFile: promptFile, workDir: workDir, providerEnvDir: r.providerEnvDir,
 			stateHome: r.paneEnvironment()["XDG_STATE_HOME"], sessionDatabase: r.sessionInDatabase(backend)})
@@ -556,14 +555,6 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	}
 	if err != nil {
 		return runtime.Locator{}, err
-	}
-	if promptArms != "" {
-		name := runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)
-		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm manifest", promptArms, r.pane.Modes())
-		if err != nil {
-			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
-		}
-		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
 	}
 	own := runtime.TmuxLocator{Generation: spec.Generation}
 	command := launcherShellCommand(launcherCommand{
@@ -593,7 +584,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		DispatchBroker:  broker,
 		OMPSettingsFile: settingsFile,
 	}, files)
-	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), own)
+	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(pairs, command), own)
 	if err != nil {
 		return runtime.Locator{}, err
 	}

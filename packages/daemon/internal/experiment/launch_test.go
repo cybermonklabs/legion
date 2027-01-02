@@ -1,7 +1,6 @@
 package experiment
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -146,17 +145,17 @@ func TestARoleAnExperimentLeavesOutTakesNoArmOfThatExperimentAlone(t *testing.T)
 	}
 }
 
-func TestOnlyEnrolledLiveTrialLaunchesEmitArmText(t *testing.T) {
+func TestEveryDrawPutsItsArmTextInTheOhMyPiPromptAndOnlyAnEnrolledLiveTrialIsMarked(t *testing.T) {
 	const tree, issue = "DEMO-1", "DEMO-2"
 	for _, tc := range []struct {
 		name, declaration, drawMode, drawUnit string
-		carried, wantManifest                 bool
+		carried, liveTrial                    bool
 		noInstructionFile                     bool
 		refusal                               string
 	}{
-		{name: "opted-in issue draw", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "issue", wantManifest: true},
+		{name: "opted-in issue draw", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "issue", liveTrial: true},
 		{name: "arbitrary hash draw", declaration: "mode: hash", drawMode: "hash", drawUnit: "issue"},
-		{name: "opted-in arm without an instruction file", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "issue", noInstructionFile: true, wantManifest: true},
+		{name: "opted-in arm without an instruction file", declaration: "mode: hash, live_trial: true", drawMode: "hash", drawUnit: "issue", noInstructionFile: true, liveTrial: true},
 		{name: "ordinary hash arm without an instruction file", declaration: "mode: hash", drawMode: "hash", drawUnit: "issue", noInstructionFile: true},
 		{name: "explicitly disabled", declaration: "mode: hash, live_trial: false", drawMode: "hash", drawUnit: "issue"},
 		{name: "shipment", declaration: "mode: on, on_variant: treatment", drawMode: "on", drawUnit: "issue"},
@@ -219,7 +218,7 @@ nats_urls: [nats://127.0.0.1:4222]
 				selected, wantText = "control", ""
 			}
 			wantPrompt := ordinary
-			if !tc.wantManifest && wantText != "" {
+			if wantText != "" {
 				wantPrompt += "\n\n" + wantText
 			}
 			recorded := map[string][]record.Assignment{issue: {
@@ -227,9 +226,9 @@ nats_urls: [nats://127.0.0.1:4222]
 				{Experiment: "prompt-trial", Variant: selected, Mode: tc.drawMode, Unit: tc.drawUnit, DrawnAt: &drawnAt, Carried: tc.carried},
 			}}
 			arms := ForLaunch(declared, stateDir).Arms(recorded, tree, issue, claim.RoleImplementer)
-			prompt, manifest, err := runtime.ComposeLaunchPrompt(&runtime.SpawnSpec{
-				Claim: "legion-demo-demo-2-implementer", Generation: 2, Issue: issue, Backend: runtime.BackendOmp,
-				Prompt: runtime.PromptParts{Addressing: "Worker.", VariantInstructions: arms.Instructions},
+			prompt, err := runtime.ComposeLaunchPrompt(&runtime.SpawnSpec{
+				Backend: runtime.BackendOmp,
+				Prompt:  runtime.PromptParts{Addressing: "Worker.", VariantInstructions: arms.Instructions},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -237,23 +236,14 @@ nats_urls: [nats://127.0.0.1:4222]
 			if prompt != wantPrompt {
 				t.Fatalf("prompt = %q, want %q", prompt, wantPrompt)
 			}
-			if !tc.wantManifest {
-				if manifest != "" {
-					t.Fatalf("launch without an opted-in issue draw emitted a manifest: %s", manifest)
-				}
-				return
-			}
-			var envelope struct {
-				Arms []struct {
-					Experiment, Arm, Text string
+			var trial []runtime.VariantInstruction
+			for _, instruction := range arms.Instructions {
+				if instruction.Experiment == "prompt-trial" {
+					trial = append(trial, instruction)
 				}
 			}
-			if err := json.Unmarshal([]byte(manifest), &envelope); err != nil {
-				t.Fatalf("reading enrolled launch's manifest: %v", err)
-			}
-			if len(envelope.Arms) != 1 || envelope.Arms[0].Experiment != "prompt-trial" ||
-				envelope.Arms[0].Arm != selected || envelope.Arms[0].Text != wantText {
-				t.Fatalf("manifest = %s, want exactly one prompt-trial arm %q with text %q", manifest, selected, wantText)
+			if marked := len(trial) == 1 && trial[0].Arm == selected && trial[0].LiveTrial; marked != tc.liveTrial {
+				t.Fatalf("the prompt-trial instructions = %+v; want one live trial of the arm %q: %t", trial, selected, tc.liveTrial)
 			}
 		})
 	}
