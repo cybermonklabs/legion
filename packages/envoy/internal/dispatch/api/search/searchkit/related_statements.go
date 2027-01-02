@@ -26,37 +26,31 @@ var (
 	relatedKeywordQuery          = relatedOpener(9, relatedKeywordSeen) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
 	relatedKeywordExcludingQuery = relatedOpener(9, relatedKeywordExcludingSeen) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(13), relatedKeywordExcludingSeen)
-	relatedKeywordStatement = RelatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery,
-		rank: relatedRankOf(relatedKeywordSeen, "legs", func(without string) string {
+	relatedKeywordStatement = RelatedStatement{
+		rank: relatedRankOf(relatedKeywordSeen, "legs", func(without string, _ meaningLeft) string {
 			return relatedOpener(9, relatedKeywordSeen) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, without, relatedKeywordSeen)
 		}),
-		rankExcluding: relatedRankOf(relatedKeywordExcludingSeen, "legs", func(without string) string {
+		rankExcluding: relatedRankOf(relatedKeywordExcludingSeen, "legs", func(without string, _ meaningLeft) string {
 			return relatedOpener(9, relatedKeywordExcludingSeen) +
 				searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedEither(relatedExcludedOwners(13), without), relatedKeywordExcludingSeen)
 		}),
 	}
 	relatedMeaningBoundStatement = RelatedStatement{
-		plain:     relatedMeaningBoundQuery("", relatedMeaningSeen),
-		excluding: relatedMeaningBoundQuery(relatedExcludedOwners(16), relatedMeaningExcludingSeen),
-		rank: relatedRankOf(relatedMeaningSeen, "legs_unique", func(without string) string {
+		rank: relatedRankOf(relatedMeaningSeen, "legs_unique", func(without string, _ meaningLeft) string {
 			return relatedMeaningBoundQuery(without, relatedMeaningSeen)
 		}),
-		rankExcluding: relatedRankOf(relatedMeaningExcludingSeen, "legs_unique", func(without string) string {
+		rankExcluding: relatedRankOf(relatedMeaningExcludingSeen, "legs_unique", func(without string, _ meaningLeft) string {
 			return relatedMeaningBoundQuery(relatedEither(relatedExcludedOwners(16), without), relatedMeaningExcludingSeen)
 		}),
 	}
 	relatedMeaningScopedStatement = RelatedStatement{
-		plain: relatedOpener(12, relatedMeaningSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject),
-		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject),
-		rank: relatedRankOf(relatedMeaningSeen, "legs_unique", func(without string) string {
+		rank: relatedRankOf(relatedMeaningSeen, "legs_unique", func(without string, left meaningLeft) string {
 			return relatedOpener(12, relatedMeaningSeen) +
-				searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, without, relatedMeaningSeen, meaningOneProject)
+				searchQueryMeaningBodyLeaving(relatedKeywordLegs, relatedFusedSQL, without, relatedMeaningSeen, meaningOneProject, left)
 		}),
-		rankExcluding: relatedRankOf(relatedMeaningExcludingSeen, "legs_unique", func(without string) string {
+		rankExcluding: relatedRankOf(relatedMeaningExcludingSeen, "legs_unique", func(without string, left meaningLeft) string {
 			return relatedOpener(12, relatedMeaningExcludingSeen) +
-				searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedEither(relatedExcludedOwners(16), without), relatedMeaningExcludingSeen, meaningOneProject)
+				searchQueryMeaningBodyLeaving(relatedKeywordLegs, relatedFusedSQL, relatedEither(relatedExcludedOwners(16), without), relatedMeaningExcludingSeen, meaningOneProject, left)
 		}),
 	}
 )
@@ -166,10 +160,7 @@ var relatedKeywordLegs = `
    where s.kind = 'ask'`
 
 type RelatedStatement struct {
-	plain         string
-	excluding     string
-	rank          relatedRank
-	rankExcluding relatedRank
+	rank, rankExcluding relatedRank
 }
 
 type relatedRank struct {
@@ -211,9 +202,13 @@ select k.kind, k.id, p.score, p.own_lead, p.covers, p.place
  where true or ($3::int8, $5::text, $6::int8, $%[2]d::boolean, $%[3]d::timestamptz) is null
 `
 
-func relatedRankOf(seen int, legs string, build func(without string) string) relatedRank {
-	last := relatedLastParameter(build(""))
-	full := build(fmt.Sprintf(`(arms.kind, arms.id::text) in (select w.kind, w.id from unnest($%d::text[], $%d::text[]) w(kind, id))`, last+1, last+2))
+func relatedRankOf(seen int, legs string, build func(without string, left meaningLeft) string) relatedRank {
+	last := relatedLastParameter(build("", meaningLeft{}))
+	var left meaningLeft
+	for kind, name := range SearchIndexedKinds {
+		left[kind] = fmt.Sprintf(`array(select w.id from unnest($%d::text[], $%d::text[]) w(kind, id) where w.kind = %s)`, last+1, last+2, store.QuoteLiteral(name))
+	}
+	full := build(fmt.Sprintf(`(arms.kind, arms.id::text) in (select w.kind, w.id from unnest($%d::text[], $%d::text[]) w(kind, id))`, last+1, last+2), left)
 	cut := strings.LastIndex(full, relatedRankCut)
 	if cut < 0 {
 		panic("searchkit: the related statement has no totals to end its rank at")

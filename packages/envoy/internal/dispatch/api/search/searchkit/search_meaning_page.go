@@ -39,8 +39,8 @@ func (scope meaningProjectScope) joined() bool {
 	return scope == meaningOneProjectJoined || scope == meaningSeveralProjectsJoined
 }
 
-func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return searchMeaningArms(seen, scope, searchSince, searchMeaningUnindexedKinds) +
+func searchQueryMeaningBodyLeaving(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, left meaningLeft) string {
+	return searchMeaningArmsLeaving(seen, scope, searchSince, searchMeaningUnindexedKinds, left) +
 		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0, SearchKindLists), "kinds")
 }
 

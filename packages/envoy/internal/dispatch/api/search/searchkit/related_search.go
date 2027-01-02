@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -258,19 +257,11 @@ func relatedRankSeen(ctx context.Context, tx pgx.Tx, rank relatedRank, args []an
 			}
 		}
 		if len(gone.ids) == 0 {
-			noteRelatedScreen(ctx, rounds, len(dropped.ids))
+			noteCallerScreen(ctx, "related", rounds, len(dropped.ids))
 			return ranked, nil
 		}
 		dropped.add(gone)
 	}
-}
-
-var relatedScreenNotes sync.Mutex
-
-func noteRelatedScreen(ctx context.Context, rounds, dropped int) {
-	relatedScreenNotes.Lock()
-	defer relatedScreenNotes.Unlock()
-	noteCallerScreen(ctx, "related", rounds, dropped)
 }
 
 func relatedRankRows(ctx context.Context, tx pgx.Tx, query string, args []any) (relatedRanked, error) {

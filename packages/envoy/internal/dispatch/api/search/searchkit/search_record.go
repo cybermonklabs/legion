@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -220,6 +221,7 @@ type SearchTrace struct {
 	Record                  *duty.Reservation `json:"-" dispatch:"private"`
 	CallerScreenRounds      map[string]int    `json:"-" dispatch:"private"`
 	CallerScreenDropped     map[string]int    `json:"-" dispatch:"private"`
+	screens                 sync.Mutex
 }
 
 func NewSearchTrace() *SearchTrace {
@@ -249,6 +251,8 @@ func (t *SearchTrace) noteCallerScreen(what string, rounds, dropped int) {
 	if t == nil {
 		return
 	}
+	t.screens.Lock()
+	defer t.screens.Unlock()
 	if t.CallerScreenRounds == nil {
 		t.CallerScreenRounds, t.CallerScreenDropped = map[string]int{}, map[string]int{}
 	}

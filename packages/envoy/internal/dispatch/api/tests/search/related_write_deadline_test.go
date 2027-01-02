@@ -55,7 +55,7 @@ type relatedWriteDeadlineTrace struct {
 type relatedWriteKeywordKey struct{}
 
 func (h *relatedWriteDeadlineTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if h.armed.Load() && (data.SQL == searchkit.RelatedKeywordQueryForTest || data.SQL == searchkit.RelatedKeywordExcludingQueryForTest) {
+	if h.armed.Load() && (data.SQL == searchkit.RelatedKeywordRankForTest || data.SQL == searchkit.RelatedKeywordRankExcludingForTest) {
 		return context.WithValue(ctx, relatedWriteKeywordKey{}, true)
 	}
 	return ctx

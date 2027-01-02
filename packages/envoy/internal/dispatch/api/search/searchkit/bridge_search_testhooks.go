@@ -652,8 +652,8 @@ var (
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
 	RelatedMatchKeywordsForTest              = relatedMatchKeywords
 	RelatedMatchesArgumentsForTest           = RelatedMatches.arguments
-	RelatedMeaningScopedExcludingForTest     = relatedMeaningScopedStatement.excluding
-	RelatedMeaningScopedQueryForTest         = relatedMeaningScopedStatement.plain
+	RelatedMeaningScopedRankExcludingForTest = relatedMeaningScopedStatement.rankExcluding.query
+	RelatedMeaningScopedRankForTest          = relatedMeaningScopedStatement.rank.query
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*RelatedPick).found
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion

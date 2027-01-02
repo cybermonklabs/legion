@@ -115,7 +115,7 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 		name string
 		sqls []string
 	}{
-		{"the check's meaning statement", []string{searchkit.RelatedMeaningScopedQueryForTest, searchkit.RelatedMeaningScopedExcludingForTest}},
+		{"the check's meaning statement", []string{searchkit.RelatedMeaningScopedRankForTest, searchkit.RelatedMeaningScopedRankExcludingForTest}},
 		{"the check's read of other projects' answered questions", []string{searchkit.RelatedOtherProjectsSQLForTest}},
 	} {
 		t.Run(read.name, func(t *testing.T) {

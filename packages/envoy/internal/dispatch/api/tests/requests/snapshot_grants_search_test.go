@@ -425,7 +425,7 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 // open. The owner's check after that says answered, the control that the answer was written.
 func TestARelatedAskCarriesTheStateOfTheSnapshotThatFoundIt(t *testing.T) {
 	t.Parallel()
-	hook := &apitest.BetweenTheStagesReads{After: searchkit.RelatedKeywordQueryForTest, Acted: make(chan struct{})}
+	hook := &apitest.BetweenTheStagesReads{After: searchkit.RelatedKeywordRankForTest, Acted: make(chan struct{})}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Clock: clocktest.Held()})
 	apitest.SeedSnapshotReader(t, rig.Database)
 	ask := apitest.CreateSearchAsk(t, rig.Handler, rig.Issue(t, apitest.PrivateTestProject, "Storage planning", nil),

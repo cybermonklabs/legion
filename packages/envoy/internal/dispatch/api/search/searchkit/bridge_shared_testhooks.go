@@ -76,6 +76,10 @@ var RelatedKeywordExcludingQueryForTest = relatedKeywordExcludingQuery
 
 var RelatedKeywordQueryForTest = relatedKeywordQuery
 
+var RelatedKeywordRankExcludingForTest = relatedKeywordStatement.rankExcluding.query
+
+var RelatedKeywordRankForTest = relatedKeywordStatement.rank.query
+
 const RelatedMeaningAllowanceForTest = relatedMeaningAllowance
 
 var RelatedQOpenerForTest = relatedQOpener
