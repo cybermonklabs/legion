@@ -8,7 +8,7 @@ for b in "$@"; do
   case $b in *=*) H=$(git rev-parse "${b#*=}^{commit}"); b=${b%%=*} ;; *) H=$(git rev-parse "origin/legion/INFRA-10563.$b") ;; esac
   if ! T=$(git merge-tree --write-tree --name-only "$H" pr4 2>&1); then echo "$b $H CONFLICT"; echo "$T" | sed -n 2,14p; continue; fi
   rm -f "$index"; export GIT_INDEX_FILE=$index; git read-tree "$T"
-  blob=$(git show "$T:$G/BUILD.bazel" | sed "s/^    \"400\",\$/    \"$count\",/" | git hash-object -w --stdin); git update-index --cacheinfo "100644,$blob,$G/BUILD.bazel"
+  blob=$(git show "$T:$G/BUILD.bazel" | sed -e "s/^    \"400\",\$/    \"$count\",/" -e 's/deadline = 60,/deadline = 280,/' -e 's/size = "small",/size = "medium",/' | git hash-object -w --stdin); git update-index --cacheinfo "100644,$blob,$G/BUILD.bazel"
   blob=$(git show "$T:$G/differential.sh" | python3 -I -c '
 import sys
 s=sys.stdin.read(); a="cat \"$out/said\"\n"; assert s.count(a)==1
