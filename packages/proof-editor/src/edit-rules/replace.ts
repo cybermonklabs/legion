@@ -10,6 +10,7 @@ import { readFragment, repeatedId } from "./fragment.js";
 import type { Range } from "./matches.js";
 import type { AgentChange, Step } from "./messages.js";
 import {
+  MARKDOWN_SPACE,
   matchedText,
   type NewText,
   opensTheDocument,
@@ -28,7 +29,6 @@ import { type CoveringMarks, isInACell, marksKept, type WrittenOver, writtenBy }
 type Nodes = readonly ProseMirrorNode[];
 
 const FIELD = "with";
-const MARKDOWN_SPACE = " \t\n";
 const COUNTS = ["two", "three", "four", "five", "six", "seven", "eight", "nine"];
 const BLOCK_HTML = "outside Proof schema: block HTML is not accepted by Proof";
 

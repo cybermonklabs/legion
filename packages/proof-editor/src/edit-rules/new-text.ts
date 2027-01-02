@@ -13,7 +13,7 @@ import {
 import { spaceAtTheEnd, spaceAtTheStart, trimmed } from "./matches.js";
 import type { AgentChange } from "./messages.js";
 import { quoted } from "./quoted.js";
-import type { FoundQuote } from "./quotes.js";
+import { type FoundQuote, HEADING_MARKER, TASK_BOX } from "./quotes.js";
 import { LISTS } from "./removal.js";
 import { invalidOp, Lacking, type Run } from "./run.js";
 
@@ -64,9 +64,7 @@ const MARKERS: readonly (readonly [MarkerKind, RegExp])[] = [
   ["bullet list", /^[ \t]*[-*+][ \t]+/],
 ];
 
-const HEADING_MARKER = /^#{1,6} +/;
-const CHECKBOX = /^\[([ xX])\][ \t]+/;
-const MARKDOWN_SPACE = " \t\n";
+export const MARKDOWN_SPACE = " \t\n";
 const LAST_LIST_NUMBER = 999_999_999;
 
 function markerAtTheStart(markdown: string): WrittenMarker | undefined {
@@ -160,7 +158,7 @@ function withoutTheMarker(
     return { words: behind, ...(!keeps && { level: marker.level }) };
   }
   if (found.byMarker) {
-    const box = opensATask(run, found) ? (CHECKBOX.exec(behind)?.[0].length ?? 0) : 0;
+    const box = opensATask(run, found) ? (TASK_BOX.exec(behind)?.[0].length ?? 0) : 0;
     if (trimmed(behind.slice(box)) !== "") return { words: behind };
     throw invalidOp(
       "with",
@@ -272,7 +270,7 @@ export function readNewText(
   const edges = { start: from === start, end: to === start + block.content.size };
   const sent = withoutDroppedSpace(find, asked, matched);
   const { words, level } = withoutTheMarker(run, find, found, sent);
-  const box = opensATask(run, found) ? CHECKBOX.exec(words) : null;
+  const box = opensATask(run, found) ? TASK_BOX.exec(words) : null;
   const markdown = words.slice(box?.[0].length ?? 0);
   if (box !== null && trimmed(markdown) === "") {
     throw invalidOp(

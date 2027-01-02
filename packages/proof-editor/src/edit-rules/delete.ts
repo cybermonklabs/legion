@@ -8,12 +8,10 @@ import { refuseCrossing } from "./crossing.js";
 import { admitsAfterContent, clauseOf, introducedBreak } from "./fits.js";
 import type { AgentChange, Step } from "./messages.js";
 import { quoted } from "./quoted.js";
-import { blockIdAround, blockNotFound, type FoundQuote, findQuote } from "./quotes.js";
+import { blockIdAround, blockNotFound, CELLS, type FoundQuote, findQuote } from "./quotes.js";
 import { idsIn, LISTS, removalRoot, removed, withInstead } from "./removal.js";
 import { EditRefused, type HeldBlock, invalidOp, type Rule, type Run } from "./run.js";
 import { outsideSchema, shapeRefusal } from "./shape.js";
-
-const CELLS: ReadonlySet<string> = new Set(["table_cell", "table_header"]);
 
 interface Removal {
   readonly removes: number;

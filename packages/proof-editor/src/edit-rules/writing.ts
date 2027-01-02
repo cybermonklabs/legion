@@ -1,6 +1,7 @@
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { labelKey } from "../piece-reader.js";
 import type { Place, Writing } from "../server-text.js";
+import { LISTS } from "./removal.js";
 import type { Run } from "./run.js";
 
 type Nodes = readonly ProseMirrorNode[];
@@ -10,8 +11,8 @@ export function eachBlock(node: ProseMirrorNode, visit: (block: ProseMirrorNode)
   if (!node.isTextblock) for (const child of node.children) eachBlock(child, visit);
 }
 
-function isEmptyParagraph(node: ProseMirrorNode): boolean {
-  return node.type.name === "paragraph" && node.childCount === 0;
+export function isEmptyParagraph(node: ProseMirrorNode | null): boolean {
+  return node?.type.name === "paragraph" && node.childCount === 0;
 }
 
 export function opensWithItsFrontmatter({ children }: ProseMirrorNode): boolean {
@@ -19,8 +20,8 @@ export function opensWithItsFrontmatter({ children }: ProseMirrorNode): boolean 
   return written.slice(1).every(({ type }) => type.name !== "frontmatter");
 }
 
-function isList({ type: { name } }: ProseMirrorNode): boolean {
-  return name === "bullet_list" || name === "ordered_list";
+function isList({ type }: ProseMirrorNode): boolean {
+  return LISTS.has(type.name);
 }
 
 export function footnotesOf(run: Run, doc: ProseMirrorNode): readonly string[] {

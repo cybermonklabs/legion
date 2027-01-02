@@ -21,6 +21,7 @@ import { isBodyRow } from "./reader-refusals.js";
 import { idsIn, LISTS } from "./removal.js";
 import { EditRefused, type HeldBlock, invalidOp, type Run } from "./run.js";
 import { outsideSchema, shapeRefusal, typedBlockOf, typedContentRefusal } from "./shape.js";
+import { isEmptyParagraph } from "./writing.js";
 
 type Nodes = readonly ProseMirrorNode[];
 
@@ -35,10 +36,6 @@ const HOLDS_BLOCKS: ReadonlySet<string> = new Set([
 ]);
 
 const NUMBERED_LINE = /((?:^|: |that at )line )([0-9]+)/;
-
-function isEmptyParagraph(node: ProseMirrorNode | null): boolean {
-  return node?.type.name === "paragraph" && node.childCount === 0;
-}
 
 function isBlankLine(line: string | undefined): boolean {
   return line !== undefined && /^[ \t\r]*$/.test(line);
