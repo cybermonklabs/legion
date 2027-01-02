@@ -150,8 +150,10 @@ def read_projects(reader):
         if page is None:
             return None, error
         rows += page["items"]
-        if not page["items"] or len(rows) >= page["total"]:
+        if len(rows) == page["total"]:
             return rows, None
+        if not page["items"] or len(rows) > page["total"]:
+            return None, "its pages hold %d of %d projects" % (len(rows), page["total"])
 
 
 def read_corpus(args):

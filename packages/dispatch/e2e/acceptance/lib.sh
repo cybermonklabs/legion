@@ -216,17 +216,22 @@ send() { request agent "$@"; }
 person_send() { request "cookie:$login" "$@"; }
 
 # get_projects: every page of the projects, left in $work/body as one list; a page that does not
-# answer 200 is left there as it came, with its $status.
+# answer 200 is left there as it came, with its $status, and so is the last page where the pages
+# do not hold every project, with a $status that says so.
 get_projects() {
   local rows=0 total=1 found=1
   : >"$work/project-pages"
   while ((found > 0 && rows < total)); do
-    get "/api/v2/projects?limit=200&offset=$rows"
+    send GET "/api/v2/projects?limit=200&offset=$rows"
     [[ "$status" == 200 ]] || return 0
     cat "$work/body" >>"$work/project-pages"
     read -r found total < <(jq -r '"\(.items | length) \(.total)"' "$work/body") || return 0
     rows=$((rows + found))
   done
+  if ((rows != total)); then
+    status="200, but its pages hold $rows of $total projects"
+    return 0
+  fi
   jq -s '{items: map(.items[])}' "$work/project-pages" >"$work/body"
 }
 
