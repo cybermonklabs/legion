@@ -1926,6 +1926,156 @@ func TestClickWaitsForTheSessionDatabase(t *testing.T) {
 	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
 }
 
+func anyTellsBoth(body []byte) bool {
+	var told struct {
+		Code        string `json:"code"`
+		Unconfirmed bool   `json:"session_database_unconfirmed"`
+	}
+	return json.Unmarshal(body, &told) == nil && strings.HasPrefix(told.Code, "PRIVATE_") && (told.Unconfirmed || told.Code != "PRIVATE_LIST_BEHIND" && told.Code != "PRIVATE_STORE_BEHIND")
+}
+
+func (r *clickRig) entryIs(revision int64) bool {
+	return strings.HasPrefix(r.entry(), strconv.FormatInt(revision, 10)+" ")
+}
+
+func (r *clickRig) notPrivateYet(what string, one *anyPress, span time.Duration) bool {
+	r.t.Helper()
+	answer, ended := one.within(span)
+	body := string(answer.body)
+	if ended && answer.status == http.StatusOK && !strings.Contains(body, `"private"`) {
+		r.say("INFO", "newest", "the first press was answered with public, as it was for a moment: the case was not there", "the press", clickAnswer(answer))
+		return false
+	}
+	r.line("newest", !ended || answer.status != http.StatusOK, what, "the press", fmt.Sprintf("answered: %v after %v %s; the entry is %s", ended, one.at.Sub(one.began).Round(10*time.Millisecond), clickAnswer(answer), r.entry()))
+	return true
+}
+
+func TestClickTellsBothAndCountsTheNewest(t *testing.T) {
+	r := startClickRig(t, anySettings(map[string]string{"_STORES": anyStore + "," + anyOther, anyNames: anyStore}))
+	r.create(clickP, clickOwner)
+	r.create(anyR, anyOwnerR)
+	private, public := anyChange{visibility: "private"}, anyChange{visibility: "public"}
+	access := "/api/v2/projects/" + clickP + "/access"
+	r.signsIn("setup", clickP, clickToken(clickDaemon(clickP)))
+	r.ends("setup", anyR+" is private for another owner", r.presses(anyOwnerR, anyR, private), anyList, http.StatusOK)
+	unseen := r.asPerson(clickOwner, http.MethodGet, "/api/v2/projects/"+anyR+"/access", "")
+	r.line("setup", unseen.status == http.StatusNotFound, clickOwner+" can't see every project", "GET "+anyR, clickAnswer(unseen))
+
+	r.phase = "the same press under its key, the daemon's person not on the list"
+	seen := ""
+	for _, key := range []string{"asks-1", "asks-1", "asks-2"} {
+		answer := <-r.sends(clickOwner, http.MethodPut, access, private.body(), key)
+		names := strings.Contains(string(answer.answer.body), clickPersonP)
+		if key == "asks-1" && seen == key {
+			r.say("INFO", "repeat", fmt.Sprintf("the repeat names the person: %v", names), "PUT "+key, clickAnswer(answer.answer))
+			r.line("repeat", answer.answer.code() == "DAEMON_PERSON_NOT_LISTED", "the repeat keeps the code", "PUT "+key, clickAnswer(answer.answer))
+		} else {
+			r.line("repeat", answer.answer.code() == "DAEMON_PERSON_NOT_LISTED" && names, "the refusal names the person", "PUT "+key, clickAnswer(answer.answer))
+		}
+		seen = key
+	}
+	r.line("repeat", r.accessOf(clickP).Visibility == "public", clickP+" is public after the three", "GET", r.accessOf(clickP).Visibility)
+	r.addToList("setup", clickPersonP)
+
+	last := int64(0)
+	pageSends := func(what, key string, confirm bool, good func(httpAnswer) bool) {
+		t.Helper()
+		first := r.sends(clickOwner, http.MethodPut, access, private.body(), key)
+		revision := r.newSwitch("repeat", clickP, last)
+		last = revision
+		if confirm {
+			ack := r.confirms(r.process, anyStore, clickP, revision, "held")
+			r.line("repeat", ack.status == http.StatusOK, "the store confirms", "", clickAnswer(ack))
+		}
+		time.Sleep(15 * time.Second)
+		second := <-r.sends(clickOwner, http.MethodPut, access, private.body(), key)
+		for tries := 0; second.answer.code() == "KEY_IN_FLIGHT" && tries < 20; tries++ {
+			time.Sleep(500 * time.Millisecond)
+			second = <-r.sends(clickOwner, http.MethodPut, access, private.body(), key)
+		}
+		r.line("repeat", good(second.answer), what+": the answer to the page's repeat after 15 s says so", "PUT "+key, clickAnswer(second.answer))
+		one := <-first
+		r.line("repeat", good(one.answer), what+": the first answer says so", "PUT "+key, clickAnswer(one.answer))
+		third := <-r.sends(clickOwner, http.MethodPut, access, private.body(), key)
+		r.line("repeat", good(third.answer), what+": one more repeat says so", "PUT "+key, clickAnswer(third.answer))
+	}
+	back := func() {
+		t.Helper()
+		r.ends("repeat", "public again", r.presses(clickOwner, clickP, public), anySoon, http.StatusOK)
+		r.awaitEntry(false)
+	}
+	r.phase = "both missing, as the page sends it"
+	r.refuseTheListsWrites(true)
+	pageSends("neither has confirmed", "both-1", false, func(a httpAnswer) bool { return a.status == http.StatusConflict && anyTellsBoth(a.body) })
+	r.refuseTheListsWrites(false)
+	back()
+	r.phase = "the list alone missing, as the page sends it"
+	r.refuseTheListsWrites(true)
+	pageSends("the list alone is missing", "list-1", true, func(a httpAnswer) bool { return a.code() == "PRIVATE_LIST_BEHIND" && !anyTellsBoth(a.body) })
+	r.refuseTheListsWrites(false)
+	back()
+	r.phase = "the store alone missing, as the page sends it"
+	pageSends("the store alone is missing", "store-1", false, func(a httpAnswer) bool { return a.code() == "PRIVATE_STORE_BEHIND" && !anyTellsBoth(a.body) })
+	back()
+
+	r.phase = "the store confirms the first switch, the list only the second"
+	hit := 0
+	for round := range 3 {
+		r.refuseTheListsWrites(true)
+		one := r.presses(clickOwner, clickP, private)
+		first := r.newSwitch("newest", clickP, last)
+		_ = r.confirms(r.process, anyStore, clickP, first, "held")
+		time.Sleep(time.Duration(1300+round*400) * time.Millisecond)
+		answer, call, _ := r.put(clickAdmin, clickP, "public")
+		two := r.presses(clickOwner, clickP, private)
+		r.line("newest", answer.status == http.StatusOK, fmt.Sprintf("round %d: public for a moment, and private again", round), call, clickAnswer(answer))
+		last = r.newSwitch("newest", clickP, first)
+		r.refuseTheListsWrites(false)
+		for deadline := time.Now().Add(anyList); !r.entryIs(last) && time.Now().Before(deadline); {
+			time.Sleep(50 * time.Millisecond)
+		}
+		r.line("newest", r.entryIs(last), fmt.Sprintf("round %d: Envoy's list holds the second switch", round), "NATS", r.entry())
+		if r.notPrivateYet(fmt.Sprintf("round %d: the store has confirmed the first switch alone: the first press isn't told private", round), one, 5*time.Second) {
+			hit++
+		}
+		r.stillWaits("newest", fmt.Sprintf("round %d: nor is the second", round), two, time.Millisecond)
+		ack := r.confirms(r.process, anyStore, clickP, last, "held")
+		r.line("newest", ack.status == http.StatusOK, "the store confirms the second switch", "", clickAnswer(ack))
+		r.ends("newest", fmt.Sprintf("round %d: then the second press is told private", round), two, anySoon, http.StatusOK)
+		_, ended := one.within(anyList)
+		r.line("newest", ended, fmt.Sprintf("round %d: and the first press ends", round), "the press", clickAnswer(one.answer))
+		back()
+	}
+	r.line("newest", hit > 0, "the case was there", "", strconv.Itoa(hit)+" of 3 rounds")
+
+	r.phase = "the list holds the first switch, the store confirms only the second"
+	hit = 0
+	for round := range 3 {
+		one := r.presses(clickOwner, clickP, private)
+		first := r.newSwitch("newest", clickP, last)
+		r.awaitEntry(true)
+		r.stillWaits("newest", fmt.Sprintf("round %d: the list holds the first switch long enough, the store is silent", round), one, time.Duration(5000+round*500)*time.Millisecond)
+		r.refuseTheListsWrites(true)
+		answer, call, _ := r.put(clickAdmin, clickP, "public")
+		two := r.presses(clickOwner, clickP, private)
+		r.line("newest", answer.status == http.StatusOK, fmt.Sprintf("round %d: public for a moment, and private again", round), call, clickAnswer(answer))
+		last = r.newSwitch("newest", clickP, first)
+		ack := r.confirms(r.process, anyStore, clickP, last, "held")
+		r.line("newest", ack.status == http.StatusOK && !r.entryIs(last), fmt.Sprintf("round %d: the store confirms the second switch, which the list doesn't hold", round), r.entry(), clickAnswer(ack))
+		if r.notPrivateYet(fmt.Sprintf("round %d: Envoy's list doesn't hold the second switch: the first press isn't told private", round), one, 3*time.Second) {
+			hit++
+		}
+		r.refuseTheListsWrites(false)
+		r.ends("newest", fmt.Sprintf("round %d: then the second press is told private", round), two, 14*time.Second, http.StatusOK)
+		r.line("newest", r.entryIs(last), fmt.Sprintf("round %d: and Envoy's list holds the second switch", round), "NATS", r.entry())
+		_, ended := one.within(anyList)
+		r.line("newest", ended, fmt.Sprintf("round %d: and the first press ends", round), "the press", clickAnswer(one.answer))
+		back()
+	}
+	r.line("newest", hit > 0, "the case was there", "", strconv.Itoa(hit)+" of 3 rounds")
+	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
+}
+
 func TestClickWithTheSettingOn(t *testing.T) {
 	runClick(t, map[string]string{})
 }

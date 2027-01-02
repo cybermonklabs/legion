@@ -3,9 +3,9 @@ import collections, re, sys
 rows=[l.rstrip("\n").split("|",5) for l in open(sys.argv[1],errors="replace") if l.count("|")>=4]
 part=sys.argv[2]; log=open(sys.argv[3],errors="replace").read()
 want={"click":["TestClickWithTheSettingOn","TestClickWithTheSettingOff","TestClickWhileTheListCannotBeWritten","TestClickThenTheSettingTurnedOff","TestClickWhileTheBrokerHasNoProjectCheck","TestClickWhileNATSIsSilent","TestClickWithTwoDispatchProcesses","TestClickWaitsForTheNewestSwitch"],
- "any":["TestClickByAnyOwner", "TestClickWaitsForTheSessionDatabase"],"set":["TestClickByAnyOwner", "TestClickWaitsForTheSessionDatabase"],
+ "any":["TestClickByAnyOwner", "TestClickWaitsForTheSessionDatabase", "TestClickTellsBothAndCountsTheNewest"],"set":["TestClickByAnyOwner", "TestClickWaitsForTheSessionDatabase", "TestClickTellsBothAndCountsTheNewest"],
  "owner":["TestClickWithTheSettingOn", "TestClickWhileTheListCannotBeWritten", "TestClickThenTheSettingTurnedOff", "TestClickWhileTheBrokerHasNoProjectCheck", "TestClickWhileNATSIsSilent", "TestClickWithTwoDispatchProcesses", "TestClickWaitsForTheNewestSwitch"],
- "upgrade":["TestClickGoesOnFromTheReleaseBefore"],"pairs":["TestClickMembersSeeThePublicAgents"],"ask":["TestClickThenAPrivateAgentAsksOutside"],"deploy":["TestClickThenADeployIsRecorded"],"direct":["TestClickThenADirectMessageLeaves"],"open":["TestClickWhileDocumentsAreOpen"],"answer":["TestClickThenAnAnswerStaysInside"],"plain":["TestClickThenAPlainAgentKeepsItsHistory"]}[part]
+ "waits":["TestClickTellsBothAndCountsTheNewest"],"upgrade":["TestClickGoesOnFromTheReleaseBefore"],"pairs":["TestClickMembersSeeThePublicAgents"],"ask":["TestClickThenAPrivateAgentAsksOutside"],"deploy":["TestClickThenADeployIsRecorded"],"direct":["TestClickThenADirectMessageLeaves"],"open":["TestClickWhileDocumentsAreOpen"],"answer":["TestClickThenAnAnswerStaysInside"],"plain":["TestClickThenAPlainAgentKeepsItsHistory"]}[part]
 ran=[c for c in want if f"--- PASS: {c} " in log or f"--- FAIL: {c} " in log]
 ended={r[3].split(" ")[0] for r in rows if r[1]=="end"}
 if part in("any","set","upgrade"): ran=[c for c in ran if c in ended]

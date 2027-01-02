@@ -95,6 +95,13 @@ for(const size of sizes.filter(one=>!onlySize||one.name===onlySize)){
         want(n(`beyond the check: '${what}' for 7 s in answer to 'Add and make private': nothing changes meanwhile, and the same press then makes it private with the person on the list once`),ok&&untouched(s)&&e.server==='private'&&e.listed===1&&e.checked==='true'&&e.alerts.length===0,{while:s,after:e})}
       await shot('4-'+code);await leave();
     }
+    {let lost=0;const drop=async route=>{if(route.request().method()!=='PUT'||lost)return route.continue();lost++;await route.fetch().catch(()=>{});await route.abort('connectionreset')};
+      const either=async()=>{for(let i=0;i<120&&!await dialog().count()&&!(await state()).alerts.length;i++)await sleep(500);await sleep(500)};
+      await fresh();await page.route('**'+access(key),drop);await press(await spot());await either();const s=await now(),t=await words();
+      want(n('beyond the check: the answer that names the person is lost on its way: the page asks the question all the same, with the address'),lost===1&&s.dialogs===1&&t.includes(question(D))&&untouched(s),{lost,words:t,...s,writes:writes()});
+      if(s.dialogs){lost=0;sent=[];await hit(button('Add and make private'));let e;for(let i=0;i<80;i++){await sleep(500);e=await now();if(e.alerts.length||e.dialogs||(e.server==='private'&&!e.disabled&&e.checked==='true'))break}
+        want(n("beyond the check: the answer to 'Add and make private' is lost on its way: the page shows the project private and the person on the list once"),lost===1&&e.server==='private'&&e.listed===1&&e.checked==='true'&&e.alerts.length===0&&e.dialogs===0,{lost,...e,writes:writes()})}
+      await page.unroute('**'+access(key),drop);await leave()}
     await fresh();await press(await spot());const ok=await asked();
     execFileSync(process.execPath,[process.env.DAEMON_TOOL,'signin',process.env.DAEMON_KEY,base,key,E]);sent=[];
     if(ok)await hit(button('Add and make private'));await sleep(2500);s=await now();t=await words();
