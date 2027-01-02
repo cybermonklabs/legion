@@ -1384,20 +1384,24 @@ test.each([
       killed.abort()
       return never()
     }
-    const stores = (uuid: string, content: string): Promise<void> =>
-      at.add({ type: "user", sessionId, uuid, origin: OWN, message: { role: "user", content } })
+    const stores = (uuid: string, content: string, asUser?: boolean): Promise<void> =>
+      at.add(
+        asUser === true
+          ? { type: "user", sessionId, uuid, origin: OWN, message: { role: "user", content } }
+          : storedRow("2.1.358", "prompt", { sessionId, uuid, text: content }),
+      )
     const version = point === "notes" ? MOD_MIN_CLAUDE_VERSION : MOD_TURN_PROMPT_CLAUDE_VERSION
     const first = await startMod({
       version,
       clock,
       killed: killed.signal,
       append: kills,
-      async submit({ text }, { enters }) {
+      async submit({ asUser, text }, { enters }) {
         if (point === "takes") return await kills()
         if (point === "waits") return await never()
         const uuid = crypto.randomUUID()
         const cut = point === "names" ? { stores: kills } : {}
-        await stores(uuid, await enters({ text, uuid, ...cut }))
+        await stores(uuid, await enters({ text, uuid, ...cut }), asUser)
         return await kills()
       },
       observe: (event) => running.session.observe(event),
@@ -1430,10 +1434,10 @@ test.each([
         isShown = true
         return { uuid, message: { ...message, isMeta: true, role: "user" } }
       },
-      async submit({ text }, { enters }) {
+      async submit({ asUser, text }, { enters }) {
         const uuid = crypto.randomUUID()
         const said = await enters({ text, uuid })
-        await stores(uuid, said)
+        await stores(uuid, said, asUser)
         isShown = true
         return { text: said }
       },

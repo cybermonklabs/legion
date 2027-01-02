@@ -624,7 +624,9 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     },
     async mayHaveSeen(thread, identity) {
       const where = await looking(() => whereabouts.whereIs(identity, thread))
-      return where.kind !== "nowhere" || where.wasGiven
+      if (where.kind === "nowhere") return where.wasGiven
+      if (where.kind === "with codex") return where.spot !== "queue"
+      return where.kind !== "in our inbox" || where.lane === "taken"
     },
   }
 }

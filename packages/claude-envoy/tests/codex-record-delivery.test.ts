@@ -89,9 +89,7 @@ test("cards that arrive during one turn go into one hook context, and one row an
   )
   await run.until("every card waiting for the same hook", () => run.waiting() === sent.length)
   journal.append(hookContextRow(await run.postToolUse()))
-  await run.until("the answer to each card", () =>
-    sent.every((each) => each.isHandled()),
-  )
+  await run.until("the answer to each card", () => sent.every((each) => each.isHandled()))
   expect(run.queuedRuns()).toBe(0)
 })
 
@@ -271,7 +269,7 @@ test.each(["before", "after"] as const)(
 )
 
 test.each(["the same", "a new"] as const)(
-  "outside a pod, a message in the queue of an interrupted thread stays there at a /new, and shows once when that thread is resumed in %s plugin process",
+  "outside a pod, a message in the queue of an interrupted thread is taken out of it at a /new, and shows once when that thread is resumed in %s plugin process",
   async (resumedIn) => {
     const run = open(THREAD)
     const first = run.rollout({ made: 1 })
@@ -284,8 +282,8 @@ test.each(["the same", "a new"] as const)(
 
     await run.record(run.rollout({ thread: NEXT, made: 2 }))
     await run.until("the next session to register", run.subscribed)
+    await run.until("the message to be taken out of the queue", () => !queued.waits())
     expect(sent.isHandled()).toBe(false)
-    expect(queued.waits()).toBe(true)
 
     if (resumedIn === "a new") {
       await run.end()
@@ -294,12 +292,16 @@ test.each(["the same", "a new"] as const)(
       await run.record(first)
       await run.until("the first session to register again", run.subscribed)
     }
-    const again = run.relay(frame)
-    await span(LOOKS_MS, NO_ANSWER_COMES)
-    expect({ runs: run.queuedRuns(), waits: queued.waits() }).toEqual({ runs: 1, waits: true })
-    first.append(...inputRows(queued.message, queued.clientId))
-    expect(await again).toBe("done")
-    expect(run.queuedRuns()).toBe(1)
+    expect(await run.relayUntilTaken(frame)).toBe("queued")
+    const again = await run.nextRun()
+    again.end()
+    expect({ thread: again.thread, message: again.message }).toEqual({
+      thread: THREAD,
+      message: queued.message,
+    })
+    first.append(...inputRows(again.message, again.clientId))
+    expect(await run.relay(frame)).toBe("done")
+    expect(run.queuedRuns()).toBe(2)
   },
 )
 
@@ -673,10 +675,7 @@ test("a command whose session a /new ends while Dispatch accepts it is refused t
   await run.record(run.rollout({ thread: NEXT, made: 2 }))
   await run.until("the next session to register", run.subscribed)
   await accept.answer()
-  await run.until(
-    "the command to be given back or answered",
-    () => sent.word() !== undefined,
-  )
+  await run.until("the command to be given back or answered", () => sent.word() !== undefined)
   expect(sent.isHandled()).toBe(true)
 
   await run.record(first)
@@ -933,9 +932,7 @@ test("a shown card whose record cannot be written stays open, and is answered wi
   expect(sent.word()).toBeUndefined()
 
   outage.end()
-  await run.until("the card's answer once its record is written", () =>
-    sent.isHandled(),
-  )
+  await run.until("the card's answer once its record is written", () => sent.isHandled())
   expect(run.queuedRuns()).toBe(1)
 })
 
@@ -985,9 +982,7 @@ test("a person's message whose accept is under way when an outage begins is queu
   const queued = await run.nextRun()
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
-  await run.until("the message's answer once its record is written", () =>
-    sent.isHandled(),
-  )
+  await run.until("the message's answer once its record is written", () => sent.isHandled())
   expect(run.queuedRuns()).toBe(1)
 })
 
@@ -1011,9 +1006,7 @@ test("the count of held messages that Dispatch reads names an accepted message a
   const queued = await run.nextRun()
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
-  await run.until("the message's answer once its record is written", () =>
-    sent.isHandled(),
-  )
+  await run.until("the message's answer once its record is written", () => sent.isHandled())
   await run.until("the report that nothing is held", () => run.heldReports.at(-1)?.count === 0)
   expect(run.heldReports.map(({ count, reason }) => ({ count, reason }))).toEqual([
     { count: 0, reason: undefined },

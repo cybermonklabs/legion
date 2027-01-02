@@ -1,15 +1,5 @@
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
-http_archive(
-    name = "claude_envoy_18_2_13",
-    build_file_content = """
-exports_files(["package.json"], visibility = ["//visibility:public"])
-
-filegroup(
-    name = "plugin",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
 """,
     integrity = "sha512-b7hXrEUHzH+0/ztOh5Ed2jAOorQNxsWtmDzhK1uOHXvcKQEYBleYpestqxzi2rDEISSS4ckceuEuLWKJTxYNew==",
     strip_prefix = "package",
@@ -117,16 +107,6 @@ http_archive(
     urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-arm64.tar.gz"],
 )
 
-http_archive(
-    name = "pi_envoy_33_5_5",
-    build_file_content = """
-exports_files(["package.json"], visibility = ["//visibility:public"])
-
-filegroup(
-    name = "plugin",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
 """,
     integrity = "sha512-2akOBUSP7JPc4xeQCOKmOPSPRt+SLpc0y8WiT8ZzcvvnzkPNjudQai6pQosOm+BLhPofG1kEo3uxQQLB6yHsPg==",
     strip_prefix = "package",
