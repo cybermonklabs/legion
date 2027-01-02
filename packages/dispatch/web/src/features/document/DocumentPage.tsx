@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { ApiError, api, isArtifactDeleted, subscribersIn } from "../../api/client";
@@ -16,11 +16,13 @@ import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildProjectPath, documentRouteOf, type ProjectDocumentRoute } from "../refs/page-routes";
+import { answeredNotFound } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { FileContent, FilePage } from "./FilePage";
+import { useDocumentVersions } from "./useDocumentVersions";
 import { useProjectArtifact } from "./useProjectArtifact";
 
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
@@ -64,19 +66,22 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   const { search } = usePageAddress();
   const navigate = useNavigate();
   const [toolbar, setToolbar] = useState<DocumentToolbar | undefined>(undefined);
-  const artifact = useProjectArtifact(route);
-  usePageReadsPending(artifact.isPending);
+  const row = useProjectArtifact(route);
+  usePageReadsPending(row.isPending);
   const highlightTerm = firstHighlightTerm(new URLSearchParams(search).get("q") ?? "");
   const { item, project, slug, version } = route;
-  const shownToolbar = artifact.data?.kind === "doc" ? toolbar : undefined;
-  const comparison = useComparison(artifact.data, version, shownToolbar?.versions);
+  const { afterOptions, onScrollEnd, read, versions } = useDocumentVersions(row.data, version);
+  const artifact = useMemo(() => row.data && { ...row.data, versions }, [row.data, versions]);
+  const comparison = useComparison(
+    artifact,
+    version,
+    artifact && { afterOptions, count: artifact.version_count, onScrollEnd }
+  );
   useDocumentTitle(
-    artifact.data === undefined
-      ? "Document · Dispatch"
-      : `${artifact.data.name} · ${project} · Dispatch`
+    artifact === undefined ? "Document · Dispatch" : `${artifact.name} · ${project} · Dispatch`
   );
 
-  if (artifact.isPending || artifact.isError) {
+  if (artifact === undefined || row.isError) {
     const missing = (
       <ArtifactNotFound
         label="Document not found"
@@ -86,31 +91,43 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
         <KeptEditsNotFound owner={{ project }} slug={slug} />
       </ArtifactNotFound>
     );
-    if (isArtifactDeleted(artifact.error)) {
+    if (isArtifactDeleted(row.error)) {
       return (
         <DeletedDocumentRoute owner={{ project }} slug={slug}>
           {missing}
         </DeletedDocumentRoute>
       );
     }
-    if (artifact.error instanceof ApiError && artifact.error.status === 404) return missing;
+    if (row.error instanceof ApiError && row.error.status === 404) return missing;
     return (
       <ArtifactQueryStates
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
-        query={artifact}
+        query={row}
       />
     );
   }
 
-  const file = { artifact: artifact.data, comparison, version };
+  const isDoc = artifact.kind === "doc";
+  const noSuchVersion = version !== undefined && answeredNotFound(read?.error);
+  if (!isDoc && read !== undefined && read.data === undefined && !noSuchVersion) {
+    return (
+      <ArtifactQueryStates
+        errorMessage="Could not load this document."
+        loadingLabel="Loading document…"
+        query={read}
+      />
+    );
+  }
+
+  const file = { artifact, comparison, version };
   return (
-    <FilePage {...file} toolbar={shownToolbar}>
-      <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
+    <FilePage {...file} toolbar={isDoc ? toolbar : undefined}>
+      <DocumentSubscribers artifact={artifact} key={artifact.id} />
       <FileContent {...file}>
-        {artifact.data.kind === "doc" ? (
+        {isDoc ? (
           <ArtifactDocument
-            artifact={artifact.data}
+            artifact={artifact}
             askId={item?.kind === "ask" ? item.id : undefined}
             closeComparison={comparison.pair === undefined ? undefined : comparison.toggle}
             commentId={item?.kind === "comment" ? item.id : undefined}
@@ -128,7 +145,7 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
                 })
               )
             }
-            owner={{ artifactId: artifact.data.id, kind: "document", project, slug }}
+            owner={{ artifactId: artifact.id, kind: "document", project, slug }}
             paragraphsActive={comparison.pair === undefined}
             showDiff={false}
             version={version}

@@ -1,7 +1,7 @@
 import { Button, Tab, TabList, Tabs } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
-import type { Artifact, Ask, DispatchEvent } from "../../api/types";
+import type { Ask, DispatchEvent, ShownArtifact } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -93,7 +93,7 @@ export interface MarginSheetModel {
     foldedAskCount: number;
     threads: Thread[];
     viewerLogin: string;
-    visibleArtifact: Artifact | undefined;
+    visibleArtifact: ShownArtifact | undefined;
   };
   placement: {
     blockPlacements: ReadonlyMap<string, MarkPlacement>;

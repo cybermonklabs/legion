@@ -82,12 +82,7 @@ const shellHandlers: RequestHandler[] = [
     () =>
       new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
   ),
-  http.get("/api/v1/issues/:key/artifacts/:slug/text", () =>
-    Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
-  ),
-  http.get("/api/v1/projects/:key/artifacts/:slug/text", () =>
-    Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
-  ),
+  http.get("/api/v2/artifacts", () => Response.json({ items: [], next: null, total: 0 })),
   http.get("/api/v2/priorities", () =>
     Response.json(
       prioritiesAnswer([], {

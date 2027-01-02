@@ -32,6 +32,7 @@ import type {
 } from "@legion/contracts";
 import type {
   PageOfPersonNode,
+  PageOfVersion,
   PersonNode,
   ReferencedByRowsV2,
   SearchResult,
@@ -81,6 +82,17 @@ export function markEach<T>(
     : undefined;
 }
 
+function renamedVersions(
+  versions: readonly Version[] | null | undefined,
+  renamed: RenamedVersion
+): Version[] | undefined {
+  return markEach(versions, (version) =>
+    version.number === renamed.number && version.summary !== renamed.summary
+      ? { ...version, summary: renamed.summary }
+      : undefined
+  );
+}
+
 export function withRenamedVersion<D extends Pick<Artifact, "id" | "versions">>(
   document: D,
   post: CorrectedPost
@@ -89,12 +101,21 @@ export function withRenamedVersion<D extends Pick<Artifact, "id" | "versions">>(
   if (renamed === undefined || document.id !== renamed.artifact_id) {
     return undefined;
   }
-  const versions = markEach<Version>(document.versions, (version) =>
-    version.number === renamed.number && version.summary !== renamed.summary
-      ? { ...version, summary: renamed.summary }
-      : undefined
-  );
+  const versions = renamedVersions(document.versions, renamed);
   return versions === undefined ? undefined : { ...document, versions };
+}
+
+export function renamedVersionInPages(
+  answer: InfiniteData<PageOfVersion>,
+  post: CorrectedPost,
+  queryKey: QueryKey
+): InfiniteData<PageOfVersion> | undefined {
+  const renamed = post.renamedVersion;
+  if (renamed === undefined || queryKey[1] !== renamed.artifact_id) return undefined;
+  return markedPages(answer, (page) => {
+    const items = renamedVersions(page.items, renamed);
+    return items && { ...page, items };
+  });
 }
 
 export function renamedVersionInIssue(
