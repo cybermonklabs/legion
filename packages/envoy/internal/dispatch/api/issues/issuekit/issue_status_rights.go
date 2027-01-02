@@ -112,6 +112,16 @@ func (s *Server) AuthorizeManagementWrite(ctx context.Context, q core.Queryer, w
 	if step.Fold {
 		return authorizeChildFold(ctx, q, writer, step)
 	}
+	if !attribute && step.StatusAfter != nil && *step.StatusAfter == "todo" {
+		parent := step.ParentBefore
+		if step.Reparent {
+			parent = step.ParentAfter
+		}
+		if err := refuseControllerTodoOnStoppedRoot(ctx, q, core.ProjectStatusControllerMatches, writer,
+			step.Key, step.Project, step.ParentBefore, parent); err != nil {
+			return statusAuthorization{}, err
+		}
+	}
 	var session string
 	if writer.Credential != nil {
 		session = writer.Credential.Session
