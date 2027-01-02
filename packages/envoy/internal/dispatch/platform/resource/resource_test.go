@@ -6,11 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humaconfig"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -66,7 +68,7 @@ type (
 // page, the filter, the id and the body that the request gave, and a page past the bound is refused.
 func TestAKindIsServedUnderItsPolicies(t *testing.T) {
 	set := routing.NewSet("shelves", routing.Policy{})
-	kind := resource.Kind{Policy: routing.Policy{Resource: "shelves"}, ID: "a shelf's id is its name"}
+	kind := resource.Kind{Policy: routing.Policy{Resource: "shelves", IDs: &routing.IDRoute{Reason: "a shelf's id is its name"}}}
 	list := routing.Declare(set, routing.Operation[listInput, listAnswer]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: "/shelves"}, Policy: kind.List(resource.OffsetRefusals...),
 	})
@@ -142,5 +144,32 @@ func TestAKindIsServedUnderItsPolicies(t *testing.T) {
 	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v2/shelves?limit=201", nil))
 	if recorder.Code < 400 || recorder.Code > 499 {
 		t.Errorf("a page of 201 answers %d, want a refusal: a list holds at most 200", recorder.Code)
+	}
+}
+
+// TestEachPolicyOfAKindKeepsWhatTheKindStates: the refusals that a kind shares reach each operation, its
+// key and its ids reach the operations that take them, and its writes stay off the request pool.
+func TestEachPolicyOfAKindKeepsWhatTheKindStates(t *testing.T) {
+	down := apicode.Refusal{Condition: apicode.PriorityInputInvalid, Code: apicode.PriorityInput}
+	missing := apicode.Refusal{Condition: apicode.PriorityMissing, Code: apicode.PriorityNotFound}
+	own := apicode.Refusal{Condition: apicode.RankInvalid, Code: apicode.RankInput}
+	ids := &routing.IDRoute{Reason: "a shelf's id is its name"}
+	kind := resource.Kind{Policy: routing.Policy{Key: "{shelf}", IDs: ids, OnRequestPool: true, Refusals: []apicode.Refusal{down}}, Missing: missing}
+	for _, test := range []struct {
+		name     string
+		policy   routing.Policy
+		refusals []apicode.Refusal
+		ids      *routing.IDRoute
+		pooled   bool
+	}{
+		{"the list", kind.List(own), []apicode.Refusal{down, own}, nil, true},
+		{"the create", kind.Create(own), []apicode.Refusal{down, own}, nil, false},
+		{"the write of one", kind.WriteOne(own), []apicode.Refusal{down, missing, own}, ids, false},
+	} {
+		got := test.policy
+		if !reflect.DeepEqual(got.Refusals, test.refusals) || got.Key != "{shelf}" || got.IDs != test.ids || got.OnRequestPool != test.pooled {
+			t.Errorf("%s has the refusals %v, the key %s, the ids %v and the request pool %t, want %v, {shelf}, %v and %t",
+				test.name, got.Refusals, got.Key, got.IDs, got.OnRequestPool, test.refusals, test.ids, test.pooled)
+		}
 	}
 }

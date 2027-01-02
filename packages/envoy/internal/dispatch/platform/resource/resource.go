@@ -12,11 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// Kind is one kind of thing. Policy is what its operations share, ID why an id of it is no uuid, and
-// Missing the refusal where no thing has the id.
+// Kind is one kind of thing. Policy is what its operations share, and Missing the refusal where no thing
+// has the id.
+//
+// An operation states Policy's refusals before its own, and the key {id} where Policy names no other. A
+// list takes no Scope of Policy, a write no Read, and a list and a create no IDs. A write leaves out
+// OnRequestPool too, because a route that takes an Idempotency-Key runs as the tables' owner until the
+// tables of the kept answers are closed to requests.
 type Kind struct {
 	Policy  routing.Policy
-	ID      string
 	Missing apicode.Refusal
 }
 
@@ -36,8 +40,6 @@ type ActorInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
-var undeclaredKey = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
-
 // OffsetRefusals are those of an OffsetPage, for the policy of its list.
 var OffsetRefusals = []apicode.Refusal{
 	{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit},
@@ -47,34 +49,33 @@ var OffsetRefusals = []apicode.Refusal{
 // List is the policy of GET of the kind's list, with the refusals of its page and its own in refusals.
 // Unless the kind says how it is read, the list writes nothing and answers no past time.
 func (kind Kind) List(refusals ...apicode.Refusal) routing.Policy {
-	policy := kind.collection()
+	policy := kind.collection(refusals)
 	policy.Scope, policy.CrossProject = "", true
 	policy.Read = cmp.Or(policy.Read, routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory})
 	policy.List = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
-	policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredKey}, refusals)
 	return policy
 }
 
 // Create is the policy of POST of the kind's list.
-func (kind Kind) Create(refusals ...apicode.Refusal) routing.Policy {
-	policy := kind.collection()
-	policy.Read = routing.Read{}
-	policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredKey}, refusals)
-	return policy
-}
+func (kind Kind) Create(refusals ...apicode.Refusal) routing.Policy { return kind.write(refusals) }
 
 // WriteOne is the policy of PATCH and of DELETE of one thing, whose address ends with its id.
 func (kind Kind) WriteOne(refusals ...apicode.Refusal) routing.Policy {
-	policy := kind.collection()
-	policy.Read = routing.Read{}
-	policy.Kind, policy.IDs = routing.KindItem, &routing.IDRoute{Reason: kind.ID}
-	policy.Refusals = slices.Concat([]apicode.Refusal{undeclaredKey, kind.Missing}, refusals)
+	policy := kind.write(slices.Concat([]apicode.Refusal{kind.Missing}, refusals))
+	policy.Kind, policy.IDs = routing.KindItem, kind.Policy.IDs
 	return policy
 }
 
-func (kind Kind) collection() routing.Policy {
+func (kind Kind) write(refusals []apicode.Refusal) routing.Policy {
+	policy := kind.collection(refusals)
+	policy.Read, policy.OnRequestPool = routing.Read{}, false
+	return policy
+}
+
+func (kind Kind) collection(refusals []apicode.Refusal) routing.Policy {
 	policy := kind.Policy
 	policy.Versions = cmp.Or(policy.Versions, routing.OnlyV2)
-	policy.Kind, policy.Key = routing.KindCollection, "{id}"
+	policy.Kind, policy.Key, policy.IDs = routing.KindCollection, cmp.Or(policy.Key, "{id}"), nil
+	policy.Refusals = slices.Concat(policy.Refusals, refusals)
 	return policy
 }

@@ -1,5 +1,6 @@
 // Package priorities declares Dispatch's priorities: the aims, in one order, that say which work
-// comes first. A priority belongs to no project.
+// comes first. A priority belongs to no project. Package issues of internal/dispatch/api holds the
+// handlers (PriorityOperations), and package prioritystore the statements.
 package priorities
 
 import (
@@ -26,8 +27,8 @@ var priority = resource.Kind{
 		Caller:   routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:    routing.SightOpenOnly,
 		Scope:    routing.ScopeDeployment,
+		IDs:      &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 	},
-	ID:      "a priority id, a slug of its own and no uuid at all",
 	Missing: apicode.Refusal{Condition: apicode.PriorityMissing, Code: apicode.PriorityNotFound},
 }
 

@@ -187,7 +187,7 @@ func (h priorityHandlers) delete(ctx context.Context, in *priorities.DeleteInput
 }
 
 func (s *Server) priorityHeld(ctx context.Context, id string) error {
-	_, held, err := prioritystore.Read(ctx, s.Deps.Store.Pool, id)
+	_, held, err := prioritystore.Read(ctx, s.StoreOf(ctx).Pool, id)
 	if err == nil && !held {
 		err = apicode.Refuse(apicode.PriorityNotFound, "no priority of the id %q", id)
 	}
