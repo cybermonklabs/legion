@@ -36,6 +36,7 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 	judged := judgmentOf(topic, holders)
 	visited, _ := ctx.Value(countVisitsKey{}).(func(from countStore, sessionID string))
 	counted := map[string]struct{}{}
+	var unregistered []string
 	count := func(from countStore, sessionID string, topics []string) {
 		if visited != nil {
 			visited(from, sessionID)
@@ -55,8 +56,11 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 		if connected == nil {
 			return
 		}
-		if _, state := d.sessions.Lookup(sessionID); state == session.Live {
+		switch entry, state := d.sessions.Lookup(sessionID); {
+		case registrationCounts(entry, state, session.Live), d.signs == nil && state == session.Live:
 			*connected++
+		default:
+			unregistered = append(unregistered, sessionID)
 		}
 	}
 	d.known.MatchEach(topic, func(record session.KnownSession) { count(knownSessionRecords, record.SessionID, record.Topics) })
@@ -64,6 +68,13 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 		count(interestRows, interest.SessionID, interest.Topics)
 	}
 	total := len(counted)
+	if connected != nil {
+		running, known := d.signs.running(ctx, unregistered)
+		if !known {
+			return &total, nil
+		}
+		*connected += running
+	}
 	return &total, connected
 }
 

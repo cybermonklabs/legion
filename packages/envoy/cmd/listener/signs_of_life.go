@@ -26,6 +26,7 @@ import (
 
 const (
 	signsListTimeout    = 1500 * time.Millisecond
+	signsCountTimeout   = 500 * time.Millisecond
 	signsRefusedBackoff = time.Minute
 	signsRefusedLine    = "listener may not read the sessions' presence records, so an agent that registers at no listener is missing from its answers; deploy this release's auth service, or the hub's users of this release, and let the listener connect again"
 )
@@ -97,26 +98,50 @@ func registrationCounts(entry session.SessionEntry, state, sign session.State) b
 	return !entry.ServedElsewhere() && (state == session.Live || state == session.Unresponsive && sign != session.Live)
 }
 
+func (s *signsOfLife) reading(ids []string) (*signsRight, func(context.Context, jetstream.JetStream) ([]presence.SessionPresence, error)) {
+	if ids == nil || len(ids) > listenerwire.MaxSessionQueryIDs {
+		return &s.every, func(ctx context.Context, js jetstream.JetStream) ([]presence.SessionPresence, error) {
+			return presence.ListSessions(ctx, js, s.clock.Now())
+		}
+	}
+	return &s.one, func(ctx context.Context, js jetstream.JetStream) ([]presence.SessionPresence, error) {
+		held, err := presence.ReadSessions(ctx, js, ids)
+		return slices.Collect(maps.Values(held)), err
+	}
+}
+
+func (s *signsOfLife) running(ctx context.Context, ids []string) (count int, known bool) {
+	ids = slices.DeleteFunc(ids, func(id string) bool { return !native.ValidNativeSessionID(id) })
+	if s == nil || len(ids) == 0 {
+		return 0, true
+	}
+	right, read := s.reading(ids)
+	signs, known, err := readSigns(ctx, s, right, signsCountTimeout, read)
+	now := s.clock.Now()
+	if err != nil || !known && right.heldOff(now) {
+		return 0, false
+	}
+	slices.Sort(ids)
+	for _, sign := range signs {
+		if _, asked := slices.BinarySearch(ids, sign.SessionID); asked && sign.StateAt(now) == session.Live {
+			count++
+		}
+	}
+	return count, true
+}
+
 func (s *signsOfLife) join(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, query listenerwire.SessionsQuery, entries []session.ListEntry) ([]session.ListEntry, map[string]bool, error) {
 	if s == nil {
 		return entries, nil, nil
 	}
-	right, read := &s.every, func(ctx context.Context, js jetstream.JetStream) ([]presence.SessionPresence, error) {
-		return presence.ListSessions(ctx, js, s.clock.Now())
+	ids := slices.DeleteFunc(slices.Clone(query.IDs), func(id string) bool {
+		entry, state := sessions.Lookup(id)
+		return !native.ValidNativeSessionID(id) || registrationCounts(entry, state, session.Live)
+	})
+	if query.IDs != nil && len(ids) == 0 {
+		return entries, nil, nil
 	}
-	if query.IDs != nil {
-		ids := slices.DeleteFunc(slices.Clone(query.IDs), func(id string) bool {
-			entry, state := sessions.Lookup(id)
-			return !native.ValidNativeSessionID(id) || registrationCounts(entry, state, session.Live)
-		})
-		if len(ids) == 0 {
-			return entries, nil, nil
-		}
-		right, read = &s.one, func(ctx context.Context, js jetstream.JetStream) ([]presence.SessionPresence, error) {
-			held, err := presence.ReadSessions(ctx, js, ids)
-			return slices.Collect(maps.Values(held)), err
-		}
-	}
+	right, read := s.reading(ids)
 	signs, known, err := readSigns(ctx, s, right, signsListTimeout, read)
 	if err != nil || !known {
 		return entries, nil, err

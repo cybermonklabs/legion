@@ -7,6 +7,8 @@ body: |-
   not see the agent.
   While the presence records cannot be read, both routes answer 503. The lookup also answers 503 for an
   agent on the native path that has no fresh record while the read service was away.
+  A publish counts such an agent in `recipients_connected` too, and leaves that number out while it
+  cannot read the records of the followers that have no live registration.
   The listener needs the right `$JS.API.DIRECT.GET.KV_envoy_presence`. Without it, the list has the
   registered sessions alone and the listener logs one ERROR. An edge listener and a host's listener
   answer as before.

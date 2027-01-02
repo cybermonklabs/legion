@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-func (p *privateRig) showsSignsOfLife(t *testing.T, logs io.Writer) *stateClock {
+func (p *sessionConsumerRig) showsSignsOfLife(t *testing.T, logs io.Writer) *stateClock {
 	t.Helper()
 	p.readsListEntries(t)
 	now := &stateClock{}
@@ -33,12 +33,22 @@ func (p *privateRig) showsSignsOfLife(t *testing.T, logs io.Writer) *stateClock 
 	return now
 }
 
-func (p *privateRig) putSign(t *testing.T, record native.Presence) {
+func (p *sessionConsumerRig) putSign(t *testing.T, record native.Presence) {
 	t.Helper()
 	record.ClientInstanceID = "process-1"
 	if _, err := presence.Write(testwait.Context(t), p.harness.client.Conn, record.SessionID, record); err != nil {
 		t.Fatalf("write the presence of %s: %v", record.SessionID, err)
 	}
+}
+
+func (p *sessionConsumerRig) loseSigns(t *testing.T) {
+	t.Helper()
+	closed, err := bus.Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect a client of its own: %v", err)
+	}
+	closed.Close()
+	p.deps.signs.client = closed
 }
 
 func (p *privateRig) putRegistration(t *testing.T, sessionID string) {
@@ -232,12 +242,7 @@ func TestSignsOfLifeThatCannotBeReadAnswer503(t *testing.T) {
 	caller := rig.personToken(privIntruder, "INFRA")
 	rig.putRegistration(t, registered)
 	rig.requireListed(t, "while the signs can be read", caller, "", registered)
-	closed, err := bus.Connect([]string{testnats.URL(t)})
-	if err != nil {
-		t.Fatalf("connect a client of its own: %v", err)
-	}
-	closed.Close()
-	rig.deps.signs.client = closed
+	rig.loseSigns(t)
 	answer := rig.call(t, http.MethodGet, caller, "/v1/sessions", "")
 	if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") == "" {
 		t.Errorf("the list without the signs is answered %d %s, want 503 and a Retry-After", answer.Code, answer.Body.String())
@@ -245,6 +250,27 @@ func TestSignsOfLifeThatCannotBeReadAnswer503(t *testing.T) {
 	rig.requireLookedUp(t, "while the signs cannot be read", caller, noTarget, "", http.StatusServiceUnavailable)
 	rig.requireLookedUp(t, "while the signs cannot be read", caller, registered, "", http.StatusOK)
 	rig.requireListed(t, "for sessions that are all registered", caller, "?ids="+registered, registered)
+}
+
+func TestAPublishCountsAnAgentWithOnlyASignOfLifeAsRunningUntilTheSignIsOld(t *testing.T) {
+	t.Parallel()
+	const topic, moved, registered, stopped = "notifications.team.moved-agents", "ses_count_moved", "ses_count_registered", "ses_count_stopped"
+	rig := newRecipientRig(t)
+	later := rig.showsSignsOfLife(t, io.Discard)
+	rig.register(t, registered, []string{topic})
+	for _, sessionID := range []string{moved, stopped} {
+		recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
+	}
+	testwait.Eventually(t, "the listener to know the topic's three followers", func() bool {
+		return slices.Equal(knownMatchedIDs(rig.known, topic), []string{moved, registered, stopped})
+	})
+	rig.putSign(t, native.Presence{SessionID: moved, MachineID: "machine-a", Host: "host-a", Dir: "/work/a", Title: "moved"})
+
+	assertCounts(t, rig.publish(t, topic, "while its sign is new"), 3, 2)
+	later.advance(session.LiveWindow + time.Minute)
+	assertCounts(t, rig.publish(t, topic, "once its sign is old"), 3, 1)
+	rig.loseSigns(t)
+	assertRecipientsAlone(t, rig.publish(t, topic, "while no sign can be read"), 3)
 }
 
 func TestTheListenerProgramShowsAnAgentWithOnlyASignOfLife(t *testing.T) {
