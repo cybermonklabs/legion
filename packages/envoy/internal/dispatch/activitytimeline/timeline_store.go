@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 )
 
-// storeReader reads the store's session ties and views for one request: it holds the scope the
-// viewer had at the last recheck, rechecks before each further read, splits a page the store
-// refuses for its memory limit, and reads the views in chunks of MaxViewPairs sessions.
 type storeReader struct {
 	store   activity.Store
 	views   Views
@@ -20,7 +17,6 @@ type storeReader struct {
 	recheck func(context.Context) (activity.Scope, error)
 }
 
-// check renews the viewer's scope before a further read of the store and before the answer.
 func (r *storeReader) check(ctx context.Context) error {
 	scope, err := r.recheck(ctx)
 	if err != nil {
@@ -33,8 +29,6 @@ func (r *storeReader) check(ctx context.Context) error {
 	return nil
 }
 
-// ties is every current tie of the scope's issues inside the window, with the ties of issues the
-// viewer lost during the read left out.
 func (r *storeReader) ties(ctx context.Context) ([]activity.SessionTie, error) {
 	pages, err := r.store.SessionPages(ctx, r.scope, r.window, "")
 	if err != nil {
@@ -62,7 +56,6 @@ func (r *storeReader) tiesOfPage(ctx context.Context, page activity.SessionPage)
 	})
 }
 
-// hours is the store's hours of every tied session of the scope inside the window.
 func (r *storeReader) hours(ctx context.Context) ([]SessionHour, error) {
 	pages, err := r.store.SessionPages(ctx, r.scope, r.window, "")
 	if err != nil {
@@ -81,9 +74,6 @@ func (r *storeReader) hours(ctx context.Context) ([]SessionHour, error) {
 	return hours, nil
 }
 
-// splitPage reads one page of session IDs, and on the store's read limit splits the page at the
-// store's own midpoint and reads each half after a recheck. A midpoint that does not split the
-// page means the store refused the read itself, which the caller states as a refusal.
 func (r *storeReader) splitPage[T any](ctx context.Context, page activity.SessionPage,
 	read func(context.Context, activity.SessionPage) ([]T, error)) ([]T, error) {
 	if err := r.check(ctx); err != nil {
@@ -114,9 +104,6 @@ func (r *storeReader) splitPage[T any](ctx context.Context, page activity.Sessio
 	return append(first, second...), nil
 }
 
-// byPairs reads one view for the named sessions in chunks of MaxViewPairs, halving a chunk the
-// store refuses for its memory limit. A single session the store still refuses is its own
-// refusal, which the caller states.
 func byPairs[T any](ctx context.Context, r *storeReader, sessions []SessionKey,
 	read func(context.Context, []SessionKey) ([]T, error)) ([]T, error) {
 	var rows []T
@@ -154,7 +141,6 @@ func readChunk[T any](ctx context.Context, r *storeReader, sessions []SessionKey
 	return append(first, second...), nil
 }
 
-// hostRefsOf is the hosts of the sessions, each once, in order.
 func hostRefsOf(sessions []SessionKey) []string {
 	hostRefs := make([]string, 0, len(sessions))
 	for _, key := range sessions {
@@ -164,7 +150,6 @@ func hostRefsOf(sessions []SessionKey) []string {
 	return slices.Compact(hostRefs)
 }
 
-// sessionsOf is the sessions of the members, each once, in host and session order.
 func sessionsOf(members []member) []SessionKey {
 	keys := make([]SessionKey, 0, len(members))
 	for _, m := range members {
@@ -174,9 +159,6 @@ func sessionsOf(members []member) []SessionKey {
 	return slices.Compact(keys)
 }
 
-// storeFacts reads everything the Timeline's figures need of the store at one cut: the ties of
-// the scope, the hours of their sessions, their activity by the minute, their compactions, the
-// stage visits of the window, and the state of each session's records at the cut.
 func storeFacts(ctx context.Context, r *storeReader, cut time.Time) (*facts, error) {
 	ties, err := r.ties(ctx)
 	if err != nil {

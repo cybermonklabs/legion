@@ -49,10 +49,6 @@ type fixtureSession struct {
 	intervals []fixtureInterval
 }
 
-// belongingFixture is the fixture of the prototype's belonging.test.ts, with each tie's period as
-// that test's own oracle gives it, so that the rows a Go reader answers can be held to the
-// numbers the prototype states. The store gives Dispatch the periods; this reader does not derive
-// them from spans, activity and intervals as the prototype's model does.
 func belongingFixture() []fixtureSession {
 	period := func(from, to time.Time) []activity.Period { return []activity.Period{{From: from, To: to}} }
 	ms := time.Millisecond
@@ -104,9 +100,6 @@ func belongingFixture() []fixtureSession {
 	}
 }
 
-// storeOf is the ties, hours, minutes and certificates a fixture gives the reader inside one
-// window. An hour row carries the time of the session's intervals inside the tie's periods and
-// the window, which is the sum the store's own hours view gives.
 func storeOf(t *testing.T, fixture []fixtureSession, w activity.Window, cut time.Time) (*fakeStore, *fakeViews) {
 	t.Helper()
 	st := &fakeStore{}

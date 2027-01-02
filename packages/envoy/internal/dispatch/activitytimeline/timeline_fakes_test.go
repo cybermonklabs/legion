@@ -19,13 +19,8 @@ import (
 // private copy, and the join removes one of them.
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// errReadLimit is the error a fake store answers when a read is too large for it, which
-// IsReadLimit reports and the reader answers by splitting the read.
 var errReadLimit = errors.New("the read is over the store's memory limit")
 
-// fakeStore answers the session ties of a fixture. It refuses a page whose session count is over
-// limit, as the store refuses a read over its memory limit, so that a test can hold the reader to
-// splitting the page and reading each half.
 type fakeStore struct {
 	ties     []activity.SessionTie
 	pages    []activity.SessionPage
@@ -92,8 +87,6 @@ func inPage(id string, page activity.SessionPage) bool {
 	return (page.FirstID == "" || id >= page.FirstID) && (page.EndID == "" || id < page.EndID)
 }
 
-// fakeViews answers the store views of a fixture. It embeds Views, so a case writes only the
-// reads it uses and any other read panics rather than answering a number nobody stated.
 type fakeViews struct {
 	Views
 	hours         []SessionHour
@@ -213,8 +206,6 @@ func (v *fakeViews) IntervalEpochs(context.Context) ([]IntervalEpochRow, error) 
 	return v.epochs, v.fail
 }
 
-// certify gives every named session a committed load of its records, a committed batch and a
-// certified classifier result through the cut, so that a case states only what it is about.
 func (v *fakeViews) certify(sessions []SessionKey, at time.Time) *fakeViews {
 	hostRefs := hostRefsOf(sessions)
 	for i, hostRef := range hostRefs {
@@ -230,7 +221,6 @@ func (v *fakeViews) certify(sessions []SessionKey, at time.Time) *fakeViews {
 	return v
 }
 
-// readFor is the Read of a request over the seeded database, with the viewer's scope resolved.
 func readFor(t *testing.T, database *store.Store, viewer model.Viewer, request activity.Request,
 	st activity.Store, now time.Time) activity.Read {
 	t.Helper()

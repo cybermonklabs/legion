@@ -18,7 +18,6 @@ func markWindow() activity.Window {
 	return activity.Window{From: window, To: window.Add(24 * hourSpan)}
 }
 
-// seedMarks writes the events, comments, asks and pull requests of one issue that a lane reads.
 func seedMarks(t *testing.T, database *store.Store, longBody string) {
 	t.Helper()
 	one, two := window.Add(hourSpan), window.Add(2*hourSpan)

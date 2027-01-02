@@ -73,8 +73,6 @@ const (
 	foundByClaim = "claim"
 )
 
-// workPart is the part of the time that each state of the store's classifier is in, as the
-// prototype's workTimeClassification names it. A state it does not name is Unknown.
 func workPart(parts *activity.TimelineParts, state string) *int64 {
 	switch state {
 	case "model", "tool_work":
@@ -103,10 +101,6 @@ func addParts(into *activity.TimelineParts, from activity.TimelineParts) {
 	into.Unknown += from.Unknown
 }
 
-// member is the ties of one session to one issue inside the window: the union of their periods,
-// the ways the store found them, whether the session is a subagent of the issue, the store's
-// reasons where it gives no periods, and the newest tie, whose version the session's hours must
-// carry to count and whose role the member takes.
 type member struct {
 	issue     string
 	role      string
@@ -126,14 +120,8 @@ type memberKey struct {
 	key   SessionKey
 }
 
-// tieHostRef is the host reference of a tie, which the store keys a session by beside its ID.
-// activity.SessionTie still spells it Host until the core package renames it, and this is the
-// one place that reads it.
 func tieHostRef(tie activity.SessionTie) string { return tie.Host }
 
-// membersOf groups ties into members, one for each issue and session, in issue and session
-// order. A session is a subagent of an issue when the store found it through its parent and
-// neither by its title nor by a claim, as the prototype's inherited rule has it.
 func membersOf(ties []activity.SessionTie) []member {
 	grouped := map[memberKey]*member{}
 	for _, tie := range ties {
@@ -190,8 +178,6 @@ func compareKeys(a, b SessionKey) int {
 	return cmp.Or(strings.Compare(a.HostRef, b.HostRef), strings.Compare(a.SessionID, b.SessionID))
 }
 
-// mergePeriods is the union of periods as disjoint periods in time order. Two periods that touch
-// merge, since a half-open period ends where the next may start.
 func mergePeriods(periods []activity.Period) []activity.Period {
 	if len(periods) == 0 {
 		return nil
@@ -233,8 +219,6 @@ func periodsDisjoint(a, b []activity.Period) bool {
 	return true
 }
 
-// present says that the member belongs inside the window: a period of it touches the window, or
-// the store cannot give its periods, or it has none, which still counts its session.
 func (f *facts) present(m member) bool {
 	if len(m.unproved) > 0 || len(m.periods) == 0 {
 		return true
@@ -247,9 +231,6 @@ type hourKey struct {
 	key   SessionKey
 }
 
-// facts is what the store answered for the scope at one cut: the members of the scope's ties,
-// and the hours, minutes and compactions of their sessions, with the work state at the cut, the
-// window they were read in and the cut itself.
 type facts struct {
 	window        activity.Window
 	cut           time.Time
@@ -293,7 +274,6 @@ func (f *facts) addCompactions(rows []SessionCompaction) {
 	}
 }
 
-// membersOfIssue is the members of one issue that belong inside the window.
 func (f *facts) membersOfIssue(issue string) []member {
 	var out []member
 	for _, m := range f.members {
@@ -304,7 +284,6 @@ func (f *facts) membersOfIssue(issue string) []member {
 	return out
 }
 
-// presentMembers is every member of the scope that belongs inside the window.
 func (f *facts) presentMembers() []member {
 	var out []member
 	for _, m := range f.members {
@@ -315,16 +294,12 @@ func (f *facts) presentMembers() []member {
 	return out
 }
 
-// shared says that the session also belongs inside the window to another issue of the scope.
 func (f *facts) shared(m member) bool {
 	return slices.ContainsFunc(f.members, func(o member) bool {
 		return o.key == m.key && o.issue != m.issue && f.present(o)
 	})
 }
 
-// memberTime is the time of one member inside the window from the hours of its current tie:
-// whether any hour counted, whether the store holds no measured hour of part of it, and whether
-// an hour of it was published after the cut.
 type memberTime struct {
 	parts     activity.TimelineParts
 	states    map[string]int64
@@ -376,11 +351,6 @@ func (t *memberTime) add(o memberTime) {
 	t.published = t.published || o.published
 }
 
-// sessionMeasure is what one session holds inside the window over the members it is measured
-// through: one member for a row, a role or a session of a role, and every member of the session
-// in the scope for a total. Its time is one member's where the periods of that member hold all
-// the others', the sum where the members' periods are apart, and not known where they overlap
-// in part. Its activity and compactions are those of the union of its periods.
 type sessionMeasure struct {
 	key        SessionKey
 	members    []member
@@ -396,7 +366,6 @@ type sessionMeasure struct {
 	endedAt    *time.Time
 }
 
-// partial says that the store measured the session only in part inside the window.
 func (s sessionMeasure) partial() bool { return len(s.gaps) > 0 }
 
 func (f *facts) sessionOf(group []member) sessionMeasure {
@@ -448,11 +417,6 @@ func (f *facts) sessionTime(group []member, union []activity.Period) (memberTime
 	return t, false
 }
 
-// workGaps is why the store measured a session only in part inside the window, as the
-// prototype's workIncomplete has it: the session's host has no load committed before the cut, or
-// a load of it had not committed at the cut; the classifier has not certified the session; the
-// window reaches past the classifier's certified time and the session's end is later than, or
-// within OpenSessionMargin of, that time; or the store holds no measured hour of its current tie.
 func (f *facts) workGaps(s sessionMeasure) []string {
 	var gaps []string
 	if _, loaded := f.work.hostThrough[s.key.HostRef]; !loaded {
@@ -480,11 +444,6 @@ func (f *facts) workGaps(s sessionMeasure) []string {
 	return gaps
 }
 
-// addActivity counts the session in each bucket that holds one of its recorded instants inside
-// its periods: the first and the last record of each minute, as the prototype's activity points
-// are, and each compaction, which also adds to the bucket's compactions. A session counts once
-// in a bucket. The session's compactions are every one inside the window, as the prototype's
-// marker query reads them, also one outside its periods.
 func (f *facts) addActivity(s *sessionMeasure) {
 	mark := func(at time.Time) (int, bool) {
 		if !periodsHold(s.periods, at) {
@@ -522,7 +481,6 @@ func (f *facts) addActivity(s *sessionMeasure) {
 	}
 }
 
-// sessions measures each session of the members once, in host and session order.
 func (f *facts) sessions(members []member) []sessionMeasure {
 	groups := map[SessionKey][]member{}
 	for _, m := range members {
@@ -536,9 +494,6 @@ func (f *facts) sessions(members []member) []sessionMeasure {
 	return out
 }
 
-// figures is the measures of a row, a total, a role or a session as the answer states them,
-// each figure beside the Unknown that says why it is null, with the claim of each source and the
-// effort that orders rows and roles.
 type figures struct {
 	sessions, agents, subagents, compactions, partial      *int
 	sessionsU, agentsU, subagentsU, compactionsU, partialU *activity.Unknown
@@ -556,8 +511,6 @@ type figures struct {
 	effort                                                 int64
 }
 
-// unknownFigures is the figures of a read whose store figures are all null for one reason: no
-// telemetry reader, or a store read that failed.
 func unknownFigures(reason, detail string) figures {
 	u := func() *activity.Unknown { return activity.NewUnknown(reason, detail) }
 	return figures{
@@ -572,14 +525,6 @@ func unknownFigures(reason, detail string) figures {
 	}
 }
 
-// figuresOf states the sessions by the claim rules. The counts of sessions are known wherever
-// the store answered the ties. A session whose periods the store cannot give counts and gives no
-// time and no activity: every time, activity and compaction figure is then null beside
-// ReasonMembershipNotProved with the store's reasons. A time figure stays a number where a
-// measured session gives it, and is null beside ReasonNotMeasured where a session is measured
-// only in part and none gives any; ActiveMs is null where it would read 0 and a session is
-// measured only in part, as the prototype's timeIsUnknown has it. ActivityThrough is the window's
-// end where no session belongs.
 func (f *facts) figuresOf(sessions []sessionMeasure) figures {
 	out := figures{timeByState: map[string]int64{}, activity: []activity.TimelineBucket{}}
 	var agents, subagents, compactions, partial, overlapped int
@@ -673,12 +618,6 @@ func (f *facts) figuresOf(sessions []sessionMeasure) figures {
 	return out
 }
 
-// activityThrough is the instant through which the store holds the activity of the sessions, as
-// the prototype's workCutoffSql gives it: the earliest newest committed load of their hosts,
-// leaving out a host whose newest committed load and whose sessions' ends are all more than
-// IdleHostMargin before the window's end, and the window's end when every host is left out or no
-// session belongs. A host with no committed load, or with a load that had begun and not committed
-// at the cut, makes it unknown.
 func (f *facts) activityThrough(sessions []sessionMeasure) (*time.Time, *activity.Unknown) {
 	hostRefs := map[string]bool{}
 	for _, s := range sessions {
@@ -717,9 +656,6 @@ func (f *facts) hostEndsBefore(hostRef string, at time.Time) bool {
 	return true
 }
 
-// activityCoverage is the claim of the activity buckets: complete, or partial for a window
-// shorter than a minute, in which a minute's first and last record can both fall outside the
-// window while records between them fall inside it.
 func (f *facts) activityCoverage() activity.Coverage {
 	cut := f.cut
 	if f.window.To.Sub(f.window.From) < time.Minute {

@@ -109,8 +109,6 @@ func readRows(ctx context.Context, views RowViews, read activity.Read) (activity
 	return page, nil
 }
 
-// timelineFacts reads the store for the request: the facts at the cut, the state of the reads,
-// and the reason every store figure is null where the reads gave none.
 func timelineFacts(ctx context.Context, views RowViews, read activity.Read) (*facts, activity.Telemetry, *figures, error) {
 	if views == nil || read.Store == nil {
 		out := unknownFigures(activity.ReasonNotConfigured, "This deployment sets no telemetry reader, so the sessions of an issue are not read.")
@@ -129,8 +127,6 @@ func timelineFacts(ctx context.Context, views RowViews, read activity.Read) (*fa
 	return f, activity.Telemetry{State: activity.TelemetryConfigured}, nil, nil
 }
 
-// issueFigures is the measures of one issue, or the same refusal for every issue when the store
-// gave none.
 func issueFigures(f *facts, refused *figures, key string) figures {
 	if refused != nil {
 		return *refused
@@ -155,8 +151,6 @@ func timelineRow(issue issueFacts, measured figures) *activity.TimelineRow {
 	}
 }
 
-// timelineTotals is the sum over every issue of the scope, the density of the whole scope, and
-// the claim of each source the page read. A session tied to two issues of the scope counts once.
 func timelineTotals(f *facts, refused *figures, issues int) (activity.TimelineTotals, []activity.TimelineBucket, *activity.Unknown, []activity.Coverage) {
 	measured := refused
 	if measured == nil {
@@ -174,16 +168,12 @@ func timelineTotals(f *facts, refused *figures, issues int) (activity.TimelineTo
 	return totals, measured.activity, measured.activityU, measured.coverage
 }
 
-// bucketCount is how many buckets the window holds: the window divided by its bucket, rounded
-// up, so that the last bucket holds the instants before the window's end.
 func bucketCount(window activity.Window) int {
 	span := window.To.Sub(window.From)
 	bucket := time.Duration(activity.TimelineBucketMs(window)) * time.Millisecond
 	return int((span + bucket - 1) / bucket)
 }
 
-// readIssueFacts reads what Dispatch proves of each issue of the scope: its title, state and
-// parent, whether and when it finished, and its newest event inside the window.
 func readIssueFacts(ctx context.Context, read activity.Read) ([]issueFacts, error) {
 	if len(read.Scope.Issues) == 0 {
 		return nil, nil
@@ -223,12 +213,8 @@ func readIssueFacts(ctx context.Context, read activity.Read) ([]issueFacts, erro
 	return issues, nil
 }
 
-// issueStatusDone is the state of a finished issue, which a cancelled issue also carries.
 const issueStatusDone = "done"
 
-// microBounds is the window in the bounds a PostgreSQL timestamp takes: the store keeps
-// microseconds and a window keeps nanoseconds, so both bounds round up to the next microsecond,
-// which selects the same instants as the window's own Holds.
 func microBounds(window activity.Window) (time.Time, time.Time) {
 	return ceilMicro(window.From), ceilMicro(window.To)
 }
@@ -240,8 +226,6 @@ func ceilMicro(at time.Time) time.Time {
 	return at.Truncate(time.Microsecond).Add(time.Microsecond)
 }
 
-// recheckScope renews the viewer's access before the answer, and refuses the answer when an
-// issue it was read from left the viewer's scope.
 func recheckScope(ctx context.Context, read activity.Read) error {
 	scope, err := read.Recheck(ctx)
 	if err != nil {
@@ -255,8 +239,6 @@ func recheckScope(ctx context.Context, read activity.Read) error {
 	return nil
 }
 
-// viewerArgument is the visibility of the viewer that a statement binds for the clauses of
-// access. Read.DB runs as the tables' owner, so no row policy does it for the reader.
 func viewerArgument(scope activity.Scope) []byte {
 	return access.VisibilityArgument(scope.Viewer)
 }

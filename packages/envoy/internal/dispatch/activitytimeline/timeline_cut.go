@@ -6,19 +6,11 @@ import (
 	"time"
 )
 
-// workProof is the classifier's newest certified result of one session at the cut: its version
-// and the instant through which that result can count the session's work, which is the newest
-// load of its host that the result's own cut holds.
 type workProof struct {
 	version         uint64
 	completeThrough time.Time
 }
 
-// workState is what the store's records of a set of sessions say at the cut: the newest load of
-// each host committed before it, the loads of a host that had begun and had not committed, the
-// batches that are committed, the files each session's newest committed reset floors, the
-// classifier's certified result of each session, and the sessions whose records changed after
-// the classifier measured them, which the store is measuring again.
 type workState struct {
 	hostThrough    map[string]time.Time
 	hostHeld       map[string]time.Time
@@ -35,17 +27,6 @@ type batchKey struct {
 	batch   int32
 }
 
-// readTimelineCut reads the state of the named sessions' records at the cut, as the prototype's
-// recoverableWork candidates do: a result counts when its epoch is the classifier's newest, its
-// own cuts are at most those of the newest classifier cut taken before this cut, a batch of the
-// session committed before this cut under its load cut, no batch of the session under that load
-// cut committed at or after this cut, every reset of the session other than a usage reset
-// committed before this cut under that load cut, and no invalidation of it came at or after this
-// cut or above its invalidation cut. The newest such version is the session's proof.
-//
-// It is the Timeline's own copy of the committed-set rule, to be replaced by the rule that the
-// core package states for every reader, and by the session detail's readSessionCut for the rows
-// that carry a batch.
 func readTimelineCut(ctx context.Context, r *storeReader, sessions []SessionKey, cut time.Time) (workState, error) {
 	state := workState{
 		hostThrough: map[string]time.Time{}, hostHeld: map[string]time.Time{}, committed: map[batchKey]bool{},
@@ -137,7 +118,6 @@ func readTimelineCut(ctx context.Context, r *storeReader, sessions []SessionKey,
 
 type workProofKey = SessionKey
 
-// read states what the rows say of each session at the cut.
 func (s *workState) read(sessions []SessionKey, cut time.Time, blocks map[batchKey]int64, loadedAt map[batchKey]time.Time,
 	batches []SessionBatchRow, resets []SessionResetRow, invalidations []SessionInvalidationRow,
 	sets []StateSetRow, cuts []IntervalCutRow, epochs []IntervalEpochRow) {
@@ -254,8 +234,6 @@ func (s *workState) read(sessions []SessionKey, cut time.Time, blocks map[batchK
 	}
 }
 
-// frontierOf is the newest load of the host that the classifier's own load cut holds: the
-// instant through which its result can count a session's work.
 func frontierOf(hostRef string, cutLoads int64, blocks map[batchKey]int64, loadedAt map[batchKey]time.Time) time.Time {
 	var frontier time.Time
 	for key, block := range blocks {
@@ -269,8 +247,6 @@ func frontierOf(hostRef string, cutLoads int64, blocks map[batchKey]int64, loade
 	return frontier
 }
 
-// committedCompactions keeps the compactions whose batch a load committed before the cut and
-// whose file no newer committed batch of the session reset, as the session detail's cut does.
 func committedCompactions(rows []SessionCompaction, state workState) []SessionCompaction {
 	return slices.DeleteFunc(slices.Clone(rows), func(row SessionCompaction) bool {
 		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
