@@ -9,6 +9,7 @@ drop function verification_owe_on_projects();
 drop function verification_owe_on_issues();
 drop function verification_owe_linked_pull_requests(text[]);
 drop function verification_owe_on_verification_document();
+drop function verification_owe_documents(uuid[]);
 drop function verification_owe_on_artifacts();
 drop function verification_owe_on_check_result_supersessions();
 drop function verification_owe_on_check_result_retractions();

@@ -79,6 +79,15 @@ end
 $$;
 revoke all on function verification_owe_on_artifacts() from public;
 
+-- verification_owe_documents marks the issue of each document in p_documents that plays, or played,
+-- an issue's Verification role (inboxsql.DocumentRolePredicate), in issue key order.
+create function verification_owe_documents(p_documents uuid[]) returns void language sql as $$
+  select verification_owe(a.issue_key) from artifacts a
+  where a.id = any(p_documents) and a.issue_key is not null
+    and (a.role = 'verification' or a.role is null and a.slug = 'verification-md')
+  order by a.issue_key
+$$;
+
 -- A row of a document (artifact_id) marks the issue whose Verification document it is, before and
 -- after: a version, a check block, a review, or a retirement, which ends the role of a document
 -- that holds it by its slug alone.
@@ -93,9 +102,7 @@ begin
   if tg_op <> 'DELETE' then
     documents := documents || new.artifact_id;
   end if;
-  perform verification_owe(a.issue_key) from artifacts a
-  where a.id = any(documents) and a.issue_key is not null
-    and (a.role = 'verification' or a.role is null and a.slug = 'verification-md');
+  perform verification_owe_documents(documents);
   return null;
 end
 $$;
@@ -110,9 +117,9 @@ declare
   linked record;
 begin
   for linked in
-    select distinct parts[1] as repo, parts[2]::integer as number
-    from (select regexp_match(lower(l.url),
-            '^https://github\.com/([a-z0-9][a-z0-9_-]{0,38}/[a-z0-9._-]+)/pull/([1-9][0-9]{0,8})$') as parts
+    select distinct lower(parts[1] || '/' || parts[2]) as repo, parts[3]::integer as number
+    from (select regexp_match(l.url,
+            '^https://github\.com/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$') as parts
           from issue_external_links l where l.issue_key = any(p_issues)) named
     where parts is not null
     order by 1, 2
@@ -164,7 +171,10 @@ declare
 begin
   linking := array(
     select i.key from issues i
-    where i.project_key = new.key and exists (select from issue_external_links l where l.issue_key = i.key)
+    where i.project_key = new.key and exists (
+      select from issue_external_links l
+      where l.issue_key = i.key
+        and l.url ~ '^https://github\.com/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$')
     order by 1);
   perform verification_owe(marked.issue_key)
   from (
@@ -235,7 +245,8 @@ create function verification_owe_on_handoffs() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform verification_owe(named.issue_key)
-  from (select distinct r.issue_key from workflow_run_reports r where r.handoff_id = new.id) named;
+  from (select distinct r.issue_key from workflow_run_reports r where r.handoff_id = new.id) named
+  order by named.issue_key;
   return null;
 end
 $$;
@@ -248,6 +259,7 @@ create function verification_owe_ci_attested(p_recorders text[]) returns void la
   select verification_owe(attested.check_issue_key)
   from (select distinct r.check_issue_key from check_results r
         where r.issue_key = any(p_recorders) and r.ci_absent) attested
+  order by attested.check_issue_key
 $$;
 
 -- A change of an issue's role holders marks the issues whose CI results it records.
@@ -262,7 +274,7 @@ begin
     recorders := array(select distinct issue_key from previous_holders);
   else
     recorders := array(
-      select distinct coalesce(n.issue_key, p.issue_key)
+      select distinct issue_key
       from next_holders n full join previous_holders p using (issue_key, session)
       where (n.role, n.claim, n.works_step, n.recorded_at, n.daemon_proven)
         is distinct from (p.role, p.claim, p.works_step, p.recorded_at, p.daemon_proven));

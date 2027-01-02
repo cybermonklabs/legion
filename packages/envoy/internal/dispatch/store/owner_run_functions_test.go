@@ -55,6 +55,7 @@ var ownerRunFunctions = []string{
 	"verification_owe_on_doc_updates",
 	"verification_owe_on_document_block_texts",
 	"verification_owe_on_document_indexed_versions",
+	"verification_owe_on_finalized_event",
 	"verification_owe_on_handoffs",
 	"verification_owe_on_issue_event",
 	"verification_owe_on_issue_external_links",

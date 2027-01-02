@@ -163,3 +163,4 @@
 20270102110031_verification_owe_repository_default_branches.up.sql
 20270102110032_verification_owe_pull_request_former_heads.up.sql
 20270102110033_verification_owe_opening_references.up.sql
+20270102110034_verification_owe_finalized_outcomes.up.sql

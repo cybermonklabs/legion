@@ -85,18 +85,19 @@ func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 		  join issue_external_links l on lower(l.url) = 'https://github.com/' || spelling.repo || '/pull/' || h.number
 		  where h.state = 'open' and split_part(spelling.repo, '/', 2) not in ('.', '..')
 		)
-		select check_states_owe(owed.issue_key)
-		from (
-		  select h.issue_key from pull_request_heads h
-		  where h.state = 'open' and h.issue_key is not null
-		  union
-		  select n.issue_key from named n where n.url ~ '`+refs.PullRequestURLPattern+`'
-		) owed
-		order by owed.issue_key`); err != nil {
-		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
-	}
-	if _, err := q.Exec(ctx, `select verification_owe_open_heads()`); err != nil {
-		return fmt.Errorf("mark the verification writer owed for every issue that owns an open pull request: %w", err)
+		(
+		  select check_states_owe(owed.issue_key)
+		  from (
+		    select h.issue_key from pull_request_heads h
+		    where h.state = 'open' and h.issue_key is not null
+		    union
+		    select n.issue_key from named n where n.url ~ '`+refs.PullRequestURLPattern+`'
+		  ) owed
+		  order by owed.issue_key
+		)
+		union all
+		select verification_owe_open_heads()`); err != nil {
+		return fmt.Errorf("mark check states and verification owed for open pull requests: %w", err)
 	}
 	return nil
 }

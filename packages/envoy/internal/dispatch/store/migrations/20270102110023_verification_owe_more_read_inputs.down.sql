@@ -1,0 +1,14 @@
+drop function verification_owe_on_finalized_event();
+drop function verification_owe_on_issue_event();
+drop function verification_owe_on_pull_request_former_heads();
+drop function verification_owe_on_repository_default_branches();
+drop function verification_owe_on_merge_window_read();
+drop function verification_owe_on_pull_request_heads_read();
+drop function verification_owe_on_ci_check_map_heads();
+drop function verification_owe_on_ci_head_evidence();
+drop function verification_owe_on_document_indexed_versions();
+drop function verification_owe_on_document_block_texts();
+drop function verification_owe_on_doc_updates();
+drop function verification_chosen_default_branch(timestamptz, text, timestamptz, text);
+drop function verification_owe_open_heads();
+drop function verification_owe_pull_request_readers(text, integer);

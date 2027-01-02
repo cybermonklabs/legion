@@ -2,7 +2,8 @@
 -- to the verification writer where more inputs that its decision reads change: the live text and
 -- the kept check texts of a Verification document, the CI record at a head and its checks map, the
 -- head-row columns and links that the task workflow reads, the default branch that it chooses, a
--- pull request's former heads, and a verified opening reference.
+-- pull request's former heads, a verified opening reference, and a pull request's finalized
+-- outcome.
 --
 -- Each trigger function runs as its owner, so a caller whose reads a policy limits still marks
 -- every issue that its write moves, and none is open to PUBLIC. verification_owe_open_heads runs
@@ -15,15 +16,6 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 -- The down file drops the functions, after the trigger migrations' down files.
-
--- verification_owe_documents marks the issue of each document in p_documents that plays, or played,
--- an issue's Verification role (inboxsql.DocumentRolePredicate), in issue key order.
-create function verification_owe_documents(p_documents uuid[]) returns void language sql as $$
-  select verification_owe(a.issue_key) from artifacts a
-  where a.id = any(p_documents) and a.issue_key is not null
-    and (a.role = 'verification' or a.role is null and a.slug = 'verification-md')
-  order by a.issue_key
-$$;
 
 -- verification_owe_pull_request_readers marks each issue whose task workflow reads a pull request
 -- whatever issue its head row names: the issue whose task binds it (workflow_task_pull_requests),
@@ -76,18 +68,18 @@ end
 $$;
 revoke all on function verification_owe_on_doc_updates() from public;
 
--- A kept check text that comes or changes marks the issue of its Verification document: the writer
--- reads a check's text at an earlier version (core.ApprovedCheckHistorySQL).
+-- A kept check text that comes, or whose document, id, version or text changes, marks the issue of
+-- its Verification document, before and after: the writer reads a check's text at an earlier version
+-- (core.ApprovedCheckHistorySQL), and a kept row with no text hides the older text. An insert runs
+-- once for each statement and reads its rows (next_texts); an update runs for each row whose columns
+-- moved, so a change of the row-security keys alone runs nothing.
 create function verification_owe_on_document_block_texts() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if tg_op = 'INSERT' then
-    perform verification_owe_documents(array(select distinct n.artifact_id from next_texts n));
+  if tg_level = 'ROW' then
+    perform verification_owe_documents(array[old.artifact_id, new.artifact_id]);
   else
-    perform verification_owe_documents(array(
-      select distinct artifact_id
-      from next_texts n full join previous_texts p using (artifact_id, block_id, version)
-      where n.text is distinct from p.text));
+    perform verification_owe_documents(array(select distinct n.artifact_id from next_texts n));
   end if;
   return null;
 end
@@ -108,19 +100,30 @@ revoke all on function verification_owe_on_document_indexed_versions() from publ
 
 -- An advance of a head's CI evidence generation (cievents.MarkOwed) marks, in issue key order, the
 -- issue of each pull request whose current or former head it is, open or not: the writer reads the
--- CI record at each head of an issue's pull requests (core.readCIRecordAt, bridgeCIHeads). The rows
--- keyed by the repository's id ('id:<n>') stand beside the rows of its name in the same statement.
+-- CI record at each head of an issue's pull requests (core.readCIRecordAt, bridgeCIHeads). A row
+-- keyed by the repository's name reaches the pull requests of that name and the rows of a fork's
+-- parent whose read_via names it (check_states_owe_commit). A row keyed by the repository's id
+-- ('id:<n>') reaches the pull requests of each name that the CI reader finds under that id
+-- (ci_evidence_repository_id), so a delivery under the name from before a rename marks the pull
+-- requests of the current name.
 create function verification_owe_on_ci_head_evidence() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform verification_owe(held.issue_key)
   from (
-    with heads as (select distinct e.repo, e.head_sha from next_evidence e where e.repo not like 'id:%')
-    select verification_pr_issue(h.repo, h.number) as issue_key
-    from heads e join pull_request_heads h on lower(h.repo) = lower(e.repo) and h.head_sha = e.head_sha
-    union
-    select verification_pr_issue(f.repo, f.number)
-    from heads e join pull_request_former_heads f on lower(f.repo) = lower(e.repo) and f.head_sha = e.head_sha
+    with heads as (select distinct lower(e.repo) as repo, e.head_sha from next_evidence e),
+    pulls as (
+      select h.repo, h.number from heads e join pull_request_heads h on lower(h.repo) = e.repo and h.head_sha = e.head_sha
+      union
+      select h.repo, h.number from heads e join pull_request_heads h on h.head_sha = e.head_sha
+      where lower(h.read_via) = e.repo or e.repo like 'id:%' and e.repo = 'id:' || ci_evidence_repository_id(h.repo)
+      union
+      select f.repo, f.number from heads e join pull_request_former_heads f on f.head_sha = e.head_sha
+      left join pull_request_heads h on h.repo = f.repo and h.number = f.number
+      where lower(f.repo) = e.repo or lower(h.read_via) = e.repo
+         or e.repo like 'id:%' and e.repo = 'id:' || ci_evidence_repository_id(f.repo)
+    )
+    select distinct verification_pr_issue(p.repo, p.number) as issue_key from pulls p
   ) held
   where held.issue_key is not null
   order by held.issue_key;
@@ -252,8 +255,6 @@ declare
   repo_of text;
   window_read_at timestamptz;
   window_branch text;
-  before_branch text;
-  after_branch text;
 begin
   if tg_op = 'UPDATE' and old.repo is distinct from new.repo then
     perform verification_owe_repository(old.repo);
@@ -267,17 +268,10 @@ begin
   end if;
   select r.read_at, r.default_branch into window_read_at, window_branch
     from merge_window_repositories r where r.repo = lower(repo_of);
-  if tg_op = 'INSERT' then
-    before_branch := verification_chosen_default_branch(window_read_at, window_branch, null, null);
-  else
-    before_branch := verification_chosen_default_branch(window_read_at, window_branch, old.read_at, old.default_branch);
-  end if;
-  if tg_op = 'DELETE' then
-    after_branch := verification_chosen_default_branch(window_read_at, window_branch, null, null);
-  else
-    after_branch := verification_chosen_default_branch(window_read_at, window_branch, new.read_at, new.default_branch);
-  end if;
-  if before_branch is distinct from after_branch then
+  -- old is null where the row comes and new where it goes: no cached branch on that side.
+  if verification_chosen_default_branch(window_read_at, window_branch, old.read_at, old.default_branch)
+     is distinct from
+     verification_chosen_default_branch(window_read_at, window_branch, new.read_at, new.default_branch) then
     perform verification_owe_repository(repo_of);
   end if;
   return null;
@@ -314,3 +308,31 @@ begin
 end
 $$;
 revoke all on function verification_owe_on_issue_event() from public;
+
+-- A pull_request.finalized outcome marks its issue and each issue that waits on that issue's
+-- delivery: an issue whose blocker link names it (the dependency reader's issueInputs) and an issue
+-- whose plan names it in a task's qualified needs or as a task's child issue
+-- (workflowstore.DependentTaskPlans). A task's inputs stand only while the newest outcome of the
+-- merge judges it protected (protectedTaskFinalization), so a correction that takes the credit back
+-- changes which reports the merge gate counts for those issues.
+create function verification_owe_on_finalized_event() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  perform verification_owe(waiting.issue_key)
+  from (
+    select new.issue_key as issue_key
+    union
+    select l.issue_key from issue_links l where l.kind = 'blocked_by' and l.target_key = new.issue_key
+    union
+    select membership.to_id
+    from workflow_nodes n join workflow_tuples membership on membership.from_kind = n.kind and membership.from_id = n.id
+    where n.kind = 'plan' and membership.to_kind = 'issue' and membership.kind = 'part_of' and membership.asserted
+      and (n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
+             'qualified_needs', jsonb_build_array(jsonb_build_object('issue', new.issue_key)))))
+        or n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', new.issue_key))))
+  ) waiting
+  order by waiting.issue_key;
+  return null;
+end
+$$;
+revoke all on function verification_owe_on_finalized_event() from public;

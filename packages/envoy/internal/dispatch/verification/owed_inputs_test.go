@@ -1,6 +1,7 @@
 package verification
 
 import (
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -58,6 +59,13 @@ func owedNodeOf(kind, issue string) string {
 	return `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('` + kind + `', '{repo}/` + kind + `', '` + kind + `', 'public', 'active',
 			'{"issue": "` + issue + `"}', now(), ` + owedActor + `, 0)`
+}
+
+// owedBareNode writes a node of kind with no attributes, as workflowstore.putNode does before the
+// update that names its issue.
+func owedBareNode(kind string) string {
+	return `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('` + kind + `', '{repo}/` + kind + `', '` + kind + `', 'public', 'active', '{}', now(), ` + owedActor + `, 0)`
 }
 
 const (
@@ -456,10 +464,11 @@ func TestARecordingIssuesNodeMarksTheIssueWhoseCIResultItRecorded(t *testing.T) 
 		{name: "a step of the recording issue", given: given, write: owedNodeOf("step", "OWE-2"), want: []string{"OWE-2", "OWE-3"}},
 		{name: "a plan of the recording issue", given: given, write: owedNodeOf("plan", "OWE-2"), want: []string{"OWE-2", "OWE-3"}},
 		{name: "a step of the recording issue named after its bare insert",
-			given: append(given, `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-				values ('step', '{repo}/step', 'step', 'public', 'active', '{}', now(), `+owedActor+`, 0)`),
+			given: append(given, owedBareNode("step")),
 			write: `update workflow_nodes set attributes = attributes || '{"issue": "OWE-2"}' where kind = 'step' and id = '{repo}/step'`,
 			want:  []string{"OWE-2", "OWE-3"}},
+		{name: "a step of the recording issue deleted", given: append(slices.Clone(given), owedNodeOf("step", "OWE-2")),
+			write: `delete from workflow_nodes where kind = 'step' and id = '{repo}/step'`, want: []string{"OWE-2", "OWE-3"}},
 		{name: "a newer time of the recording issue's plan", given: append(given, owedNodeOf("plan", "OWE-2")),
 			write: `update workflow_nodes set made_at = made_at + interval '1 minute' where kind = 'plan' and id = '{repo}/plan'`,
 			want:  []string{"OWE-2", "OWE-3"}},
@@ -475,17 +484,13 @@ func TestARecordingIssuesNodeMarksTheIssueWhoseCIResultItRecorded(t *testing.T) 
 // (20270102060003).
 func TestAPlanOrStepNodeMarksItsOwnIssueWhenItsIssueIsWritten(t *testing.T) {
 	r := newOwedRig(t)
-	bare := func(kind string) string {
-		return `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			values ('` + kind + `', '{repo}/` + kind + `', '` + kind + `', 'public', 'active', '{}', now(), ` + owedActor + `, 0)`
-	}
 	named := func(kind string) string {
 		return `update workflow_nodes set attributes = attributes || '{"issue": "OWE-1", "version": 1}'
 			where kind = '` + kind + `' and id = '{repo}/` + kind + `'`
 	}
 	r.run(t, []owedCase{
-		{name: "a plan", given: []string{bare("plan")}, write: named("plan"), want: []string{"OWE-1"}},
-		{name: "a step", given: []string{bare("step")}, write: named("step"), want: []string{"OWE-1"}},
+		{name: "a plan", given: []string{owedBareNode("plan")}, write: named("plan"), want: []string{"OWE-1"}},
+		{name: "a step", given: []string{owedBareNode("step")}, write: named("step"), want: []string{"OWE-1"}},
 	})
 }
 
@@ -519,14 +524,20 @@ func owedLink(issue, url string) string {
 		on conflict do nothing`
 }
 
+// owedLinkSpelledAgain writes a link of issue to pull request 10 under another case of its owner:
+// issue_external_links holds each exact URL once, and the owner reads every case of it.
+func owedLinkSpelledAgain(issue string) string {
+	return `insert into issue_external_links (issue_key, url, kind)
+		values ('` + issue + `', replace('https://github.com/{repo}/pull/10', '/acme/', '/Acme/'), 'url')`
+}
+
 // TestAnIssueRepositoryChangeMarksTheNewOwnerOfALinkedPullRequest: OWE-1 and OWE-2 link pull
 // request 10, which names no issue, from no repository, so OWE-1, the least key, owns it
 // (verification_pr_issue). OWE-1 taking the pull request's repository ends its link's hold, and
 // OWE-2 becomes the owner: both are marked.
 func TestAnIssueRepositoryChangeMarksTheNewOwnerOfALinkedPullRequest(t *testing.T) {
 	r := newOwedRig(t)
-	given := []string{owedUnownedPull, owedLink("OWE-1", "https://github.com/{repo}/pull/10"),
-		owedLink("OWE-2", "https://github.com/{repo}/pull/10")}
+	given := []string{owedUnownedPull, owedLink("OWE-1", "https://github.com/{repo}/pull/10"), owedLinkSpelledAgain("OWE-2")}
 	r.run(t, []owedCase{
 		{name: "the owner takes the pull request's repository", given: given,
 			write: `update issues set repo = '{repo}' where key = 'OWE-1'`, want: []string{"OWE-1", "OWE-2"}},
@@ -543,7 +554,7 @@ func TestAProjectRepositoryChangeMarksTheNewOwnerOfALinkedPullRequest(t *testing
 		`insert into projects (key, name, default_assignee) values ('OWF', 'Owf', 'alice') on conflict do nothing`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ('OWF-1', 'OWF', 1, 'OWF-1', 'todo', ` + owedActor + `, 'OWF-1') on conflict do nothing`,
-		owedUnownedPull, owedLink("OWE-1", "https://github.com/{repo}/pull/10"), owedLink("OWF-1", "https://github.com/{repo}/pull/10"),
+		owedUnownedPull, owedLink("OWE-1", "https://github.com/{repo}/pull/10"), owedLinkSpelledAgain("OWF-1"),
 	}
 	r.run(t, []owedCase{
 		{name: "the owner's project takes the pull request's repository", given: given,
@@ -611,8 +622,9 @@ func owedEvidence(repo, head string) string {
 // TestACIEvidenceChangeMarksTheIssuesThatHoldItsHead: the writer reads the CI record at each head
 // of an issue's pull requests, current, closed or former (core.readCIRecordAt, bridgeCIHeads), and
 // CI intake advances ci_head_evidence at each head whose evidence changed, so that write marks the
-// issue of each pull request that holds the head; the row of the repository's id and a head that
-// no pull request holds mark nothing.
+// issue of each pull request that holds the head. The row of the repository's id marks the pull
+// requests of each name that the CI reader finds under that id, as after a rename; a head that no
+// pull request holds, and the same commit in another repository, mark nothing.
 func TestACIEvidenceChangeMarksTheIssuesThatHoldItsHead(t *testing.T) {
 	r := newOwedRig(t)
 	former := `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ('{repo}', 10, '{b}', now())`
@@ -630,6 +642,15 @@ func TestACIEvidenceChangeMarksTheIssuesThatHoldItsHead(t *testing.T) {
 		{name: "evidence at a closed pull request's head", given: []string{closed},
 			write: owedEvidence("{repo}", "{c}"), want: []string{"OWE-2"}},
 		{name: "evidence at a head that no pull request holds", write: owedEvidence("{repo}", "{c}")},
+		{name: "evidence at the same commit of another repository", given: []string{owedOpenPull},
+			write: owedEvidence("{repo}-other", "{a}")},
+		{name: "evidence under the repository's id from a name before a rename",
+			given: []string{owedOpenPull, `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id,
+				status, conclusion, html_url, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq,
+				stream_epoch, delivery)
+				values (9001, 42, '{repo}', '{b}', 'build', 1, 'github-actions', 1, 'completed', 'success',
+				'https://github.com/{repo}/runs/1', now(), now(), now(), now(), 1, 1, 'delivery')`},
+			write: owedEvidence("id:42", "{a}"), want: []string{"OWE-1"}},
 	})
 }
 
@@ -682,6 +703,12 @@ func TestAHeadRowColumnTheTaskReaderReadsMarksTheIssue(t *testing.T) {
 			write: `update pull_request_heads set opened_at = now()` + where, want: []string{"OWE-1"}},
 		{name: "a read time alone", given: []string{owedOpenPull},
 			write: `update pull_request_heads set github_read_at = now()` + where},
+		{name: "the closing time", given: []string{owedOpenPull},
+			write: `update pull_request_heads set closed_at = now()` + where, want: []string{"OWE-1"}},
+		{name: "the merge commit of a pull request that shares its head with another",
+			given: []string{owedOpenPull, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+				values ('{repo}', 11, '{a}', 'feature/eleven', 'main', 'open', 'OWE-2')`},
+			write: `update pull_request_heads set merge_commit_sha = '{c}'` + where, want: []string{"OWE-1", "OWE-2"}},
 		{name: "the merge commit of a pull request another issue's task binds", given: []string{owedOpenPull, bound},
 			write: `update pull_request_heads set merge_commit_sha = '{c}'` + where, want: []string{"OWE-1", "OWE-2"}},
 		{name: "the merge commit of a pull request an issue's link names",
@@ -692,14 +719,22 @@ func TestAHeadRowColumnTheTaskReaderReadsMarksTheIssue(t *testing.T) {
 
 // TestAHeadRowChangeMarksTheIssuesThatBindOrLinkThePullRequest: the task workflow reads the head,
 // state, base, head branch and read repository of a pull request its task binds or its opening link
-// names, whatever issue the row names, so a change of one marks those issues; a pull request that
-// no issue binds or links marks nobody of them.
+// names, whatever issue the row names, so a change of one, or the row coming or going, marks those
+// issues; a pull request that no issue binds or links marks nobody of them. An opening link counts
+// the pull request only where the row's facts are newer than the issue
+// (workflowstore.ReadOpeningGitHubReference), so facts read past the issue's creation mark it.
 func TestAHeadRowChangeMarksTheIssuesThatBindOrLinkThePullRequest(t *testing.T) {
 	r := newOwedRig(t)
 	where := ` where repo = '{repo}' and number = 10`
 	bound := []string{owedUnownedPull,
 		`insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('{repo}', 10, 'OWE-2', 'default/work')`}
 	linked := []string{owedUnownedPull, owedLink("OWE-3", "https://github.com/{repo}/issues/10")}
+	created := `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'OWE-3', coalesce(max(seq), 0) + 1, 'issue.created', ` + owedActor + `, '{}', false, now() - interval '1 hour'
+		from events where issue_key = 'OWE-3'`
+	factsAt := func(age string) string {
+		return `update pull_request_heads set facts_at = now() - interval '` + age + `'` + where
+	}
 	r.run(t, []owedCase{
 		{name: "a new head of a bound pull request", given: bound,
 			write: `update pull_request_heads set head_sha = '{b}'` + where, want: []string{"OWE-2"}},
@@ -716,6 +751,28 @@ func TestAHeadRowChangeMarksTheIssuesThatBindOrLinkThePullRequest(t *testing.T) 
 				values ('{repo}', 11, '{b}', 'feature/eleven', 'main', 'open')`},
 		{name: "a new head of a pull request nobody binds or links", given: []string{owedUnownedPull},
 			write: `update pull_request_heads set head_sha = '{b}'` + where},
+		{name: "a bound pull request's row comes",
+			given: []string{`insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('{repo}', 10, 'OWE-2', 'default/work')`},
+			write: owedUnownedPull, want: []string{"OWE-2"}},
+		{name: "a bound pull request's row goes", given: bound,
+			write: `delete from pull_request_heads` + where, want: []string{"OWE-2"}},
+		{name: "a bound pull request renumbered", given: bound,
+			write: `update pull_request_heads set number = 11` + where, want: []string{"OWE-2"}},
+		{name: "a new issue of a bound pull request", given: bound,
+			write: `update pull_request_heads set issue_key = 'OWE-4'` + where, want: []string{"OWE-2", "OWE-4"}},
+		{name: "the repository proof of a bound pull request's head",
+			given: []string{owedBasePull, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+				values ('{repo}', 10, 'OWE-3', 'default/work')`},
+			write: `update pull_request_heads set verified_head_repository = repo, verified_repository_head_sha = head_sha,
+				verified_repository_event_at = event_at` + where,
+			want: []string{"OWE-1", "OWE-3"}},
+		{name: "facts read past the creation of an issue whose opening link names the pull request",
+			given: append(slices.Clone(linked), created, factsAt("2 hours")), write: factsAt("0 minutes"), want: []string{"OWE-3"}},
+		{name: "facts read again before the creation of that issue",
+			given: append(slices.Clone(linked), created, factsAt("3 hours")), write: factsAt("2 hours")},
+		{name: "facts read past the creation of an issue whose link names the pull request as a pull request",
+			given: []string{owedUnownedPull, owedLink("OWE-3", "https://github.com/{repo}/pull/10"), created, factsAt("2 hours")},
+			write: factsAt("0 minutes")},
 	})
 }
 
@@ -783,5 +840,37 @@ func TestAVerifiedOpeningReferenceMarksItsIssue(t *testing.T) {
 			write: event(`{"opening_github_reference": {"repository": "acme/x", "number": 7, "kind": "pull_request", "repository_id": 1, "pull_id": 2}}`),
 			want:  []string{"OWE-4"}},
 		{name: "an update with no opening reference", write: event(`{"changed": ["title"]}`)},
+		{name: "an opening reference in another event",
+			write: `insert into events (issue_key, seq, type, actor, payload, notify)
+				select 'OWE-4', coalesce(max(seq), 0) + 1, 'comment.created', ` + owedActor + `,
+					'{"opening_github_reference": {"repository": "acme/x", "number": 7}}', false
+				from events where issue_key = 'OWE-4'`},
+	})
+}
+
+// TestAFinalizedOutcomeMarksTheIssuesThatWaitOnItsDelivery: a task's inputs stand only while the
+// newest pull_request.finalized outcome of the merge judges it protected (workflowstore's
+// protectedTaskFinalization), so an outcome marks its issue, each issue whose blocker link names
+// that issue and each issue whose plan names it; another event of that issue marks none of them.
+func TestAFinalizedOutcomeMarksTheIssuesThatWaitOnItsDelivery(t *testing.T) {
+	r := newOwedRig(t)
+	event := func(kind string) string {
+		return `insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'OWE-3', coalesce(max(seq), 0) + 1, '` + kind + `', ` + owedActor + `,
+				'{"repository": "{repo}", "number": 10, "state": "merged", "protected": false}', false
+			from events where issue_key = 'OWE-3'`
+	}
+	plan := `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('plan', '{repo}/plan', 'plan', 'public', 'active',
+			'{"issue": "OWE-4", "tasks": [{"qualified_needs": [{"issue": "OWE-3"}]}]}', now(), ` + owedActor + `, 0)`
+	member := `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('plan', '{repo}/plan', 'part_of', 'issue', 'OWE-4', now(), ` + owedActor + `, 0)`
+	r.run(t, []owedCase{
+		{name: "an outcome of an issue nothing waits on", write: event("pull_request.finalized"), want: []string{"OWE-3"}},
+		{name: "an outcome of a blocker", given: []string{owedBlocker}, write: event("pull_request.finalized"),
+			want: []string{"OWE-2", "OWE-3"}},
+		{name: "an outcome of an issue a plan names", given: []string{plan, member}, write: event("pull_request.finalized"),
+			want: []string{"OWE-3", "OWE-4"}},
+		{name: "another event of a blocker", given: []string{owedBlocker}, write: event("issue.updated")},
 	})
 }
