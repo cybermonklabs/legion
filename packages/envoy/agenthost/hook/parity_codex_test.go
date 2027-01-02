@@ -13,11 +13,18 @@ import (
 )
 
 type codexScenario struct {
-	Stdout string   `json:"stdout,omitempty"`
-	SQLite []string `json:"sqlite,omitempty"`
+	Stdout      string        `json:"stdout,omitempty"`
+	SQLite      []string      `json:"sqlite,omitempty"`
+	SQLiteSetup []sqliteSetup `json:"sqliteSetup,omitempty"`
+}
+
+type sqliteSetup struct {
+	Path string `json:"path"`
+	SQL  string `json:"sql"`
 }
 
 func (s *sandbox) codexStdout(t testing.TB, sc *scenarioFile) *os.File {
+	s.codexSetup(t, sc)
 	if sc.Codex == nil || sc.Codex.Stdout == "" {
 		return nil
 	}
@@ -26,6 +33,24 @@ func (s *sandbox) codexStdout(t testing.TB, sc *scenarioFile) *os.File {
 		t.Fatalf("%s: stdout %s: %v", sc.Name, sc.Codex.Stdout, err)
 	}
 	return file
+}
+
+func (s *sandbox) codexSetup(t testing.TB, sc *scenarioFile) {
+	if sc.Codex == nil {
+		return
+	}
+	for _, setup := range sc.Codex.SQLiteSetup {
+		path := filepath.Join(s.root, filepath.FromSlash(setup.Path))
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatalf("%s: open %s: %v", sc.Name, setup.Path, err)
+		}
+		_, err = db.Exec(s.expand(setup.SQL))
+		db.Close()
+		if err != nil {
+			t.Fatalf("%s: set up %s: %v", sc.Name, setup.Path, err)
+		}
+	}
 }
 
 func (s *sandbox) codexAfterRun(t testing.TB, sc *scenarioFile) {
