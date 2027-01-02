@@ -2678,9 +2678,20 @@ func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t 
 				t.Setenv(name, value)
 			}
 			got := migrationtest.LoadBase(t)
+			gotNames, wantNames := map[string]bool{}, map[string]bool{}
+			for _, m := range got {
+				gotNames[m.Name] = true
+			}
+			for _, m := range want {
+				wantNames[m.name] = true
+			}
 			for i := range max(len(got), len(want)) {
 				var differs string
 				switch {
+				case i < len(want) && !gotNames[want[i].name]:
+					differs = fmt.Sprintf("migration %d is missing; the previous release's is %s", i, want[i].name)
+				case i < len(got) && !wantNames[got[i].Name]:
+					differs = fmt.Sprintf("migration %d, %s, is not in the previous release", i, got[i].Name)
 				case i >= len(got):
 					differs = fmt.Sprintf("migration %d is missing; the previous release's is %s", i, want[i].name)
 				case i >= len(want):
