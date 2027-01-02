@@ -458,7 +458,7 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	case apicode.AgentSignInUnavailable:
 		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
 	default:
-		err = goingrun.ReleaseClaim(ctx, pool, run.ID, run.LeaseToken)
+		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, 0)
 	}
 	if err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallClaim, run.ID, err)
