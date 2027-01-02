@@ -538,13 +538,6 @@ func (a *AgentListener) carryOutCall(
 		return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
 	case code == apicode.SigninUnavailable:
 		return retry(apicode.AgentSignInUnavailable, goingRouteWords(answer))
-	case answer.Challenge != nil:
-		if !call.Keyed {
-			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
-				return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
-			}
-		}
-		return none, goingScopeEnded(answer)
 	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || goingPassingCodes[code])):
 		return retry(apicode.AgentCallFailed, goingRouteWords(answer))
 	case !named && answer.Status >= 500 && !call.Keyed:
