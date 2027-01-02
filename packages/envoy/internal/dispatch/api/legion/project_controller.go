@@ -39,6 +39,12 @@ func readProjectController(ctx context.Context, q core.Queryer, key string) (pro
 	return state, err
 }
 
+// ProjectController is the controller record of project key, as q may read it.
+func ProjectController(ctx context.Context, q core.Queryer, key string) (legionwire.ProjectControllerRecord, error) {
+	state, err := readProjectController(ctx, q, key)
+	return state.ProjectControllerRecord, err
+}
+
 func (s *Server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {

@@ -5,6 +5,7 @@ package projects_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -32,7 +33,8 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 		ownDaemon                  = "the private project's own daemon"
 		missing                    = "NOSUCH"
 		hiddenWriter               = "ses_an_agent_of_the_private_project"
-		included                   = "?include=sources,labels,daemon"
+		included                   = "?include=sources,labels,daemon,controller"
+		controller                 = "ses_the_controller_of_"
 	)
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
@@ -49,6 +51,10 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 		} {
 			apitest.SeedExec(t, rig.Database, "a setting of "+project, row, project, hiddenWriter, apitest.PrivateTestProject)
 		}
+		apitest.SeedExec(t, rig.Database, "the controller of "+project, `
+			insert into project_controllers (project_key, session, status_session, written_at, publication_revision) values ($1, $2, $2, now(), 4)
+			on conflict (project_key) do update set session = excluded.session, status_session = excluded.status_session,
+				written_at = excluded.written_at, publication_revision = excluded.publication_revision`, project, controller+project)
 	}
 	rig.MakePrivate(t)
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
@@ -108,6 +114,10 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 		if read.DaemonPart == nil || read.Daemon == nil || read.Daemon.StateURL != "http://daemon.example:8080" {
 			t.Errorf("%s: %s, want the project's daemon", who, answer.Body)
 		}
+		if held := read.ControllerPart; held == nil || held.Controller.Session == nil || *held.Controller.Session != controller+project ||
+			held.Controller.StatusSession == nil || held.Controller.WrittenAt == nil || held.Controller.Revision == nil || *held.Controller.Revision != 4 {
+			t.Errorf("%s: %s, want the record of the project's controller", who, answer.Body)
+		}
 		if names := strings.Count(answer.Body.String(), hiddenWriter); names != 3 && as.private || names != 0 && !as.private {
 			t.Errorf("%s: the answer names the private project's agent %d times, and the caller sees that project: %t", who, names, as.private)
 		}
@@ -158,12 +168,14 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 		}
 	})
 
-	for table, column := range map[string]string{"issues": "project_key", "architecture_sources": "project_key", "spec_sources": "project_key", "legion_settings": "project"} {
+	for table, column := range map[string]string{
+		"issues": "project_key", "architecture_sources": "project_key", "spec_sources": "project_key", "legion_settings": "project", "project_controllers": "project_key",
+	} {
 		storetest.HideFromRequests(t, rig.Database, table, column+` = '`+apitest.BrokerTestProject+`'`)
 	}
 	bare := full[0].send(path(apitest.BrokerTestProject))
 	apitest.RequireTaken(t, "a member, with the rows of the included parts hidden from the role of requests", bare, http.StatusOK)
-	if read := apitest.DecodeStrict[projects.Project](t, bare); len(*read.Labels) != 0 || len(*read.Sources) != 0 || read.Daemon != nil {
+	if read := apitest.DecodeStrict[projects.Project](t, bare); len(*read.Labels) != 0 || len(*read.Sources) != 0 || read.Daemon != nil || read.Controller != (projects.Controller{}) {
 		t.Errorf("the included parts are %s, want none: the route reads them in the role of requests", bare.Body)
 	}
 	storetest.HideFromRequests(t, rig.Database, "projects", `key = '`+apitest.BrokerTestProject+`'`)
@@ -172,7 +184,7 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 
 func TestOneProjectHoldsAnIncludedPartOnlyWhereItIsAsked(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	members := func(query string) map[string]any {
 		t.Helper()
@@ -181,12 +193,12 @@ func TestOneProjectHoldsAnIncludedPartOnlyWhereItIsAsked(t *testing.T) {
 		return apitest.DecodeBody[map[string]any](t, answer)
 	}
 	plain := members("")
-	for _, member := range []string{"sources", "labels", "daemon", "left_out"} {
+	for _, member := range []string{"sources", "labels", "daemon", "controller", "left_out"} {
 		if value, held := plain[member]; held {
 			t.Errorf("the project alone holds %s = %v", member, value)
 		}
 	}
-	empty := members("?include=sources,labels,daemon")
+	empty := members("?include=sources,labels,daemon,controller")
 	daemon, held := empty["daemon"]
 	if !held || daemon != nil {
 		t.Errorf("the daemon of a project that names none is %v, held: %t, want null", daemon, held)
@@ -197,6 +209,24 @@ func TestOneProjectHoldsAnIncludedPartOnlyWhereItIsAsked(t *testing.T) {
 		}
 	}
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE?include=colour", nil, "alice"), http.StatusBadRequest, apicode.InvalidInput.Name())
+
+	atItsOwnAddress := func() any {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/controller", nil, "alice")
+		apitest.RequireTaken(t, "the controller at its own address", answer, http.StatusOK)
+		return apitest.DecodeBody[any](t, answer)
+	}
+	if want := atItsOwnAddress(); !reflect.DeepEqual(empty["controller"], want) {
+		t.Errorf("the controller of a project that has none is %v, want what its own address answers, %v", empty["controller"], want)
+	}
+	apitest.SeedExec(t, database, "the controller of CORE", `
+		insert into project_controllers (project_key, session, status_session, written_at, publication_revision)
+		values ('CORE', 'ses_the_controller_of_core', 'ses_the_status_writer_of_core', now(), 7)
+		on conflict (project_key) do update set session = excluded.session, status_session = excluded.status_session,
+			written_at = excluded.written_at, publication_revision = excluded.publication_revision`)
+	if got, want := members("?include=controller")["controller"], atItsOwnAddress(); !reflect.DeepEqual(got, want) || got.(map[string]any)["session"] != "ses_the_controller_of_core" {
+		t.Errorf("the controller of a project that has one is %v, want what its own address answers, %v", got, want)
+	}
 }
 
 // TestTheRoutesOfOneProjectRefuseAnUnknownQueryKey holds the routes that take the place of GET, PUT and DELETE

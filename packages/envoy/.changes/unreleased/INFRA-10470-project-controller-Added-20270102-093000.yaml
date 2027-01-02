@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `GET /api/v2/projects/{key}?include=controller` adds `controller`, the record of the project's Legion controller: `session`, `status_session`, `written_at` and `revision`, each `null` where `GET /api/v2/projects/{key}/controller` gives `null`.
+  Anyone signed in who sees the project reads it. That address stays, and the same callers may use both.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-10470

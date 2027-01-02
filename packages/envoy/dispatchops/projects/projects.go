@@ -22,7 +22,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, Answer]{
 	Huma: huma.Operation{
 		Method: http.MethodGet,
 		Path:   "/projects/{key}",
-		Description: "One project. include adds its sources, its labels and its Legion daemon. " +
+		Description: "One project. include adds its sources, its labels, its Legion daemon and the record of its Legion controller. " +
 			"left_out names each member that the caller may not read: a limited member reads the key and what include adds, " +
 			"and default_assignee needs the person scope, since it names a person.",
 	},
@@ -142,7 +142,7 @@ func personRemoval() routing.Policy {
 type ReadInput struct {
 	routing.Chain
 	Key     string   `path:"key"`
-	Include []string `query:"include" enum:"sources,labels,daemon" doc:"Adds each member that it names."`
+	Include []string `query:"include" enum:"sources,labels,daemon,controller" doc:"Adds each member that it names."`
 }
 
 type SetSourceInput struct {
@@ -194,6 +194,7 @@ type Project struct {
 	Sources         *[]Source `json:"sources,omitempty" nullable:"false" doc:"With include=sources, the repositories that the project reads, by name."`
 	Labels          *[]string `json:"labels,omitempty" nullable:"false" doc:"With include=labels, each label of an open or closed issue of the project once, in the order of the project's issue list."`
 	*DaemonPart
+	*ControllerPart
 	LeftOut []string `json:"left_out,omitempty" nullable:"false" enum:"name,open_asks,gated_steps,default_repository,proven_sessions,created_at,default_assignee" doc:"The members that the caller may not read, which the answer does not hold. Absent where there are none."`
 }
 
@@ -216,6 +217,19 @@ type Daemon struct {
 	StateURL  string      `json:"state_url"`
 	CreatedBy model.Actor `json:"created_by"`
 	UpdatedAt time.Time   `json:"updated_at"`
+}
+
+// ControllerPart is embedded, so that an answer can leave controller out.
+type ControllerPart struct {
+	Controller Controller `json:"controller" required:"false" doc:"With include=controller, the record of the project's Legion controller."`
+}
+
+// Controller has the members of dispatchwire/legion.ProjectControllerRecord in its order, so that one converts to the other.
+type Controller struct {
+	Session       *string    `json:"session" doc:"The session that controls P0 writes, or null where no session holds that authority."`
+	StatusSession *string    `json:"status_session" doc:"The registered controller for status writes, or null where no session holds that authority."`
+	WrittenAt     *time.Time `json:"written_at" doc:"When session last changed, or null where it never has."`
+	Revision      *int64     `json:"revision" minimum:"0" doc:"The highest daemon revision that was accepted, or null before the first publication. A manual clear does not change it."`
 }
 
 // Source is one repository of a project. It always names both parts.

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -110,6 +111,13 @@ func readProject(ctx context.Context, s *core.Server, q core.Queryer, in *projec
 		case !errors.Is(err, legion.ErrNoSettings):
 			return answer, err
 		}
+	}
+	if slices.Contains(in.Include, "controller") {
+		held, err := apilegion.ProjectController(ctx, q, in.Key)
+		if err != nil {
+			return answer, err
+		}
+		answer.ControllerPart = &projects.ControllerPart{Controller: projects.Controller(held)}
 	}
 	return answer, nil
 }

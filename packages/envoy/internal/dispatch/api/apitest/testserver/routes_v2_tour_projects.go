@@ -182,7 +182,7 @@ func projectsTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/projects/{key}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				project, _ := tour.SpecSource(t)
-				return TourRequest{Path: map[string]string{"key": project}, Query: url.Values{"include": {"sources,labels,daemon"}}, As: alice}
+				return TourRequest{Path: map[string]string{"key": project}, Query: url.Values{"include": {"sources,labels,daemon,controller"}}, As: alice}
 			},
 			Missing: projectMissing,
 		},
