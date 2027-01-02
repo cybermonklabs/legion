@@ -46,7 +46,7 @@ func testSimulationSaved(t *testing.T) {
 		p := savedPlans[i]
 		t.Run(p.name, func(t *testing.T) {
 			out := runPlan(t, db, p)
-			if *update {
+			if *update && !t.Failed() {
 				writeSchedules(t, p.name, out.runs)
 			}
 		})
