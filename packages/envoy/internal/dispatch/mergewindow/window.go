@@ -115,7 +115,9 @@ type window struct {
 	informedHeads map[string]bool
 	// index is the window's completion index once read (completionIndex); refreshRanks clears it,
 	// so a world reads its own.
-	index *completionIndex
+	index     *completionIndex
+	omitted   map[HeadRef]omission
+	replaying bool
 	windowHooks
 }
 

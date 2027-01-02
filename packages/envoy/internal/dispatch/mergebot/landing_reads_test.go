@@ -195,7 +195,7 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 		change        func(r *stagingRig, g *landingGitHub)
 		called        bool
 	}{
-		{"head moved before its reads", "member head, state or base changed", func(_ *stagingRig, g *landingGitHub) {
+		{"head moved before its reads", "member head, state or base changed: its head moved from head-3 to head-3-moved", func(_ *stagingRig, g *landingGitHub) {
 			g.onMerge = func() {
 				if slices.Equal(g.applied, []int{1}) {
 					g.pulls[3].head = "head-3-moved"

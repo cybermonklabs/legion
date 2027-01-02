@@ -46,23 +46,26 @@ func landingHeadRefusal(member Member, pr mergewindow.PullRequest) error {
 	case pr.Number == 0:
 		return unreadyf("member #%d is absent from the latest window read", member.Number)
 	case pr.Head != member.Head:
-		return unreadyf("member #%d head changed", member.Number)
+		return unreadyf("member #%d head changed: %s", member.Number, headMoved(member.Head, pr.Head))
 	}
 	return nil
 }
 
-func landingNoAdmission(member Member) error {
-	return unreadyf("member #%d has no current window admission", member.Number)
+func landingNoAdmission(e mergewindow.Evaluation, member Member) ([]int, error) {
+	if reason, ok := noAdmissionReason(e, member); ok {
+		return nil, unreadyf("member #%d has no current window admission: %s", member.Number, reason)
+	}
+	return []int{}, unreadyf("member #%d has no current window admission", member.Number)
 }
 
-func (b *Bot) landingRefusal(s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) error {
+func (b *Bot) landingRefusal(s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) ([]int, error) {
 	if err := landingHeadRefusal(member, pr); err != nil {
-		return err
+		return []int{}, err
 	}
 	if _, _, err := b.stagedBeforeIssue(&seen, pr, member, base, now, s.TestedAt); err == errNoWindowAdmission {
-		return landingNoAdmission(member)
+		return landingNoAdmission(seen.evaluation, member)
 	}
-	return nil
+	return nil, nil
 }
 
 func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) (checks []GroupTargetCheck, named []int, err error) {
@@ -76,7 +79,8 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	case err == errAwaitsAdmission:
 		return nil, nil, fmt.Errorf("member #%d has no current window admission yet: %w", member.Number, errLandingWaits)
 	case err == errNoWindowAdmission:
-		return nil, []int{}, landingNoAdmission(member)
+		named, refusal := landingNoAdmission(seen.evaluation, member)
+		return nil, named, refusal
 	case err != nil:
 		return nil, nil, &memberUnready{fact: fmt.Sprintf("member #%d issue facts are unreadable", member.Number), cause: err}
 	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:
@@ -87,6 +91,13 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, others, unreadyf("member #%d is not ready: %s", member.Number, fact)
 	}
 	return checks, nil, nil
+}
+
+func headMoved(tested, head string) string {
+	if head == "" {
+		return "its head is not read"
+	}
+	return fmt.Sprintf("its head moved from %s to %s", tested, head)
 }
 
 func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {

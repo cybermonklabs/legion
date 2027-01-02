@@ -293,7 +293,7 @@ func (w *window) renderPass(judged []headJudgement, admissions []Admission) Eval
 		verdicts = append(verdicts, mergeGroupVerdict(group))
 	}
 	slices.SortFunc(verdicts, func(x, y HeadVerdict) int { return cmp.Compare(x.Head, y.Head) })
-	return Evaluation{Heads: verdicts, Admissions: admissions}
+	return Evaluation{Heads: verdicts, Admissions: admissions, Unadmitted: w.unadmitted(verdicts, admissions)}
 }
 
 // headJudgement is one head's verdict before its copy is written: its subjects (members, in

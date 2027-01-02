@@ -156,13 +156,35 @@ type HeadVerdict struct {
 // requests every rule of the window but the queue cap frees. The pass's log carries the list
 // (admissionLog), and it is what a later enqueuer or a page of the repository's queue would read.
 // While places are short, the list is in the order the cap gives them places (admit); else it is
-// in the order of the heads.
+// in the order of the heads. Unadmitted is, once the merge bot reads the window (Snapshot.Bot),
+// a row for each open pull request at its head that the list does not hold, at the head "" where
+// its head is not read, and for each member of a group in flight, at the head the group holds,
+// whose head moved or is not read (unadmitted). Nothing admits from Unadmitted; the merge bot
+// names its Reason when a staged member leaves for want of an admission, and waits for a later
+// pass only where the row is not Refused.
 type Evaluation struct {
 	Judgement        int64
 	PassAt           time.Time
 	InputFingerprint string
 	Heads            []HeadVerdict
 	Admissions       []Admission
+	Unadmitted       []Unadmitted
+}
+
+// Unadmitted is a row of Evaluation.Unadmitted: pull request Number at Head, which the pass's
+// admission list leaves out. Kind is its verdict there (Not judged at a head that is not read or
+// that it left), and Reason says why the list leaves it out, in the words of the rule that left it
+// out where one did, else its verdict's line. Refused is whether Reason is a refusal at that head:
+// a draft, a place in the merge queue, another trunk, a readiness GitHub's facts refuse, a verdict
+// other than Free or Not judged, or a head it left. Otherwise the pass lacked a fact (a head, a
+// queue place or a fact of its run not read, a Not judged verdict) or named no rule, and a later
+// pass may admit it.
+type Unadmitted struct {
+	Number  int
+	Head    string
+	Kind    VerdictKind
+	Reason  string
+	Refused bool
 }
 
 // Admission is one pull request of the admission list, at its head: Free where its head gets a

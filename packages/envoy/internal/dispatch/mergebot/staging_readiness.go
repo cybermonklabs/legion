@@ -49,6 +49,9 @@ func awaitsAdmission(e mergewindow.Evaluation, pr mergewindow.PullRequest, membe
 	if pr.Queued && (pr.QueueHead == "" || pr.QueueHead == member.Head) {
 		return false
 	}
+	if row, found := unadmittedRow(e, member); found && row.Refused {
+		return false
+	}
 	v, found := memberVerdict(e, member.Number, member.Head)
 	return !found || v.Kind == mergewindow.Free || v.Kind == mergewindow.NotJudged
 }
@@ -100,7 +103,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 		case err == errPeerReadPending, err == errAwaitsAdmission:
 			wait = true
 		case err == errNoWindowAdmission:
-			leaves(err.Error(), []int{})
+			leaves(noAdmissionFact(seen.evaluation, member))
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			leaves("issue facts unreadable", []int{})
@@ -141,6 +144,30 @@ var (
 	errNoWindowAdmission = errors.New("no merge window admission at this head")
 	errAwaitsAdmission   = errors.New("no merge window admission at this head yet")
 )
+
+func unadmittedRow(e mergewindow.Evaluation, member Member) (mergewindow.Unadmitted, bool) {
+	if i := slices.IndexFunc(e.Unadmitted, func(u mergewindow.Unadmitted) bool { return u.Number == member.Number && u.Head == member.Head }); i >= 0 {
+		return e.Unadmitted[i], true
+	}
+	return mergewindow.Unadmitted{}, false
+}
+
+func noAdmissionReason(e mergewindow.Evaluation, member Member) (string, bool) {
+	if row, found := unadmittedRow(e, member); found && row.Reason != "" {
+		return row.Reason, true
+	}
+	if v, found := memberVerdict(e, member.Number, member.Head); found && v.Kind != mergewindow.Free && v.Line != "" {
+		return v.Line, true
+	}
+	return "", false
+}
+
+func noAdmissionFact(e mergewindow.Evaluation, member Member) (fact string, named []int) {
+	if reason, ok := noAdmissionReason(e, member); ok {
+		return errNoWindowAdmission.Error() + ": " + reason, nil
+	}
+	return errNoWindowAdmission.Error(), []int{}
+}
 
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string, now, since time.Time) (Readiness, []GroupTargetCheck, error) {
 	r, peerPending, err := b.stagedBeforeIssue(seen, pr, member, base, now, since)

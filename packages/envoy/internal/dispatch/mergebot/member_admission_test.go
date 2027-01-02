@@ -300,3 +300,130 @@ func TestAFailurePostFitsGitHubsBounds(t *testing.T) {
 			len(post.Summary), utf8.ValidString(post.Summary), mergewindow.MaxSummaryBytes)
 	}
 }
+
+// A member that leaves for want of a window admission names why the window leaves it out: the
+// Reason of its Unadmitted row at its head, else the line of a verdict there that names a reason,
+// after the fact "no merge window admission at this head". Such a reason copies text that can name
+// any pull request, so the departure's names are not known (nil). A landing that stops for the
+// same want names the same reason. With neither, the fact stands alone and names no one. A reason
+// too long for a GitHub check title still gives a failure post GitHub takes (notMergedPost).
+func TestADepartureForAMissingAdmissionNamesTheWindowsReason(t *testing.T) {
+	t.Parallel()
+	const repo = "cybermonklabs/legion"
+	at := time.Now()
+	const why = "it shares its head with #9, which its head's check does not free"
+	const line = "Conflicts with main: #1's change conflicts with main"
+	rows := []mergewindow.Unadmitted{{Number: 1, Head: "head-0", Kind: mergewindow.NotJudged, Reason: "its head moved from head-0 to head-1", Refused: true},
+		{Number: 1, Head: "head-1", Kind: mergewindow.Free, Reason: why}}
+	conflict := []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.ConflictsWithBase, Line: line}}}}
+	long := "x" + strings.Repeat("é", 200)
+	for _, tc := range []struct {
+		name       string
+		heads      []mergewindow.HeadVerdict
+		unadmitted []mergewindow.Unadmitted
+		completed  time.Time
+		reason     string
+	}{
+		{"an unadmitted row", nil, rows, at.Add(-admissionWait), why},
+		{"a verdict that names a reason", conflict, nil, at, line},
+		{"a reason too long for a check title", nil, []mergewindow.Unadmitted{{Number: 1, Head: "head-1", Reason: long}}, at.Add(-admissionWait), long},
+		{"neither", nil, nil, at.Add(-admissionWait), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := &Bot{Modes: Modes{repo: ModeLand}, Stagings: windowInputOnly{}, Now: func() time.Time { return at }}
+			pr := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
+			mergewindowtest.SetGitHubInputs(&pr, "base")
+			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
+				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Heads: tc.heads, Unadmitted: tc.unadmitted})
+			s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}}
+			fact, landing, named := "no merge window admission at this head", "member #1 has no current window admission", []int{}
+			if tc.reason != "" {
+				fact, landing, named = fact+": "+tc.reason, landing+": "+tc.reason, nil
+			}
+			notReady, ready, judged, pending := b.notReadyAtConclusion(t.Context(), s, StagingPush{Run: 7, CompletedAt: tc.completed}, at)
+			if ready || !judged || pending || len(notReady) != 1 || notReady[0].Test != fact || !reflect.DeepEqual(notReady[0].Named, named) {
+				t.Fatalf("conclusion = %+v, ready %t, judged %t, pending %t; want #1 alone, not ready for %q, naming %#v", notReady, ready, judged, pending, fact, named)
+			}
+			_, gotNamed, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base", at)
+			if err == nil || err.Error() != landing || !reflect.DeepEqual(gotNamed, named) {
+				t.Fatalf("landing recheck = %v, which names %#v; want %q, naming %#v", err, gotNamed, landing, named)
+			}
+			post := notMergedPost("head-1", "merge-bot-staging-x-1", err.Error())
+			if len(post.Title) > 255 || !utf8.ValidString(post.Title) || !strings.HasPrefix(post.Title, "not merged: member #1") {
+				t.Errorf("failure post title = %q (%d bytes); want at most 255 bytes of valid text that names the member", post.Title, len(post.Title))
+			}
+			if !strings.Contains(post.Summary, err.Error()) {
+				t.Errorf("failure post summary = %q; want the whole reason %q", post.Summary, err.Error())
+			}
+		})
+	}
+}
+
+// A member with no admission at its unchanged head, within the bound by both the run's
+// completion and the staging's pass time, leaves the staging and the landing at once where its
+// Unadmitted row there is Refused, naming the row's reason, and waits for a later pass where it is
+// not: a fact the window could not read, or no rule named.
+func TestAMemberWaitsForAnAdmissionOnlyWhereItsUnadmittedRowRefusesNothing(t *testing.T) {
+	t.Parallel()
+	const repo = "cybermonklabs/legion"
+	at := time.Now()
+	within := at.Add(-admissionWait + time.Second)
+	const trunk = "its stack lands on dev, not on main"
+	for _, tc := range []struct {
+		name  string
+		row   mergewindow.Unadmitted
+		waits bool
+	}{
+		{"a refused row", mergewindow.Unadmitted{Number: 1, Head: "head-1", Kind: mergewindow.Free, Reason: trunk, Refused: true}, false},
+		{"a row of a fact not read", mergewindow.Unadmitted{Number: 1, Head: "head-1", Kind: mergewindow.NotJudged,
+			Reason: "its head keeps its published check as it is: the recorded merge queue names a pull request at it whose place is not read"}, true},
+		{"a row that names no rule", mergewindow.Unadmitted{Number: 1, Head: "head-1", Kind: mergewindow.Free,
+			Reason: "no rule of the window's pass names why the admission list leaves it out"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := &Bot{Modes: Modes{repo: ModeLand}, Stagings: windowInputOnly{}, Now: func() time.Time { return at }}
+			pr := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
+			mergewindowtest.SetGitHubInputs(&pr, "base")
+			heads := []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: tc.row.Kind}}}}
+			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
+				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Heads: heads, Unadmitted: []mergewindow.Unadmitted{tc.row}})
+			s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}, Verdict: StagingPassed, TestedAt: within}
+			notReady, ready, judged, pending := b.notReadyAtConclusion(t.Context(), s, StagingPush{Run: 7, CompletedAt: within}, at)
+			_, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base", at)
+			if tc.waits {
+				if ready || judged || !pending || len(notReady) != 0 {
+					t.Errorf("conclusion = %+v, ready %t, judged %t, pending %t; want a pending judgement and no departure", notReady, ready, judged, pending)
+				}
+				if !errors.Is(err, errLandingWaits) {
+					t.Errorf("landing recheck = %v, which names %#v; want the landing to wait for the next window pass", err, named)
+				}
+				return
+			}
+			if fact := "no merge window admission at this head: " + tc.row.Reason; ready || !judged || pending || len(notReady) != 1 || notReady[0].Test != fact || notReady[0].Named != nil {
+				t.Errorf("conclusion = %+v, ready %t, judged %t, pending %t; want #1 alone, not ready for %q, naming names not known", notReady, ready, judged, pending, fact)
+			}
+			if want := "member #1 has no current window admission: " + tc.row.Reason; err == nil || err.Error() != want || named != nil {
+				t.Errorf("landing recheck = %v, which names %#v; want %q, naming names not known", err, named, want)
+			}
+		})
+	}
+}
+
+// A landing that stops for a member whose head moved names both heads.
+func TestALandingNamesBothHeadsOfAMemberWhoseHeadMoved(t *testing.T) {
+	t.Parallel()
+	const repo = "cybermonklabs/legion"
+	at := time.Now()
+	b := &Bot{Modes: Modes{repo: ModeLand}, Stagings: windowInputOnly{}, Now: func() time.Time { return at }}
+	pr := mergewindow.PullRequest{Number: 1, Head: "head-2", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
+	mergewindowtest.SetGitHubInputs(&pr, "base")
+	StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
+		mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input"})
+	s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}}
+	const want = "member #1 head changed: its head moved from head-1 to head-2"
+	if _, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base", at); err == nil || err.Error() != want || !reflect.DeepEqual(named, []int{}) {
+		t.Fatalf("landing recheck = %v, which names %#v; want %q, naming no one", err, named, want)
+	}
+}

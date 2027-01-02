@@ -683,8 +683,9 @@ its merge. In stage mode, where GitHub's queue may still take and land members, 
 its staged head, or absent from the window's read because it merged, keeps the run's verdict the
 same way. In drain and land mode, a member absent from the window's read is not ready.
 Every other still-current staged head needs an admission and GitHub readiness at that head, and
-to land, a read at that base too. Linked issue acceptance and `before_merge` results are reread using the
-member's own base. If only conflict-worker answers are missing, or only another pull request's
+to land, a read at that base too. For a member with an admission there, linked issue acceptance
+and `before_merge` results are reread using the member's own base; a member without one is judged
+on the window's facts alone. If only conflict-worker answers are missing, or only another pull request's
 facts are missing within the window's read bound, the bot keeps the same staging and completed
 run for the next judgment. A member whose GitHub readiness holds but for which the window's
 evaluation has no admission at that head is kept the same way, where the window's verdict of it
@@ -695,7 +696,23 @@ fact `no merge window admission at this head`, 15 minutes before the stall bound
 completion. A verdict that names a reason, such as a conflict with the default branch, a place
 in the merge queue, or a wait for the queue cap, makes it leave at once with the same fact; a read
 place in the merge queue at its head does so also while another fact of it is not read.
-It starts no replacement and merges no member on the pending judgment.
+Once the bot reads the window, the window's evaluation writes, for each open pull request at its
+head that its admission list does not hold, why the list leaves it out, in the words of the rule
+that left it out: a draft, a head whose check it keeps as published, a place in the merge queue,
+another pull request at its head that its check does not free, a stack that lands on another
+branch, a readiness that GitHub's facts refuse, or a fact of its own run that is not read; where
+no rule recorded one, or where the rule only followed from another pull request at the head or
+from the head's kept check and the pull request's own verdict is not free, the verdict's own line.
+It writes the same, Not judged, for a pull request whose head is not read, and for a member of a
+group in flight whose head moved or is not read, at the head the group holds. Each such reason
+either refuses the pull request at that head (a draft, a place in the merge queue, another
+branch, a readiness GitHub's facts refuse, a hold by a pull request at the head, a verdict other
+than free or not judged, a moved head) or says that a fact is not read or that no rule named one.
+A member whose reason refuses it leaves at once, also within the 15 minutes; a member whose
+reason does not waits as above. A member that leaves for want of an admission names that reason
+after the fact, and so does a landing that stops for it; such a fact can copy text that names
+any pull request, so its departure's names are not known. A landing that stops because a member's
+head moved names both heads. It starts no replacement and merges no member on the pending judgment.
 The peer-read bound does not apply to conflict-worker answers. A member whose peer read passed
 its bound leaves with the fact `not_judged`, followed by the window's line for it, also where the
 window kept the member's admission and turned it not judged.
