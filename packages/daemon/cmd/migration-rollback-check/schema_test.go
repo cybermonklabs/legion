@@ -778,7 +778,8 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // that one string of the source creates and then drops, since the daemon can stop between the two, that
 // of an index that one string creates on a table in another schema and then moves to public with its
 // table, also after a rename of the table, where another string first creates an index of that name on
-// another table, or that another string moves, and the name that a string creates after another
+// another table, or that another string moves, also after the first string renames the table or drops
+// it, since the daemon can stop between the two, and the name that a string creates after another
 // statement, such as a DROP or a LOCK, and the names in the other forms that a string can take: an
 // upper-case CREATE after white space, a + of constants, a CREATE in public, an ALTER ... RENAME TO,
 // and an ALTER ... SET SCHEMA public. A CREATE INDEX on a table named with no schema refuses with both
@@ -789,18 +790,19 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // builds on a temporary table that the migration creates, a table of a new name, one of a name that the
 // source only drops, one of a name that only a test file of the source creates, one of a name that only
 // a Go file under testdata creates, or only a Go file whose own name starts with _ or with a dot, which
-// the go tool ignores, one of the name that the rename takes away, one of a name that a string creates
-// in another schema, as a temporary table or as an index on one, and one of a name in a string that
-// does not parse, which the check cannot read. So does a file that the go tool ignores and that is not
-// Go: one under testdata, or under a directory whose name starts with _ or with a dot. A table whose
-// named PRIMARY KEY, UNIQUE or EXCLUDE constraint, or whose identity column's SEQUENCE NAME, takes such
-// a name refuses too, with both reasons where the table names no schema and with the second in public,
-// also where an ALTER TABLE adds the constraint, and so does the name of the index of a PRIMARY KEY
-// that a string creates, also on a table that the string then moves to public. Their controls pass: a
-// PRIMARY KEY of a new name, one of a temporary table, and one of a temporary table that a string
-// creates. A previous daemon with no Go source, with only a test file, or with only a Go file under
-// testdata, fails the check, which then cannot read these names. A case says whether the previous
-// release has the Go source, and the error that check fails with, if any.
+// the go tool ignores, one of the name that the rename takes away, one of the name of an index whose
+// renamed table no string moves to public, one of a name that a string creates in another schema, as a
+// temporary table or as an index on one, and one of a name in a string that does not parse, which the
+// check cannot read. So does a file that the go tool ignores and that is not Go: one under testdata, or
+// under a directory whose name starts with _ or with a dot. A table whose named PRIMARY KEY, UNIQUE or
+// EXCLUDE constraint, or whose identity column's SEQUENCE NAME, takes such a name refuses too, with
+// both reasons where the table names no schema and with the second in public, also where an ALTER TABLE
+// adds the constraint, and so does the name of the index of a PRIMARY KEY that a string creates, also
+// on a table that the string then moves to public. Their controls pass: a PRIMARY KEY of a new name,
+// one of a temporary table, and one of a temporary table that a string creates. A previous daemon with
+// no Go source, with only a test file, or with only a Go file under testdata, fails the check, which
+// then cannot read these names. A case says whether the previous release has the Go source, and the
+// error that check fails with, if any.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -867,6 +869,14 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a table of the name of an index that one string creates on a table in another schema, then renames the table and moves it to public", table("claims_rn_idx"), true,
 			refuses("claims_rn_idx"), "",
 			form("const renameMove = `create table staging.claims_rn (id integer); create index claims_rn_idx on staging.claims_rn (id); alter table staging.claims_rn rename to claims_rn2; alter table staging.claims_rn2 set schema public`")},
+		{"a table of the name of an index that one string creates on a table in another schema and then renames the table, and that another string moves to public with the renamed table", table("claims_mv_idx"), true,
+			refuses("claims_mv_idx"), "",
+			form("const renameOnly = `create index claims_mv_idx on staging.claims_mva (token); alter table staging.claims_mva rename to claims_mvb`", "const moveRenamed = `alter table staging.claims_mvb set schema public`")},
+		{"a table of the name of an index that one string creates on a table in another schema and then drops with the table, and that another string moves to public with the table", table("claims_gone_idx"), true,
+			refuses("claims_gone_idx"), "",
+			form("const createDrop = `create index claims_gone_idx on staging.claims_gone (token); drop table staging.claims_gone`", "const moveGone = `alter table staging.claims_gone set schema public`")},
+		{"control: a table of the name of an index that one string creates on a table in another schema and then renames the table, where another string moves another table to public", table("claims_st_idx"), true, nil, "",
+			form("const renameStays = `create index claims_st_idx on staging.claims_sta (token); alter table staging.claims_sta rename to claims_stb`", "const moveOther = `alter table staging.claims_other set schema public`")},
 		{"a table of the name of a table that a string creates after a LOCK", locked, true, []refusal{{"CREATE", locked, createsRunTimeName("claims_locked")}}, "", nil},
 		{"a table in public of the name of an index that the previous daemon builds", inPublic, true, []refusal{{"CREATE", inPublic, takesRunTimeName("claims_architect")}}, "", nil},
 		{"a hash index of the name of an index that the previous daemon builds", hashIndex, true, []refusal{{"INDEX", hashIndex, createsRunTimeName("claims_architect")}}, "", nil},
