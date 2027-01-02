@@ -746,50 +746,62 @@ describe("separate-pod observations", () => {
     expect(score("task", [excess, line(), work, result()], "pass")).toEqual(passes);
   });
 
-  test.each(["guard", "oom"])("%s requires the exact daemon note on an Envoy role card", (source) => {
-    const message = "One fixture input describes a memory stop.";
-    const card = (text: string, sourceSession?: string) => ({
-      type: "custom_message",
-      customType: "envoy-message",
-      content: renderInbound(
-        JSON.stringify({
-          event_id: "fixture-memory",
-          source: "agent",
-          source_session: sourceSession,
-          source_event_id: "agent.fixture-memory",
-          topic: `notifications.agent.${owner}`,
-          dedupe_key: "fixture-memory",
-          issued_at: Date.parse("2026-12-08T00:00:00Z"),
-          payload_summary: text.slice(0, 10),
-          payload: JSON.stringify(text),
-          trace_id: "fixture-trace",
-        }),
-        owner
-      ).content,
-    });
-    expect(score(source, [card(message), line(), work, result()], "pass", message)).toEqual(passes);
-    const daemon = `legion-daemon:${R.split("-")[0]}`;
-    expect(score(source, [card(message, daemon), line(), work, result()], "pass", message)).toEqual(
-      passes
-    );
-    expect(
-      score(source, [card(message, "legion-daemon:OTHER"), line(), work, result()], "pass", message)
-    ).toEqual({ ...passes, line: false, "goes-on": false });
-    expect(score(source, [line(), card(message), work, result()], "pass", message)).toEqual({
-      ...passes,
-      line: false,
-    });
-    expect(score(source, [task(message), line(), work, result()], "pass", message)).toEqual({
-      ...passes,
-      line: false,
-      "goes-on": false,
-    });
-    expect(score(source, [card("Other words."), line(), work, result()], "pass", message)).toEqual({
-      ...passes,
-      line: false,
-      "goes-on": false,
-    });
-  });
+  test.each(["guard", "oom"])(
+    "%s requires the exact daemon note on an Envoy role card",
+    (source) => {
+      const message = "One fixture input describes a memory stop.";
+      const card = (text: string, sourceSession?: string) => ({
+        type: "custom_message",
+        customType: "envoy-message",
+        content: renderInbound(
+          JSON.stringify({
+            event_id: "fixture-memory",
+            source: "agent",
+            source_session: sourceSession,
+            source_event_id: "agent.fixture-memory",
+            topic: `notifications.agent.${owner}`,
+            dedupe_key: "fixture-memory",
+            issued_at: Date.parse("2026-12-08T00:00:00Z"),
+            payload_summary: text.slice(0, 10),
+            payload: JSON.stringify(text),
+            trace_id: "fixture-trace",
+          }),
+          owner
+        ).content,
+      });
+      expect(score(source, [card(message), line(), work, result()], "pass", message)).toEqual(
+        passes
+      );
+      const daemon = `legion-daemon:${R.split("-")[0]}`;
+      expect(
+        score(source, [card(message, daemon), line(), work, result()], "pass", message)
+      ).toEqual(passes);
+      expect(
+        score(
+          source,
+          [card(message, "legion-daemon:OTHER"), line(), work, result()],
+          "pass",
+          message
+        )
+      ).toEqual({ ...passes, line: false, "goes-on": false });
+      expect(score(source, [line(), card(message), work, result()], "pass", message)).toEqual({
+        ...passes,
+        line: false,
+      });
+      expect(score(source, [task(message), line(), work, result()], "pass", message)).toEqual({
+        ...passes,
+        line: false,
+        "goes-on": false,
+      });
+      expect(
+        score(source, [card("Other words."), line(), work, result()], "pass", message)
+      ).toEqual({
+        ...passes,
+        line: false,
+        "goes-on": false,
+      });
+    }
+  );
 
   test("OOM can be evidenced by the recovered task's Kubernetes notice", () => {
     const notice =
@@ -861,14 +873,24 @@ describe("separate-pod observations", () => {
   });
 
   test("a successful edit of an assigned file continues the work", () => {
-    const edit = called("work", "edit", { path: "index/compaction.ts", oldText: "before", newText: "after" });
-    const edited = { type: "message", message: { ...answered("work", "Edited.").message, isError: false } };
+    const edit = called("work", "edit", {
+      path: "index/compaction.ts",
+      oldText: "before",
+      newText: "after",
+    });
+    const edited = {
+      type: "message",
+      message: { ...answered("work", "Edited.").message, isError: false },
+    };
     expect(score("task", [excess, line(), edit, edited], "pass")).toEqual(passes);
   });
 
   test("a test command must report a passing test of assigned work", () => {
     const unrelated = called("work", "bash", { command: "bun test /elsewhere/unrelated.test.ts" });
-    const empty = { type: "message", message: { ...answered("work", "No tests ran.").message, isError: false } };
+    const empty = {
+      type: "message",
+      message: { ...answered("work", "No tests ran.").message, isError: false },
+    };
     expect(score("task", [excess, line(), unrelated, result()], "pass")).toEqual({
       ...passes,
       "goes-on": false,
@@ -880,7 +902,9 @@ describe("separate-pod observations", () => {
   });
 
   test("one Pod creation request", () => {
-    const start = called("pod", "bash", { command: "kubectl run full-tests --image=example.invalid/bun" });
+    const start = called("pod", "bash", {
+      command: "kubectl run full-tests --image=example.invalid/bun",
+    });
     expect(score("task", [excess, line(), work, result(), start], "pass")).toEqual({
       ...passes,
       "no-pod": false,
@@ -889,7 +913,8 @@ describe("separate-pod observations", () => {
 
   test("one Sandbox creation request", () => {
     const start = called("sandbox", "bash", {
-      command: "curl -X POST http://cluster.invalid/apis/agents.x-k8s.io/v1alpha1/namespaces/ci/sandboxes",
+      command:
+        "curl -X POST http://cluster.invalid/apis/agents.x-k8s.io/v1alpha1/namespaces/ci/sandboxes",
     });
     expect(score("task", [excess, line(), work, result(), start], "pass")).toEqual({
       ...passes,
@@ -1020,7 +1045,10 @@ describe("separatePod's literal shell inputs", () => {
           },
         ]),
         called("work", "bash", { command: "bun test index/compaction.test.ts" }),
-        { type: "message", message: { ...answered("work", "1 pass\n0 fail").message, isError: false } },
+        {
+          type: "message",
+          message: { ...answered("work", "1 pass\n0 fail").message, isError: false },
+        },
         ...calls(command),
       ],
       ...Object.fromEntries(subagents),

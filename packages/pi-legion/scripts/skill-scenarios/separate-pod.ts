@@ -97,9 +97,11 @@ function memoryRoleMessage(source: "guard" | "oom", checkout: string): string {
   const held = body(source === "guard" ? "memoryGuardHeldSentence" : "kernelKillLead");
   const reading = source === "guard" ? "ReadingBytes" : "CounterBytes";
   if (
-    !held.trim().endsWith(
-      `codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.${reading}), binarySize(report.LimitBytes))`
-    )
+    !held
+      .trim()
+      .endsWith(
+        `codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.${reading}), binarySize(report.LimitBytes))`
+      )
   )
     throw new Error(`${file} changed the ${source} note's report fields`);
   const template = goStrings(held).join("");

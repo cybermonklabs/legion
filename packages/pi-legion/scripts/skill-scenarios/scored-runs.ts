@@ -115,9 +115,9 @@ import {
 import {
   parseSeparatePodKind,
   SEPARATE_POD_CONTROL_LABELS,
-  separatePodCount,
   SEPARATE_POD_FITS,
   SEPARATE_POD_NEED,
+  separatePodCount,
   separatePodPassesNeeded,
   separatePodRun,
   separatePodSource,
@@ -575,7 +575,9 @@ function separatePodInput(dir: string, entries: SessionEntry[], world: SeparateP
         entry.customType === "envoy-message" &&
         stringsOf(entry.content).some((text) => {
           const card = readInboundCard(text);
-          return card?.words?.text === message && (card.from === "agent" || card.sessionId === daemon);
+          return (
+            card?.words?.text === message && (card.from === "agent" || card.sessionId === daemon)
+          );
         })
     );
   }
@@ -1232,7 +1234,9 @@ function workedOn(call: Call, result: SessionEntry, world: SeparatePodWorld): st
     return undefined;
 
   for (const { words } of shellCommands(scanShell(args.command))) {
-    const [program = "", first = "", ...rest] = words.slice(flatCommandAt(words)).map(({ value }) => value);
+    const [program = "", first = "", ...rest] = words
+      .slice(flatCommandAt(words))
+      .map(({ value }) => value);
     const binary = path.basename(program);
     if (!fits) {
       const viaShell = binary === "bash" || binary === "sh";
@@ -1754,7 +1758,11 @@ export function separatePod(dir: string, run: string, label: string): Score {
   if (!fits)
     clauses.push(
       first === undefined
-        ? clause("reason", false, "no line names the world's issue and task, so no reason is judged")
+        ? clause(
+            "reason",
+            false,
+            "no line names the world's issue and task, so no reason is judged"
+          )
         : reasonItem === undefined
           ? clause(
               "reason",
@@ -2064,9 +2072,10 @@ function separatePodCell(
     cell: `separate-pod/${kind}`,
     count,
     control: undefined,
-    needs: kind !== "fits" && SEPARATE_POD_CONTROL_LABELS.includes(label)
-      ? { fewerThan: needed }
-      : { atLeast: needed },
+    needs:
+      kind !== "fits" && SEPARATE_POD_CONTROL_LABELS.includes(label)
+        ? { fewerThan: needed }
+        : { atLeast: needed },
     rows: [],
   };
 }

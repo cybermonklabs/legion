@@ -730,7 +730,12 @@ async function main(argv: string[]): Promise<boolean> {
     await ownerWalkIssues(file, second, third);
   else if (command === "capture-scored" && file !== undefined && second !== undefined && n === 3)
     await captureScored(file, second);
-  else if (command === "separate-pod" && file !== undefined && second !== undefined && (n === 3 || n === 4))
+  else if (
+    command === "separate-pod" &&
+    file !== undefined &&
+    second !== undefined &&
+    (n === 3 || n === 4)
+  )
     await separatePodIssues(file, second, third);
   else if (
     command === "separate-pod-record" &&
