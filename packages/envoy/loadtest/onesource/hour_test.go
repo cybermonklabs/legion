@@ -1,6 +1,7 @@
 package onesource_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -35,6 +36,30 @@ func TestTheRequestsOfAListGoToItsItemsInTheirShares(t *testing.T) {
 				t.Errorf("with %d items the second one waits %d turns; want them spread", c.items, turn-last)
 			}
 			last = turn
+		}
+	}
+}
+
+func TestAnHourNamesWhatEndedItButNotTheStopOfTheProgram(t *testing.T) {
+	t.Parallel()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	failed := onesource.Refuse("it ended")
+	for _, c := range []struct {
+		name   string
+		ctx    context.Context
+		before string
+		failed error
+		want   string
+	}{
+		{"nothing failed", t.Context(), "", nil, ""},
+		{"the load failed", t.Context(), "", failed, "the load: it ended"},
+		{"the load failed in an hour that had broken off", t.Context(), "earlier", failed, "earlier"},
+		{"the program was stopped, and its load with it", stopped, "", failed, ""},
+	} {
+		hour := onesource.Hour{Broken: c.before}
+		if onesource.EndedBy(c.ctx, &hour, "the load", c.failed); hour.Broken != c.want {
+			t.Errorf("%s: the hour broke off by %q; want %q", c.name, hour.Broken, c.want)
 		}
 	}
 }

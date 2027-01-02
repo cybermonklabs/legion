@@ -155,6 +155,9 @@ func (h *Here) index(ctx context.Context, log *Log, db *pgx.Conn) error {
 	if err := Built(ctx, log, db, builtStill, searchedEvery, owing); err != nil {
 		return err
 	}
+	if err := upkeptHere(ctx, log, db); err != nil {
+		return err
+	}
 	ended, err := KeysEnded(ctx, log, db)
 	if err != nil {
 		return err

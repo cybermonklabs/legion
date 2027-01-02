@@ -2,6 +2,7 @@ package onesource_test
 
 import (
 	"bytes"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -78,5 +79,83 @@ func TestARunJudgesTheTwoSetsAndTheirControl(t *testing.T) {
 		if strings.Contains(log.String(), "a-planted-word") {
 			t.Errorf("%s: the log holds a text of a row", c.name)
 		}
+	}
+}
+
+func TestAnEarlierBuildHasItsTimesAndItsWorkerDoesWhatItOwes(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := connected(t)
+	mustExec(t, conn, `drop table if exists public.moved_posts_copy; drop table if exists public.index_build_declarations cascade; update search_upkeep_state set activated_at = '2026-12-31T09:00:00Z';
+		create table public.moved_posts_copy (step int, done boolean not null); insert into public.moved_posts_copy values (1, false);
+		create table public.index_build_declarations (schema text, table_name text, index_name text); insert into public.index_build_declarations values ('public', 'going_runs', 'going_runs_owed')`)
+	var log bytes.Buffer
+	keep := &onesource.Keep{Settled: time.Nanosecond, Station: &onesource.Station{
+		Log: onesource.NewLog(&log, time.Now), Dir: t.TempDir(), Database: conn.Config(), Program: func(onesource.Build) string { return self }, Deferred: 5 * time.Second,
+		Settings: []string{
+			asServer + "=says", migrates + "=insert into schema_migrations (version, name, checksum) values (20990101000000, '20990101000000_later.up.sql', 'a')",
+			works + "=update public.moved_posts_copy set done = true; create index going_runs_owed on public.going_runs (id)",
+		},
+	}}
+	if err := onesource.FirstBuild(t.Context(), keep, "older"); err != nil {
+		t.Fatalf("the earlier build: %v, %s", err, log.String())
+	}
+	if err := onesource.SettleBuild(t.Context(), keep, "older"); err != nil {
+		t.Fatalf("its worker: %v, %s", err, log.String())
+	}
+	for _, want := range []string{
+		`"what":"the servers' upkeep of the search","this_build_has_it":true,"has_begun":true,"the_older_one_still_stands":false`, `"since":"2026-12-31T09:00:00Z"`, `"what":"a migration of an earlier build","build":"older","version":20990101000000`,
+		`"what":"a build leaves work to its worker, for which the next one waits","build":"older","work":"the copying of the old messages, the building of indexes"`,
+		`"what":"the copying of the old messages","done":true`, `"what":"the indexes that the worker has to build","missing":0`, `"what":"the worker of the build has done it","whole":true`,
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log lacks %s:\n%s", want, log.String())
+		}
+	}
+}
+
+func TestOnlyOneEarlierBuildIsWaitedForUntilItKeepsTheSearchUp(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := connected(t)
+	mustExec(t, conn, `drop table if exists public.moved_posts_copy; drop table if exists public.index_build_declarations cascade; update search_upkeep_state set activated_at = null`)
+	var log bytes.Buffer
+	keep := &onesource.Keep{Upkept: 50 * time.Millisecond, Station: &onesource.Station{
+		Log: onesource.NewLog(&log, time.Now), Dir: t.TempDir(), Database: conn.Config(), Settings: []string{asServer + "=says"}, Program: func(onesource.Build) string { return self }, Deferred: 5 * time.Second,
+	}}
+	for _, c := range []struct {
+		build onesource.Build
+		waits string
+	}{{"older", `"at_most":50}`}, {"newer", `"at_most":0}`}} {
+		log.Reset()
+		if err := onesource.SettleBuild(t.Context(), keep, c.build); err != nil {
+			t.Fatalf("the worker of %s: %v, %s", c.build, err, log.String())
+		}
+		if said := log.String(); !strings.Contains(said, c.waits) || !strings.Contains(said, `"whole":true`) {
+			t.Errorf("after the start of %s the program does not wait for %s ms:\n%s", c.build, c.waits, said)
+		}
+	}
+}
+
+func TestTheRightsAreTakenBeforeTheFirstBuild(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `create function public.restored_one() returns int language sql as 'select 1'`)
+	restored, err := restoredFrom(t, "grant execute on function public.restored_one() to a_role_that_nobody_made;\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	keep := &onesource.Keep{Builds: []onesource.Build{"older", "head"}, Expected: onesource.Expected{Bare: true}, Station: &onesource.Station{
+		Log: onesource.NewLog(&log, time.Now), Dir: t.TempDir(), Database: conn.Config(), Restored: restored, Program: func(onesource.Build) string { return "a-program-that-nobody-made" },
+	}}
+	if err := keep.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "the rights of the function restored_one") {
+		t.Errorf("a run goes on without its rights: %v, %s", err, log.String())
 	}
 }

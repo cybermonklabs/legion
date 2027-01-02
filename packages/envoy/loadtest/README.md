@@ -1067,6 +1067,12 @@ Each range of `-event-range` events has a transaction of its own, and eight run 
 The default of 500,000 is for a copy at ten times, so give a small database a small number.
 `values-kept` lets the worker do it and waits, so its log says how long a worker takes.
 
+After the start of each build both programs also look at the servers' own upkeep of the search (`search_upkeep_state.activated_at`), which a worker begins once it has counted every window and every issue.
+Dispatch wants that before a newer release runs.
+A release from migration `20270101114500` on then removes what did that work before, and until then each write does the work twice.
+The programs wait for both for at most 30 minutes.
+Without them `one-source-lists` measures nothing, and `values-kept` goes on and says so in its result, since neither of them is a value that it compares.
+
 Another later migration links each follow of a comment's thread to its session, and refuses a follow that no event explains or whose last event says the opposite.
 Both programs count these follows before each later build, as long as the database has not had that migration and still has their table.
 Else the log says why nothing was looked at.

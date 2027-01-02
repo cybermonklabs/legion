@@ -22,9 +22,12 @@ type Keep struct {
 	RepairsAct   bool
 	Alone, After time.Duration
 	Settled      time.Duration
+	Upkept       time.Duration
 	Longest      time.Duration
 	MainDeletes  []Deletion
 	Ours         []string
+
+	unkept bool
 }
 
 const shortAnswersStay = time.Hour
@@ -162,7 +165,7 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 		v.want(time.Since(shorts) < shortAnswersStay, "the short answers were older than the hour after which the server removes them")
 	}
 	k.leftOut(v)
-	k.Log.Say("the result", Yes("kept", len(v.wrong) == 0), Count("faults", len(v.wrong)), Count("left_out", len(k.MainDeletes)), Millis("took", time.Since(began)))
+	k.Log.Say("the result", Yes("kept", len(v.wrong) == 0), Count("faults", len(v.wrong)), Count("left_out", len(k.MainDeletes)), Yes("the_servers_kept_the_search_up", !k.unkept), Millis("took", time.Since(began)))
 	if len(v.wrong) > 0 {
 		return Refuse(wantRun)
 	}
@@ -204,7 +207,11 @@ func (k *Keep) first(ctx context.Context, build Build) error {
 func (k *Keep) settle(ctx context.Context, build Build) error {
 	return onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
 		owes, err := owed(ctx, db)
-		if err != nil || len(owes) == 0 {
+		if err != nil {
+			return err
+		}
+		if len(owes) == 0 {
+			_, err := Upkept(ctx, k.Log, db, 0, 0)
 			return err
 		}
 		k.Log.Say("a build leaves work to its worker, for which the next one waits", Name("build", Word(build)), Name("work", Word(strings.Join(owes, ", "))))
@@ -222,9 +229,22 @@ func (k *Keep) settle(ctx context.Context, build Build) error {
 		if err == nil && slices.Contains(owes, owesIndexes) {
 			err = Built(ctx, k.Log, db, builtStill, settledEvery, nil)
 		}
+		if err == nil {
+			err = k.upkept(ctx, db)
+		}
 		k.Log.Say("the worker of the build has done it", Yes("whole", err == nil), Millis("took", time.Since(began)))
 		return errors.Join(err, serving.Stop())
 	})
+}
+
+func (k *Keep) upkept(ctx context.Context, db *pgx.Conn) error {
+	within := k.Upkept
+	if k.unkept {
+		within = 0
+	}
+	whole, err := Upkept(ctx, k.Log, db, within, min(within, searchedEvery))
+	k.unkept = k.unkept || !whole
+	return err
 }
 
 const (
@@ -245,6 +265,13 @@ func owed(ctx context.Context, db *pgx.Conn) ([]string, error) {
 	}
 	if events {
 		owes = append(owes, owesEvents)
+	}
+	upkeep, err := upkeepOf(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if !upkeep.whole() {
+		owes = append(owes, owesUpkeep)
 	}
 	if slices.Contains(there, "moved_posts_copy") {
 		owes = append(owes, owesCopies)

@@ -85,9 +85,6 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 	for _, list := range Others(s.chosen.Reader) {
 		mine := slices.DeleteFunc(slices.Clone(s.chosen.Others), func(one Asked) bool { return one.List.Name != list.Name })
 		seen, silent, err := o.seeOthers(ctx, mine)
-		if len(mine) == 0 {
-			err = Refuse("the copy has no item for it")
-		}
 		if err != nil {
 			s.Log.Say("nobody knows what this route of the load sends, so each statement of the hour speaks for its family", Name("route", list.Name), Failure("why", err))
 			continue
@@ -319,13 +316,17 @@ func (s *Station) Hour(ctx context.Context, build Build, name, base string, load
 	hour.Requests = k.takes
 	judged, finished := load.Finish(ctx)
 	hour.With(s.Log, judged, s.Family)
-	if finished != nil && hour.Broken == "" && ctx.Err() == nil {
-		hour.Broken = said(finished)
-	}
+	hour.endedBy(ctx, "the load and its judge", finished)
 	if left, err := shop.Clean(ctx); err != nil {
 		s.Log.Say("some of what the writes made is left", Failure("why", err), Count("left", left))
 	}
 	return hour, err
+}
+
+func (h *Hour) endedBy(ctx context.Context, what Word, failed error) {
+	if failed != nil && h.Broken == "" && ctx.Err() == nil {
+		h.Broken = said(Fail(what, failed))
+	}
 }
 
 func (s *Station) people() *signin.People {

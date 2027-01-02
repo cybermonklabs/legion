@@ -1759,6 +1759,7 @@ func TestThePodTriesItsRightsBeforeItWaits(t *testing.T) {
 
 func TestAStoredHalfGoesOnOnlyWithTheBuildsThatItNames(t *testing.T) {
 	t.Parallel()
+	const headless = "no head"
 	same := onesource.Builds{"original": oneCopy, "graph": oneCopy}
 	for _, c := range []struct {
 		name   string
@@ -1775,11 +1776,17 @@ func TestAStoredHalfGoesOnOnlyWithTheBuildsThatItNames(t *testing.T) {
 		{"the run has ended, and another commit of the head asks", "", onesource.Builds{"original": oneCopy, "graph": otherCopy}, "", false, `"half":2,"build":"graph"`},
 		{"the run has ended, and another original build asks", "", onesource.Builds{"original": otherCopy, "graph": oneCopy}, "", false, `"half":1,"build":"original"`},
 		{"the run has ended, and another head asks", "", onesource.Builds{"original": oneCopy, "fill": otherCopy}, onesource.Fill, false, `"half":2,"stored":"graph","of_this_run":"fill"`},
+		{"the run has ended, and one with a build between the two asks", "", onesource.Builds{"original": oneCopy, "before": otherCopy, "graph": oneCopy}, "", false, `"half":2,"build":"before"`},
+		{"the run has ended, and its record names no head", headless, same, "", false, `"half":2,"stored":"","of_this_run":"graph"`},
 	} {
 		w, options := newWorld(), usual()
-		options.Builds, w.dies = same, c.dies
-		if _, err, lost := w.run(t, options); err != nil || lost != (c.dies != "") {
+		dies := strings.TrimPrefix(c.dies, headless)
+		options.Builds, w.dies = same, dies
+		if _, err, lost := w.run(t, options); err != nil || lost != (dies != "") {
 			t.Fatalf("%s: the first pod ends with %v, lost %v", c.name, err, lost)
+		}
+		if c.dies == headless {
+			w.kept[1].Head = ""
 		}
 		kept, before := w.kept, len(w.loadsRun("graph"))+len(w.loadsRun("original"))
 		options.Builds, options.Head = c.builds, c.head

@@ -314,6 +314,7 @@ func TestARouteThatSendsTheDatabaseNothingIsKnownAndNoFailure(t *testing.T) {
 		"one that reads beside it":    {[]onesource.Asked{notes(""), silent}, 1, 1, false},
 		"one that reads":              {[]onesource.Asked{notes("")}, 1, 0, false},
 		"one that the server refuses": {[]onesource.Asked{refused}, 0, 0, true},
+		"none at all":                 {nil, 0, 0, true},
 	} {
 		seen, silent, err := onesource.SeeOthers(t.Context(), bench, c.asked)
 		if (err != nil) != c.fails || len(seen) != c.seen || silent != c.silent {

@@ -62,6 +62,10 @@ revoke all on function public.restored_five(text,timestamptz) from public, curre
 			t.Errorf("a function that stays open: %v, %s", err, said)
 		}
 	}
+	if said, err := shut("revoke all on function public.restored_four(p_keys text[], p_at timestamptz) from public;\n"); err == nil || !strings.HasPrefix(err.Error(), "the rights on the functions: ") {
+		t.Errorf("the program cannot tell who may run a function and goes on: %v, %s", err, said)
+	}
+
 	if _, err := shut("grant execute on function public.restored_two() to a_role_that_nobody_made;\n"); err == nil || !strings.Contains(err.Error(), "the rights of the function restored_two") {
 		t.Errorf("a role that is not there: %v", err)
 	}

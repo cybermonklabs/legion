@@ -64,6 +64,10 @@ func TestTheOpenStepsOfTheStoredKeysCountAsEndedOnlyWhereTheRowsHaveKeys(t *test
 			if c.paused {
 				return
 			}
+			var unbegun int
+			if err := conn.QueryRow(t.Context(), `select count(*) from key_fills where started_at is null`).Scan(&unbegun); err != nil || unbegun != 0 {
+				t.Errorf("%d steps have ended and never began, %v", unbegun, err)
+			}
 			if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
 				t.Errorf("the server takes the keys for whole: %v, %v", done, err)
 			}

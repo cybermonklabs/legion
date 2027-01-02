@@ -85,8 +85,8 @@ func (r *Restored) Shut(ctx context.Context, log *Log, db *pgx.Conn) error {
 	}
 	open, err := column(ctx, db, `select distinct c.name from unnest($1::text[], $2::text[]) c (name, arguments), lateral (select coalesce(
 			(select p.oid from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = c.name and pg_get_function_identity_arguments(p.oid) = c.arguments),
-			to_regprocedure('public.' || c.name || '(' || c.arguments || ')')) as id) f
-		where f.id is null or has_function_privilege('public', f.id, 'execute') order by 1`, names, arguments)
+			('public.' || c.name || '(' || c.arguments || ')')::regprocedure::oid) as id) f
+		where has_function_privilege('public', f.id, 'execute') order by 1`, names, arguments)
 	if err != nil {
 		return Fail("the rights on the functions", err)
 	}

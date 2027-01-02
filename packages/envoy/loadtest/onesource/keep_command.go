@@ -125,7 +125,7 @@ func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 	marks.Names = names
 	keep := &Keep{
 		Station: station, Builds: builds, Domain: in.domain, ShortAnswers: in.short, RepairsAct: in.repairs,
-		Alone: in.alone, After: in.after, Settled: in.settle, Longest: in.longest, Expected: Expected{Bare: true},
+		Alone: in.alone, After: in.after, Settled: in.settle, Upkept: upkeptWithin, Longest: in.longest, Expected: Expected{Bare: true},
 		Saver:       Saver{Marks: marks, Workers: in.workers, Batch: in.batch, Later: in.later},
 		MainDeletes: deletes, Ours: in.ours,
 	}

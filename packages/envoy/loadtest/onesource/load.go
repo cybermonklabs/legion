@@ -280,7 +280,7 @@ func (w Window) is(other Window) bool {
 func (h *Hour) With(log *Log, judged Judged, family func(method, path string) Route) {
 	h.Numbers, h.Unread, h.Errors = append(judged.Numbers, h.Numbers...), append(h.Unread, judged.Unread...), judged.Errors
 	h.Sent, h.Asked, h.Families = judged.Sent, judged.Asked, map[string]string{}
-	h.Ungated, h.Failures, h.Light, h.LeftOut = slices.Clone(judged.Ungated), judged.Failures, judged.Light, judged.LeftOut
+	h.Ungated, h.Failures, h.Light, h.LeftOut = judged.Ungated, judged.Failures, judged.Light, judged.LeftOut
 	if len(judged.Numbers) > 0 && !judged.Window.is(Window{From: h.From, To: h.To}) {
 		log.Say(anotherHour, At("from", judged.Window.From), At("to", judged.Window.To), At("the_hour_from", h.From), At("the_hour_to", h.To))
 		h.Broken = cmp.Or(h.Broken, string(anotherHour))

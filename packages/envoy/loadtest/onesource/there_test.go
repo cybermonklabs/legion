@@ -166,6 +166,12 @@ func inCluster(t *testing.T) *cluster {
 	} {
 		c.write(t, name, content)
 	}
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	mustExec(t, conn, `update search_upkeep_state set activated_at = now()`)
 	c.attended(t)
 	return c
 }
@@ -260,9 +266,13 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	if err != nil || held.Queues["embedding_queue"] != 3 {
 		t.Fatalf("what the clone holds: %+v, %v", held, err)
 	}
+	mustExec(t, db, `update key_fills set started_at = now(), done_at = now(); insert into key_fills (table_name, started_at, done_at) values ('an_old_step', now(), now()), ('a_new_step', null, null)`)
 	waits, err := c.Roll(ctx, onesource.Original, onesource.Fill)
 	if err != nil || waits.Writes != 7 {
 		t.Fatalf("the roll: %+v, %v", waits, err)
+	}
+	if got := c.Unfilled(); len(got) != 1 || !slices.Equal(got[onesource.Fill], []string{"a_new_step"}) {
+		t.Errorf("the steps of the key fill that nobody filled are %v; want the new one of the later build", got)
 	}
 	changed, err := c.Changed(ctx, held)
 	if err != nil || len(changed) != 1 || changed[0].Item != "#1" {
@@ -900,5 +910,26 @@ func TestAPodThatLivesSaysSoBesideItsRecord(t *testing.T) {
 	}
 	if got, err := keeper.Read(ctx); err != nil || got[0] == nil || got[0].Clone.Copy != "copy-one" {
 		t.Errorf("the record comes back as %+v, %v", got[0], err)
+	}
+}
+
+func TestTheCloneKeepsTheStatisticsOfItsStartAndOneSetForEachRound(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	c := inCluster(t)
+	if _, err := c.Clone(ctx, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgx.ConnectConfig(ctx, c.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(context.Background()) }()
+	if err := errors.Join(c.Keep(ctx, false), c.Keep(ctx, true)); err != nil {
+		t.Fatal(err)
+	}
+	var sets []int32
+	if err := db.QueryRow(ctx, `select array_agg(distinct set order by set) from kept_statistics.relations`).Scan(&sets); err != nil || !slices.Equal(sets, []int32{0, 1, 2, 3}) {
+		t.Errorf("the clone keeps the statistics %v, %v; want those of the start and one set for each round", sets, err)
 	}
 }

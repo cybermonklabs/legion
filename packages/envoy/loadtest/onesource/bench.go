@@ -109,6 +109,9 @@ func (b *Bench) See(ctx context.Context, asked []Asked) (map[string]Seen, error)
 }
 
 func (b *Bench) seeOthers(ctx context.Context, asked []Asked) (seen map[string]Seen, silent int, err error) {
+	if len(asked) == 0 {
+		return nil, 0, Refuse("the copy has no item for it")
+	}
 	if seen, err = b.See(ctx, asked); !errors.Is(err, Refuse(keptInMemory)) {
 		return seen, 0, err
 	}

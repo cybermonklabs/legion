@@ -437,3 +437,12 @@ func PutAt(turn *Turn, item string, stands ...Stand) { turn.item.Item, turn.item
 
 // Owed says what a build leaves to its worker.
 func Owed(ctx context.Context, db *pgx.Conn) ([]string, error) { return owed(ctx, db) }
+
+// FirstBuild runs the migrations of an earlier build, and SettleBuild then lets its worker do what it owes.
+func FirstBuild(ctx context.Context, k *Keep, build Build) error { return k.first(ctx, build) }
+
+// SettleBuild starts the worker of a build that leaves work to it and waits for that work.
+func SettleBuild(ctx context.Context, k *Keep, build Build) error { return k.settle(ctx, build) }
+
+// EndedBy gives an hour what ended it.
+func EndedBy(ctx context.Context, h *Hour, what Word, failed error) { h.endedBy(ctx, what, failed) }

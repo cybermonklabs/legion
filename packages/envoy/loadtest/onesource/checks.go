@@ -62,6 +62,7 @@ const (
 	builtStill     = 15 * time.Minute
 	workerLooks    = time.Minute
 	settledEvery   = time.Minute
+	upkeptWithin   = 30 * time.Minute
 	deliveredEvery = 5 * time.Second
 	saidOnce       = 5 * time.Minute
 )

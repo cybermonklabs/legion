@@ -199,7 +199,7 @@ func TestTheWaitForTheIndexesGoesOnWhileABuildMovesOrFewerAreMissing(t *testing.
 		if ended := err == nil; ended != c.ends {
 			t.Errorf("%s: %v, %q", c.name, err, log.String())
 		}
-		if want := `"index":"comments_pkey","table":"comments","phase":"building index: loading tuples in tree"`; !strings.Contains(log.String(), want) {
+		if want := `"what":"an index build goes on","index":"comments_pkey","table":"comments","phase":"building index: loading tuples in tree"`; !strings.Contains(log.String(), want) {
 			t.Errorf("%s: the log lacks %s: %q", c.name, want, log.String())
 		}
 	}

@@ -544,6 +544,9 @@ func (t *There) searched(ctx context.Context, since time.Time) error {
 		if err := Built(ctx, t.Log, db, builtStill, searchedEvery, func(ctx context.Context) ([]string, error) { return t.owing(ctx, since, looked) }, t.dropped...); err != nil {
 			return err
 		}
+		if err := upkeptHere(ctx, t.Log, db); err != nil {
+			return err
+		}
 		ended, err := KeysEnded(ctx, t.Log, db)
 		if err != nil {
 			return err
@@ -947,9 +950,7 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 	if t.serving = false; err != nil {
 		return hour, err
 	}
-	if loaded != nil && ctx.Err() == nil {
-		hour.Broken = cmp.Or(hour.Broken, said(Fail("the command of the load", loaded)))
-	}
+	hour.endedBy(ctx, "the command of the load", loaded)
 	report, err := t.judged(ctx, t.filled(t.Judge, build, of...), in(t.Report))
 	if ctx.Err() != nil {
 		return hour, Fail("the hour", ctx.Err())

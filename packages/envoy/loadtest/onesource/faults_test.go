@@ -48,7 +48,7 @@ func TestTheComparisonNamesTheColumnsThatLeftTheGraphAndNoValue(t *testing.T) {
 func TestTheNextBuildWaitsForWhatAnOlderOneLeavesToItsWorker(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)
-	mustExec(t, conn, `drop table if exists public.moved_posts_copy; drop table if exists public.index_build_declarations cascade`)
+	mustExec(t, conn, `drop table if exists public.moved_posts_copy; drop table if exists public.index_build_declarations cascade; update search_upkeep_state set activated_at = now()`)
 	for _, c := range []struct {
 		name, sql string
 		want      []string
@@ -60,6 +60,7 @@ func TestTheNextBuildWaitsForWhatAnOlderOneLeavesToItsWorker(t *testing.T) {
 		{"it copies nothing, and owes the index", `drop table public.moved_posts_copy`, []string{"the building of indexes"}},
 		{"it owes the old events too", `create table public.event_delivery_rollout (one boolean, seeded boolean); insert into public.event_delivery_rollout values (true, false)`, []string{"the copying of the delivery of the old events", "the building of indexes"}},
 		{"it has copied them", `update public.event_delivery_rollout set seeded = true`, []string{"the building of indexes"}},
+		{"it has not begun its upkeep of the search", `update search_upkeep_state set activated_at = null`, []string{"the servers' upkeep of the search", "the building of indexes"}},
 	} {
 		mustExec(t, conn, c.sql)
 		if got, err := onesource.Owed(context.Background(), conn); err != nil || !slices.Equal(got, c.want) {
