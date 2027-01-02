@@ -504,7 +504,10 @@ tool_harness_test(
         "//bazel:bazel_patterns.py",
         "//bazel/sh:test-lib.sh",
     ],
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
     tools = [
         "git",
         "pyyaml",

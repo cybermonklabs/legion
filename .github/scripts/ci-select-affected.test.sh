@@ -109,42 +109,60 @@ printf 'go_test(\n    name = "twice",\n    tools = ["go"],\n    tools = ["go"],\
 base=$(commit 'the base does not load')
 sed -i 4d "$root/broken/BUILD.bazel"
 repair=$(commit 'the change names the tools once')
+printf 'go_test(name = "steady", tools = ["go"], tools = ["go"])\n' > "$root/healthy/BUILD.bazel"
+broken_head=$(commit 'break the candidate in a different package')
 
-select_affected() {
-  local case=$1
+start_case() {
+  local case=$1 tested=$2 fault=${3:-}
   mkdir -p "$work/$case"
   : > "$work/$case/env"
-  status=0
-  output=$(cd "$root" && PATH="$bin:$PATH" STUB_FAULT="${2:-}" BAZEL="$bin/bazel" GITHUB_WORKSPACE="$trusted" \
-    RUNNER_TEMP="$work/$case" GITHUB_ENV="$work/$case/env" LEGION_BASE_SHA="$base" TESTED_SHA="$repair" \
-    bash -e "$step" 2>&1) || status=$?
-  git -C "$root" worktree prune
+  (
+    git clone -q "$root" "$work/$case/root"
+    git -C "$work/$case/root" checkout -q --detach "$tested"
+    status=0
+    (cd "$work/$case/root" && PATH="$bin:$PATH" STUB_FAULT="$fault" BAZEL="$bin/bazel" GITHUB_WORKSPACE="$trusted" \
+      RUNNER_TEMP="$work/$case" GITHUB_ENV="$work/$case/env" LEGION_BASE_SHA="$base" TESTED_SHA="$tested" \
+      bash -e "$step") > "$work/$case/output" 2>&1 || status=$?
+    printf '%s\n' "$status" > "$work/$case/status"
+  ) > "$work/$case/setup" 2>&1 &
+}
+
+faults=(disk fetch incomplete mismatched truncated)
+start_case repair "$repair"
+for fault in "${faults[@]}"; do
+  start_case "$fault" "$repair" "$fault"
+done
+start_case broken-head "$broken_head"
+wait
+
+load() {
+  status="none: the setup failed: $(<"$work/$1/setup")"
+  [[ ! -f $work/$1/status ]] || status=$(<"$work/$1/status")
+  output=$(<"$work/$1/output")
 }
 
 echo "case: the change repairs a base that does not load"
-select_affected repair
+load repair
 check "the step passes" "$(is "$status" 0)"
 check "it selects every target of the repaired package and no other" \
   "$(is "$(cat "$work/repair/affected-targets.txt" 2>/dev/null)" $'//broken:beside\n//broken:twice')"
 check "a warning names the base and what it does not load" \
   "$(contains "$output" "^::warning::.*$base.*//broken")"
-check "the tested tree keeps its files" "$(is "$(git -C "$root" status --porcelain)" "")"
+check "the tested tree keeps its files" "$(is "$(git -C "$work/repair/root" status --porcelain)" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-for fault in disk fetch incomplete mismatched truncated; do
+for fault in "${faults[@]}"; do
   echo "case: the base is unread for another reason ($fault)"
-  select_affected "$fault" "$fault"
-  check "the step fails" "$(is "$([[ $status != 0 ]] && echo failed)" failed)"
+  load "$fault"
+  check "the step fails" "$(is "$([[ $status =~ ^[1-9][0-9]*$ ]] && echo failed)" failed)"
   check "it records no complete selection" "$(is "$(<"$work/$fault/env")" "")"
   check "it names no excluded package" "$(is "$(contains "$output" "^::warning::.*$base")" false)"
   [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 done
 
 echo "case: the candidate also has an unloadable package"
-printf 'go_test(name = "steady", tools = ["go"], tools = ["go"])\n' > "$root/healthy/BUILD.bazel"
-repair=$(commit 'break the candidate in a different package')
-select_affected broken-head
-check "the step fails" "$(is "$([[ $status != 0 ]] && echo failed)" failed)"
+load broken-head
+check "the step fails" "$(is "$([[ $status =~ ^[1-9][0-9]*$ ]] && echo failed)" failed)"
 check "the step names the head's broken package" "$(contains "$output" '^ERROR:.*healthy')"
 check "it records no complete selection" "$(is "$(<"$work/broken-head/env")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"

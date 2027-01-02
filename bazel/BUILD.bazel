@@ -205,7 +205,70 @@ tool_harness_test(
         "broken_base_test.TouchedPackagesTest",
     ],
     data = _BROKEN_BASE_TEST_FILES,
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_loader_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredLoaderTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_probe_stop_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.ProbeServerStopTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_required_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.RequiredSelectorTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
     tools = [
         "bazel",
         "git",
@@ -222,7 +285,10 @@ tool_harness_test(
         "broken_base_test.BaseGraphServerTest",
     ],
     data = _BROKEN_BASE_TEST_FILES,
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
     tools = [
         "bazel",
         "git",
@@ -241,7 +307,10 @@ tool_harness_test(
         "size_ratchet.py",
         "//bazel/sh:test-lib.sh",
     ],
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
     tools = [
         "git",
         "jq",

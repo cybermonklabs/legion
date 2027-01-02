@@ -180,8 +180,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
-  To compare a change that repairs unloadable packages, `ci` reads the base with those packages empty.
-  It selects their targets and every target that depends on them.
+  To compare a change that repairs unloadable packages, the selection of `ci`, `Main cache` and the merge bot reads the base with those packages empty.
+  It selects their tests and every test that depends on them.
   A warning names those packages.
   The inventory check compares their budgets with the base's exception lists.
   The case-cap and slow test checks use the repaired rules for these packages.

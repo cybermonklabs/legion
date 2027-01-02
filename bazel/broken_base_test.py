@@ -83,7 +83,8 @@ class BazelRepositoryTest(RepositoryTest):
 
     def base_with(self, broken):
         return commit({
-            ".bazelrc": f"common --registry=file://{self.registry} --lockfile_mode=off "
+            ".bazelrc": "startup --host_jvm_args=-XX:TieredStopAtLevel=1\n"
+                        f"common --registry=file://{self.registry} --lockfile_mode=off "
                         "--incompatible_autoload_externally= --repository_disable_download\n",
             "MODULE.bazel": MODULE.format(platforms=self.modules["platforms"], digest="0" * 64),
             "BUILD.bazel": "",
@@ -93,18 +94,7 @@ class BazelRepositoryTest(RepositoryTest):
         })
 
 
-class BaseGraphServerTest(BazelRepositoryTest):
-    def test_a_repeated_argument_leaves_the_rest_of_the_base_readable(self):
-        base = self.base_with(
-            LOADS_DEFS + 'fixture_test(\n    name = "twice_test",\n    tags = ["a"],\n    tags = ["b"],\n)\n')
-        commit({
-            "broken/BUILD.bazel": LOADS_DEFS + 'fixture_test(name = "twice_test", tags = ["a"])\n',
-            "healthy/BUILD.bazel": HEALTHY + 'fixture_test(name = "new_test")\n',
-        })
-        graph = size_ratchet.base_graph(base, self.work)
-        self.assertEqual(graph.tests(), ["//healthy:steady_test"])
-        self.assertEqual(graph.unloaded, {"//broken"})
-
+class ProbeServerCase(BazelRepositoryTest):
     def shared_load_failure(self):
         self.base_with("")
         packages = {f"shared_{index}" for index in range(4)}
@@ -149,6 +139,19 @@ exit "$status"
         records = map(json.loads, Path(env["PROBE_EVENTS"]).read_text().splitlines())
         return [int(record["started"]["serverPid"]) for record in records if "started" in record]
 
+
+class BaseGraphServerTest(ProbeServerCase):
+    def test_a_repeated_argument_leaves_the_rest_of_the_base_readable(self):
+        base = self.base_with(
+            LOADS_DEFS + 'fixture_test(\n    name = "twice_test",\n    tags = ["a"],\n    tags = ["b"],\n)\n')
+        commit({
+            "broken/BUILD.bazel": LOADS_DEFS + 'fixture_test(name = "twice_test", tags = ["a"])\n',
+            "healthy/BUILD.bazel": HEALTHY + 'fixture_test(name = "new_test")\n',
+        })
+        graph = size_ratchet.base_graph(base, self.work)
+        self.assertEqual(graph.tests(), ["//healthy:steady_test"])
+        self.assertEqual(graph.unloaded, {"//broken"})
+
     def test_shared_load_failure_reuses_the_probe_server(self):
         base, packages = self.shared_load_failure()
         env = self.record_probes()
@@ -159,29 +162,6 @@ exit "$status"
         probe_pids = self.probe_pids(env)
         self.assertGreaterEqual(len(probe_pids), len(packages))
         self.assertEqual(len(set(probe_pids)), 1, probe_pids)
-
-    def test_successful_shutdown_that_leaves_a_server_running_fails_recovery(self):
-        base, _ = self.shared_load_failure()
-        tested = Path.cwd()
-        base_tree = self.work / "base"
-        git("worktree", "add", "--quiet", "--detach", str(base_tree), base)
-        env = self.record_probes()
-        output = f"--output_base={self.work / 'probe-output'}"
-        with contextlib.chdir(base_tree), mock.patch.dict(os.environ, env | {"PROBE_SKIP_SHUTDOWN": "1"}):
-            try:
-                with self.assertRaises(subprocess.CalledProcessError) as rejected:
-                    empty_unloaded(tested, ("--batch", output))
-                self.assertEqual(rejected.exception.returncode, 75)
-                pids = set(self.probe_pids(env))
-                self.assertEqual(len(pids), 1)
-                for pid in pids:
-                    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], text=True,
-                                           capture_output=True).stdout.strip()
-                    self.assertTrue(not state or state.startswith("Z"), f"Bazel server {pid} survived: {state}")
-                self.assertEqual(git("status", "--porcelain"), "")
-            finally:
-                subprocess.run([env["REAL_BAZEL"], output, "--nobatch", "shutdown"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
 
     def test_term_during_cleanup_still_reaps_the_probe_server(self):
         output = self.work / "probe-output"
@@ -214,6 +194,31 @@ exit "$status"
             if process.poll() is None:
                 process.kill()
                 process.wait()
+
+
+class ProbeServerStopTest(ProbeServerCase):
+    def test_successful_shutdown_that_leaves_a_server_running_fails_recovery(self):
+        base, _ = self.shared_load_failure()
+        tested = Path.cwd()
+        base_tree = self.work / "base"
+        git("worktree", "add", "--quiet", "--detach", str(base_tree), base)
+        env = self.record_probes()
+        output = f"--output_base={self.work / 'probe-output'}"
+        with contextlib.chdir(base_tree), mock.patch.dict(os.environ, env | {"PROBE_SKIP_SHUTDOWN": "1"}):
+            try:
+                with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                    empty_unloaded(tested, ("--batch", output))
+                self.assertEqual(rejected.exception.returncode, 75)
+                pids = set(self.probe_pids(env))
+                self.assertEqual(len(pids), 1)
+                for pid in pids:
+                    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], text=True,
+                                           capture_output=True).stdout.strip()
+                    self.assertTrue(not state or state.startswith("Z"), f"Bazel server {pid} survived: {state}")
+                self.assertEqual(git("status", "--porcelain"), "")
+            finally:
+                subprocess.run([env["REAL_BAZEL"], output, "--nobatch", "shutdown"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
 
     def test_term_stops_the_probe_server_before_leaving_the_base(self):
         self.assert_term_stops_probe_server(("--batch",))
@@ -299,37 +304,8 @@ class BaseGraphTest(BazelRepositoryTest):
         self.assertIn(base, str(raised.exception))
         self.assertIn("unrelated", str(raised.exception))
 
-    def test_required_selector_includes_restored_tests_and_their_dependents(self):
-        duplicate = LOADS_DEFS + 'fixture_test(name = "twice_test", size = "small", tags = ["a"], tags = ["b"])\n'
-        self.base_with(duplicate)
-        base = commit({
-            **self.selector_files(),
-            "defs.bzl": DEFS.replace("test = True", 'test = True, attrs = {"inputs": attr.label_list(allow_files = True)}'),
-            "dependent/BUILD.bazel": LOADS_DEFS
-            + 'fixture_test(name = "consumer_test", size = "small", inputs = ["//broken:payload"])\n',
-            "broken/payload": "",
-        })
-        head = commit({"broken/BUILD.bazel": LOADS_DEFS
-                       + 'exports_files(["payload"])\nfixture_test(name = "twice_test", size = "small")\n'})
-        self.assert_required_recovery(
-            base, head, [SELECTOR["GAZELLE_TEST"], "//broken:twice_test", "//dependent:consumer_test"])
 
-    def test_required_selector_recovers_packages_loading_a_repaired_bzl_file(self):
-        self.base_with("")
-        module = MODULE.replace('module(name = "fixture")', 'module(name = "fixture", repo_name = "fixture_alias")')
-        base = commit({
-            **self.selector_files(),
-            "MODULE.bazel": module.format(platforms=self.modules["platforms"], digest="0" * 64),
-            "shared.bzl": "invalid syntax )\n",
-            "bridge.bzl": 'load("shared.bzl", _fixture_test = "fixture_test")\n'
-            'fixture_test = _fixture_test\n',
-            "loader/BUILD.bazel": 'load (\n    # Use the shared test rule.\n'
-            '    "@fixture_alias//:bridge.bzl",\n    "fixture_test",\n)\n'
-            'fixture_test(name = "restored_test", size = "small")\n',
-        })
-        head = commit({"shared.bzl": DEFS})
-        self.assert_required_recovery(base, head, [SELECTOR["GAZELLE_TEST"], "//loader:restored_test"])
-
+class RequiredSelectorCase(BazelRepositoryTest):
     @staticmethod
     def selector_files():
         source = Path(__file__).absolute().parents[1]
@@ -350,6 +326,41 @@ class BaseGraphTest(BazelRepositoryTest):
         self.assertEqual(result.stdout.splitlines(), sorted({*labels, *SELECTOR["ALWAYS_REQUIRED"]}))
         self.assertEqual(marker.read_text(), f"{base} {head}\n")
         self.assertEqual(git("-C", str(trusted), "status", "--porcelain"), "")
+
+
+class RequiredSelectorTest(RequiredSelectorCase):
+    def test_required_selector_includes_restored_tests_and_their_dependents(self):
+        duplicate = LOADS_DEFS + 'fixture_test(name = "twice_test", size = "small", tags = ["a"], tags = ["b"])\n'
+        self.base_with(duplicate)
+        base = commit({
+            **self.selector_files(),
+            "defs.bzl": DEFS.replace("test = True", 'test = True, attrs = {"inputs": attr.label_list(allow_files = True)}'),
+            "dependent/BUILD.bazel": LOADS_DEFS
+            + 'fixture_test(name = "consumer_test", size = "small", inputs = ["//broken:payload"])\n',
+            "broken/payload": "",
+        })
+        head = commit({"broken/BUILD.bazel": LOADS_DEFS
+                       + 'exports_files(["payload"])\nfixture_test(name = "twice_test", size = "small")\n'})
+        self.assert_required_recovery(
+            base, head, [SELECTOR["GAZELLE_TEST"], "//broken:twice_test", "//dependent:consumer_test"])
+
+
+class RequiredLoaderTest(RequiredSelectorCase):
+    def test_required_selector_recovers_packages_loading_a_repaired_bzl_file(self):
+        self.base_with("")
+        module = MODULE.replace('module(name = "fixture")', 'module(name = "fixture", repo_name = "fixture_alias")')
+        base = commit({
+            **self.selector_files(),
+            "MODULE.bazel": module.format(platforms=self.modules["platforms"], digest="0" * 64),
+            "shared.bzl": "invalid syntax )\n",
+            "bridge.bzl": 'load("shared.bzl", _fixture_test = "fixture_test")\n'
+            'fixture_test = _fixture_test\n',
+            "loader/BUILD.bazel": 'load (\n    # Use the shared test rule.\n'
+            '    "@fixture_alias//:bridge.bzl",\n    "fixture_test",\n)\n'
+            'fixture_test(name = "restored_test", size = "small")\n',
+        })
+        head = commit({"shared.bzl": DEFS})
+        self.assert_required_recovery(base, head, [SELECTOR["GAZELLE_TEST"], "//loader:restored_test"])
 
 
 class TouchedPackagesTest(RepositoryTest):
