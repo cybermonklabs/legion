@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -58,16 +59,18 @@ const (
 var releaseSandboxes = schema.GroupVersionResource{Group: "agents.x-k8s.io", Version: "v1beta1", Resource: "sandboxes"}
 
 type releaseCase struct {
-	name     string
-	issue    string
-	token    claim.Token
-	script   []releaseAct
-	podName  string
-	document string
-	blockID  string
-	before   releaseIdentity
-	held     releaseIdentity
-	work     string
+	name      string
+	issue     string
+	token     claim.Token
+	script    []releaseAct
+	podName   string
+	podUID    string
+	writePlan func(*releaseWorld, *releaseCase) dispatch.TaskPlanWrite
+	document  string
+	blockID   string
+	before    releaseIdentity
+	held      releaseIdentity
+	work      string
 }
 
 type releaseIdentity struct {
@@ -114,20 +117,23 @@ func (a releaseIdentity) differs(b releaseIdentity) []string {
 }
 
 type releaseWorld struct {
-	t           *testing.T
-	r           *rig
-	tasks       *dispatch.HTTPClient
-	pods        *kubernetes.Clientset
-	dyn         dynamic.Interface
-	namespace   string
-	kubeconfig  string
-	kubecontext string
-	model       *releaseModel
-	wire        *releaseWire
-	cases       map[string]*releaseCase
-	order       []string
-	other       releaseIdentity
-	otherIssue  string
+	t              *testing.T
+	r              *rig
+	tasks          *dispatch.HTTPClient
+	pods           *kubernetes.Clientset
+	dyn            dynamic.Interface
+	namespace      string
+	kubeconfig     string
+	kubecontext    string
+	host           string
+	image          string
+	model          *releaseModel
+	wire           *releaseWire
+	sandboxRuntime *sandbox.Runtime
+	cases          map[string]*releaseCase
+	order          []string
+	other          releaseIdentity
+	otherIssue     string
 
 	dryStart, dryEnd time.Time
 	dry              api.ProjectReleaseResponse
@@ -141,6 +147,38 @@ type releaseWorld struct {
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestInstalledProjectReleaseAuthority(t *testing.T) {
+	w := newProjectReleaseWorld(t, func(w *releaseWorld) {
+		w.addCase("E1", "Amber lighthouse keeps a finished task and unpublished commits", releaseCommitWork)
+		w.addCase("E2", "Basalt quarry pod whose agent stopped", releaseCommitWork)
+		w.addCase("E3", "Cobalt kiln runs a background job", func(issue string) releaseAct { return releaseCommitWork(issue) },
+			func(string) releaseAct { return releaseBash("sleep 600", true) })
+		w.addCase("W", "Dune caravan declares a wait", func(issue string) releaseAct {
+			return releaseDeclareWait("Project release proof: an outside answer for " + issue)
+		})
+		w.addCase("L", "Glacier observatory waits on a task its plan drops", func(issue string) releaseAct {
+			return releaseDeclareWait("Project release proof: an outside answer for " + issue)
+		})
+		w.addCase("B", "Emerald orchard idles between turns")
+		w.addCase("R", "Fjord ferry moves to Backlog")
+	})
+	w.otherProject(testwait.Context(t, testwait.Span(12*time.Minute)), w.host, w.image)
+	w.settleAll()
+	w.prepareEligible()
+	w.readBefore()
+	w.dryRunRelease()
+	w.startRelease()
+
+	w.r.step("eligible", w.eligible)
+	w.r.step("waiting", func() {
+		w.heldThenCleared(w.cases["W"], w.holderExit)
+		w.heldThenCleared(w.cases["L"], w.removeTask)
+	})
+	w.r.step("between-turn", func() { w.heldThenCleared(w.cases["B"], w.complete) })
+	w.r.step("r36", w.backlogStop)
+}
+
+func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWorld {
+	t.Helper()
 	fixtureenv.Live(t)
 	needed := []string{"LEGION_E2E_STREAM_HOST", "LEGION_E2E_IMAGE", "LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT",
 		"LEGION_E2E_BROKER_URL", "LEGION_E2E_BROKER_TOKEN_FILE", liveOmpPathEnv, "LEGION_E2E_ENVOY_LISTENER", rigGrantsEnv, rigNATSBinEnv}
@@ -155,25 +193,16 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 		t.Fatalf("LEGION_E2E_IMAGE is %q; the proof runs the head worker image named by digest", image)
 	}
 	r := startFirstMessageRig(t, "scripts/e2e/project-release-kind.sh", "Project release proof", nil)
-	w := &releaseWorld{t: t, r: r, kubeconfig: kubeconfig, kubecontext: kubecontext, cases: map[string]*releaseCase{},
+	w := &releaseWorld{t: t, r: r, kubeconfig: kubeconfig, kubecontext: kubecontext, host: host, image: image, cases: map[string]*releaseCase{},
 		wire: &releaseWire{t: t}, evidence: map[string]any{}}
 	t.Cleanup(w.writeEvidence)
 	w.model = serveReleaseModel(t, filepath.Join(r.evidence, "model-requests"))
 	r.cfg.AdmissionCap = 12
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": firstMessagePodRepository.name}, nil)
 
-	w.addCase("E1", "Amber lighthouse keeps a finished task and unpublished commits", releaseCommitWork)
-	w.addCase("E2", "Basalt quarry pod whose agent stopped", releaseCommitWork)
-	w.addCase("E3", "Cobalt kiln runs a background job", func(issue string) releaseAct { return releaseCommitWork(issue) },
-		func(string) releaseAct { return releaseBash("sleep 600", true) })
-	w.addCase("W", "Dune caravan declares a wait", func(issue string) releaseAct {
-		return releaseDeclareWait("Project release proof: an outside answer for " + issue)
-	})
-	w.addCase("L", "Glacier observatory waits on a task its plan drops", func(issue string) releaseAct {
-		return releaseDeclareWait("Project release proof: an outside answer for " + issue)
-	})
-	w.addCase("B", "Emerald orchard idles between turns")
-	w.addCase("R", "Fjord ferry moves to Backlog")
+	if setup != nil {
+		setup(w)
+	}
 
 	configPath := w.kindConfig(r.cfg.Project, host, image)
 	podConfig, err := config.LoadForValidation(configPath, nil)
@@ -221,7 +250,9 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 	for _, name := range w.order {
 		w.seed(w.cases[name])
 	}
-	serveFirstMessageGitHub(t, r, w.cases["E1"].issue, firstMessagePodRepository)
+	if len(w.order) > 0 {
+		serveFirstMessageGitHub(t, r, w.cases[w.order[0]].issue, firstMessagePodRepository)
+	}
 
 	o := r.overrides()
 	o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
@@ -237,6 +268,7 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 				opts.StreamURL = external
 			})
 		if err == nil {
+			w.sandboxRuntime = rt
 			r.built.mu.Lock()
 			r.built.conns, r.built.address = listener, address
 			r.built.mu.Unlock()
@@ -245,20 +277,7 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 	}
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
 
-	w.otherProject(ctx, host, image)
-	w.settleAll()
-	w.prepareEligible()
-	w.readBefore()
-	w.dryRunRelease()
-	w.startRelease()
-
-	r.step("eligible", w.eligible)
-	r.step("waiting", func() {
-		w.heldThenCleared(w.cases["W"], w.holderExit)
-		w.heldThenCleared(w.cases["L"], w.removeTask)
-	})
-	r.step("between-turn", func() { w.heldThenCleared(w.cases["B"], w.complete) })
-	r.step("r36", w.backlogStop)
+	return w
 }
 
 func (w *releaseWorld) addCase(name, title string, acts ...func(issue string) releaseAct) {
@@ -294,8 +313,11 @@ func (w *releaseWorld) seed(c *releaseCase) {
 		write.Source, write.PlanDocument = "owner", w.planDocument(c)
 		write.Tasks[0].BlockID = c.blockID
 	}
-	if selected, err := w.tasks.PutTaskPlan(t.Context(), c.issue, workflow.PlanID(c.issue, 1), write); err != nil || len(selected.Tasks) != 1 {
-		t.Fatalf("select the implementer task of %s: plan %+v, error %v", c.issue, selected, err)
+	if c.writePlan != nil {
+		write = c.writePlan(w, c)
+	}
+	if selected, err := w.tasks.PutTaskPlan(t.Context(), c.issue, workflow.PlanID(c.issue, 1), write); err != nil || len(selected.Tasks) != len(write.Tasks) {
+		t.Fatalf("select the task plan of %s: plan %+v, error %v", c.issue, selected, err)
 	}
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutStanding(ctx, tx, record.Issue{
@@ -399,7 +421,7 @@ func (w *releaseWorld) unsettled(c *releaseCase) string {
 	case !claimHeldIn(w.r.claim(c.token), supervise.StateIdle, nil):
 		return "the claim is " + string(w.r.claim(c.token).State)
 	}
-	c.podName = held.Locator.Sandbox.Name
+	c.podName, c.podUID = held.Locator.Sandbox.Name, held.Locator.Sandbox.PodUID
 	if c.name == "W" || c.name == "L" {
 		snapshot, err := w.tasks.WorkflowSnapshot(testwait.Context(w.t), c.issue)
 		if err != nil || len(snapshot.TaskWaits()) == 0 {
@@ -527,14 +549,15 @@ func (w *releaseWorld) identity(c *releaseCase) (releaseIdentity, error) {
 		return id, fmt.Errorf("the daemon holds no claim %s", c.token)
 	}
 	id.Session, id.Generation, id.Pod = held.Session, held.Generation, c.podName
+	uid := c.podUID
 	if held.Locator != nil && held.Locator.Sandbox != nil {
-		id.Pod = held.Locator.Sandbox.Name
+		id.Pod, uid = held.Locator.Sandbox.Name, held.Locator.Sandbox.PodUID
 	}
-	if id.Pod == "" {
-		return id, fmt.Errorf("claim %s records no pod", c.token)
+	if id.Pod == "" || uid == "" {
+		return id, fmt.Errorf("claim %s records no pod name or UID", c.token)
 	}
-	pod, err := w.pods.CoreV1().Pods(w.namespace).Get(ctx, id.Pod, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	pod, err := w.podByUID(ctx, id.Pod, uid)
+	if pod == nil && err == nil {
 		return id, nil
 	}
 	if err != nil {
@@ -573,6 +596,14 @@ func (w *releaseWorld) identity(c *releaseCase) (releaseIdentity, error) {
 		}
 	}
 	return id, nil
+}
+
+func (w *releaseWorld) podByUID(ctx context.Context, name, uid string) (*corev1.Pod, error) {
+	pod, err := w.pods.CoreV1().Pods(w.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || err == nil && string(pod.UID) != uid {
+		return nil, nil
+	}
+	return pod, err
 }
 
 func (w *releaseWorld) readBefore() {
@@ -659,9 +690,9 @@ func (w *releaseWorld) noReadsNoConsent() {
 	if w.wire.seen() == 0 {
 		t.Fatal("the worker stream relay saw no frame at all, so it could not have seen a workspace read")
 	}
-	var dry, release []releaseWireRead
+	var dry, release []releaseWireFrame
 	for _, read := range w.wire.readsSince(w.dryStart) {
-		if read.At.Before(w.dryEnd.Add(time.Second)) {
+		if w.releaseStart.IsZero() || read.At.Before(w.releaseStart) {
 			dry = append(dry, read)
 		} else {
 			release = append(release, read)
@@ -683,11 +714,11 @@ func (w *releaseWorld) awaitGone(c *releaseCase, within time.Duration) time.Time
 	t.Helper()
 	var gone time.Time
 	if !testwait.Holds(within, proofReleasePoll, func() bool {
-		pod, err := w.pods.CoreV1().Pods(w.namespace).Get(testwait.Context(t), c.before.Pod, metav1.GetOptions{})
-		if err == nil && pod.DeletionTimestamp != nil && gone.IsZero() {
+		pod, err := w.podByUID(testwait.Context(t), c.before.Pod, c.before.PodUID)
+		if pod != nil && pod.DeletionTimestamp != nil && gone.IsZero() {
 			gone = pod.DeletionTimestamp.Time
 		}
-		if apierrors.IsNotFound(err) || err == nil && string(pod.UID) != c.before.PodUID {
+		if err == nil && pod == nil {
 			if gone.IsZero() {
 				gone = time.Now()
 			}
@@ -725,32 +756,32 @@ func (w *releaseWorld) eligible() {
 	w.noReadsNoConsent()
 	listed := map[string]api.ReleasedSandbox{}
 	for _, line := range w.dry.Result.Sandboxes {
-		listed[line.Issue] = line
-	}
-	if _, found := listed[w.otherIssue]; found {
-		t.Fatalf("the dry run lists the other project's Sandbox: %+v", w.dry.Result.Sandboxes)
+		if line.Issue == w.otherIssue {
+			t.Fatalf("the dry run lists the other project's Sandbox: %+v", w.dry.Result.Sandboxes)
+		}
+		if _, found := listed[line.Name]; found {
+			t.Fatalf("the dry run lists Sandbox %s more than once", line.Name)
+		}
+		listed[line.Name] = line
 	}
 	for _, name := range w.order {
 		c := w.cases[name]
-		line, found := listed[c.issue]
-		if !found || line.Outcome != api.ReleaseDeleted || line.Name != c.before.Sandbox {
+		line, found := listed[c.before.Sandbox]
+		if !found || line.Issue != c.issue || line.Outcome != api.ReleaseDeleted {
 			t.Fatalf("the dry run line of %s = %+v (found %t), want %s deleted", c.issue, line, found, c.before.Sandbox)
 		}
 		if line.Commits != nil || line.WorkingCopyChanged != nil || len(line.Asked) > 0 {
 			t.Fatalf("the dry run line of %s reports a workspace read or an ask: %+v", c.issue, line)
 		}
+		delete(listed, line.Name)
 	}
-	issuePods := 0
 	for _, line := range w.dry.Result.Sandboxes {
 		if !strings.HasPrefix(line.Name, "legion-"+w.r.project+"-") {
 			t.Fatalf("the dry run lists Sandbox %s, which is not of project %s: %+v", line.Name, w.r.cfg.Project, line)
 		}
-		if line.Kind == runtime.ProjectSandboxIssue {
-			issuePods++
+		if _, unexpected := listed[line.Name]; unexpected && line.Kind == runtime.ProjectSandboxIssue {
+			t.Fatalf("the dry run lists an issue Sandbox with no matching fixture pod: %+v", line)
 		}
-	}
-	if issuePods != len(w.order) {
-		t.Fatalf("the dry run lists %d issue Sandboxes, want the project's %d: %+v", issuePods, len(w.order), w.dry.Result.Sandboxes)
 	}
 	for _, name := range []string{"E1", "E2", "E3"} {
 		c := w.cases[name]
@@ -793,8 +824,8 @@ func (w *releaseWorld) eligible() {
 	if _, found := outcomeOf(release, w.otherIssue); found {
 		t.Fatalf("the release took the other project's Sandbox: %+v", release.Result.Sandboxes)
 	}
-	pod, err := w.pods.CoreV1().Pods(w.namespace).Get(testwait.Context(t), w.other.Pod, metav1.GetOptions{})
-	if err != nil || string(pod.UID) != w.other.PodUID {
+	pod, err := w.podByUID(testwait.Context(t), w.other.Pod, w.other.PodUID)
+	if err != nil || pod == nil {
 		t.Fatalf("the other project's pod %s (%s) did not survive: %v", w.other.Pod, w.other.PodUID, err)
 	}
 	sb, err := w.dyn.Resource(releaseSandboxes).Namespace(w.namespace).Get(testwait.Context(t), w.other.Sandbox, metav1.GetOptions{})

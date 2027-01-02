@@ -18,9 +18,15 @@ load_image_archive() {
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
 . "$root/scripts/e2e/lib/kind-broker.sh"
+test_name=TestInstalledProjectReleaseAuthority
+selection='^TestInstalledProjectReleaseAuthority$/^(waiting|between-turn|eligible|r36)$'
 if [ "$#" -ne 0 ]; then
-  echo 'usage: project-release-kind.sh' >&2
-  exit 2
+  if [ "$#" -ne 2 ] || [ "$1" != --test ] || [[ ! $2 =~ ^Test[[:upper:]_][[:alnum:]_]*$ ]] || [ "$2" = "$test_name" ]; then
+    echo "usage: $0 [--test <GoTestName>]" >&2
+    exit 2
+  fi
+  test_name=$2
+  selection="^$test_name\$"
 fi
 image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
@@ -102,6 +108,9 @@ root=$1
 . "$root/scripts/e2e/lib/live-rig.sh"
 # live-rig.sh sets evidence to empty, so the driver takes its argument after it.
 evidence=$2
+test_name=$3
+selection=$4
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 work=$(mktemp -d "$TMPDIR/project-release-driver.XXXXXXXX")
 export LEGION_E2E_RUN=$work
 require_nats_server
@@ -116,12 +125,19 @@ python3 -I -c "import json,sys; g=json.load(open(sys.argv[1])); g[\"revision\"]=
 set +e
 LEGION_E2E_NATS_BIN="$nats_bin" LEGION_E2E_RIG_GRANTS="$evidence/grants.json" LEGION_E2E_ENVOY_LISTENER=checkout-build \
   go test -C packages/daemon -tags=e2e -count=1 -parallel=1 -timeout=12m -v \
-  -run "^TestInstalledProjectReleaseAuthority\$/^(waiting|between-turn|eligible|r36)\$" ./internal/daemon 2>&1 | tee "$evidence/proof.log"
-status=${PIPESTATUS[0]}
+  -run "$selection" ./internal/daemon 2>&1 | tee "$evidence/proof.log"
+statuses=("${PIPESTATUS[@]}")
+status=${statuses[0]}
+if [ "${statuses[1]}" -ne 0 ]; then status=1; fi
 set -e
-for name in waiting between-turn eligible r36; do
-  grep -q -- "^    --- PASS: TestInstalledProjectReleaseAuthority/$name " "$evidence/proof.log" ||
-    { echo "the proof printed no PASS line for $name; see $evidence/proof.log" >&2; status=1; }
-done
+if [ "$test_name" = TestInstalledProjectReleaseAuthority ]; then
+  for name in waiting between-turn eligible r36; do
+    grep -q -- "^    --- PASS: TestInstalledProjectReleaseAuthority/$name " "$evidence/proof.log" ||
+      { echo "the proof printed no PASS line for $name; see $evidence/proof.log" >&2; status=1; }
+  done
+elif ! go_tests_passed "$evidence/proof.log" "$test_name"; then
+  echo "the proof printed no PASS line for $test_name; see $evidence/proof.log" >&2
+  status=1
+fi
 exit "$status"
-' project-release "$root" "$evidence"
+' project-release "$root" "$evidence" "$test_name" "$selection"

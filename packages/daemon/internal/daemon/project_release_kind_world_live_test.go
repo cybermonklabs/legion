@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"encoding/json"
@@ -263,17 +264,28 @@ func releaseCommitWork(issue string) releaseAct {
 
 var releaseWorkLine = regexp.MustCompile(`RELEASE-WORK ([0-9a-f]{40})`)
 
-type releaseWireRead struct {
-	At    time.Time `json:"at"`
-	Frame string    `json:"frame"`
-	Line  string    `json:"line"`
+type releaseWireFrame struct {
+	At         time.Time `json:"at"`
+	Frame      string    `json:"frame"`
+	Route      string    `json:"route"`
+	PodUID     string    `json:"podUID,omitempty"`
+	Role       string    `json:"role,omitempty"`
+	Generation uint64    `json:"generation,omitempty"`
+}
+
+type releaseWirePeer struct {
+	route string
+	uid   string
+	role  string
 }
 
 type releaseWire struct {
-	t      *testing.T
-	mu     sync.Mutex
-	reads  []releaseWireRead
-	frames int
+	t        *testing.T
+	mu       sync.Mutex
+	reads    []releaseWireFrame
+	stops    []releaseWireFrame
+	accepted map[releaseWirePeer]bool
+	frames   int
 }
 
 var releaseReadFrames = []string{shimwire.TypeReadUnpushed, shimwire.TypeWorkspaceWork}
@@ -313,8 +325,20 @@ func (w *releaseWire) forward(host, target string) string {
 					return
 				}
 				track(daemon)
-				go func() { _, _ = io.Copy(daemon, pod); _ = daemon.Close() }()
-				w.scan(pod, daemon)
+				input := bufio.NewReader(pod)
+				hello, err := input.ReadBytes('\n')
+				if err != nil {
+					_ = daemon.Close()
+					_ = pod.Close()
+					return
+				}
+				if _, err := daemon.Write(hello); err != nil {
+					_ = daemon.Close()
+					_ = pod.Close()
+					return
+				}
+				go func() { _, _ = io.Copy(daemon, input); _ = daemon.Close() }()
+				w.scan(pod, daemon, releaseWireHello(hello))
 				_ = pod.Close()
 			}()
 		}
@@ -322,7 +346,24 @@ func (w *releaseWire) forward(host, target string) string {
 	return net.JoinHostPort(host, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 }
 
-func (w *releaseWire) scan(pod io.Writer, daemon io.Reader) {
+func releaseWireHello(line []byte) releaseWirePeer {
+	var hello struct {
+		Type   string `json:"type"`
+		PodUID string `json:"podUid"`
+		Role   string `json:"role"`
+	}
+	if json.Unmarshal(line, &hello) == nil {
+		switch hello.Type {
+		case shimwire.TypeHello:
+			return releaseWirePeer{route: "shim"}
+		case shimwire.TypeLauncherHello:
+			return releaseWirePeer{route: "launcher", uid: hello.PodUID, role: hello.Role}
+		}
+	}
+	return releaseWirePeer{route: "unknown"}
+}
+
+func (w *releaseWire) scan(pod io.Writer, daemon io.Reader, peer releaseWirePeer) {
 	var pending []byte
 	buf := make([]byte, 64*1024)
 	for {
@@ -337,11 +378,11 @@ func (w *releaseWire) scan(pod io.Writer, daemon io.Reader) {
 				if at < 0 {
 					break
 				}
-				w.frame(pending[:at])
+				w.frame(peer, pending[:at])
 				pending = pending[at+1:]
 			}
 			if len(pending) > 1<<20 {
-				w.frame(pending)
+				w.frame(peer, pending)
 				pending = nil
 			}
 		}
@@ -351,9 +392,10 @@ func (w *releaseWire) scan(pod io.Writer, daemon io.Reader) {
 	}
 }
 
-func (w *releaseWire) frame(line []byte) {
+func (w *releaseWire) frame(peer releaseWirePeer, line []byte) {
 	var head struct {
-		Type string `json:"type"`
+		Type       string `json:"type"`
+		Generation uint64 `json:"generation"`
 	}
 	if json.Unmarshal(line, &head) != nil || head.Type == "" {
 		return
@@ -361,21 +403,46 @@ func (w *releaseWire) frame(line []byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.frames++
-	if slices.Contains(releaseReadFrames, head.Type) {
-		w.reads = append(w.reads, releaseWireRead{At: time.Now(), Frame: head.Type, Line: string(line[:min(len(line), 400)])})
+	frame := releaseWireFrame{At: time.Now(), Frame: head.Type, Route: peer.route, PodUID: peer.uid, Role: peer.role, Generation: head.Generation}
+	switch {
+	case slices.Contains(releaseReadFrames, head.Type):
+		w.reads = append(w.reads, frame)
+	case head.Type == shimwire.TypeLauncherStop:
+		w.stops = append(w.stops, frame)
+	case head.Type == shimwire.TypeLauncherHelloAck && peer.route == "launcher" && peer.uid != "":
+		if w.accepted == nil {
+			w.accepted = make(map[releaseWirePeer]bool)
+		}
+		w.accepted[peer] = true
 	}
 }
 
-func (w *releaseWire) readsSince(since time.Time) []releaseWireRead {
+func (w *releaseWire) readsSince(since time.Time) []releaseWireFrame {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var out []releaseWireRead
-	for _, read := range w.reads {
-		if !read.At.Before(since) {
-			out = append(out, read)
+	return releaseWireSince(w.reads, since)
+}
+
+func (w *releaseWire) stopsSince(since time.Time) []releaseWireFrame {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return releaseWireSince(w.stops, since)
+}
+
+func releaseWireSince(frames []releaseWireFrame, since time.Time) []releaseWireFrame {
+	var out []releaseWireFrame
+	for _, frame := range frames {
+		if !frame.At.Before(since) {
+			out = append(out, frame)
 		}
 	}
 	return out
+}
+
+func (w *releaseWire) launcherSeen(podUID, role string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.accepted[releaseWirePeer{route: "launcher", uid: podUID, role: role}]
 }
 
 func (w *releaseWire) seen() int {
