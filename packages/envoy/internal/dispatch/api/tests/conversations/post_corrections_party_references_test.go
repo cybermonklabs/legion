@@ -132,8 +132,8 @@ func TestACommentEditThatKeepsAPartyReferenceStillNamesItAndSendsNothing(t *test
 		attempts[0].Target != "session:s1" || attempts[0].State != "sent" {
 		t.Fatalf("the create's deliveries = %#v, want one sent attempt of session:s1", attempts)
 	}
-	if len(sends()) != 1 {
-		t.Fatalf("sends after the create = %#v, want one", sends())
+	if len(listener.Sends()) != 1 {
+		t.Fatalf("sends after the create = %#v, want one", listener.Sends())
 	}
 	before := readMentionLedger(t, database, created.ID)
 	if cited := citedDocuments(t, handler, commentRef); !slices.Equal(cited, []string{designRef}) {
@@ -162,8 +162,8 @@ func TestACommentEditThatKeepsAPartyReferenceStillNamesItAndSendsNothing(t *test
 			designRef, citedFrom(t, handler, designRef, "comment", created.ID),
 			runbookRef, citedFrom(t, handler, runbookRef, "comment", created.ID))
 	}
-	if len(sends()) != 1 {
-		t.Fatalf("sends after the edit = %#v, want the create's one: an edit sends nothing", sends())
+	if len(listener.Sends()) != 1 {
+		t.Fatalf("sends after the edit = %#v, want the create's one: an edit sends nothing", listener.Sends())
 	}
 }
 
@@ -203,8 +203,8 @@ func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNot
 	if intents := testserver.IntentsOf(t, database, created.ID); len(intents) != 0 {
 		t.Fatalf("the edit committed %d delivery intents, want none: %#v", len(intents), intents)
 	}
-	if len(sends()) != 0 {
-		t.Fatalf("sends after the edit = %#v, want none: the body names no delivery target", sends())
+	if len(listener.Sends()) != 0 {
+		t.Fatalf("sends after the edit = %#v, want none: the body names no delivery target", listener.Sends())
 	}
 }
 
@@ -225,8 +225,8 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 	}))
 	commentRef := "dispatch://" + issue.Key + "/comment/" + created.ID
 	testserver.SettledCommentDeliveries(t, database, created.ID)
-	if len(sends()) != 1 {
-		t.Fatalf("sends after the create = %#v, want one", sends())
+	if len(listener.Sends()) != 1 {
+		t.Fatalf("sends after the create = %#v, want one", listener.Sends())
 	}
 	before := readMentionLedger(t, database, created.ID)
 	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
@@ -258,8 +258,8 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 			t.Fatalf("%s's Referenced-by still lists the %s after the edit took the reference out", designRef, post.kind)
 		}
 	}
-	if len(sends()) != 1 {
-		t.Fatalf("sends after the edit = %#v, want the create's one: an edit sends nothing", sends())
+	if len(listener.Sends()) != 1 {
+		t.Fatalf("sends after the edit = %#v, want the create's one: an edit sends nothing", listener.Sends())
 	}
 }
 

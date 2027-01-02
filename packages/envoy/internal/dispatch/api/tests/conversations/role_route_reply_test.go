@@ -208,7 +208,7 @@ func TestAReplyWhoseRoleHolderTheListenerDoesNotNameIsAskedAgain(t *testing.T) {
 func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Relay: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	deps := api.ServerDepsForTest(served)
 	deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
@@ -414,7 +414,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Relay: true})
+	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	rig := &testserver.RoleRouteReplies{Listener: listener, Handler: brokered.Handler, Database: brokered.Database}
 	personToken := func(person string) func(string) ciphertoken.Introspection {
 		return func(jkt string) ciphertoken.Introspection {
@@ -491,7 +491,7 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
+	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	fixture := testserver.SeedProject(t, brokered, apitest.BrokerTestProject, "Controller request list")
 	rig := &testserver.RoleRouteReplies{Listener: listener, Handler: brokered.Handler, Database: brokered.Database, Issue: fixture.Issue}
 	const role, original, current = "legion-brk-controller", "ses_role_original", "ses_role_replacement"

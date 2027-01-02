@@ -1,6 +1,7 @@
 package envoytest
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -27,12 +28,26 @@ func (e *Envoy) AnswerRole(role string, answer http.HandlerFunc) {
 	e.answers[role] = answer
 }
 
+// AnswerPublish has answer take each publish to a role's topic.
+func (e *Envoy) AnswerPublish(answer http.HandlerFunc) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.publish = answer
+}
+
+// AnswerEachRole is AnswerRole for every role that has no answer of its own.
+func (e *Envoy) AnswerEachRole(answer http.HandlerFunc) { e.AnswerRole("", answer) }
+
 func (e *Envoy) serveListener(w http.ResponseWriter, r *http.Request) {
 	defer e.serving()()
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return
 	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	e.mu.Lock()
+	publish := e.publish
+	e.mu.Unlock()
 	role, aboutRole := strings.CutPrefix(r.URL.Path, "/v1/roles/")
 	var send listenerwire.SendRequest
 	sends := r.URL.Path == "/v1/messages/send"
@@ -47,6 +62,8 @@ func (e *Envoy) serveListener(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	case sends:
 		e.takeRoleSend(w, r, send)
+	case publish != nil && r.URL.Path == "/v1/messages/publish":
+		publish(w, r)
 	case aboutRole && r.Method == http.MethodGet:
 		e.answerRole(w, r, role)
 	default:
@@ -61,6 +78,9 @@ func (e *Envoy) answerRole(w http.ResponseWriter, r *http.Request, role string) 
 	}
 	e.mu.Lock()
 	holder, answer := e.roles[role], e.answers[role]
+	if answer == nil {
+		answer = e.answers[""]
+	}
 	e.mu.Unlock()
 	if answer != nil {
 		answer(w, r)
@@ -123,7 +143,7 @@ func (e *Envoy) takeRoleSend(w http.ResponseWriter, r *http.Request, request lis
 	})
 }
 
-// WriteJSON answers body at status, for a handler of Listen.
+// WriteJSON answers body at status, for a handler of AnswerRole or AnswerPublish.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

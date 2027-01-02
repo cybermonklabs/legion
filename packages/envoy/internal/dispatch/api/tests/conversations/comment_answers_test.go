@@ -5,13 +5,13 @@ package conversations_test
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -287,21 +287,8 @@ func TestTheGraphListsTheCommentAReplyAnswers(t *testing.T) {
 // thread: its reply_to climbs to the head exactly as before, and answers is comment {id}.
 func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 	t.Parallel()
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	clock := clocktest.Held()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecordAt(t, w, sessions, "s1", clock.Now())
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "btw", "steer"))
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A callback's reply", "before")
 

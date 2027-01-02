@@ -45,11 +45,11 @@ func TestTheFrameOfAnEditedPostNamesWhoWroteItsWords(t *testing.T) {
 	last := func(t *testing.T, id string) post {
 		t.Helper()
 		var found post
-		for _, sent := range sends() {
+		for _, sent := range listener.Sends() {
 			var frame struct {
 				Event post `json:"event"`
 			}
-			if err := json.Unmarshal([]byte(sent["payload"].(string)), &frame); err != nil {
+			if err := json.Unmarshal([]byte(sent.Payload), &frame); err != nil {
 				t.Fatal(err)
 			}
 			if frame.Event.Payload.ID == id {

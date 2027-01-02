@@ -2,6 +2,7 @@ package envoytest_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -50,7 +51,7 @@ func TestARepeatOfASendIsADuplicate(t *testing.T) {
 	t.Parallel()
 	stand := envoytest.New(t, envoytest.Live("s1", "planner"))
 	direct := stand.Direct()
-	input := envoy.SendInput{TargetSession: "s1", Message: "first line\nsecond line", Payload: "the frame", IdempotencyKey: "key-1"}
+	input := envoy.SendInput{TargetSession: "s1", Message: "first line\nsecond line", Payload: json.RawMessage(`{"the":"frame"}`), IdempotencyKey: "key-1"}
 	for _, duplicate := range []bool{false, true} {
 		sent, err := direct.Send(t.Context(), input)
 		if err != nil || sent.Duplicate != duplicate || sent.Recipient != "s1" {
@@ -58,7 +59,7 @@ func TestARepeatOfASendIsADuplicate(t *testing.T) {
 		}
 	}
 	sends := stand.SendsTo("s1")
-	if len(sends) != 2 || sends[0].Key != "key-1" || sends[0].Text != "first line" || sends[0].Payload != "the frame" || sends[0].Duplicate || !sends[1].Duplicate {
+	if len(sends) != 2 || sends[0].Key != "key-1" || sends[0].Text != "first line" || sends[0].Payload != `{"the":"frame"}` || sends[0].Duplicate || !sends[1].Duplicate {
 		t.Errorf("sends = %+v", sends)
 	}
 	if asked := stand.Asked(); !slices.Equal(asked, []string{"resolve s1", "resolve s1"}) {

@@ -492,45 +492,20 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
 	accepts := []apitest.AcceptedAttempt{}
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				Payload string `json:"payload"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode targeted send: %v", err)
-			}
-			var frame struct {
-				Event struct {
-					Payload struct {
-						ID string `json:"id"`
-					} `json:"payload"`
-				} `json:"event"`
-				Delivery struct {
-					Attempt int `json:"attempt"`
-				} `json:"delivery"`
-			}
-			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
-				t.Errorf("decode targeted delivery frame: %v", err)
-			}
-			accepted := apitest.AcceptDelivery(t, handler, frame.Event.Payload.ID, frame.Delivery.Attempt, "s1")
-			if accepted.Code != http.StatusOK {
-				t.Errorf("accept from inside the send: status=%d body=%s", accepted.Code, accepted.Body.String())
-			} else {
-				accepts = append(accepts, apitest.DecodeBody[apitest.AcceptedAttempt](t, accepted))
-			}
-			_, _ = w.Write([]byte(`{"event_id":"target-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "aside", "btw", "steer"))
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskStore {
+			return nil
 		}
-	}))
-	defer listener.Close()
+		frame := decodeDeliveryFrame(t, call.Send.Payload)
+		accepted := apitest.AcceptDelivery(t, handler, frame.Event.Payload.ID, frame.Delivery.Attempt, "s1")
+		if accepted.Code != http.StatusOK {
+			t.Errorf("accept from inside the send: status=%d body=%s", accepted.Code, accepted.Body.String())
+		} else {
+			accepts = append(accepts, apitest.DecodeBody[apitest.AcceptedAttempt](t, accepted))
+		}
+		return nil
+	})
 	var database *store.Store
 	handler, database = testserver.NewTargetedMessageHandler(t, listener.URL)
 
@@ -548,8 +523,8 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 		t.Fatalf("the send settled its attempt as %+v, want sent", message.Deliveries)
 	}
 	settled := testserver.ReadMessageDelivery(t, database, message.ID, 1)
-	if settled.State != "sent" || settled.EnvelopeID == nil || *settled.EnvelopeID != "target-envelope" {
-		t.Fatalf("attempt 1 after the settle = %+v, want sent with the listener's envelope", settled)
+	if settled.State != "sent" || core.DerefForTest(settled.EnvelopeID) != listener.Sends()[0].EventID {
+		t.Fatalf("attempt 1 after the settle = %+v, want sent with the envelope of the send", settled)
 	}
 	var acceptedAs *string
 	if err := database.Pool.QueryRow(context.Background(), `

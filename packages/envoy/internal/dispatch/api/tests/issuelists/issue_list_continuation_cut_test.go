@@ -48,7 +48,7 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 	apitest.SeedExec(t, database, "make the live agent the one reader's by its row and the other's by its newest tie", `
 		with used as (update agent_sessions set person = $1 where id = 'ses_continuation_live')
 		insert into session_owners (session_id, login) values ('ses_continuation_live', $2)`, apitest.CutChainSeenReader, apitest.CutChainHiddenReader)
-	listenerURL := testserver.RosterListenerURL(t, roster)
+	listenerURL := roster.On(t).URL
 	names := testserver.V2TextNames()
 	issues := apitest.LoadStoredIssues(t, database)
 	pinned := map[string]bool{}

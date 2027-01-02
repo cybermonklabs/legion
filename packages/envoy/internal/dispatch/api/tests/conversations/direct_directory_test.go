@@ -42,7 +42,7 @@ func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
 	}}
 	publisher := &apitest.EnvoyPublisher{}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
+		EnvoyURL: listener.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
 		Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A short outage", "before")
@@ -84,7 +84,7 @@ func TestAPrivateMentionIsStoredForNoSessionWithoutTheProject(t *testing.T) {
 	}
 	publisher := &apitest.EnvoyPublisher{}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
+		EnvoyURL: listener.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
 		Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A private issue", "before")

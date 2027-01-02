@@ -2,9 +2,11 @@ package envoytest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
@@ -157,4 +159,16 @@ func (e *Envoy) PublishDirectSend(ctx context.Context, subject string, item list
 
 func (e *Envoy) RecordDirectSendOrigin(context.Context, envoybus.DirectSendAttempt, envoybus.DirectSendPublication, envoybus.StoredAck) error {
 	return nil
+}
+
+// Frames is the payload of each of sends, read as an F.
+func Frames[F any](t testing.TB, sends []Send) []F {
+	t.Helper()
+	frames := make([]F, len(sends))
+	for i, send := range sends {
+		if err := json.Unmarshal([]byte(send.Payload), &frames[i]); err != nil {
+			t.Fatalf("decode the payload of the send to %s%s: %v: %s", send.Session, send.Role, err, send.Payload)
+		}
+	}
+	return frames
 }

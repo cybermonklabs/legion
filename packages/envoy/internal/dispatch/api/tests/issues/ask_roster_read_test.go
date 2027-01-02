@@ -91,7 +91,7 @@ func TestAnAskListAnswersTheNewerRosterAnotherProcessStoredWhileItHeldItsSnapsho
 			t.Parallel()
 			roster, snapshot := &apitest.FakeRoster{}, &testserver.HeldSnapshot{}
 			roster.Set("s1")
-			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: clocktest.Held(), Tracer: snapshot})
+			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: roster.On(t).URL, Clock: clocktest.Held(), Tracer: snapshot})
 			served.Rosters.Ttl = apitest.PastTheRun
 			other, _ := secondRouteStatusServer(t, served)
 			testserver.OpenAskAs(t, handler, apitest.RoutedIssueKey(t, handler, "session:s1"), "s1", "Routed question?")

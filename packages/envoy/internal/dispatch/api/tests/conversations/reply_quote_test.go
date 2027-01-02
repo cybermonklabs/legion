@@ -9,18 +9,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const quoteSession = "s1"
@@ -33,36 +32,15 @@ const (
 var farParagraph = strings.Repeat("lorem ipsum ", refs.BlockExcerptRunes/len("lorem ipsum ")+1) + "zarquonfar stands past the excerpt."
 
 type quoteListener struct {
-	mu    sync.Mutex
-	sends []map[string]any
+	*envoytest.Envoy
 }
 
 func newQuoteHandler(t *testing.T) (http.Handler, *store.Store, *quoteListener) {
 	t.Helper()
-	listener := &quoteListener{}
-	record := `{"session_id":"` + quoteSession + `","title":"planner","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+quoteSession:
-			_, _ = w.Write([]byte(record))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte("[" + record + "]"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode listener send: %v", err)
-			}
-			listener.mu.Lock()
-			listener.sends = append(listener.sends, request)
-			listener.mu.Unlock()
-			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"` + quoteSession + `"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not found"}`))
-		}
-	}))
-	testcleanup.Add(t, server.Close)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, server.URL, clocktest.Held())
+	listener := &quoteListener{envoytest.New(t, envoytest.Session{
+		ID: quoteSession, Title: "planner", Dir: "/w/legion", MachineID: "m1", Capabilities: []string{"aside", "btw", "steer"}, Probe: listenerwire.ResolvedLive,
+	})}
+	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	return handler, database, listener
 }
 

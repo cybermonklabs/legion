@@ -78,6 +78,12 @@ func Unregistered(id, title string, lastSeen time.Time, capabilities ...string) 
 	return Session{ID: id, Title: title, Capabilities: capabilities, Unrecorded: true, LastSeen: lastSeen.UnixMilli(), Probe: listenerwire.ResolvedUnresponsive}
 }
 
+// SeenAt is s with a presence record from at.
+func (s Session) SeenAt(at time.Time) Session {
+	s.StoredAt = at
+	return s
+}
+
 func (s Session) lastSeen(now time.Time) int64 {
 	switch {
 	case s.Unrecorded:
@@ -181,8 +187,10 @@ type Envoy struct {
 	anyone     func(id string) Session
 	follows    map[string]Follow
 	successors map[string]listenerwire.SessionSuccessors
+	pending    bool
 	roles      map[string]string
 	answers    map[string]http.HandlerFunc
+	publish    http.HandlerFunc
 	around     func() func()
 	before     []func(context.Context, Call) error
 	landed     func(context.Context, Send) error
@@ -294,6 +302,13 @@ func (e *Envoy) Replace(previous, principal string, successors ...string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.successors[previous] = listenerwire.SessionSuccessors{SessionID: previous, Principal: principal, Successors: successors}
+}
+
+// Undecided has the Envoy say, or say no more, that it has not read yet who replaced a session.
+func (e *Envoy) Undecided(pending bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.pending = pending
 }
 
 // Before has hook see each call before the Envoy answers it. The first error of the hooks is what Dispatch
@@ -544,6 +559,9 @@ func (s endpoints) Successors(ctx context.Context, session string) (listenerwire
 	}
 	s.envoy.mu.Lock()
 	defer s.envoy.mu.Unlock()
+	if s.envoy.pending {
+		return listenerwire.SessionSuccessors{SessionID: session, Successors: []string{}, ReadPending: true}, nil
+	}
 	if held, replaced := s.envoy.successors[session]; replaced {
 		return held, nil
 	}

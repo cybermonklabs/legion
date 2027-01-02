@@ -184,7 +184,7 @@ func TestProjectControllerGrantsP0ToProvenSession(t *testing.T) {
 func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Settle: time.Hour})
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Settle: time.Hour})
 	const project = apitest.BrokerTestProject
 	const replacement = "replacement-controller-session"
 	const replacementRevision int64 = 2
