@@ -695,7 +695,7 @@ func TestTheMoveTakesASuspendedParentAsNotInstalled(t *testing.T) {
 
 func registerLiveProcess(t *testing.T, ctx context.Context, pool *store.Pool, commit string) func() {
 	t.Helper()
-	registration, err := processes.Register(ctx, pool, processes.Instance{Commit: commit, SigningKeys: []string{"k-delivery-test"}}, nil)
+	registration, err := processes.Register(ctx, pool, processes.Instance{SchemaVersion: 25, Commit: commit, SigningKeys: []string{"k-delivery-test"}}, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %s: %v", commit, err)
 	}

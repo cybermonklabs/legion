@@ -218,10 +218,6 @@ func LockAccessGroupName(name string) Take {
 	return TakeOf(&AccessGroupName, Exclusive, Transaction, name)
 }
 
-func LockDeploymentIssueDependencies(mode Mode) Take {
-	return take(&DeploymentIssueDependencies, mode, Transaction, "")
-}
-
 // LockDependencyTree takes the lock of the issue tree whose root is the issue root in mode,
 // exclusive for a write that changes the tree and shared for a write that only reads it.
 func LockDependencyTree(root string, mode Mode) Take {

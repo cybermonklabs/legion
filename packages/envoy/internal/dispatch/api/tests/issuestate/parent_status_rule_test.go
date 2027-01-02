@@ -293,22 +293,21 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 // that parent end the same way in either order, with the rule on. Neither holds a row lock or an
 // owner lock of the other's issues: both lock the parent's issue tree, so one waits for the other
 // and the second reads what the first committed. Each order is made by a transaction of the test's
-// own that does the first write's work and holds the deployment's dependency lock, which each of
-// the two writes takes before the tree. Each wait is on the backend of the write under test
+// own that does the first write's work and holds that tree. Each wait is on the backend of the write under test
 // (oneConnectionHandler), which pg_locks shows queued behind the test's transaction
 // (storetest.QueuedBehind).
 func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	hold := func(t *testing.T, rig testserver.RuleRig) pgx.Tx {
+	hold := func(t *testing.T, rig testserver.RuleRig, root string) pgx.Tx {
 		t.Helper()
 		tx, err := rig.Database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the first write: %v", err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
-		if err := issuekit.LockDeploymentIssueDependenciesForTest(ctx, tx); err != nil {
-			t.Fatalf("take the deployment dependency lock: %v", err)
+		if err := core.LockIssueTreeForTest(ctx, tx, root); err != nil {
+			t.Fatalf("take the issue tree of %s: %v", root, err)
 		}
 		return tx
 	}
@@ -331,7 +330,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewRuleRig(t, true)
 		parent := rig.File(t, "Parent closed before the create", "in_progress", "")
-		first := hold(t, rig)
+		first := hold(t, rig, parent)
 		closeFirst := func() {
 			if _, err := first.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, parent); err != nil {
 				t.Fatalf("run the close's update: %v", err)
@@ -358,7 +357,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 			t.Fatalf("take the child's number: %v", err)
 		}
 		child := fmt.Sprintf("%s-%d", apitest.RuleProject, number)
-		first := hold(t, rig)
+		first := hold(t, rig, parent)
 		createFirst := func() {
 			if _, err := first.Exec(ctx, `
 				insert into issues (key, project_key, number, title, parent_key, created_by, rank)

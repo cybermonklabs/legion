@@ -2068,7 +2068,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.
-  A plan edit that changes the wait graph takes the deployment's dependency lock shared and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
+  A plan edit that changes the wait graph locks the issue trees that it reads and changes before it reads the plans or takes the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   A seal closes a launch number that Dispatch never confirmed, and a sealed number counts as no launch: the launch after it is the first one, or the one right after the last confirmed launch, as if the number had not been used.
@@ -2131,20 +2131,27 @@ The six share one module, which pins their dependency versions, and one image; t
   A tree is a root issue and every issue below it, and its lock is keyed by the root.
   One exception is a new issue with no blocker, which adds to its parent's tree and holds that tree shared: it and a close of the parent still wait for each other, and new issues under one parent do not wait for each other's tree locks.
   The write holds an issue's tree before it reads the issue's parent, children, blockers or plan to decide, also where that read finds nothing, and keeps it until its commit.
-  So of two writes that would close a ring together, one waits for the other and then sees what it wrote, and two writes on unrelated trees do not wait for each other's dependency locks.
+  So of two writes that would close a ring together, one waits for the other and then sees what it wrote, and two writes on unrelated trees have no dependency lock in common.
   The graph itself names the next tree to read, so a write locks what it knows, walks, and starts another round when the walk leaves those trees; after three rounds it answers `503 WRITE_CONFLICT` and has changed nothing.
   It gives the same answer when a check under the locks meets an issue created after them; neither runs the write again, as a deadlock does.
   A create takes these locks in the queue and reads the graph again after each wait, so only its rounds without a wait count.
   A create with no parent and no blocker takes none of them, since nothing can name its issue before it commits.
-  Every such write also takes the deployment's dependency lock shared, because an earlier build and the database functions that confirm or fence a rollout take that lock exclusive, and each must wait for the other.
+
+- `priority_members` and `issue_resolved` store what an issue inherits from the issues above it, and the commit of a write computes them under one advisory key, `dispatch-priority-members`.
+  A write that holds the locks of its issue trees marks its transaction (`treelocks.Mark`, the setting `dispatch.dependency_locks`) and takes that key shared, so writes on unrelated trees commit beside each other.
+  Every other transaction that computes those rows, such as one of an earlier build, a seed or SQL by hand, takes the key exclusive and waits for each marked write.
+  The computation does not trust the mark: `dependency_trees_hold` tries the lock of each tree whose issues it reads, and of the tree that a moved issue left, shared for a create and exclusive for any other write.
+  A write that lacks one of them ends with SQLSTATE 40001 and runs again, so a missed lock costs a repeat and stores no wrong row.
+  These are the only takes of a tree lock outside `internal/dispatch/treelocks`.
+  They come after the key, in the other order than the rounds of a write, and cannot deadlock with them because they try and never wait.
+  A marked computation also locks the rows of the issues that it computes, and never waits for one: a write in flight on such a row would copy its status or its last event onto rows that the computation replaces.
 
 - The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
   When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
   The snapshot, take and confirmation read only the stored issue facts.
 
 - Before enabling qualified plan references from the daemon, the deployment owner confirms that compatible Dispatch processes are ready and verifies the departure of every incompatible serving process.
-  The database records the confirmation while it holds the deployment's dependency lock exclusive, so no plan or relationship write is open at that moment.
-  The registration floor survives deletion of the last cross-issue need.
+  The registry refuses each process below block schema 25, also while no plan needs work of another issue, so the confirmation waits for no graph write.
   The [server process guide](../../docs/site/src/content/docs/dispatch/server/processes.md) describes the resulting rollout behavior.
 
 - A Legion launch has one initial report receipt.
@@ -2463,7 +2470,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
   None of them grants `EXECUTE` to `PUBLIC`.
-  `dispatch_app` alone may call two with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, and `priority_members_recompute`.
+  `dispatch_app` alone may call three with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, `dependency_trees_hold`, which the trigger that keeps `issue_resolved` calls with them, and `priority_members_recompute`.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
 - Each trigger function that marks a write for the search upkeep's worker (`search_upkeep_*`) runs as its owner, so the mark does not depend on what the writer may see.
@@ -3026,7 +3033,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It names the 20 with the lowest numbers and says how many more there are, and the controller reads the priorities from Dispatch.
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
   A feed records its recipient, the project's controller role, exactly where the event that caused it recorded its own (`event_recipients_written`): the database cannot see the server's setting, and the cause's mark tells what its writer did.
-  A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
+  A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait for a project row that a create holds while it holds the key of `priority_members`, in either mode.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
   No writer can hand the broker an event that a trigger stored, so the process that committed the write looks its feeds up after the commit, in the background, to count them among its committed events.
   The lookup runs only for an event that meets the trigger's condition, no request waits for it, and a process that relays the event counts nothing.

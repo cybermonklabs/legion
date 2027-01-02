@@ -74,8 +74,8 @@ func TestAProcessRegistersTheFenceProtocol(t *testing.T) {
 		instance Instance
 		check    Precondition
 	}{
-		{"a registration whose precondition answers false", Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0")}, failing},
-		{"a registration whose dashboard build is not published", Instance{Commit: "c1", DashboardBuild: "unpublished", SigningKeys: fingerprints(t, "K0")}, passing},
+		{"a registration whose precondition answers false", Instance{SchemaVersion: 25, Commit: "c1", SigningKeys: fingerprints(t, "K0")}, failing},
+		{"a registration whose dashboard build is not published", Instance{SchemaVersion: 25, Commit: "c1", DashboardBuild: "unpublished", SigningKeys: fingerprints(t, "K0")}, passing},
 	} {
 		other, err := Register(context.Background(), database.Pool, c.instance, c.check)
 		if other != nil {
@@ -86,7 +86,7 @@ func TestAProcessRegistersTheFenceProtocol(t *testing.T) {
 		}
 	}
 	refusal, err := tryRegister(context.Background(), registration.pool, "00000000-0000-0000-0000-000000000003",
-		Instance{Commit: "c2", SigningKeys: fingerprints(t, "K1")}, passing)
+		Instance{SchemaVersion: 25, Commit: "c2", SigningKeys: fingerprints(t, "K1")}, passing)
 	if err != nil || !errors.Is(refusal, ErrKeySetMismatch) {
 		t.Errorf("a registration beside a live peer whose key set it does not share, with a passing precondition: (%v, %v), want ErrKeySetMismatch", refusal, err)
 	}
@@ -110,8 +110,8 @@ func TestEarlierFenceBuildsListsARowOfAnEarlierBuildUntilItIsGone(t *testing.T) 
 	mustRegister(t, database, "c1", "K0")
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1)
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, schema_version)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1, 25)
 		returning instance::text`, fingerprints(t, "K0")).Scan(&id); err != nil {
 		t.Fatalf("insert a row as the build before this one writes it: %v", err)
 	}

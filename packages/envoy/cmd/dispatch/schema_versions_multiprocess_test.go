@@ -105,6 +105,7 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 // nodes and tuples of version for raiseBlockSchema.
 func rewindBlockSchemaBelow(t *testing.T, ctx context.Context, database *store.Store, version int) {
 	t.Helper()
+	dropReaderFloor(t, ctx, database.Pool)
 	rewindBlockSchema(t, ctx, database, version)
 	if _, err := database.Pool.Exec(ctx, `
 		create table raised_schema_nodes as
