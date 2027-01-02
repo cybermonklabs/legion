@@ -470,7 +470,7 @@ func assistantToken(t *testing.T, rig *testserver.BrokerTokenRig) assistantSende
 // TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt repeats the question of a session, and its withdrawal, as
 // each caller that shares the keys of the session's person, where every project is public and where one is private.
 // Both addresses give a repeat to the same callers, but for the withdrawal of a question whose project its person no
-// longer sees: the old answer holds its time alone, and the final one the words.
+// longer sees: the old answer holds its time alone, and the final one the words, which then stay back.
 func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -487,7 +487,7 @@ func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 	for world, rows := range map[string][]row{
 		"every project is public": {{"", everybody, everybody, everybody}, {seen, everybody, everybody, everybody}},
 		"a project is private": {{"", writers, writers, writers}, {seen, everybody, writers, writers},
-			{lost, nobody, writers, []string{noProjectSeen, noProjectSeen, notKept, notKept}}},
+			{lost, nobody, writers, []string{notKept, notKept, notKept, notKept}}},
 	} {
 		t.Run(world, func(t *testing.T) {
 			t.Parallel()
@@ -551,9 +551,18 @@ func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 					}
 					tells := strings.Contains(body, words)
 					t.Logf("%s, sent again by %s: %s; its words are told: %t", w.name, caller.name, got, tells)
-					if got != w.want[at] || tells && got != kept {
+					if got != w.want[at] || got != kept && (tells || strings.Contains(body, lost)) {
 						t.Errorf("%s, sent again by %s: %d %v %s, want %s", w.name, caller.name, again.Code, again.Header(), body, w.want[at])
 					}
+				}
+			}
+			for _, end := range []*write{writes[1], writes[3]} {
+				gone := strings.Replace(end.path, strings.Split(strings.TrimPrefix(end.path, "/api/v2/"), "/")[1], uuid.NewString(), 1)
+				key := uuid.NewString()
+				refused := asker.send(t, end.method, gone, end.body, key)
+				again := asker.send(t, end.method, gone, end.body, key)
+				if refused.Code != http.StatusNotFound || again.Code != http.StatusNotFound || !apitest.Replayed(again) || again.Body.String() != refused.Body.String() {
+					t.Errorf("a refused withdrawal at %s, sent again: %d %v %s, want the refusal that is kept: %d %s", gone, again.Code, again.Header(), again.Body, refused.Code, refused.Body)
 				}
 			}
 			if after := countAssistantRows(t, rig.Database); after != before {
