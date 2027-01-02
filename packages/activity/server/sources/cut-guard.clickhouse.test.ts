@@ -140,7 +140,7 @@ test.skipIf(!binary)(
     );
     expect(run.err).toBe("");
     expect(run.ok).toBe(true);
-    const [plain, final] = run.out.trim().split(`\n${between}\n`);
+    const [plain = "", final = ""] = run.out.trim().split(`\n${between}\n`);
     expect(plain.split("\n")).toEqual([`${h}\treset\treset`, `${h}\treset-then-usage\treset`]);
     // FINAL keeps only the usage row the batch wrote last, and so hides the full reset.
     expect(final.split("\n")).toEqual([`${h}\treset\treset`]);
