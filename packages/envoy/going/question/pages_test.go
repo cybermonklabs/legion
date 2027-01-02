@@ -167,6 +167,29 @@ func TestAListThatMovesAtEveryReadIsReadThreeTimesAndNeverWhole(t *testing.T) {
 	}
 }
 
+func TestAPlanReadsAListOfThreeThousandRowsInFifteenPagesOfTwoHundred(t *testing.T) {
+	serve := servedList("/api/v2/priorities", []string{""}, rowsOf(1, ListedRows+10, issueRow))
+	var asked []string
+	read := func(_ context.Context, path string, into any) (bool, error) {
+		asked = append(asked, path)
+		body, served := serve(path)
+		if !served {
+			return false, nil
+		}
+		return true, json.Unmarshal([]byte(body), into)
+	}
+	list := goingapi.Operation{Query: []goingapi.Parameter{{Name: "limit", Schema: json.RawMessage(`{"type": "integer", "maximum": 200}`)}}}
+	rows, whole, err := ReadList(t.Context(), read, ListOf(list, "/api/v2/priorities", url.Values{}))
+	last := ""
+	if len(asked) > 0 {
+		last = asked[len(asked)-1]
+	}
+	if err != nil || whole || len(asked) != 15 || len(rows) != 15*200-14 || last != "/api/v2/priorities?limit=200&offset=2786" {
+		t.Errorf("a plan read %d rows of a list of %d in %d pages, the last %q, whole %t (%v); want 2,986 rows in 15 pages of 200, "+
+			"each after the first from the last row of the page before it, and not whole", len(rows), ListedRows+10, len(asked), last, whole, err)
+	}
+}
+
 func TestAListLongerThanTheBoundIsNotWholeAndNotReadAgain(t *testing.T) {
 	run, a := pagedRun(rowsOf(1, 1000, issueRow))
 	read := readIssues(t, a)
