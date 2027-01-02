@@ -150,19 +150,18 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 		answers := map[string][]string{}
 		for _, reader := range []string{bob, dave} {
 			body := apitest.WantStatus(t, reader+" reads the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue, nil, reader), http.StatusOK)
-			titled := strings.Contains(body.Body.String(), "Quiet work")
+			titled := strings.Contains(apitest.WantStatus(t, reader+" reads who works on the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue+"/collaborators", nil, reader), http.StatusOK).Body.String(), "Quiet work")
 			page := apitest.DecodeBody[struct {
-				RouteStatus   *string `json:"route_status"`
-				ClaimLiveness *struct {
-					HolderState *string `json:"holder_state"`
-				} `json:"claim_liveness"`
+				RouteStatus *string `json:"route_status"`
+				HolderState *string `json:"holder_state"`
 			}](t, body)
-			if page.RouteStatus == nil || page.ClaimLiveness == nil || page.ClaimLiveness.HolderState == nil {
-				t.Fatalf("%s reads the issue as %+v, want the state of its route and of its claim", reader, page)
+			if page.RouteStatus == nil || page.HolderState == nil {
+				t.Fatalf("%s reads the issue as %s, want the state of its route and of its claim", reader, body.Body)
 			}
-			answers[reader] = []string{*page.RouteStatus, *page.ClaimLiveness.HolderState,
+			takeable := strings.Contains(apitest.WantStatus(t, reader+" lists the issues that can be taken", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues?project=OPEN&claim=takeable", nil, reader), http.StatusOK).Body.String(), `"`+issue+`"`)
+			answers[reader] = []string{*page.RouteStatus, *page.HolderState,
 				strings.TrimSpace(apitest.WantStatus(t, reader+" reads the subscribers", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue+"/subscribers", nil, reader), http.StatusOK).Body.String()),
-				strconv.FormatBool(titled)}
+				strconv.FormatBool(titled), strconv.FormatBool(takeable)}
 		}
 		return answers
 	}
@@ -172,6 +171,9 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 	}
 	if got := strings.Join(of[bob], " "); !strings.HasPrefix(got, model.RouteLive+" live ") || !strings.Contains(got, "Veiled work") {
 		t.Errorf("the colleague reads %q, want that the agent runs and subscribes", got)
+	}
+	if of[bob][4] != "false" || absent[dave][4] != "true" {
+		t.Errorf("the claim of a running agent can be taken: %s to the colleague; the claim of one that nobody has: %s to the limited member", of[bob][4], absent[dave][4])
 	}
 
 	apitest.WantStatus(t, "bob's token comments as the agent", apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.public+"/comments",
@@ -184,14 +186,23 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 	}
 
 	asked := requireCreatedMessage(t, apitest.PostAgentMessage(t, rig.Handler, running, map[string]any{"body": "For bob's agent.", "delivery": "steer"}, bob)).ID
-	apitest.WantStatus(t, "the limited member answers what bob wrote to the agent", apitest.PostAgentMessage(t, rig.Handler, running,
-		map[string]any{"body": "And for me?", "delivery": "steer", "in_reply_to": asked}, dave), http.StatusNotFound)
-	for path, answer := range map[string]map[string]any{
-		"/api/v1/messages/" + asked + "/reply":    {"body": "As the agent.", "attempt": 1},
-		"/api/v1/agents/" + running + "/messages": {"body": "As the agent.", "delivery": "steer", "in_reply_to": asked},
+	const noMessage = "00000000-0000-4000-8000-000000000000"
+	for what, answerTo := range map[string]func(message string) *httptest.ResponseRecorder{
+		"the limited member": func(message string) *httptest.ResponseRecorder {
+			return apitest.PostAgentMessage(t, rig.Handler, running, map[string]any{"body": "And for me?", "delivery": "steer", "in_reply_to": message}, dave)
+		},
+		"their token as the agent": func(message string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+message+"/reply", map[string]any{"body": "As the agent.", "attempt": 1, "actor": apitest.NamedSession(running)}, token)
+		},
+		"their token as the agent, in the conversation": func(message string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+running+"/messages",
+				map[string]any{"body": "As the agent.", "delivery": "steer", "in_reply_to": message, "actor": apitest.NamedSession(running)}, token)
+		},
 	} {
-		answer["actor"] = apitest.NamedSession(running)
-		apitest.WantStatus(t, "the limited member's token answers it as the agent at "+path, apitest.AgentRequest(t, rig.Handler, http.MethodPost, path, answer, token), http.StatusNotFound)
+		got, missing := answerTo(asked), answerTo(noMessage)
+		if got.Code < http.StatusBadRequest || got.Code != missing.Code || got.Body.String() != strings.ReplaceAll(missing.Body.String(), noMessage, asked) {
+			t.Errorf("%s answers what bob wrote to the agent: %d %s, want the refusal of an answer to a message that does not exist: %d %s", what, got.Code, got.Body, missing.Code, missing.Body)
+		}
 	}
 	for login, body := range map[string]string{dave: "Did you read it?", bob: "Bob asks too."} {
 		requireCreatedMessage(t, apitest.PostAgentMessage(t, rig.Handler, nobodys, map[string]any{"body": body, "delivery": "steer"}, login))

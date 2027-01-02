@@ -798,25 +798,16 @@ test("matchesFilters keeps a session any picked group, machine or role holds, fr
   expect(narrow({ machines: ["build-host"] }, "active", "reviewer-host")).toBe(false);
 });
 
-test("filterOptions offers what the live sessions occupy, and what the filters name besides", () => {
+test("filterOptions offers what the live sessions occupy", () => {
   const live = [
     session({ host: "build-host", roles: ["planner"], session_id: "one", title: "One" }),
     session({ host: "archive-host", roles: [], session_id: "two", title: "Two" }),
   ];
 
-  expect(filterOptions(live, [], [])).toEqual({
+  expect(filterOptions(live)).toEqual({
     machines: ["archive-host", "build-host"],
     roles: ["planner"],
   });
-
-  expect(filterOptions(live, ["ended-host"], []).machines).toEqual([
-    "archive-host",
-    "build-host",
-    "ended-host",
-  ]);
-  expect(filterOptions(live, ["build-host"], []).machines).toEqual(["archive-host", "build-host"]);
-  expect(filterOptions(live, [], ["merger"]).roles).toEqual(["merger", "planner"]);
-  expect(filterOptions(live, [], ["planner"]).roles).toEqual(["planner"]);
 });
 
 test("matchesFilters names a labelled session's machine by its label, and its search finds it by its pod too", () => {
@@ -843,7 +834,7 @@ test("filterOptions offers a machine label once for all its pods, and none of th
     session({ host: "example-box", session_id: "three" }),
   ];
 
-  expect(filterOptions(live, [], []).machines).toEqual(["example-box", "example-devpods"]);
+  expect(filterOptions(live).machines).toEqual(["example-box", "example-devpods"]);
 });
 
 test("a row names and links the machine label of its session, and a session with none by its host", async () => {

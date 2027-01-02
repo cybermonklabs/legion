@@ -460,9 +460,10 @@ var signedInSessionsSQL = `select asked.id from unnest($1::text[]) asked(id) whe
 // SignedInSessions answers which of the sessions ids the person of viewer signed in to, with nobody else among the newest who
 // did (SessionOfPersonSQL). A token that Dispatch made only names its agent, so what the Envoy listener says of that agent (its
 // title, folder, machine and roles, and whether it runs) can be about somebody else's: a viewer who is not open is told it only
-// of an agent of this answer.
+// of an agent of this answer. It asks also where ids names none, so an answer that shows no agent fails where one that shows an
+// agent does.
 func SignedInSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	if viewer.Person == "" || len(ids) == 0 {
+	if viewer.Person == "" {
 		return nil, nil
 	}
 	return sessionsAsOwner(ctx, q, signedInSessionsSQL, ids, viewer.Person)
