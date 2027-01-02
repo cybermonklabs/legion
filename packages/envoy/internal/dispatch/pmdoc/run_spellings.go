@@ -100,7 +100,7 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 		dots:       dots,
 		ats:        ats,
 		fused:      fused && nestsMarks(nodes),
-		flanking:   delimiterBesidePunctuation(nodes, context.tableCell) && letterBesideDelimiter(nodes),
+		flanking:   delimiterBesidePunctuation(nodes) && letterBesideDelimiter(nodes),
 		emails:     writesBareEmail(nodes),
 		fusedRun:   fused,
 		misflanked: misflanked,
@@ -109,15 +109,17 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 }
 
 func splitsCodeFence(nodes []*Node) bool {
-	for index := range len(nodes) - 1 {
-		if nodes[index].Type != "text" || !HasMark(nodes[index], "inlineCode") || nodes[index+1].Type != "text" || !HasMark(nodes[index+1], "inlineCode") {
+	var content codeContent
+	for _, node := range slices.Backward(nodes) {
+		if !isCodeText(node) {
+			content = codeContent{}
 			continue
 		}
-		fence, padded := inlineCodeFence(nodes, index)
-		ownFence, ownPadded := inlineCodeFence(nodes[index:index+1], 0)
-		if fence != ownFence || padded != ownPadded {
+		own, joined := codeContent{}.behind(node.Text), content.behind(node.Text)
+		if joined.longestRun != own.longestRun || joined.padded() != own.padded() {
 			return true
 		}
+		content = joined
 	}
 	return false
 }
@@ -469,7 +471,7 @@ func nestsMarks(nodes []*Node) bool {
 
 func writesBareURL(nodes []*Node, escapePipes bool) bool {
 	for _, node := range nodes {
-		if node.Type != "text" {
+		if node.Type != "text" || !HasMark(node, "link") {
 			continue
 		}
 		if marks := visibleMarks(node.Marks); isBareURLLink(node, marks, escapePipes) || isBareWWWLink(node, marks, escapePipes) {
@@ -501,23 +503,23 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 		if node.Type != "text" || HasMark(node, "inlineCode") || HasMark(node, "link") {
 			continue
 		}
-		for offset := range len(node.Text) {
-			switch node.Text[offset] {
-			case ':':
-				colons = colons || urlSchemeColon(node.Text, offset)
-			case '.':
-				dots = dots || wwwDot(node.Text, offset)
-			case '@':
-				ats = true
-			default:
-				continue
-			}
-			if colons && dots && ats {
-				return colons, dots, ats
-			}
-		}
+		colons = colons || holdsWhere(node.Text, ':', urlSchemeColon)
+		dots = dots || holdsWhere(node.Text, '.', wwwDot)
+		ats = ats || strings.IndexByte(node.Text, '@') >= 0
 	}
 	return colons, dots, ats
+}
+
+func holdsWhere(text string, char byte, reads func(text string, offset int) bool) bool {
+	for offset := 0; ; offset++ {
+		next := strings.IndexByte(text[offset:], char)
+		if next < 0 {
+			return false
+		}
+		if offset += next; reads(text, offset) {
+			return true
+		}
+	}
 }
 
 func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
@@ -551,9 +553,9 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	return readBackReaderCount
 }
 
-func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
+func delimiterBesidePunctuation(nodes []*Node) bool {
 	for index, node := range nodes {
-		if node.Type != "text" || !hasDelimiterMark(writtenMarks(node, escapePipes, true)) {
+		if node.Type != "text" || !hasDelimiterMark(node.Marks) {
 			continue
 		}
 		if index > 0 && nodes[index-1].Type == "text" && flankingNeutral(firstRune(node.Text)) ||

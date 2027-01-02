@@ -203,6 +203,9 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	if r.err != nil || fused && spelling.discardsFused() && r.segments == nil {
 		return fused
 	}
+	if len(r.openers) == 0 {
+		return fused
+	}
 	written := r.b.Bytes()
 	var escaped []angleOpener
 	html := rawHTMLScan{written: written, from: from, prefix: prefix}
@@ -331,6 +334,8 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
 	ahead := &marksAhead{nodes: nodes, escapePipes: escapePipes}
+	labels := &linkLabels{nodes: nodes}
+	codes := &codeContents{nodes: nodes}
 	r.htmlLine = 0
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
@@ -351,6 +356,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			var next, following []Mark
 			var common int
 			var flankFirst bool
+			marks := visibleMarks(n.Marks)
 			for {
 				next, following = orderMarks(active, spelledMarks(n, escapePipes, spelledAs{wwwBare: bareHere, bareEmails: spelling.bareEmails}), ahead, index, spelledAs{wwwBare: wwwBare, bareEmails: spelling.bareEmails}, spelling.order)
 				common = sharedMarks(active, next)
@@ -367,7 +373,10 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
+					if mark.Type == "link" {
+						r.labelBrackets = labels.bracketsFrom(index, mark)
+					}
+					r.openInlineMark(mark, codes, index, spelling.codeAlone)
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
@@ -375,12 +384,11 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				if position.atLineStart && (len(active) != common || len(next) != common) {
 					position.afterMarker = true
 				}
-				if !bareHere || !isBareWWWLink(n, visibleMarks(n.Marks), escapePipes) || r.wwwMayFollow() {
+				if !bareHere || !isBareWWWLink(n, marks, escapePipes) || r.wwwMayFollow() {
 					break
 				}
 				bareHere = false
 			}
-			marks := visibleMarks(n.Marks)
 			hasLink := containsMark(marks, "link") && !(spelling.bareEmails && isBareEmailLink(n, marks))
 			active = next
 			if isAngleURLLink(n, marks, escapePipes) || spelling.angleURLs && isBareURLLink(n, marks, escapePipes) {
@@ -556,18 +564,13 @@ func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
-	if mark.Type == "link" {
-		r.labelBrackets = linkLabelBrackets(linkLabel(nodes, index, mark))
-	}
+func (r *renderer) openInlineMark(mark Mark, codes *codeContents, index int, alone bool) {
 	if mark.Type != "inlineCode" {
 		r.writeSyntax(openMark(mark))
 		return
 	}
-	if alone {
-		nodes, index = nodes[index:index+1], 0
-	}
-	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
+	content := codes.contentFrom(index, alone)
+	r.inlineCodeFence, r.inlineCodePadded = content.fence(), content.padded()
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
@@ -587,23 +590,66 @@ func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 	r.inlineCodePadded = false
 }
 
-func inlineCodeFence(nodes []*Node, index int) (string, bool) {
-	var content strings.Builder
-	for _, node := range nodes[index:] {
-		if node.Type != "text" || !HasMark(node, "inlineCode") {
-			break
-		}
-		content.WriteString(node.Text)
-	}
-	value := content.String()
-	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
+type codeContents struct {
+	nodes    []*Node
+	contents []codeContent
 }
 
-func inlineCodePadding(value string) bool {
-	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") {
-		return true
+func (c *codeContents) contentFrom(index int, alone bool) codeContent {
+	if alone || index+1 == len(c.nodes) || !isCodeText(c.nodes[index+1]) {
+		return codeContent{}.behind(c.nodes[index].Text)
 	}
-	return CodeSpanPadded(value)
+	if c.contents == nil {
+		c.contents = make([]codeContent, len(c.nodes))
+		var content codeContent
+		for at, node := range slices.Backward(c.nodes) {
+			if isCodeText(node) {
+				content = content.behind(node.Text)
+			} else {
+				content = codeContent{}
+			}
+			c.contents[at] = content
+		}
+	}
+	return c.contents[index]
+}
+
+func isCodeText(node *Node) bool { return node.Type == "text" && HasMark(node, "inlineCode") }
+
+type codeContent struct {
+	bytes, longestRun, leadingRun int
+	first, last                   byte
+	inked                         bool
+}
+
+func (c codeContent) behind(text string) codeContent {
+	if text == "" {
+		return c
+	}
+	leading := len(text) - len(strings.TrimLeft(text, "`"))
+	trailing := len(text) - len(strings.TrimRight(text, "`"))
+	joined := codeContent{
+		bytes:      len(text) + c.bytes,
+		longestRun: max(longestRun(text, '`'), trailing+c.leadingRun, c.longestRun),
+		leadingRun: leading,
+		first:      text[0],
+		last:       c.last,
+		inked:      c.inked || strings.Trim(text, " \n") != "",
+	}
+	if leading == len(text) {
+		joined.leadingRun += c.leadingRun
+	}
+	if c.bytes == 0 {
+		joined.last = text[len(text)-1]
+	}
+	return joined
+}
+
+func (c codeContent) fence() string { return strings.Repeat("`", c.longestRun+1) }
+
+func (c codeContent) padded() bool {
+	return c.first == '`' || c.last == '`' ||
+		c.bytes >= 2 && isCodePadding(c.first) && isCodePadding(c.last) && c.inked
 }
 
 func (r *renderer) takesCodeLineIndent(rest string) bool {
@@ -682,7 +728,13 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	if position.atTextStart {
 		textLineStart = 0
 	}
-	for byteOffset, char := range value {
+	for byteOffset := 0; byteOffset < len(value); {
+		if end := r.plainRunEnd(value, byteOffset, lineStart, textLineStart, &context); end > byteOffset {
+			byteOffset = end
+			position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
+			continue
+		}
+		char, size := utf8.DecodeRuneInString(value[byteOffset:])
 		if len(context.cuts) > 0 && context.cuts[0].offset == byteOffset {
 			context.segment++
 			r.segments.cutAt(r.b.Len()+byteOffset-segmentStart, context.segment, &context)
@@ -691,7 +743,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		width := utf8.RuneLen(char)
 		context.textLineStart = textLineStart
 		context.afterMarker = position.afterMarker
-		escape := mayNeedEscape(char) && needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset)
+		escape := needsInlineEscape(value, byteOffset, char, &context) || char == '<' && r.escapesOpener(node, byteOffset)
 		if r.addresses != nil {
 			escape = r.escapesTyped(node, byteOffset, char, value[segmentStart:byteOffset], escape)
 		}
@@ -741,8 +793,35 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		position.atLineStart = lineEnd
 		position.atTextStart = lineEnd
 		position.afterMarker = false
+		byteOffset += size
 	}
 	r.writeText(value[segmentStart:])
+}
+
+func (r *renderer) plainRunEnd(value string, from, lineStart, textLineStart int, context *escapeContext) int {
+	if !plainBytes[value[from]] && value[from] != ' ' || lineStart >= 0 ||
+		from == 0 && (r.b.Len() == 0 || context.flankFirst) || r.addresses != nil || writesEachCharacter() {
+		return from
+	}
+	to := len(value)
+	if context.flankLast {
+		to = max(0, to-utf8.UTFMax)
+		for to > 0 && !utf8.RuneStart(value[to]) {
+			to--
+		}
+	}
+	if len(context.cuts) > 0 {
+		to = min(to, context.cuts[0].offset)
+	}
+	for ; from < to; from++ {
+		if plainBytes[value[from]] {
+			continue
+		}
+		if value[from] != ' ' || from == max(0, textLineStart) || from+1 == to || !plainBytes[value[from+1]] {
+			break
+		}
+	}
+	return from
 }
 
 func markdownLineStart(written []byte, offset int) int {
