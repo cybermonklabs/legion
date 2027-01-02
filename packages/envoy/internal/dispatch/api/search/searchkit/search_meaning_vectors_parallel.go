@@ -252,6 +252,9 @@ func (q *meaningQueue) lockRelations() []string {
 }
 
 func (q *meaningQueue) readBeforeVector(ctx context.Context, tx pgx.Tx) (err error) {
+	if ZZLate {
+		return nil
+	}
 	q.mu.Lock()
 	first := q.arguments == nil
 	if first {

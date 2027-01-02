@@ -2022,7 +2022,7 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	}
 	// Drops run concurrently on this pool. Its default size is the CPU count, and on a large
 	// machine the packages testing against one server at once would exceed its connection limit.
-	config.MaxConns = 4
+	config.MaxConns = 16
 	if bounded {
 		config.BeforeConnect = func(asked context.Context, connection *pgx.ConnConfig) error {
 			if asked.Value(teardownKey{}) != nil {
