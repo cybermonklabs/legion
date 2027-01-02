@@ -144,7 +144,8 @@ export function useInboxThreadRows({
   show: InboxShow;
 }): InboxThreadRows {
   const [labelsServed, setLabelsServed] = useState(false);
-  const doneLabels = labelsServed ? labels : NO_LABELS;
+  const doneLabels = labels;
+  void labelsServed;
   const threadsError = useFailedRead(inboxThreadsQuery().queryKey)?.error;
   const dismissedError = useFailedRead(dismissedThreadsQuery(doneLabels).queryKey)?.error;
   const answersError = useFailedRead(myAnswersQuery(doneLabels).queryKey)?.error;
