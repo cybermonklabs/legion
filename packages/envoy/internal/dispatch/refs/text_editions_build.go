@@ -163,7 +163,7 @@ func readStoredComment(ctx context.Context, tx pgx.Tx, id string, awake func() e
 	var sizes []int
 	batch := &pgx.Batch{}
 	batch.Queue(`
-		select c.body, c.created_at, c.edited_at, c.deleted_at, exists (select from messages m where m.id = c.id),
+		select c.body, c.created_at, c.edited_at, c.deleted_at, c.moved,
 			s.revision, s.next_block, coalesce(s.body_sha256, '')
 		from comments c join comment_block_state s on s.comment_id = c.id where c.id = $1::uuid`, id).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&body, &comment.createdAt, &comment.editedAt, &comment.deletedAt, &comment.moved,

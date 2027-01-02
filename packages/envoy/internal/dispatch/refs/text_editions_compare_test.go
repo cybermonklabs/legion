@@ -92,7 +92,7 @@ func newComparedWorld(t testing.TB) *comparedWorld {
 	w.edit("moved", "M2\n\nN")
 	w.before(func() {
 		moved := w.ids["moved"]
-		w.exec(`insert into messages (id, issue_key, author, body, created_at) select id, issue_key, author, body, created_at from comments where id = $1`, moved)
+		w.exec(`update comments set moved = true where id = $1`, moved)
 		w.exec(`delete from comment_block_texts where comment_id = $1 and revision = 1`, moved)
 		w.exec(`update comment_blocks set made_at = made_at - interval '1 hour',
 			changed_at = changed_at - case changed_revision when 1 then interval '1 hour' else '0' end where comment_id = $1`, moved)
@@ -357,7 +357,7 @@ func TestTextEditionsCompareOneWrongThing(t *testing.T) {
 		{"a part that left the message before it was moved", "moved", "", []string{
 			`insert into comment_blocks (comment_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 				values ($1::uuid, 'b9', 'comment/' || $1::uuid || '#b9', 'paragraph', 'x', '', 1, now(), now())`}},
-		{"a part without a recorded text, in a comment from no message", "moved", "part_made, part_ids, at", []string{`delete from messages where id = $1`}},
+		{"a part without a recorded text, in a comment from no message", "moved", "part_made, part_ids, at", []string{`update comments set moved = false where id = $1`}},
 	} {
 		w.rolledBack(func(tx pgx.Tx) {
 			id := w.ids[test.text]

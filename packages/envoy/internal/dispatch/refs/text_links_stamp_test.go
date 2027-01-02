@@ -19,7 +19,6 @@ const textLinksKeyStamp = `
 		perform 1 from artifacts p where new.from_kind = 'artifact' and p.id = new.from_id for key share;
 		perform 1 from asks p where new.from_kind = 'ask' and p.id = new.from_id for key share;
 		perform 1 from comments p where new.from_kind = 'comment' and p.id = new.from_id for key share;
-		perform 1 from messages p where new.from_kind = 'message' and p.id = new.from_id for key share;
 		perform 1 from artifacts p where new.to_kind in ('artifact', 'block') and p.ref_key = split_part(new.to_id, '#', 1) for key share;
 		new.project_key := 'LNK';
 		return new;
@@ -119,8 +118,8 @@ func TestASaveThatChangesALinkAndAChangeOfItsTextBothGoOn(t *testing.T) {
 // A writer that adds links holds the lock of the text's owner or the text itself before its first write, and so does one
 // that only takes references away, because a link that the job has not copied yet is added at its commit.
 //
-// Control: a rebuild, a reindex or a sweep that writes the references of a direct message or a direct comment before it
-// holds that text ends with 40P01 beside the move.
+// Control: a rebuild or a reindex that writes the references of a direct comment before it holds that comment ends
+// with 40P01 beside the move.
 func TestAWriterThatAddsLinksAndAChangeOfItsTextBothGoOn(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct {
@@ -133,12 +132,12 @@ func TestAWriterThatAddsLinksAndAChangeOfItsTextBothGoOn(t *testing.T) {
 			indexItemAsAWriteDoes(t, tx, ItemComment, id, "One line.\n\nCites dispatch://LNK-1 in another block, and dispatch://LNK-2.", text.Origins{}, time.Now())
 			return nil
 		}},
-		{"a rebuild of a direct comment", 8, "", func(ctx context.Context, _ *testing.T, tx pgx.Tx, id string) error {
+		{"a rebuild of a direct comment", 7, "", func(ctx context.Context, _ *testing.T, tx pgx.Tx, id string) error {
 			_, err := replaceInTx(ctx, tx, string(ItemComment), id, text.Origins{})
 			return err
 		}},
-		{"a reindex of a direct message", 7, "", func(ctx context.Context, _ *testing.T, tx pgx.Tx, id string) error {
-			owed := Owed{Queue: RefsGrammarOwed, Kind: string(ItemMessage), ID: id}
+		{"a reindex of a direct comment", 7, "", func(ctx context.Context, _ *testing.T, tx pgx.Tx, id string) error {
+			owed := Owed{Queue: RefsGrammarOwed, Kind: string(ItemComment), ID: id}
 			if err := tx.QueryRow(ctx, `insert into refs_grammar_owed (kind, id) values ($1, $2)
 				on conflict (kind, id) do update set enqueued_at = now() returning enqueued_at`, owed.Kind, owed.ID).Scan(&owed.EnqueuedAt); err != nil {
 				return err
@@ -146,16 +145,11 @@ func TestAWriterThatAddsLinksAndAChangeOfItsTextBothGoOn(t *testing.T) {
 			_, err := ReindexOwed(ctx, tx.Begin, owed, text.Origins{})
 			return err
 		}},
-		{"the sweep of orphans", 7, "", func(ctx context.Context, _ *testing.T, tx pgx.Tx, _ string) error {
-			_, err := sweepOrphans(ctx, tx)
-			return err
-		}},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
 			w := newLinkWorld(t)
 			w.save(t, textLinksKeyStamp)
-			w.texts = append(w.texts, linkedText{"comment", w.lines(t, `insert into comments (direct_session_id, author, body) values ('s1', '{"kind":"user","id":"alice"}', 'cites') returning id::text`)[0]})
 			target := w.texts[writer.text]
 			w.saveBesideChanges(t, target, true, func(t *testing.T) {
 				if writer.held != "" {

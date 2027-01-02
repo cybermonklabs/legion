@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The new table `text_links` holds each link that stands in a document, a comment, a question or a message once. Triggers on `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and `message_block_refs` copy each new write at its commit, and a fault in the copy refuses no save. A background job copies the links from before the triggers, those of each text with more than 2,000 links, and those of each further text of a commit whose copies took more than half a second. No answer reads the table yet. The six migrations rewrite no table. Each of the five that add triggers waits at most 500 ms for its table.
+  The new table `text_links` holds each link that stands in a document, a comment or a question once. Triggers on `refs`, `block_refs`, `comment_block_refs` and `ask_block_refs` copy each new write at its commit, and a fault in the copy refuses no save. A background job copies the links from before the triggers, those of each text with more than 2,000 links, and those of each further text of a commit whose copies took more than half a second. No answer reads the table yet. The five migrations rewrite no table. Each of the four that add triggers waits at most 500 ms for its table.
 time: 2027-01-01T07:40:00Z
 custom:
   Issue: INFRA-10504

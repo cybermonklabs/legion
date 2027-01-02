@@ -13,7 +13,7 @@ import (
 func TestWhatHappensToATextDecidesItsMark(t *testing.T) {
 	t.Parallel()
 	marks := []string{"", "failed 42703", "to_build moved", "differs created_at"}
-	const link = `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b2', '', 'issue', $2)`
+	const link = `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ($1, 'b2', '', 'issue', $2)`
 	for _, row := range []struct {
 		happens string
 		act     func(t *testing.T, w *linkWorld, id string)
@@ -26,7 +26,7 @@ func TestWhatHappensToATextDecidesItsMark(t *testing.T) {
 			w.save(t, link, id, "secret words")
 		}, [4]string{"failed 23514 no_secret", "failed 23514 no_secret", "failed 23514 no_secret", "differs created_at"}},
 		{"a save makes it large", func(t *testing.T, w *linkWorld, id string) {
-			w.linkBlocks(t, linkedText{"message", id}, "LNK", 10, 2010)
+			w.linkBlocks(t, linkedText{"comment", id}, "LNK", 10, 2010)
 		}, [4]string{"to_build large", "to_build large", "to_build large", "differs created_at"}},
 		{"its commit has no time left", func(t *testing.T, w *linkWorld, id string) {
 			tx := w.begin(t)
@@ -36,7 +36,7 @@ func TestWhatHappensToATextDecidesItsMark(t *testing.T) {
 		}, [4]string{"to_build commit", "to_build commit", "to_build commit", "differs created_at"}},
 		{"the fill leaves it for later", func(t *testing.T, w *linkWorld, id string) {
 			holder := w.begin(t)
-			w.exec(t, holder, `select from messages where id = $1 for key share`, id)
+			w.exec(t, holder, `select from comments where id = $1 for key share`, id)
 			w.beginFill(t)
 			w.mustRun(t)
 		}, [4]string{"to_build locked", "failed 42703", "to_build locked", "differs created_at"}},
@@ -48,7 +48,7 @@ func TestWhatHappensToATextDecidesItsMark(t *testing.T) {
 			w.compare(t)
 		}, [4]string{"differs missing", "", "", "differs missing"}},
 		{"it loses its links in both places", func(t *testing.T, w *linkWorld, id string) {
-			w.withoutTriggers(t, func() { w.save(t, `delete from message_block_refs where message_id = $1`, id) })
+			w.withoutTriggers(t, func() { w.save(t, `delete from comment_block_refs where comment_id = $1`, id) })
 			w.save(t, `delete from text_links where from_id = $1`, id)
 			w.compare(t)
 		}, [4]string{}},
@@ -58,19 +58,19 @@ func TestWhatHappensToATextDecidesItsMark(t *testing.T) {
 			w := newLinkWorld(t)
 			id := w.texts[7].ID
 			w.save(t, `alter table text_links add constraint no_secret check (to_id <> 'secret words')`)
-			w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, id)
+			w.save(t, `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, id)
 			for column, mark := range marks {
-				w.save(t, `delete from message_block_refs where message_id = $1 and block_id <> 'b1'`, id)
-				w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1') on conflict do nothing`, id)
-				w.save(t, `select text_links_follow('message', $1, false)`, id)
+				w.save(t, `delete from comment_block_refs where comment_id = $1 and block_id <> 'b1'`, id)
+				w.save(t, `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1') on conflict do nothing`, id)
+				w.save(t, `select text_links_follow('comment', $1, false)`, id)
 				w.save(t, `delete from table_copy_open`)
 				if mark != "" {
-					w.save(t, `insert into table_copy_open (copy, kind, id, why, detail) values ($1, 'message', $2, split_part($3, ' ', 1), split_part($3, ' ', 2))`, TextLinksCopy, id, mark)
+					w.save(t, `insert into table_copy_open (copy, kind, id, why, detail) values ($1, 'comment', $2, split_part($3, ' ', 1), split_part($3, ' ', 2))`, TextLinksCopy, id, mark)
 				}
 				row.act(t, w, id)
 				var want []string
 				if row.want[column] != "" {
-					want = []string{"message " + id + " " + row.want[column]}
+					want = []string{"comment " + id + " " + row.want[column]}
 				}
 				if open := w.open(t); !slices.Equal(open, want) {
 					t.Errorf("with the mark %q before, table_copy_open holds %q, want %q", mark, open, want)
@@ -91,7 +91,7 @@ func TestASaveWaitsWhileTheJobTakesAMarkAway(t *testing.T) {
 	w := newLinkWorld(t)
 	w.save(t, `alter table text_links add constraint no_secret check (to_id <> 'secret words')`)
 	for _, text := range []linkedText{w.texts[4], w.texts[7]} {
-		t.Run(text.Kind, func(t *testing.T) {
+		t.Run(text.Kind+" "+text.ID, func(t *testing.T) {
 			source, err := textLinkSourceOf(text.Kind)
 			if err != nil {
 				t.Fatal(err)

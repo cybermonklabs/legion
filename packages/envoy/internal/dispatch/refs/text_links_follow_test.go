@@ -42,34 +42,36 @@ func TestTextLinksFollow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w.exec(t, savepoint, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1')`, direct.ID)
+			w.exec(t, savepoint, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, direct.ID)
 			for _, statement := range first {
 				w.exec(t, savepoint, statement)
 			}
 			if err := savepoint.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-2')`, direct.ID)
+			w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-2')`, direct.ID)
 			w.commit(t, tx)
 			w.requireEqual(t, "after a commit that kept the second link alone")
 			w.save(t, `delete from refs where from_id = $1`, direct.ID)
 		})
 	}
 
-	t.Run("a message and a comment with one id", func(t *testing.T) {
-		w.save(t, `insert into messages (id, issue_key, author, body) values ($1, 'LNK-1', '{"kind":"user","id":"alice"}', 'cites')`, comment.ID)
-		w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, comment.ID)
-		w.requireEqual(t, "with the same link in a comment and in a message of one id")
-		w.save(t, `delete from message_block_refs where message_id = $1`, comment.ID)
-		w.requireEqual(t, "after the message lost its link")
-		if left := w.lines(t, `select from_kind from text_links where from_id = $1`, comment.ID); !slices.Equal(left, []string{"comment"}) {
-			t.Errorf("text_links holds the link of %q, want that of the comment", left)
+	t.Run("the links that an older build writes of a message", func(t *testing.T) {
+		message := w.texts[6].ID
+		w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, message)
+		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1'), ('comment', $1, 'issue', 'LNK-2')`, message)
+		if counts := w.requireEqual(t, "with links of a message and of its comment"); counts["unknown_text"] != 0 {
+			t.Errorf("the comparison counted %d rows of an unknown text, want none", counts["unknown_text"])
 		}
+		if held := w.lines(t, `select concat_ws(' ', from_kind, to_id) from text_links where from_id = $1`, message); !slices.Equal(held, []string{"comment LNK-2"}) {
+			t.Errorf("text_links holds %q, want the link of the comment alone", held)
+		}
+		w.save(t, `delete from refs where from_id = $1`, message)
 	})
 
 	t.Run("a row that moves to another text", func(t *testing.T) {
-		w.save(t, `update refs set from_kind = 'message', from_id = $2 where from_kind = 'comment' and from_id = $1`, comment.ID, direct.ID)
-		w.requireEqual(t, "after a mention moved from a comment to a message")
+		w.save(t, `update refs set from_id = $2 where from_kind = 'comment' and from_id = $1`, comment.ID, direct.ID)
+		w.requireEqual(t, "after a mention moved to another comment")
 		w.save(t, `delete from refs where from_id = $1`, direct.ID)
 	})
 
@@ -156,7 +158,6 @@ func TestTextLinksFollow(t *testing.T) {
 			{"block_refs", "artifact_id", w.texts[1].ID, `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values ($1, 'b7', '', 'page', 'replayed', 1)`},
 			{"ask_block_refs", "ask_id", w.texts[2].ID, `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ($1, 'b7', '', 'page', 'replayed')`},
 			{"comment_block_refs", "comment_id", w.texts[4].ID, `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ($1, 'b7', '', 'page', 'replayed')`},
-			{"message_block_refs", "message_id", w.texts[7].ID, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b7', '', 'page', 'replayed')`},
 		} {
 			for _, write := range []string{
 				row.insert,
@@ -238,7 +239,6 @@ func (w *linkWorld) followedRows() []followedRow {
 		{"block_refs without a node", "block_refs", "artifact_id", document, slices.Concat(own, link, []string{"created_version = 9", "node_kind = 'block'"})},
 		{"ask_block_refs", "ask_block_refs", "ask_id", w.texts[2].ID, slices.Concat(own, link)},
 		{"comment_block_refs", "comment_block_refs", "comment_id", w.texts[4].ID, slices.Concat(own, link)},
-		{"message_block_refs", "message_block_refs", "message_id", w.texts[7].ID, slices.Concat(own, link)},
 	}
 }
 
@@ -347,18 +347,16 @@ func TestTextLinksFollowTheWritersOfTheIndex(t *testing.T) {
 		}
 		return graphstore.Caused(ctx, tx, planned.Stated(), record.event)
 	})
-	for _, kind := range []ItemKind{ItemComment, ItemMessage} {
-		id := map[ItemKind]string{ItemComment: "55555555-0000-4000-8000-000000000001", ItemMessage: "55555555-0000-4000-8000-000000000002"}[kind]
-		commit("a new "+string(kind), func(tx pgx.Tx) error {
-			insertItemWithID(t, tx, kind, id, seed.spec.issue)
-			indexItemAsAWriteDoes(t, tx, kind, id, markdown, text.Origins{}, record.at)
-			return Stamp(ctx, tx, string(kind), id, record.event)
-		})
-		commit("an edit of that "+string(kind), func(tx pgx.Tx) error {
-			indexItemAsAWriteDoes(t, tx, kind, id, "Only dispatch://BLKREC-1.", text.Origins{}, record.at)
-			return nil
-		})
-	}
+	const comment = "55555555-0000-4000-8000-000000000001"
+	commit("a new comment", func(tx pgx.Tx) error {
+		insertItemWithID(t, tx, ItemComment, comment, seed.spec.issue)
+		indexItemAsAWriteDoes(t, tx, ItemComment, comment, markdown, text.Origins{}, record.at)
+		return Stamp(ctx, tx, string(ItemComment), comment, record.event)
+	})
+	commit("an edit of that comment", func(tx pgx.Tx) error {
+		indexItemAsAWriteDoes(t, tx, ItemComment, comment, "Only dispatch://BLKREC-1.", text.Origins{}, record.at)
+		return nil
+	})
 	commit("the question's parts and its answer", func(tx pgx.Tx) error {
 		ask := insertAsk(t, tx, seed.spec.issue, "Cites dispatch://BLKREC-1?", model.AskOption{Label: "Yes, as dispatch://BLKREC-1/artifact/spec-md says"})
 		indexAskPartsAt(t, tx, ask, 0)

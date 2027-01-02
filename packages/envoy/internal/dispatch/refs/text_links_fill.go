@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	// TextLinksCopy is the name of the copy of the five tables of links into text_links.
+	// TextLinksCopy is the name of the copy of the four tables of links into text_links.
 	TextLinksCopy = "text_links"
 
 	unownedTextLockWait = "200ms"
@@ -26,8 +26,9 @@ const (
 	textLinksBatchTarget = 200 * time.Millisecond
 )
 
-// TextLinks copies the links that stood in refs, block_refs, comment_block_refs, ask_block_refs and
-// message_block_refs before the triggers of text_links, and compares both places.
+// TextLinks copies the links that stood in refs, block_refs, comment_block_refs and ask_block_refs
+// before the triggers of text_links, and compares both places. A message is the comment with its id.
+// So it copies no row of refs that an older build wrote for a message, and counts none as unknown.
 type TextLinks struct {
 	log                    *slog.Logger
 	hold                   time.Duration
@@ -45,7 +46,7 @@ var textLinkSources = func() []textLinkSource {
 	sources := []textLinkSource{{
 		kind: graphstore.KindArtifact, items: "artifacts", links: "block_refs", item: "artifact_id", blocks: "document_blocks", blockStands: "true",
 	}}
-	for _, kind := range []ItemKind{ItemAsk, ItemComment, ItemMessage} {
+	for _, kind := range []ItemKind{ItemAsk, ItemComment} {
 		tables, err := kind.tables()
 		if err != nil {
 			panic(err)
@@ -81,7 +82,7 @@ type textLinksFillPlace struct {
 // There it copies the texts that no lock orders, and leaves to Again each one that the walk over the
 // owners missed, because it moved from an owner still to come to one already done.
 //
-// A text that no lock orders is copied while tx holds its comment, question or message for update and
+// A text that no lock orders is copied while tx holds its comment or question for update and
 // each of its links for share. An index of its blocks that comes later waits for the first, through a
 // foreign key, and a delete of its links for the second, and then their triggers see the copy. Where
 // another transaction has one of these rows, Fill waits for none and leaves the text to Again. A step
@@ -136,8 +137,6 @@ const textsOfIssue = `
 		(select 'ask', k.id from asks k where k.issue_key = $1 and ('ask', k.id) > ($2, $3::uuid) order by k.id limit $4)
 		union all
 		(select 'comment', c.id from comments c where c.issue_key = $1 and ('comment', c.id) > ($2, $3::uuid) order by c.id limit $4)
-		union all
-		(select 'message', m.id from messages m where m.issue_key = $1 and ('message', m.id) > ($2, $3::uuid) order by m.id limit $4)
 	) text order by kind, id limit $4`
 
 const textsOfDocument = `

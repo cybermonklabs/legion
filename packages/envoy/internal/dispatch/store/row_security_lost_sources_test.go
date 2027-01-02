@@ -62,9 +62,8 @@ var lostSources = map[string]struct {
 			on conflict do nothing`,
 		sources: []lostSource{
 			{"artifact", linkingDocument, "issue", "OPEN-900", ""}, {"ask", linkingAsk, "issue", "OPEN-900", ""},
-			{"comment", linkingPost, "issue", "OPEN-900", ""}, {"message", linkingMessage, "issue", "OPEN-900", ""},
+			{"comment", linkingPost, "issue", "OPEN-900", ""}, {"artifact", lostItem, "issue", "OPEN-900", NobodyTarget},
 			{"ask", lostItem, "issue", "OPEN-900", EveryProjectTarget}, {"comment", lostItem, "issue", "OPEN-900", EveryProjectTarget},
-			{"message", lostItem, "issue", "OPEN-900", EveryProjectTarget}, {"artifact", lostItem, "issue", "OPEN-900", NobodyTarget},
 		},
 	},
 }

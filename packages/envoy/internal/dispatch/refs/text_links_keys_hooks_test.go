@@ -47,7 +47,7 @@ func TestKeysChangeBesideSavesOfTheLinks(t *testing.T) {
 	if err := move(0); err != nil {
 		t.Fatal(err)
 	}
-	keyed := []string{"asks", "comments", "messages"}
+	keyed := []string{"asks", "comments"}
 	keys := func() []string {
 		t.Helper()
 		var held []string
