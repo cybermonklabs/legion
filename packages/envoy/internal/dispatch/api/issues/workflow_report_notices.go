@@ -23,27 +23,48 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func reportSubmissionDigest(r *http.Request) ([]byte, error) {
-	raw := core.V2BodyBytes(r)
-	contentType := strings.TrimSpace(r.Header.Get("Content-Type"))
+const methodInStoredReportDigests = http.MethodPut
+
+type submittedReport struct {
+	report.Submission
+	key, run, query string
+	headers         http.Header
+	raw             []byte
+	members         map[string]json.RawMessage
+}
+
+func decodedSubmission(r *http.Request) *submittedReport {
+	decoded, ok := core.DecodedV2(r)
+	if !ok {
+		return nil
+	}
+	input, ok := decoded.Body.(report.Submission)
+	if !ok {
+		return nil
+	}
+	return &submittedReport{Submission: input, key: r.PathValue("key"), run: r.PathValue("run"), query: r.URL.Query().Encode(),
+		headers: r.Header, raw: decoded.Raw, members: decoded.Members}
+}
+
+func (submitted *submittedReport) digest() ([]byte, error) {
+	contentType := strings.TrimSpace(submitted.headers.Get("Content-Type"))
 	if mediaType, parameters, err := mime.ParseMediaType(contentType); err == nil {
 		delete(parameters, "boundary")
 		contentType = mime.FormatMediaType(mediaType, parameters)
 	}
 	fields, err := json.Marshal([]any{
-		r.Method, r.PathValue("key"), r.PathValue("run"), r.URL.Query().Encode(), contentType, r.Header.Values(contracts.GoingRunHeader),
+		methodInStoredReportDigests, submitted.key, submitted.run, submitted.query, contentType, submitted.headers.Values(contracts.GoingRunHeader),
 	})
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.New()
 	digest.Write(fields)
-	request, _ := core.DecodedV2(r)
-	if _, found := request.Members["saved_at"]; !found {
-		digest.Write(raw)
+	if _, found := submitted.members["saved_at"]; !found {
+		digest.Write(submitted.raw)
 		return digest.Sum(nil), nil
 	}
-	parts, err := reportBodyWithoutSavedAt(raw)
+	parts, err := reportBodyWithoutSavedAt(submitted.raw)
 	if err != nil {
 		return nil, err
 	}
@@ -90,10 +111,9 @@ func reportBodyWithoutSavedAt(raw []byte) ([][]byte, error) {
 }
 
 func (write *runReportWrite) keepReportNotice(claim core.RequestKeyClaim, launch int64, digest []byte, pending bool, code, reason string, due *time.Time) error {
-	input := core.V2Body[report.Submission](write.request)
 	// The digest preserves malformed input for replay. A notice can link only a valid receipt.
-	afterReceipt, _ := reportPredecessor(input)
-	_, err := write.tx.Exec(write.request.Context(), `insert into workflow_run_report_notices
+	afterReceipt, _ := reportPredecessor(write.submitted.Submission)
+	_, err := write.tx.Exec(write.ctx, `insert into workflow_run_report_notices
 		(key_owner, request_key, pending, issue_key, recipient_issue_key, run_id, launch, submitter_session, submission_digest, after_receipt, code, reason, due_at)
 		values ($1, $2, $3, $4, $5, $6::uuid, $7, $8, $9, nullif($10, '')::uuid, $11, $12, $13)
 		on conflict (key_owner, request_key, pending) do nothing`, claim.Login, claim.Key, pending, write.Issue,
@@ -102,18 +122,14 @@ func (write *runReportWrite) keepReportNotice(claim core.RequestKeyClaim, launch
 }
 
 func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode.Refused) {
-	decoded, read := core.DecodedV2(write.request)
-	if !read {
+	input := write.submitted
+	claim, keyed := write.ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim)
+	if input == nil || !keyed {
 		return
 	}
-	input, submission := decoded.Body.(report.Submission)
-	claim, keyed := write.request.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim)
-	if !submission || !keyed {
-		return
-	}
-	write.request = write.request.WithContext(store.AsideFromRequest(write.request.Context()))
+	write.ctx = store.AsideFromRequest(write.ctx)
 	_, _, err := s.commitRunReport(write, false, func(w *runReportWrite) (any, error) {
-		ctx, project := w.request.Context(), w.executingProject()
+		ctx, project := w.ctx, w.executingProject()
 		if w.writer.ProvesProjectDaemon(project) {
 			return nil, nil
 		}
@@ -121,7 +137,7 @@ func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode
 		if err != nil || launch.Placement == nil {
 			return nil, err
 		}
-		if _, err := reportSubmitter(w.request, w.writer, project, input, launch); err != nil {
+		if _, err := reportSubmitter(w.writer, project, input, launch); err != nil {
 			return nil, err
 		}
 		binding, err := core.RunReportUUID("binding_id", input.BindingID)
@@ -131,7 +147,7 @@ func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode
 		if binding != launch.BindingID || !launch.DurableReports {
 			return nil, core.ErrReportSession
 		}
-		afterReceipt, err := reportPredecessor(input)
+		afterReceipt, err := reportPredecessor(input.Submission)
 		if err != nil {
 			return nil, err
 		}
@@ -149,7 +165,7 @@ func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode
 		}); err != nil || held.RowsAffected() == 0 {
 			return nil, err
 		}
-		digest, err := reportSubmissionDigest(w.request)
+		digest, err := input.digest()
 		if err != nil {
 			return nil, err
 		}
@@ -161,7 +177,7 @@ func (s *Server) rememberPendingRunReport(write runReportWrite, refusal *apicode
 }
 
 func (write *runReportWrite) pendingReportLaunchCurrent(number int64, afterReceipt string) (bool, error) {
-	ctx, tx := write.request.Context(), write.tx
+	ctx, tx := write.ctx, write.tx
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.Issue)
 	if err != nil {
 		return false, err

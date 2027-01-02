@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) {
 	s.mutateRunReport(w, r, false, func(write *runReportWrite) (any, error) {
 		input := core.V2Body[report.LaunchExecution](r)
-		number, err := runReportLaunchNumber(r)
+		number, err := runReportLaunchNumber(r.PathValue("number"))
 		if err != nil {
 			return nil, err
 		}

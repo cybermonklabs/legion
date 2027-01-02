@@ -294,7 +294,8 @@ func TestV2RouteTour(t *testing.T) {
 				events := tour.EventsBesideReceipts(t)
 				again := tour.Send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
-				if (core.RecoveryRouteHandlerForTest(&route.Recovery) != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
+				recovers := core.RecoveryRouteHandlerForTest(&route.Recovery) != nil || route.Hooks.Recovery != nil
+				if (recovers || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
 					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
@@ -303,7 +304,7 @@ func TestV2RouteTour(t *testing.T) {
 						t.Fatalf("the repeat answered %d %s (replayed %v), want an answer of its own with %d",
 							again.Code, again.Body.String(), apitest.Replayed(again), step.Status)
 					}
-				} else if route.AnswerHoldsSecret && core.RecoveryRouteHandlerForTest(&route.Recovery) == nil {
+				} else if route.AnswerHoldsSecret && !recovers {
 					if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 						t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
 							again.Code, again.Body.String())

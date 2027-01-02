@@ -106,7 +106,7 @@ func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) er
 	if placement.PullRequest == 0 && placement.RepositoryID > 0 {
 		return nil
 	}
-	ctx := write.request.Context()
+	ctx := write.ctx
 	pull := report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}
 	projectID, err := workflowstore.ReadProjectRepositoryID(ctx, write.tx, write.project, placement.Repository)
 	if err != nil {
