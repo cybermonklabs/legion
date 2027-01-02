@@ -118,10 +118,16 @@ func (w *window) indexCompletions() completionIndex {
 		}
 	}
 	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue)+len(x.unplaced) > w.s.QueueCap
-	var mutable = make([]bool, len(w.prs))
+	allPeers := make([]int, len(w.prs))
+	var mutablePeers []int
+	mutable := make([]bool, len(w.prs))
 	stacksMove, stackedOn := false, make([][]int, len(w.prs))
 	for i := range w.prs {
+		allPeers[i] = i
 		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], w.unstable)
+		if mutable[i] {
+			mutablePeers = append(mutablePeers, i)
+		}
 		stacksMove = stacksMove || w.stackFact(i)
 		for _, layer := range w.chain[i] {
 			if layer != i {
@@ -129,25 +135,33 @@ func (w *window) indexCompletions() completionIndex {
 			}
 		}
 	}
+	// Reuse one scratch slice while collecting each subject's questions.
+	var questions []question
 	var seen map[peerQuestion]bool
 	for i := range w.prs {
 		if !w.subject(i) || w.queued(i) || w.chain[i] == nil || !w.trunkKnown[i] && !w.stackFact(i) {
 			continue
 		}
-		x.questions[i] = w.questions(i)
-		if seen == nil {
-			seen = make(map[peerQuestion]bool, len(x.questions[i]))
-		} else {
-			clear(seen)
+		questions = slices.AppendSeq(questions[:0], w.eachQuestion(i))
+		peers := mutablePeers
+		if slices.ContainsFunc(w.chain[i], func(layer int) bool { return mutable[layer] }) {
+			peers = allPeers
 		}
-		for _, q := range x.questions[i] {
-			seen[peerQuestion{q.key, q.q}] = true
+		if len(peers) > 0 {
+			if seen == nil {
+				seen = make(map[peerQuestion]bool, len(questions))
+			} else {
+				clear(seen)
+			}
+			for _, q := range questions {
+				seen[peerQuestion{q.key, q.q}] = true
+			}
 		}
-		moves := slices.ContainsFunc(w.chain[i], func(layer int) bool { return mutable[layer] })
 		below := ""
 		for _, layer := range w.chain[i] {
-			for q, p := range w.prs {
-				if !moves && !mutable[q] || q == i || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[layer].Head ||
+			for _, q := range peers {
+				p := &w.prs[q]
+				if q == i || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[layer].Head ||
 					!w.mayLandOnDefault(q) || w.sameStack(i, q) || w.joinsStack(i, q) ||
 					w.inFlight(i) && !w.queueEntry(q) && !w.inFlight(q) {
 					continue
@@ -161,10 +175,13 @@ func (w *window) indexCompletions() completionIndex {
 				key := ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[layer].Head, Protected: p.Head}
 				if peer := (peerQuestion{key, q}); !seen[peer] {
 					seen[peer] = true
-					x.questions[i] = append(x.questions[i], question{x: layer, q: q, key: key})
+					questions = append(questions, question{x: layer, q: q, key: key})
 				}
 			}
 			below = w.prs[layer].Head
+		}
+		if len(questions) != 0 {
+			x.questions[i] = slices.Clone(questions)
 		}
 	}
 	return x
