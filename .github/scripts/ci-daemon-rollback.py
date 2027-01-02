@@ -401,8 +401,9 @@ def pattern_holds(path, directory, patterns, partial=False):
 
 def go_match(pattern, name):
     """Go's filepath.Match on Linux (path/filepath/match.go): whether name matches the shell pattern, each
-    read as the UTF-8 bytes go holds. Raise ValueError where go gives ErrBadPattern, as it does for the whole
-    pattern also when an earlier part fails to match."""
+    read as the UTF-8 bytes go holds. Raise ValueError where go gives ErrBadPattern. After a part that fails
+    to match, also read the rest of the pattern and raise for a malformed part there, as path.Match does and
+    filepath.Match does not: so go_match(element, "") checks a whole element for named_pattern."""
     pattern, name = (text.encode("utf-8", "surrogateescape") for text in (pattern, name))
     while pattern:
         star, chunk, pattern = scan_chunk(pattern)
