@@ -254,6 +254,7 @@ Dispatch records the group for its merge window.
 Repository authority events use numeric repository ids, not repository names, to end cached authority.
 The supported repository actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 The payload carries `kind`, `action`, `repository_id`, current `repo` and optional `installation_id`, all as strings.
+A `renamed` or `transferred` payload also carries `previous_repo`, the name that the repository had before.
 Installation events carry `installation_id`, the installation's `account` login and the comma-separated `repository_ids` that GitHub lists.
 Their actions are `deleted`, `suspend`, `created`, `new_permissions_accepted` and `unsuspend`, and, for `installation_repositories`, `removed` and `added`; `added` lists `repositories_added`.
 If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and the event names every repository of the installation.
@@ -644,7 +645,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   copy sent to a session because it follows the thread carries `follows_thread: true` beside the
   event, and the session's card says why it got the comment and how to leave.
   A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
-  /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
+  /api/v2/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
   thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
@@ -799,7 +800,7 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | Topic | What it is |
 | --- | --- |
 | `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
-| `notifications.dispatch.agent.<PROJECT>.<session_id>` | Dispatch's messages to one session, where Dispatch's setting `DISPATCH_SESSION_COPY_FORM` is `on`. `<PROJECT>` is the event's project, or `_` for none. The session gets them as part of its inbox, with no subscription. With the setting unset, they arrive on the session's inbox topic above. |
+| `notifications.dispatch.agent.<PROJECT>.<session_id>` | Dispatch's messages to one session, where Dispatch's setting `DISPATCH_SESSION_COPY_FORM` is `on`. `<PROJECT>` is the event's project, or `_` for none. The session gets them as part of its inbox, with no subscription. With the setting unset, they arrive on the session's inbox topic above, but for what Dispatch sends to one session at `DISPATCH_SESSION_DELIVERY=envoy`, such as a direct message or a mention, which always arrives here. |
 | `notifications.role.<PROJECT>.<role>` | A role, held by one session at a time, under the role's own project, or `_` where its name holds no project. Dispatch writes a role's topic in this form, whichever project the message is about. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
 | `notifications.role.<role>` | The old form, which names no project. The listener reads it as the role under the project that a Legion role's name holds, and as the role under `_` for any other name. |
 | `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Every event of one Dispatch issue. |
@@ -880,6 +881,9 @@ no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or `ENVOY_ACCOUNT_GOOGLE_AUDI
 Dispatch's settings), sends no direct message through the listener's send route. A message to a
 session that no store of the listener knows still goes where Dispatch has NATS, unless it is `connected_only`, since Dispatch publishes it
 on the session's subject itself (`QueueForUnknownSession`).
+
+With `DISPATCH_SESSION_DELIVERY=envoy`, Dispatch sends no direct message through this route.
+It asks the listener's endpoint `sends_resolve`, which judges the message as this route does, and then stores it on the stream itself, under the message id that this route would use and on the subject that this route uses for a send with a `project`.
 
 On a send with the source `dispatch`, Dispatch's principal can set the optional field `project`: the key of the project that the message's event belongs to, or `_` for an event of no project.
 With it, the listener stores the message on Dispatch's own subject for the session, `notifications.dispatch.agent.<project>.<session_id>`, and the envelope's `topic` is `notifications.agent.<project>.<session_id>`.
@@ -1923,6 +1927,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_OIDC_ACCOUNTS` | The service accounts whose tokens the OIDC pair admits, as `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces. Unset or empty, every account the issuer signs for is admitted; a value that names no account, only spaces or commas, refuses startup, and so does a stray comma that leaves an entry empty. Any pod of a cluster can get a token for any audience, so set it on a listener that takes no shared token. |
 | `ENVOY_OIDC_GOOGLE_AUDIENCE`, `ENVOY_OIDC_GOOGLE_ACCOUNTS` | Also accept a Google identity token that Google signed for that audience, for a caller that runs on Google Cloud and holds no Kubernetes token, such as a Cloud Run service. The accounts are service account addresses separated by commas or spaces; the token must name one of them, with its address verified, so the caller asks its metadata server for the token with `format=full`. Set both or neither. Google's discovery document is read as the issuer's above: while it cannot be read, such a token is answered `503` and the listener serves everything else, and `/healthz`'s `google` field and the gauge's `issuer="google"` series report it. |
 | `ENVOY_DISPATCH_PRINCIPAL` | Dispatch's own account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a Google service account address the Google pair admits. A listener Dispatch sends through must name it, and Dispatch must present its own identity to that listener (`ENVOY_ACCOUNT_TOKEN_FILE`, or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` on Google Cloud), or Dispatch sends no direct message through the listener's send route: every Dispatch send carries the source `dispatch`, which `/v1/messages/send` takes only from a request whose token proves this account. A message to a session that no store of the listener knows still goes where Dispatch has NATS, unless it is `connected_only`, since Dispatch publishes it on the session's subject itself (`QueueForUnknownSession`). Other callers that send source `dispatch` get `403` naming `source`, as do all callers while this value is unset. Only a request whose token proves this account may carry `role` (on a send), `dispatch_post` (on a publish) or `keep_for` (on either); a Legion daemon's own broker token may also carry `keep_for` on a role publish, which makes no publish Dispatch's own. Other callers that send one of these fields get `403`, as do all callers but that daemon's token while this value is unset. If the role moved to another live holder and the send does not set `connected_only`, the listener keeps the message for that holder and answers `202` with `kept`. If the role's claim does not name the send's target, the role has no live holder, no Legion daemon takes the send, and the send names neither a `source_session` nor a keep time (`keep_for`), the listener keeps nothing and answers `404` with `role_not_kept`. The publish route's `404` omits the code. If the send names a `source_session` or a keep time, the listener keeps it and answers `202`. A send that sets `connected_only` gets `409` in each of these cases, and nothing is kept. The start log's `listener role marks:` line names this account as the one caller whose send may carry `role` and source `dispatch`, or no caller while this value is unset. A value no configured identity pair can prove prevents startup. |
+| `ENVOY_DISPATCH_ENDPOINTS` | `on` makes the listener answer the NATS requests that a Dispatch at `DISPATCH_SESSION_DELIVERY=envoy` makes of it; `off`, the default, answers none, and any other value refuses startup. Set it only on the listener beside Dispatch. `dispatch_endpoints` on its `/healthz` says whether it serves them ([the setting's conditions](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md)). |
 | `ENVOY_ALLOWED_HOSTS` | Comma-separated host names or addresses, with no port, that a listener with no bearer serves `/v1` to besides loopback. Set it to each name clients reach such a listener by, such as a forward to it. |
 | `ENVOY_PROOF_ORIGINS` | Comma-separated origins the listener is reached at beside `ENVOY_PUBLIC_URL`, such as a second name while its callers move to it: a broker token's DPoP proof may name any of them, or `ENVOY_PUBLIC_URL`'s origin, in its `htu`, and is spent once whichever it names. Each entry is an absolute http(s) URL with no path, query, fragment or user; any other entry refuses startup, naming it. It is one of the broker-token settings, so it refuses startup without `ENVOY_AGENT_SECRETS_URL`. |
 | `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The shared listener uses this count when it creates the `ENVOY_NOTIFICATIONS` stream or one of its own buckets (`legion_agents`, `envoy_listener`, `envoy_dpop_proofs`, and `envoy_merge_state` on a listener with the GitHub route). The operator provisions `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state` with `envoy-infra buckets create`, using this count when the variable is set for the command or `--replicas` says so. The hub's deploy provisions `envoy_last_seen`, and a shared listener raises its copies with the others once it has opened it. The shared listener raises the stream and all these buckets when it finds fewer copies, at start (`envoy_known_sessions` excepted) and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it. Any other value refuses startup. Give every shared listener and each `envoy-infra buckets create` the same value. Dispatch reads it only for its webhook redelivery bucket. |
@@ -2595,7 +2600,19 @@ envoy-infra buckets create: refused: a bucket named is there with other copies o
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
 
 NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
-volume. A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
+volume. It forces each message it stores to disk before it answers the sender, so a stored message
+is still there after the machine lost power. The setting is `sync_interval: always` in
+`single-node.nats.conf`, beside the Compose file, and each of these writes waits for the disk. A
+setup that ran an earlier Compose file gets it with its next `up`, which starts NATS anew on the
+same volume, with its messages.
+
+NATS reads `single-node.nats.conf` from the checkout at each start, also when Docker or the machine
+starts again. Without that file NATS doesn't start, so keep the checkout where it is, and run the
+`up` command again after you move it. After you change its version, run the `up` command and then
+`docker compose -f single-node.compose.yml restart nats`: `up` alone leaves NATS on the old settings
+where only the text of that file changed.
+
+A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
 session still running; once NATS is back, each session shows what was sent to it, or published on
 a topic it follows that the stream keeps, while NATS was down
 ([Messages a session missed](#messages-a-session-missed)). A running session renews its

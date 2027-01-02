@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -69,7 +70,7 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 	}
 	sent := questions.SendOwedSideQuestions(ctx, owed)
 	s.resumeStoppedDefinitions(ctx)
-	err := s.settleUnsendableMentions(ctx)
+	err := errors.Join(s.settleUnsendableMentions(ctx), s.settleOpenWriteReceipts(ctx))
 	return errors.Join(err, core.SweepFailure(ctx, "owed side questions", sent()))
 }
 
@@ -79,6 +80,11 @@ func (s *Server) settleUnsendableMentions(ctx context.Context) error {
 		return err
 	}
 	return core.RunSweep(ctx, "superseded mentions", func() error { return s.SettleSupersededMentions(ctx) })
+}
+
+func (s *Server) settleOpenWriteReceipts(ctx context.Context) error {
+	ctx = store.WithBackgroundPass(ctx)
+	return core.RunSweep(ctx, "write receipts of gone sessions", func() error { return s.settleCommentReceipts(ctx) })
 }
 
 type UndeliverableAttempt struct {
@@ -307,7 +313,8 @@ func settlementBoundHit(ctx context.Context, err error) bool {
 
 type settlementTx struct {
 	pgx.Tx
-	cutoff core.SweepCutoff
+	cutoff    core.SweepCutoff
+	lockBound time.Duration
 }
 
 func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
@@ -321,7 +328,12 @@ func (t *settlementTx) before(ctx context.Context) error {
 		return err
 	}
 	ms := strconv.FormatInt(store.AtLeastMilliseconds(left), 10)
-	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
+	lock := ms
+	if t.lockBound > 0 && t.lockBound < left {
+		lock = strconv.FormatInt(store.AtLeastMilliseconds(t.lockBound), 10)
+	}
+	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`,
+		lock, ms); err != nil {
 		return err
 	}
 	if !t.cutoff.Clock.Now().Before(t.cutoff.At) {

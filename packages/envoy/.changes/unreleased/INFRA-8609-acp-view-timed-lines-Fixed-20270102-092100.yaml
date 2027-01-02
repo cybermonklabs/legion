@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The page of an agent that runs over the Agent Client Protocol opens a loaded conversation at its end, also when the agent's program gives each line of it its own time. Before, the page then read the whole conversation first.
+time: 2027-01-02T09:21:00Z
+custom:
+  Issue: INFRA-8609

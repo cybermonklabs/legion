@@ -75,6 +75,7 @@ func (startup *startupState) startStoreLoops() {
 		search.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
 	})
 	runner.startJob(jobSessionTuples, func() { usecases.RunSessionTuples(ctx, database) })
+	runner.startJob(jobItemClaimMarks, func() { usecases.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		search.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
@@ -136,6 +137,9 @@ func (startup *startupState) startStoreLoops() {
 	})
 	runner.startJob(jobCompactionSweep, func() {
 		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
+	})
+	runner.startJob(jobBlockTextCompaction, func() {
+		documentService.RunBlockTextCompaction(ctx, leases.jobs[jobBlockTextCompaction], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
 	if runner.allows(jobDisplayTreeFill) {
 		if boot.TextTreeFillOff {

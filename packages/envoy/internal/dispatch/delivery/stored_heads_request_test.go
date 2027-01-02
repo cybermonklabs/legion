@@ -222,7 +222,7 @@ func storedHeadsSteps() []storedHeadsStep {
 			return []any{merged, found}, err
 		}},
 		{name: "the merges that no other contains", run: func(ctx context.Context, _ *storedHeadsRig, pool *store.Pool) (any, error) {
-			return WithoutContainedMerges(ctx, pool, deliveryRepo, both)
+			return WithoutContainedMerges(ctx, pool, deliveryRepo, both, func(string, string) bool { return false })
 		}},
 		{name: "the heads that a merge bot's claim names", run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
 			return MergeBotClaimedHeads(ctx, pool, deliveryRepo, rig.own, storedOwnPull, []int{storedOwnPull})
@@ -611,7 +611,7 @@ func TestACommitPullPermitWaitsOnNoConnectionOfTheRequestPool(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-		if err := githubsend.Lock(t.Context(), holder, CommitPullShare(installation).Key); err != nil {
+		if err := githubsend.Lock(t.Context(), holder, lockSendShares, CommitPullShare(installation).Key); err != nil {
 			t.Fatal(err)
 		}
 		used := make(chan error, 1)
