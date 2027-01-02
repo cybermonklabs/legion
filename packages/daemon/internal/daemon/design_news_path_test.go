@@ -22,10 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -103,6 +101,7 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
 	answers.engine, answers.handlers = engine, []intake.Handler{engine, r.admission}
 	r.sup.deps.Store = st
+	r.sup.deps.StepStands = answers.stepStands
 	r.conns = r.sup.deps.Conns.(*fake.Conns)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: r.sup, trees: st,
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
@@ -247,7 +246,9 @@ func (r *newsPathRig) observe() []pathRow {
 			r.t.Fatalf("decode outbox row %d: %v", row.id, err)
 		}
 		row.payload = decoded
-		r.seen[row.id] = row
+		if before, known := r.seen[row.id]; !known || before.kind == row.kind {
+			r.seen[row.id] = row
+		}
 		held = append(held, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -371,26 +372,50 @@ func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue str
 	return machine, conn
 }
 
+type heardWords struct {
+	text string
+	news record.DeliveryNews
+}
+
+func wordsFor(t *testing.T, issue string, role claim.Role) func(pathRow) bool {
+	t.Helper()
+	token := mustClaimToken(t, issue, role)
+	return func(row pathRow) bool {
+		message, ok := row.payload.(record.AgentMessage)
+		return ok && message.Of != nil && message.Of.Agent == token
+	}
+}
+
+func (r *newsPathRig) hears(issue string, role claim.Role) []heardWords {
+	r.t.Helper()
+	holdWorkerLaunches(r.t, r.ctx, r.pool, nil)
+	var heard []heardWords
+	for _, row := range r.held(wordsFor(r.t, issue, role)) {
+		if text, news := wordsOfStart(r.t, r.runner, row.id); text != "" {
+			heard = append(heard, heardWords{text, news})
+		}
+	}
+	return heard
+}
+
+func (r *newsPathRig) hearsOnce(issue string, role claim.Role) heardWords {
+	r.t.Helper()
+	heard := r.hears(issue, role)
+	if len(heard) != 1 {
+		r.t.Fatalf("the %s of %s hears %+v, want one message", role, issue, heard)
+	}
+	return heard[0]
+}
+
 func (r *newsPathRig) startTurn(machine *supervise.Machine) {
 	r.t.Helper()
-	held := machine.Claim()
-	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: held.Token}); err != nil {
-		r.t.Fatalf("start the turn of %s on: %v", held.Token, err)
-	}
-}
-
-func ownTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
-	t.Helper()
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start a turn of %s's own: %v", token, err)
+	token := machine.Claim().Token
+	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+		r.t.Fatalf("start a turn of %s: %v", token, err)
 	}
 	if state := machine.Claim().State; state != supervise.StateWorking {
-		t.Fatalf("%s is %s after a turn of its own began, want working", token, state)
+		r.t.Fatalf("%s is %s after its turn began, want working", token, state)
 	}
-}
-
-func promptsAfter(conn *fake.Conn, skip int) []fake.Prompt {
-	return conn.Prompts()[skip:]
 }
 
 func (r *newsPathRig) publishedTo(token claim.Token) []string {
@@ -403,7 +428,7 @@ func (r *newsPathRig) publishedTo(token claim.Token) []string {
 	return bodies
 }
 
-func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheReviewersStart(t *testing.T) {
+func TestATesterThatCompletesBeforeItsStartOfNewsRunsLeavesThatNewsToTheReviewersStart(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
 	r.told(pathRoot, record.AudienceHolder, 4)
@@ -414,7 +439,10 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	if got := r.run(startOf(pathRoot, claim.RoleTester, false)); len(got) != 1 {
 		t.Fatalf("the tester's start rows = %d, want the one the implementer's completion wrote", len(got))
 	}
-	tester, testerConn := r.connect(pathRoot, claim.RoleTester)
+	tester, _ := r.connect(pathRoot, claim.RoleTester)
+	if heard := r.hears(pathRoot, claim.RoleTester); len(heard) != 0 {
+		t.Fatalf("the tester hears %+v at its start, want nothing: its work stands in its task, and no news is owed yet", heard)
+	}
 	r.startTurn(tester)
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
@@ -422,19 +450,9 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
 	}
-	newsStarts := r.run(startOf(pathRoot, claim.RoleTester, true))
+	newsStarts := r.held(startOf(pathRoot, claim.RoleTester, true))
 	if len(newsStarts) != 1 {
 		t.Fatalf("the tester's news-only starts = %d, want the one the reconcile queued", len(newsStarts))
-	}
-	if still, attempts := r.still(newsStarts[0]); !still || attempts != 1 {
-		t.Fatalf("the tester's news-only start after its run is held %t on %d attempts, want it waiting on its backoff behind the turn", still, attempts)
-	}
-	held := tester.Claim()
-	if held.State != supervise.StateWorking {
-		t.Fatalf("the tester after its news-only start = %s holding, want it still in its turn on its phase task: a task of news alone takes no task's place", held.State)
-	}
-	if sent := testerConn.Prompts(); len(sent) != 1 {
-		t.Fatalf("the tester's prompts = %+v, want its phase task alone: no task goes into a running turn", sent)
 	}
 
 	r.complete(pathRoot)
@@ -443,13 +461,12 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	}
 
 	endTurn(r.ctx, t, tester, testerToken)
-	r.later(time.Minute)
 	r.run(startOf(pathRoot, claim.RoleTester, true))
 	if still, _ := r.still(newsStarts[0]); still {
 		t.Fatal("the tester's news-only start is still queued after the tester's phase ended, want it finished without acting")
 	}
-	if sent := testerConn.Prompts(); len(sent) != 1 {
-		t.Fatalf("the tester's prompts = %+v, want its phase task alone: the news was never sent", sent)
+	if heard := r.hears(pathRoot, claim.RoleTester); len(heard) != 0 {
+		t.Fatalf("the tester hears %+v after its news-only start ran, want nothing: its phase is over", heard)
 	}
 	r.wantTold("after the tester's news-only start finished", pathRoot, record.AudienceHolder, 4, true)
 
@@ -463,44 +480,37 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	if len(starts) != 1 || starts[0].payload.(record.SuperviseRequest).Entry != 1 {
 		t.Fatalf("the reviewer's start rows = %+v, want its one phase start of entry 1", starts)
 	}
-	reviewer, reviewerConn := r.connect(pathRoot, claim.RoleReviewer)
-	prompted := reviewerConn.Prompts()
-	if len(prompted) != 1 {
-		t.Fatalf("the reviewer's prompts = %+v, want its phase task, once", prompted)
-	}
-	own, round, named := reviewround.Split(starts[0].payload.(record.SuperviseRequest).Task)
-	if !named || !strings.HasSuffix(prompted[0].Message, round) {
-		t.Fatalf("the reviewer's prompt = %q, want it to end with the two sentences of its round its start names", prompted[0].Message)
+	r.connect(pathRoot, claim.RoleReviewer)
+	r.wantTold("before the reviewer hears the words of its start", pathRoot, record.AudienceHolder, 4, true)
+	heard := r.hearsOnce(pathRoot, claim.RoleReviewer)
+	if own := starts[0].payload.(record.SuperviseRequest).Task; own == "" || strings.Contains(heard.text, own) {
+		t.Fatalf("the reviewer hears %q, want it to leave out the text of its phase %q: that stands in its task", heard.text, own)
 	}
 	for _, want := range []string{
-		own,
 		"The design gate of LEGION-800 opened: a person approved version 5 of its spec document (artifact-800)",
 		"The approved design of LEGION-800 changed for LEGION-800, which you hold in reviewing:",
 		"version 5, since version 4, which your phase last took",
 		`"Design" changed`,
 	} {
-		if !strings.Contains(prompted[0].Message, want) {
-			t.Fatalf("the reviewer's prompt = %q, want it to say %q", prompted[0].Message, want)
+		if !strings.Contains(heard.text, want) {
+			t.Fatalf("the reviewer hears %q, want it to say %q", heard.text, want)
 		}
 	}
-	r.wantTold("after the reviewer's task was sent, before its turn took it", pathRoot, record.AudienceHolder, 4, true)
-	r.startTurn(reviewer)
-	r.wantTold("after the reviewer's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
+	r.wantTold("once the reviewer heard the words of its start", pathRoot, record.AudienceHolder, 5, false)
 }
 
-func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedItSaysClosed(t *testing.T) {
+func TestNewsQueuedWhileTheGateStoodOpenAndWrittenAfterALaterVersionClosedItSaysClosed(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
-	token := mustClaimToken(t, pathRoot, claim.RoleReviewer)
 
 	r.complete(pathRoot)
 	r.run(startOf(pathRoot, claim.RoleReviewer, false))
-	reviewer, conn := r.connect(pathRoot, claim.RoleReviewer)
-	r.startTurn(reviewer)
-	endTurn(r.ctx, t, reviewer, token)
-	ownTurn(r.ctx, t, reviewer, token)
+	r.connect(pathRoot, claim.RoleReviewer)
+	if heard := r.hears(pathRoot, claim.RoleReviewer); len(heard) != 0 {
+		t.Fatalf("the reviewer hears %+v at its start, want nothing: the case's own premise", heard)
+	}
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
@@ -508,27 +518,23 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
 		t.Fatalf("the reviewer's news-only starts = %d, want the one the reconcile queued", len(got))
 	}
+	r.wantTold("while the news waits, before its text is written", pathRoot, record.AudienceHolder, 4, true)
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
-	endTurn(r.ctx, t, reviewer, token)
-	prompted := promptsAfter(conn, 1)
-	if len(prompted) != 1 {
-		t.Fatalf("the reviewer's prompts after its turn = %+v, want the news task, once", prompted)
-	}
+	heard := r.hearsOnce(pathRoot, claim.RoleReviewer)
 	const closed = "The design gate of LEGION-800 closed: version 6 of its spec document (artifact-800) is with its reviewer"
-	if !strings.Contains(prompted[0].Message, closed) || strings.Contains(prompted[0].Message, "opened") {
-		t.Fatalf("the news task sent = %q, want it to say %q and nothing of an opening", prompted[0].Message, closed)
+	if !strings.Contains(heard.text, closed) || strings.Contains(heard.text, "opened") {
+		t.Fatalf("the reviewer hears %q, want it to say %q and nothing of an opening", heard.text, closed)
 	}
-	if !strings.Contains(prompted[0].Message, "version 5, since version 4, which your phase last took") {
-		t.Fatalf("the news task sent = %q, want the approval of version 5, which still stands, told", prompted[0].Message)
+	if !strings.Contains(heard.text, "version 5, since version 4, which your phase last took") {
+		t.Fatalf("the reviewer hears %q, want the approval of version 5, which still stands, told", heard.text)
 	}
-	r.startTurn(reviewer)
 	if took, _ := r.toldOf(pathRoot, record.AudienceHolder).Took(record.DesignStepSpec); took != 5 {
-		t.Fatalf("the reviewer's holder took %d after the confirmation, want 5: the approval it told stands", took)
+		t.Fatalf("the reviewer's holder took %d once it was told, want 5: the approval it heard of stands", took)
 	}
 }
 
-func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *testing.T) {
+func TestAnOwedMemberMovedIntoAcceptingIsToldByAMessageToItsOwningArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -551,15 +557,11 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 			}
 			r.told(tc.accepting, record.AudienceHolder, 4)
 			r.told(pathRoot, record.AudienceArchitect, 5)
-			architects := map[string]*fake.Conn{}
-			for _, key := range []string{pathRoot, tc.owner} {
-				if _, started := architects[key]; started {
-					continue
-				}
+			for _, key := range slices.Compact([]string{pathRoot, tc.owner}) {
 				enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, key, record.SuperviseRequest{Op: "start", Tree: pathRoot,
 					Role: claim.RoleArchitect, Generation: 1}, time.Now()))
 				r.run(startOf(key, claim.RoleArchitect, false))
-				_, architects[key] = r.connect(key, claim.RoleArchitect)
+				r.connect(key, claim.RoleArchitect)
 			}
 			if got := r.held(ofKind(record.OutboxKindDesignChanges)); len(got) != 0 {
 				t.Fatalf("design_changes rows before the move = %d, want none: the case's own premise", len(got))
@@ -582,31 +584,23 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 			}
 			r.run(startOf(tc.owner, claim.RoleArchitect, true))
 
-			owner, found := r.sup.Machine(mustClaimToken(t, tc.owner, claim.RoleArchitect))
-			if !found {
-				t.Fatalf("no claim of %s's architect", tc.owner)
-			}
-			prompted := architects[tc.owner].Prompts()
-			if len(prompted) != 1 {
-				t.Fatalf("the owning architect's prompts = %+v, want the news task, once", prompted)
-			}
+			r.wantTold("before the architect hears the news", tc.accepting, record.AudienceHolder, 4, false)
+			heard := r.hearsOnce(tc.owner, claim.RoleArchitect)
 			for _, want := range []string{
 				fmt.Sprintf("changed for %s, which you hold in accepting:", tc.accepting),
 				fmt.Sprintf("sign %s off with `sign_off`", tc.accepting),
 				"version 5, since version 4, which your phase last took",
 			} {
-				if !strings.Contains(prompted[0].Message, want) {
-					t.Fatalf("the owning architect's task = %q, want it to say %q", prompted[0].Message, want)
+				if !strings.Contains(heard.text, want) {
+					t.Fatalf("the owning architect hears %q, want it to say %q", heard.text, want)
 				}
 			}
 			if tc.owner != pathRoot {
-				if got := architects[pathRoot].Prompts(); len(got) != 0 {
-					t.Fatalf("the root architect's prompts = %+v, want none: the running sub-architect owns %s", got, tc.accepting)
+				if got := r.hears(pathRoot, claim.RoleArchitect); len(got) != 0 {
+					t.Fatalf("the root architect hears %+v, want nothing: the running sub-architect owns %s", got, tc.accepting)
 				}
 			}
-			r.wantTold("before the architect's turn took the task", tc.accepting, record.AudienceHolder, 4, false)
-			r.startTurn(owner)
-			r.wantTold("after the architect's turn confirmed the task", tc.accepting, record.AudienceHolder, 5, false)
+			r.wantTold("once the architect heard the news", tc.accepting, record.AudienceHolder, 5, false)
 		})
 	}
 }
@@ -673,30 +667,29 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 			if still, _ := r.still(starts[0]); still {
 				t.Fatal("the merger's start is still held once the pair is recorded, want it released")
 			}
-			merger, conn := r.connect(pathRoot, claim.RoleMerger)
-			prompted := conn.Prompts()
-			if len(prompted) != 1 {
-				t.Fatalf("the merger's prompts = %+v, want its task, once", prompted)
-			}
-			for _, want := range append([]string{starts[0].payload.(record.SuperviseRequest).Task, "version 5, since version 4, which your phase last took"}, tc.says...) {
-				if !strings.Contains(prompted[0].Message, want) {
-					t.Fatalf("the merger's task = %q, want it to say %q", prompted[0].Message, want)
+			r.connect(pathRoot, claim.RoleMerger)
+			r.wantTold("before the merger hears the words of its start", pathRoot, record.AudienceHolder, 4, false)
+			heard := r.hearsOnce(pathRoot, claim.RoleMerger)
+			for _, want := range append([]string{"version 5, since version 4, which your phase last took"}, tc.says...) {
+				if !strings.Contains(heard.text, want) {
+					t.Fatalf("the merger hears %q, want it to say %q", heard.text, want)
 				}
 			}
-			r.wantTold("before the merger's turn took its task", pathRoot, record.AudienceHolder, 4, false)
-			r.startTurn(merger)
-			r.wantTold("after the merger's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
+			r.wantTold("once the merger heard the words of its start", pathRoot, record.AudienceHolder, 5, false)
 		})
 	}
 }
 
-func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unchanged bool) {
+func oneMessageOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unchanged bool) {
 	t.Helper()
 	token := mustClaimToken(t, pathRoot, role)
 	if got := r.run(startOf(pathRoot, role, false)); len(got) != 1 {
 		t.Fatalf("the %s's start rows = %d, want the one the move wrote", role, len(got))
 	}
-	holder, conn := r.connect(pathRoot, role)
+	holder, _ := r.connect(pathRoot, role)
+	if heard := r.hears(pathRoot, role); len(heard) != 0 {
+		t.Fatalf("the %s hears %+v at its start, want nothing: the case's own premise", role, heard)
+	}
 	r.startTurn(holder)
 	endTurn(r.ctx, t, holder, token)
 
@@ -707,7 +700,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s's role messages after version 5 = %q, want the one closed message", role, closed)
 	}
 
-	mark, promptsBefore := r.lastRowID(), len(conn.Prompts())
+	mark := r.lastRowID()
 	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: !unchanged, Unchanged: unchanged}, nil
 	}
@@ -718,7 +711,7 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
 	}
 	r.run(startOf(pathRoot, role, true))
-	r.startTurn(holder)
+	heard := r.hearsOnce(pathRoot, role)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 
 	addressed := r.seenSince(mark, addressedTo(pathRoot, role, token))
@@ -728,10 +721,6 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	if published := r.publishedTo(token); len(published) != 1 {
 		t.Fatalf("the %s's role topic carried %q, want the closed message alone", role, published)
 	}
-	prompted := promptsAfter(conn, promptsBefore)
-	if len(prompted) != 1 {
-		t.Fatalf("the %s's prompts after the approval = %+v, want the news task, once", role, prompted)
-	}
 	why := "Version 5 of its spec document (artifact-800) differs from it only in ask blocks."
 	if unchanged {
 		why = "Version 5 of its spec document (artifact-800) holds the same text as version 4."
@@ -740,50 +729,92 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		"The design gate of LEGION-800 opened: a person approved version 5 of its spec document (artifact-800)",
 		"Nothing your issue holds changed since version 4, which your phase took. " + why,
 	} {
-		if !strings.Contains(prompted[0].Message, want) {
-			t.Fatalf("the %s's news task = %q, want it to say %q", role, prompted[0].Message, want)
+		if !strings.Contains(heard.text, want) {
+			t.Fatalf("the %s hears %q, want it to say %q", role, heard.text, want)
 		}
 	}
 	for _, list := range []string{"Sections:", "which you hold in", "Dispatch named no"} {
-		if strings.Contains(prompted[0].Message, list) {
-			t.Fatalf("the %s's news task = %q, want no change list", role, prompted[0].Message)
+		if strings.Contains(heard.text, list) {
+			t.Fatalf("the %s hears %q, want no change list", role, heard.text)
 		}
 	}
-	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 5, false)
+	r.wantTold("once the news was told", pathRoot, record.AudienceHolder, 5, false)
 }
 
-func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
+func TestAReviewerToldTheGateClosedGetsOneMessageOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.complete(pathRoot)
-	oneDeliveryOfTheOpening(t, r, claim.RoleReviewer, false)
+	oneMessageOfTheOpening(t, r, claim.RoleReviewer, false)
 }
 
-func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
+func TestAMergerToldTheGateClosedGetsOneMessageOfADecisionOnlyOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.complete(pathRoot)
-	oneDeliveryOfTheOpening(t, r, claim.RoleMerger, false)
+	oneMessageOfTheOpening(t, r, claim.RoleMerger, false)
 }
 
-func TestAReviewerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testing.T) {
+func TestAReviewerToldTheGateClosedGetsOneMessageOfAnUnchangedOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.complete(pathRoot)
-	oneDeliveryOfTheOpening(t, r, claim.RoleReviewer, true)
+	oneMessageOfTheOpening(t, r, claim.RoleReviewer, true)
 }
 
-func TestAMergerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testing.T) {
+func TestAMergerToldTheGateClosedGetsOneMessageOfAnUnchangedOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.complete(pathRoot)
-	oneDeliveryOfTheOpening(t, r, claim.RoleMerger, true)
+	oneMessageOfTheOpening(t, r, claim.RoleMerger, true)
+}
+
+func TestATesterToldTheNewsIsNotToldAgain(t *testing.T) {
+	t.Parallel()
+	r := newNewsPathRig(t, 5, pathMember{key: pathRoot, at: phase.Implementing})
+	r.told(pathRoot, record.AudienceHolder, 4)
+	r.told(pathRoot, record.AudienceArchitect, 5)
+	token := mustClaimToken(t, pathRoot, claim.RoleTester)
+
+	r.complete(pathRoot)
+	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
+		t.Fatalf("design_changes rows after the move into testing = %d, want the one the move queued", len(got))
+	}
+	if got := r.run(startOf(pathRoot, claim.RoleTester, false)); len(got) != 1 {
+		t.Fatalf("the tester's start rows = %d, want the one the implementer's completion wrote", len(got))
+	}
+	tester, _ := r.connect(pathRoot, claim.RoleTester)
+	r.wantTold("before the tester hears the words of its start", pathRoot, record.AudienceHolder, 4, false)
+	if heard := r.hearsOnce(pathRoot, claim.RoleTester); !strings.Contains(heard.text, "version 5, since version 4") {
+		t.Fatalf("the tester hears %q, want version 5 told since version 4", heard.text)
+	}
+	r.wantTold("once the tester heard the words of its start", pathRoot, record.AudienceHolder, 5, false)
+
+	r.startTurn(tester)
+	endTurn(r.ctx, t, tester, token)
+	r.wantTold("after the tester's turn", pathRoot, record.AudienceHolder, 5, false)
+	var owed record.TreeNews
+	r.inTx(func(tx pgx.Tx) error {
+		facts, err := record.TreeNewsFacts(r.ctx, r.records, tx, config.DesignGateRootIssues.Steps(), pathRoot)
+		owed = record.OwedNews(facts)
+		return err
+	})
+	if member, owes := owed.Member(pathRoot); owes {
+		t.Fatalf("the record owes %s %+v after the tester was told, want nothing", pathRoot, member)
+	}
+	r.sweepNews()
+	if got := r.held(ofKind(record.OutboxKindDesignChanges)); len(got) != 0 {
+		t.Fatalf("the sweep queued %d design_changes rows after the tester was told, want none: nothing is news again", len(got))
+	}
+	if starts, heard := r.held(startOf(pathRoot, claim.RoleTester, true)), r.hears(pathRoot, claim.RoleTester); len(starts) != 0 || len(heard) != 0 {
+		t.Fatalf("after its turn the tester has %d starts of news and hears %+v, want neither", len(starts), heard)
+	}
 }

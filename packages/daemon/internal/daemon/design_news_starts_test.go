@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
@@ -32,9 +34,13 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 		t.Fatalf("the news-only starts = %+v, want one %+v on %s", starts, want, reconcileRoot)
 	}
 
-	_ = r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run the news-only start: %v", err)
+	r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
+	task, news := r.says(starts[0].row)
+	if !strings.Contains(task, "version 5, since version 4, which your phase last took") || !strings.Contains(task, `"Design" changed`) {
+		t.Fatalf("the reviewer is told %q, want the spec's pair and its change list", task)
+	}
+	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
+		t.Fatalf("the reviewer is told the news %+v, want the item of the spec from 4 to 5", news)
 	}
 }
 
@@ -86,10 +92,11 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 				row = mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 					Generation: 1, Phase: phase.Held, News: true}, time.Now())
 			}
-			if err := r.runner.execute(r.ctx, row); err != nil {
-				t.Fatalf("run the news-only start: %v", err)
-			}
+			text, news := r.says(row)
 			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+			if told := text != "" && len(news.Items) == 1; told != tc.queued {
+				t.Fatalf("the news-only start tells %q with the news %+v, want the agent told: %t", text, news, tc.queued)
+			}
 			if calls := r.rt.Calls(); !tc.queued && len(calls) != 0 {
 				t.Fatalf("the news-only start made %d runtime calls, want none: it finishes without acting", len(calls))
 			}
@@ -97,32 +104,31 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	}
 }
 
-func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
+func TestNoNewsOnlyStartIsQueuedBesideAMessageOfNewsThatTheWorkingHolderHasNotRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		relaunch  bool
-		confirmed bool
-		queued    bool
+		name    string
+		message *record.SuperviseRequest
+		queued  bool
 	}{
-		{name: "a task not taken yet"},
-		{name: "a task a turn took", confirmed: true, queued: true},
-		{name: "the daemon's own delivery of a relaunch's record, not taken yet", relaunch: true, queued: true},
+		{name: "no message waits", queued: true},
+		{name: "a message of news waits", message: &record.SuperviseRequest{News: true}},
+		{name: "the message of its step's entry waits, which tells the news", message: &record.SuperviseRequest{Entry: 1, Task: "Review the change."}},
+		{name: "a message that tells no news waits", message: &record.SuperviseRequest{Task: "Look at your checks."}, queued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, 1)
-			id, task, generation, worked := "outbox:7", "Review the change.", 1, string(phase.Reviewing)
-			if tc.relaunch {
-				id, task, generation, worked = "relaunch:QXKZ7TRWJ5", "Your previous process ended.", 0, ""
+			if request := tc.message; request != nil {
+				request.Op, request.Tree, request.Role, request.Generation, request.Phase = "start", reconcileRoot, claim.RoleReviewer, 1, phase.Reviewing
+				message, err := r.runner.startMessage(reconcileRoot, *request, token)
+				if err != nil {
+					t.Fatalf("make the message of the start %+v: %v", *request, err)
+				}
+				enqueueOutbox(t, r.pool, r.records, message)
 			}
-			r.inTx(func(tx pgx.Tx) error {
-				_, err := tx.Exec(r.ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase, confirmed_at)
-					values ($1, $2, $3, now(), $4, $5, case when $6 then now() end)`, string(token), id, task, generation, worked, tc.confirmed)
-				return err
-			})
 
 			if err := r.reconcile(0); err != nil {
 				t.Fatalf("reconcile the tree's news: %v", err)
@@ -132,7 +138,7 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 				t.Fatalf("the news-only starts = %v, want one queued: %t", startsTo(starts), tc.queued)
 			}
 			if took, _ := r.toldOf(reconcileRoot, record.AudienceHolder).Took(record.DesignStepSpec); took != 4 {
-				t.Fatalf("the reviewer's told version = %d, want 4: the news stays owed until a task carrying it is taken", took)
+				t.Fatalf("the reviewer's told version = %d, want 4: the news stays owed until a message tells it", took)
 			}
 			var drafts []memberDraft
 			r.inTx(func(tx pgx.Tx) error {
@@ -143,10 +149,8 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 				drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, nil))
 				return err
 			})
-			if tc.queued {
-			}
-			if len(drafts) != 1 {
-				t.Fatalf("the summary's members = %+v, want the reviewer's issue told", drafts)
+			if len(drafts) != 1 || drafts[0].state != workflow.NewsSentNow {
+				t.Fatalf("the summary's members = %+v, want the reviewer's issue told %q", drafts, workflow.NewsSentNow)
 			}
 		})
 	}
@@ -172,15 +176,19 @@ func TestTheRootArchitectsStartIsQueuedOncePerTree(t *testing.T) {
 		t.Fatalf("the news-only starts after two reconciles = %v, want the root architect's one", got)
 	}
 
-	_ = r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run the root architect's news-only start: %v", err)
-	}
+	r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
+	task, news := r.says(starts[0].row)
 	for _, want := range []string{
 		"A person approved a new version of the design of LEGION-600.",
 		"The approved design of LEGION-600 changed for LEGION-601, which you hold in accepting:",
 		"sign LEGION-601 off with `sign_off`",
 	} {
+		if !strings.Contains(task, want) {
+			t.Fatalf("the root architect is told %q, want it to say %q", task, want)
+		}
+	}
+	if len(news.Items) != 2 {
+		t.Fatalf("the root architect is told the news %+v, want its own item and the accepting member's", news)
 	}
 }
 
@@ -204,9 +212,13 @@ func TestASubArchitectsStartIsQueuedForItsAcceptingChild(t *testing.T) {
 		t.Fatalf("the news-only starts = %v, want the sub-architect's of %s alone", got, reconcileChild)
 	}
 
-	_ = r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, 0)
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run the sub-architect's news-only start: %v", err)
+	r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, 0)
+	task, news := r.says(starts[0].row)
+	if !strings.Contains(task, "changed for LEGION-602, which you hold in accepting:") || strings.Contains(task, "Each issue of the tree") {
+		t.Fatalf("the sub-architect is told %q, want the holder form of its accepting child and no summary of the tree", task)
+	}
+	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileGrandchild, 4)}) {
+		t.Fatalf("the sub-architect is told the news %+v, want the accepting child's item", news)
 	}
 }
 
@@ -229,20 +241,41 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 		t.Fatalf("the news-only starts = %v, want the root architect's summary and the start of %s's own architect", got, reconcileChild)
 	}
 
-	_ = r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
-	_ = r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, 0)
-	for _, start := range starts {
-		if err := r.runner.execute(r.ctx, start.row); err != nil {
-			t.Fatalf("run the news-only start of %s's architect: %v", start.row.Issue, err)
-		}
-	}
+	r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
+	r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, 0)
+	summary, carried := r.says(starts[0].row)
+	task, news := r.says(starts[1].row)
 
 	const accepting = "The approved design of LEGION-600 changed for LEGION-601, which you hold in accepting:"
+
 	for _, want := range []string{accepting, "sign LEGION-601 off with `sign_off`"} {
+		if !strings.Contains(task, want) {
+			t.Fatalf("%s's own architect is told %q, want it to say %q", reconcileChild, task, want)
+		}
+	}
+	if strings.Contains(task, "A person approved a new version of the design of LEGION-600.") {
+		t.Fatalf("%s's own architect is told %q, want no summary of the tree: the summary is the root architect's", reconcileChild, task)
+	}
+	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileChild, 4)}) {
+		t.Fatalf("%s's own architect is told the news %+v, want the accepting child's item", reconcileChild, news)
 	}
 
+	if !strings.Contains(summary, "A person approved a new version of the design of LEGION-600.") {
+		t.Fatalf("the root architect is told %q, want its summary of the tree", summary)
+	}
+	if strings.Contains(summary, accepting) {
+		t.Fatalf("the root architect is told %q, want no holder form of %s: its own architect holds it", summary, reconcileChild)
+	}
+	if want := []record.DeliveryNewsItem{newsItem(reconcileRoot, record.AudienceArchitect, record.DesignStepSpec, reconcileDoc, 4, 5)}; !reflect.DeepEqual(carried.Items, want) {
+		t.Fatalf("the root architect is told the news %+v, want its own item alone: %+v", carried.Items, want)
+	}
 	const prefix = "- LEGION-601, in accepting: "
 	var line string
+	for _, candidate := range strings.Split(summary, "\n") {
+		if strings.HasPrefix(candidate, prefix) {
+			line = candidate
+		}
+	}
 	if want := prefix + "owed version 5 of the spec document, since version 4, which its phase last took; a task tells its own architect now."; line != want {
 		t.Fatalf("the summary's line for %s = %q, want %q", reconcileChild, line, want)
 	}
@@ -300,20 +333,29 @@ func TestAnAcceptingChildsNewsPassesOverItsExitedArchitect(t *testing.T) {
 			if start == nil {
 				t.Fatalf("the news-only starts = %v, want one of the root architect, which is owed its own item", startsTo(r.newsStarts()))
 			}
-			_ = r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
-			if err := r.runner.execute(r.ctx, start.row); err != nil {
-				t.Fatalf("run the root architect's news-only start: %v", err)
-			}
+			r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
+			task, news := r.says(start.row)
 
 			const accepting = "The approved design of LEGION-600 changed for LEGION-601, which you hold in accepting:"
-			_ = newsItem(reconcileRoot, record.AudienceArchitect, record.DesignStepSpec, reconcileDoc, 4, 5)
+
+			own4 := newsItem(reconcileRoot, record.AudienceArchitect, record.DesignStepSpec, reconcileDoc, 4, 5)
 			if !tc.aboveHolds {
+				if strings.Contains(task, accepting) || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{own4}) {
+					t.Fatalf("the root architect is told %q with the news %+v; want its own item alone and no holder form of %s, whose own architect holds it",
+						task, news.Items, reconcileChild)
+				}
 				return
 			}
-			if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/architect@"}) {
-				t.Fatalf("the news-only starts = %v, want the root architect's alone", got)
+			if got := startsTo(r.newsStarts()); len(got) != 0 {
+				t.Fatalf("beside the root architect's the news-only starts are %v, want none", got)
 			}
 			for _, want := range []string{accepting, "sign LEGION-601 off with `sign_off`"} {
+				if !strings.Contains(task, want) {
+					t.Fatalf("the root architect is told %q, want it to say %q", task, want)
+				}
+			}
+			if want := []record.DeliveryNewsItem{own4, heldItem(reconcileChild, 4)}; !reflect.DeepEqual(news.Items, want) {
+				t.Fatalf("the root architect is told the news %+v, want its own item and the accepting child's", news.Items)
 			}
 		})
 	}

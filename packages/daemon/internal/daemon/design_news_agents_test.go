@@ -14,7 +14,6 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *newsReconcileRig) twoTaskAgents() map[claim.Agent]claim.Token {
@@ -41,27 +40,24 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 	if got, want := startsTo(starts), []string{reconcileRoot + "/checker@step", reconcileRoot + "/critic@step"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the news-only starts = %v, want %v: one for each agent owed the news", got, want)
 	}
-	machines := map[claim.Agent]*supervise.Machine{}
 	for agent, role := range map[claim.Agent]claim.Role{"p": "checker", "q": "critic"} {
-		machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+		if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: role, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(agent), SessionFile: "/tmp/" + string(agent) + ".jsonl",
-			GivenEntry: 1})
-		if err != nil {
+			Locator: workingPane(tokens[agent]), GivenEntry: 1}); err != nil {
 			t.Fatalf("create the claim of %s: %v", agent, err)
 		}
-		machines[agent] = machine
 	}
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run p's news-only start: %v", err)
+	if _, news := r.says(starts[0].row); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem("p")}) {
+		t.Fatalf("p is told %+v, want the spec from 4 to 5 on p's record", news.Items)
 	}
 	for agent, want := range map[claim.Agent]int{"p": 5, "q": 4} {
 		if took, _ := r.recordOf(reconcileRoot, record.AudienceHolder, agent).Took(record.DesignStepSpec); took != want {
-			t.Fatalf("after p's turn the record of %s took version %d, want %d: p's credit raises p's record alone", agent, took, want)
+			t.Fatalf("once p was told, the record of %s took version %d, want %d: what p is told raises p's record alone", agent, took, want)
 		}
 	}
 
-	if err := r.runner.execute(r.ctx, starts[1].row); err != nil {
-		t.Fatalf("run q's news-only start: %v", err)
+	if _, news := r.says(starts[1].row); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem("q")}) {
+		t.Fatalf("q is told %+v, want the spec from 4 to 5 on q's record: p took it, q did not", news.Items)
 	}
 	issue := readIssue(t, r.pool, reconcileRoot)
 	again, err := r.runner.newsForStart(r.ctx, *issue, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: "checker",
@@ -106,36 +102,36 @@ func TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep(t *testing.T) {
 		t.Fatalf("the news-only starts = %+v, want one under p's claim at task a and one under q's at task b: the case's premise", starts)
 	}
 	for _, agent := range []claim.Agent{"p", "q"} {
-		machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+		if _, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: "checker", State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(agent), SessionFile: "/tmp/" + string(agent) + ".jsonl",
-			GivenEntry: given[agent]})
-		if err != nil {
+			Locator: workingPane(tokens[agent]), GivenEntry: given[agent]}); err != nil {
 			t.Fatalf("create the claim of %s: %v", agent, err)
 		}
-		if err := r.runner.execute(r.ctx, byAgent[agent].row); err != nil {
-			t.Fatalf("run %s's news-only start: %v", agent, err)
+		text, news := r.says(byAgent[agent].row)
+		if text == "" {
+			t.Fatalf("%s's news-only start told its agent nothing, want the spec from 4 to 5 on %s's record: "+
+				"the claim was given entry %d, its own step's", agent, agent, given[agent])
 		}
-		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+		if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem(agent)}) {
+			t.Fatalf("%s is told %+v, want the spec from 4 to 5 on %s's record", agent, news.Items, agent)
+		}
 	}
 }
 
 func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                      string
-		took, handsOff, takenBack bool
+		name           string
+		took, handsOff bool
 	}{
 		{name: "the tester took version 5", took: true},
 		{name: "the tester never took version 5"},
-		{name: "a credit of version 5 taken back after the reviewer entered", took: true, handsOff: true, takenBack: true},
-		{name: "a credit of version 5 made final after the reviewer entered", took: true, handsOff: true},
+		{name: "the tester took version 5 in the turn that hands off", took: true, handsOff: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
-			if tc.takenBack {
-				r.sup.deps.Clock = &heldClock{}
-			}
+
 			r.told(pathRoot, record.AudienceHolder, 4)
 			r.told(pathRoot, record.AudienceArchitect, 4)
 			testerToken := mustClaimToken(t, pathRoot, claim.RoleTester)
@@ -145,6 +141,7 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 				t.Fatalf("the tester's start rows = %d, want the one the implementer's completion wrote", len(got))
 			}
 			tester, _ := r.connect(pathRoot, claim.RoleTester)
+			r.hears(pathRoot, claim.RoleTester)
 			r.startTurn(tester)
 			endTurn(r.ctx, t, tester, testerToken)
 
@@ -155,30 +152,30 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 				if got := r.run(startOf(pathRoot, claim.RoleTester, true)); len(got) != 1 {
 					t.Fatalf("the tester's news-only starts = %d, want the one the reconcile queued", len(got))
 				}
+				r.hears(pathRoot, claim.RoleTester)
 				r.startTurn(tester)
 				if !tc.handsOff {
 					endTurn(r.ctx, t, tester, testerToken)
 				}
-				r.wantTold("after the tester's turn took version 5", pathRoot, record.AudienceHolder, 5, false)
+				r.wantTold("once the tester was told version 5", pathRoot, record.AudienceHolder, 5, false)
 			}
 
 			r.complete(pathRoot)
 			if issue := readIssue(t, r.pool, pathRoot); issue.Phase != phase.Reviewing {
 				t.Fatalf("%s stands in %s after the tester's completion, want reviewing", pathRoot, issue.Phase)
 			}
-			switch {
-			case tc.takenBack:
-				if err := tester.Handle(r.ctx, supervise.StreamTurnEnd{Claim: testerToken}); err != nil {
-					t.Fatalf("end the tester's turn: %v", err)
-				}
-			case tc.handsOff:
+			if tc.handsOff {
 				endTurn(r.ctx, t, tester, testerToken)
 			}
 			if got := r.run(startOf(pathRoot, claim.RoleReviewer, false)); len(got) != 1 {
 				t.Fatalf("the reviewer's start rows = %d, want the one the tester's completion wrote", len(got))
 			}
-			_, _ = r.connect(pathRoot, claim.RoleReviewer)
-			_ = func(items []record.DeliveryNewsItem) []string {
+			r.connect(pathRoot, claim.RoleReviewer)
+			var items []record.DeliveryNewsItem
+			for _, heard := range r.hears(pathRoot, claim.RoleReviewer) {
+				items = append(items, heard.news.Items...)
+			}
+			describeItems := func(items []record.DeliveryNewsItem) []string {
 				described := make([]string, len(items))
 				for i, item := range items {
 					var from any
@@ -190,10 +187,16 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 				}
 				return described
 			}
-			want := !tc.took || tc.takenBack
-			if want {
+			if handed := len(items) > 0; handed == tc.took {
+				t.Fatalf("the reviewer's start tells %+v, want version 5 told %t: a fresh agent starts from what the tester took", describeItems(items), !tc.took)
+			}
+			if !tc.took {
 				item := agentItem("reviewer")
 				item.Issue, item.Artifact = pathRoot, pathDoc
+				expected := []record.DeliveryNewsItem{item}
+				if !reflect.DeepEqual(items, expected) {
+					t.Fatalf("the reviewer's start tells %+v, want exactly %+v", describeItems(items), describeItems(expected))
+				}
 			}
 		})
 	}

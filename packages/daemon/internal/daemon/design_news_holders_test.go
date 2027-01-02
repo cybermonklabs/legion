@@ -293,14 +293,20 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 	ownMachine := r.machine(reconcileRoot, claim.RoleTester, supervise.StateIdle, 1)
 	_, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 		Role: claim.RoleTester, State: supervise.StateIdle, Generation: 1, Session: "ses-keyed", SessionFile: "/tmp/keyed.jsonl",
-		GivenEntry: 1})
+		Locator: workingPane(keyed), GivenEntry: 1})
 	if err != nil {
 		t.Fatalf("create the keyed agent's claim: %v", err)
 	}
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run the news-only start: %v", err)
-	}
+	r.runner.reportSender = (&storedMessages{}).send
+	start := enqueueID(t, r.pool, r.records, starts[0].row)
+	runLeased(t, r.runner, start)
 	testwait.Returns(t, "the tester's own machine's decisions in flight to end", ownMachine.Wait)
+	if said := oneMessage(t, r.pool); said.Of.Agent != keyed {
+		t.Fatalf("the start tells the news to %s, want the keyed agent %s, which works the tester's step", said.Of.Agent, keyed)
+	}
+	if _, news := wordsOfStart(t, r.runner, start); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
+		t.Fatalf("the keyed agent is told the news %+v, want the item of the spec from 4 to 5", news)
+	}
 }
 
 func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) {
@@ -670,7 +676,7 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 	for task, claimed := range held {
 		machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: claimed.token, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: claim.RoleTester, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(claimed.agent),
-			SessionFile: "/tmp/" + string(claimed.agent) + ".jsonl", GivenEntry: claimed.entry})
+			SessionFile: "/tmp/" + string(claimed.agent) + ".jsonl", Locator: workingPane(claimed.token), GivenEntry: claimed.entry})
 		if err != nil {
 			t.Fatalf("create the claim of task %s's tester: %v", task, err)
 		}
@@ -679,17 +685,16 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 	tells := func(task string) {
 		t.Helper()
 		claimed := held[task]
-		if err := r.runner.execute(r.ctx, rows[task]); err != nil {
-			t.Fatalf("run task %s's news-only start: %v", task, err)
-		}
-		got := machines[task].Claim()
-		_ = fmt.Sprintf("%d", rows[task].ID)
-		if got.GivenEntry != claimed.entry {
+		_, news := r.says(rows[task])
+		if got := machines[task].Claim(); got.GivenEntry != claimed.entry ||
+			!reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem(claimed.agent)}) {
+			t.Fatalf("task %s's news-only start tells %+v and leaves its claim %s at entry %d; want the spec from 4 to 5 on the record of %s alone, and entry %d still",
+				task, news.Items, claimed.token, got.GivenEntry, claimed.agent, claimed.entry)
 		}
 	}
 	tells("a")
-	testwait.Returns(t, "the task b tester's machine's decisions in flight to end", machines["b"].Wait)
-	r.wantRecord("after the turn of task a's claim", reconcileRoot, held["a"].agent, 5)
-	r.wantRecord("after the turn of task a's claim", reconcileRoot, held["b"].agent, 4)
+	r.wantRecord("after task a's claim was told", reconcileRoot, held["a"].agent, 5)
+	r.wantRecord("after task a's claim was told", reconcileRoot, held["b"].agent, 4)
 	tells("b")
+	r.wantRecord("after task b's claim was told", reconcileRoot, held["b"].agent, 5)
 }
