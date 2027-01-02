@@ -46,22 +46,6 @@ const (
 	BlockSupertag = "block"
 )
 
-// BlockRefKindsSQL is a select of every tuple kind the block index writes into block_refs, one
-// row each, so of every kind of tuple out of a block that a block_refs row is the projection of: a
-// block's mention (blockPairs) and the name of every `block[]` attribute the store's type nodes
-// declare, the kind of each pointer that attribute makes (pointerPairs: a pointer's kind is its
-// attribute's name as a document writes it, pmdoc.BlockPointer's Attribute, and never its
-// store_name). It reads the store's attribute nodes rather than the schema a process installed,
-// so it answers the same for every build reading one store: a build older than the store installs
-// no attribute whose `since` is above it (pmdoc.Install), and an attribute node stated gone is
-// installed by none, while the block_refs rows of its kind stand until a version re-indexes their
-// documents. So an attribute node is read at any state. A tuple of any other kind out of a block -
-// its placement, in_document and part_of, or one another writer states of it - is no part of that
-// projection.
-const BlockRefKindsSQL = `select 'mentions'
-		union select attribute.attributes->>'name' from graph_nodes attribute
-		where attribute.kind = 'attribute' and attribute.attributes->>'kind' = '` + string(pmdoc.BlockAttributeBlockList) + `'`
-
 // BlockIndex is what a document's block index holds: each block's row - the sha256 of its text,
 // when the row was written and whether it names the block's node - by block id; the links its
 // blocks hold, each with the block types it points at, when its row was written, the source
@@ -1086,7 +1070,7 @@ func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, 
 // and each asserted constrained_by whose near end is one of them, a requirement held to a
 // constraint. A constrained_by points at a constraint, never at a block, so the one a gone block
 // takes with it starts there. Each retraction is dated at, the version's time, and signed by
-// writer, as a dropped pair of block_refs is.
+// writer, as the dropped link of a block is.
 //
 // The read is the plan's own (PlanBlocks), through q in the version writer's read phase, and the
 // retractions ride with the facts the pass states for the version's event (BlockIndexing.Stated),
