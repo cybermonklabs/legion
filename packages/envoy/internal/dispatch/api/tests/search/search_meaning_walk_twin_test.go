@@ -258,7 +258,7 @@ func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTw
 	return &walkTwinWorld{side: side, database: database, deps: deps, served: served, production: production,
 		lowered: sync.OnceValue(func() http.Handler {
 			handler, _, _, lowered := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
-			lowered.Hooks.MeaningGraphTuning, lowered.Hooks.MeaningWalkSettings = walkTwinTuning, walkTwinWalkLowered
+			lowered.Hooks.MeaningGraphTuning = walkTwinTuning
 			return handler
 		}),
 		exact: sync.OnceValue(func() http.Handler {
