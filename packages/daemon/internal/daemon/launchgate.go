@@ -92,9 +92,6 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if issue == nil {
 		return nil
 	}
-	if issue.StoppedBy != "" {
-		return fmt.Errorf("the architect of %s is stopped by %s: %w", c.Issue, issue.StoppedBy, supervise.ErrLaunchWaits)
-	}
 	if record.HeldAcceptanceArchitect(*issue, c.Role) {
 		active, err := acceptanceArchitectInWorkflow(ctx, w.dispatch, *issue)
 		if err != nil {
