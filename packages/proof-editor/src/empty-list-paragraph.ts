@@ -1,8 +1,7 @@
-import type { MarkdownNode, NodeSchema } from "@milkdown/transformer";
+import type { MarkdownNode } from "@milkdown/transformer";
 import type { defaultHandlers } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
-
-import { withBlockIdSpec } from "./editor/schema/block-ids";
+import { hardBreakHandlers } from "./hard-break-before-html.js";
 
 type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
 type ListHandler = typeof defaultHandlers.list;
@@ -16,7 +15,7 @@ function isTask(item: MarkdownNode | undefined): boolean {
 }
 
 function hidesBlockBelowMarker(item: MarkdownNode | undefined): item is MarkdownNode {
-  return !isTask(item) && isEmptyParagraph(item?.children?.at(0)) && item?.children?.at(1) != null;
+  return isEmptyParagraph(item?.children?.at(0)) && item?.children?.at(1) != null;
 }
 
 function openOnMarkerLine(item: MarkdownNode | undefined): void {
@@ -34,10 +33,10 @@ function interruptsParagraph(block: MarkdownNode | undefined, onceOpened = false
   if (block?.type !== "list") return true;
   if (block.ordered && (block.start ?? 1) !== 1) return false;
   const opens = onceOpened && hidesBlockBelowMarker(first);
-  const [opening, next] = first?.children?.slice(opens ? 1 : 0) ?? [];
-  if (opening === undefined) return false;
-  if (!isEmptyParagraph(opening)) return interruptsParagraph(opening, onceOpened);
-  return next !== undefined && (isTask(first) || next.type === "paragraph");
+  const opening = first?.children?.at(opens ? 1 : 0);
+  return (
+    opening !== undefined && !isEmptyParagraph(opening) && interruptsParagraph(opening, onceOpened)
+  );
 }
 
 function openBelowWords(block: MarkdownNode | undefined): void {
@@ -91,39 +90,41 @@ function writeBlankLineInTypedBlock(item: MarkdownNode): void {
 }
 
 function writeItem(item: MarkdownNode): void {
-  item.children ??= [];
-  const [opening, second] = item.children;
-  const opensSublist = second?.type === "list";
-  const opensHeading = second?.type === "heading";
-  if (isEmptyParagraph(opening) && (opensSublist || opensHeading)) item.checked = null;
+  const [opening, second] = item.children ?? [];
+  if (opening !== undefined && isTask(item) && isEmptyParagraph(opening)) {
+    opening.children = [{ type: "link", url: "", children: [] }];
+  }
   if (item.spread) {
-    if (second?.type !== "paragraph") openOnMarkerLine(item);
+    openOnMarkerLine(item);
     if (!writesBlankLine(item)) writeBlankLineInTypedBlock(item);
     return;
   }
-  if (
-    hidesBlockBelowMarker(item) &&
-    (opensHeading || (opensSublist && interruptsParagraph(second)))
-  ) {
-    item.children.shift();
-  }
+  const opensOnMarkerLine =
+    second?.type === "heading" || (second?.type === "list" && interruptsParagraph(second));
+  if (hidesBlockBelowMarker(item) && opensOnMarkerLine) item.children?.shift();
   writeWithoutBlankLines(item);
 }
 
-export function writtenListItem(base: NodeSchema): NodeSchema {
-  const spec = withBlockIdSpec(base);
-  return {
-    ...spec,
-    toMarkdown: {
-      ...spec.toMarkdown,
-      runner(state, node) {
-        spec.toMarkdown.runner(state, node);
-        const item = state.top()?.children?.at(-1);
-        if (item?.type === "listItem") writeItem(item);
-      },
-    },
-  };
+function writtenBlocks(container: MarkdownNode, blocks: MarkdownNode[]): MarkdownNode[] {
+  const filled = blocks.filter((block) => !isEmptyParagraph(block));
+  const [next] = filled;
+  const keepsOpening =
+    next === undefined ||
+    (container.type === "listItem" && (isTask(container) || next.type !== "paragraph"));
+  return keepsOpening && isEmptyParagraph(blocks[0]) ? [...blocks.slice(0, 1), ...filled] : filled;
 }
+
+function settleBlocks(container: MarkdownNode): void {
+  if (container.children === undefined) return;
+  for (const block of container.children) settleBlocks(block);
+  container.children = writtenBlocks(container, container.children);
+  if (container.type === "listItem") writeItem(container);
+}
+
+const writeRoot: typeof hardBreakHandlers.root = (root, parent, state, info) => {
+  settleBlocks(root as MarkdownNode);
+  return hardBreakHandlers.root(root, parent, state, info);
+};
 
 const markersUpTo = new WeakMap<object, string>();
 
@@ -154,7 +155,7 @@ const writeList: ListHandler = (list, parent, state, info) => {
   return written;
 };
 
-export const listHandlers = { list: writeList };
+export const listHandlers = { root: writeRoot, list: writeList };
 
 const nonInterruptingBlockJoin: Join = (left, right, parent) => {
   if (!("spread" in parent) || !isWords(left as MarkdownNode, parent as MarkdownNode)) return;

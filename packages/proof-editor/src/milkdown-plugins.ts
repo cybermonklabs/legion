@@ -4,7 +4,6 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { RemarkPluginRaw } from "@milkdown/kit/transformer";
 import { $markSchema, $nodeSchema, $prose, $remark } from "@milkdown/kit/utils";
 import { imageAttr, imageSchema, linkAttr, linkSchema } from "@milkdown/preset-commonmark";
-import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
 import type { Schema } from "@milkdown/prose/model";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
 import { dispatchHref, dispatchHrefAttribute } from "./dispatch-links";
@@ -19,7 +18,6 @@ import {
   withoutImageLinkMarks,
 } from "./editor/schema/linked-image";
 import { proofMarkSpecs } from "./editor/schema/proof-marks";
-import { writtenListItem } from "./empty-list-paragraph";
 import {
   type ParseRemarkOptions,
   parseRemarkSteps,
@@ -36,10 +34,6 @@ export const proofMarkPlugins: MilkdownPlugin[] = proofMarkSpecs.flatMap(([name,
 );
 
 export const dispatchMarkPlugins = $markSchema("dispatchAsk", () => dispatchAskSpec);
-
-export const writtenListItemSchema = extendListItemSchemaForTask.extendSchema(
-  (previous) => (ctx) => writtenListItem(previous(ctx))
-);
 
 export function linkedImageSchemas(nativePath?: NativeLinkPath): MilkdownPlugin[] {
   const link = nativePath === undefined ? linkSchema : nativeDispatchLinkSchema(nativePath);

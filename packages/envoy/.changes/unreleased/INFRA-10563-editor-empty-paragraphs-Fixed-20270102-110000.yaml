@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The document editor saves tasks and lists beside an empty line as it shows them.
+  A task whose words were deleted keeps its checkbox.
+  Two lists with an empty paragraph between them stay two lists.
+  The second paragraph of an item whose first paragraph is empty stays in its item.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10563

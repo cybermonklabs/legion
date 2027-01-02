@@ -35,31 +35,48 @@ function readsBackAsWritten(title: string, rows: readonly Row[]): void {
 }
 
 interface Json {
+  readonly type?: string;
   readonly attrs?: Readonly<Record<string, unknown>>;
   readonly content?: readonly Json[];
   readonly text?: string;
 }
 
-function withoutTheTasksWords({ attrs, content, ...rest }: Json, keepsBox: boolean): Json {
-  const emptied = content?.[0]?.content?.[0]?.text === "X";
-  return {
-    ...rest,
-    ...(attrs && { attrs: emptied && !keepsBox ? { ...attrs, checked: null } : attrs }),
-    ...(content && {
-      content: content
-        .filter(({ text }) => text !== "X")
-        .map((child) => withoutTheTasksWords(child, keepsBox)),
-    }),
-  };
+function isEmptyParagraph(block: Json): boolean {
+  return block.type === "paragraph" && block.content === undefined;
 }
 
-function losesOnlyItsBox(title: string, rows: readonly Row[]): void {
+function withoutEmptyParagraphs({ attrs, content, ...rest }: Json): Json {
+  if (content === undefined) return { ...rest, ...(attrs && { attrs }) };
+  const blocks = content.filter((block) => !isEmptyParagraph(block)).map(withoutEmptyParagraphs);
+  const opensBelow = rest.type === "list_item" && blocks[0]?.type !== "paragraph";
+  const held = opensBelow ? [{ type: "paragraph" }, ...blocks] : blocks;
+  const spaced = attrs?.spread === true && blocks.length > 1;
+  return { ...rest, attrs: rest.type === "list_item" ? { ...attrs, spread: spaced } : attrs, content: held };
+}
+
+function readsBackWithoutEmptyParagraphs(title: string, rows: readonly Row[]): void {
+  for (const [markdown, written] of rows) {
+    test(`${title}: ${JSON.stringify(markdown)}`, async () => {
+      const doc = engine.parseMarkdown(markdown);
+      await expectBothWrite(doc, written);
+      const held = engine.schema.nodeFromJSON(withoutEmptyParagraphs(doc.toJSON() as Json));
+      expect(withoutBlockIds(engine.parseMarkdown(written))).toEqual(withoutBlockIds(held));
+    });
+  }
+}
+
+function withoutTheWord({ content, ...rest }: Json): Json {
+  if (content === undefined) return rest;
+  return { ...rest, content: content.filter(({ text }) => text !== "X").map(withoutTheWord) };
+}
+
+function readsBackWithoutTheWord(title: string, rows: readonly Row[]): void {
   for (const [markdown, written] of rows) {
     test(`${title}: ${JSON.stringify(markdown)} without X`, async () => {
       const read = engine.parseMarkdown(markdown).toJSON() as Json;
-      await expectBothWrite(engine.schema.nodeFromJSON(withoutTheTasksWords(read, true)), written);
-      const plain = engine.schema.nodeFromJSON(withoutTheTasksWords(read, false));
-      expect(withoutBlockIds(engine.parseMarkdown(written))).toEqual(withoutBlockIds(plain));
+      const doc = engine.schema.nodeFromJSON(withoutTheWord(read));
+      await expectBothWrite(doc, written);
+      expect(withoutBlockIds(engine.parseMarkdown(written))).toEqual(withoutBlockIds(doc));
     });
   }
 }
@@ -302,13 +319,29 @@ readsBackAsWritten("bullets on one line read as no rule, and two lists stay two"
   ["- a\n  - ***\n  + ***\n\n    b", "* a\n  - ***\n  + ***\n\n    b\n"],
 ]);
 
-losesOnlyItsBox("an emptied task writes what it holds in its item", [
-  ["- a\n  - - - [ ] X\n        # h\n\n      b", "* a\n  * * * # h\n\n      b\n"],
-  ["- a\n  - - - [ ] X\n        - b\n\n      c", "* a\n  * * * * b\n\n      c\n"],
-  ["- - - [ ] X\n      # h\n\n    b", "* * * # h\n\n    b\n"],
-  ["- - - [ ] X\n\n  b", "* * -\n\n  b\n"],
-  ["- a\n\n+ - - [ ] X\n\n  b", "* a\n\n- - *\n\n  b\n"],
-  ["1. a\n1) [x] X\n   > b", "1. a\n\n1)\n   > b\n"],
+readsBackWithoutTheWord("an emptied task keeps its checkbox and what it holds", [
+  ["- [ ] X", "* [ ] []()\n"],
+  ["- a\n  - - - [ ] X\n        # h\n\n      b", "* a\n  * * * [ ] []()\n        # h\n\n      b\n"],
+  ["- a\n  - - - [ ] X\n        - b\n\n      c", "* a\n  * * * [ ] []()\n        * b\n\n      c\n"],
+  ["- - - [ ] X\n\n  b", "* * * [ ] []()\n\n  b\n"],
+  ["- a\n\n+ - - [ ] X\n\n  b", "* a\n\n- - - [ ] []()\n\n  b\n"],
+  ["1. a\n1) [x] X\n   > b", "1. a\n\n1) [x] []()\n   > b\n"],
+]);
+
+readsBackWithoutEmptyParagraphs("two lists around an empty paragraph stay two", [
+  ["- a\n\n[](/a)\n\n- b", "* a\n\n- b\n"],
+  ["1. a\n\n[](/a)\n\n3. b", "1. a\n\n3) b\n"],
+  ["- [ ] a\n\n[](/a)\n\n- [x] b", "* [ ] a\n\n- [x] b\n"],
+  ["- w\n\n  - a\n\n  [](/a)\n\n  - b", "* w\n\n  * a\n\n  - b\n"],
+  [`:::callout${note}\n- a\n\n[](/a)\n\n- b\n:::`, `:::callout${note}\n* a\n\n- b\n:::\n`],
+]);
+
+readsBackWithoutEmptyParagraphs("what follows an item's empty paragraphs stays in the item", [
+  ["- [](/a)\n\n  b", "* b\n"],
+  ["- [](/a)\n\n  b\n\n  c", "* b\n\n  c\n"],
+  ["1. a\n2. [](/a)\n\n   b", "1. a\n2. b\n"],
+  ["- [](/a)\n\n  [](/a)\n\n  # h", "* # h\n"],
+  ["- [](/a)\n\n  [](/a)\n\n  - b\n\n  c", "* * b\n\n  c\n"],
 ]);
 
 readsBackAsWritten("an empty typed block elsewhere keeps its blank line", [
