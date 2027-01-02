@@ -12,8 +12,9 @@
 #
 # The server's store (/data) lives as long as its pod (see server-job.yaml). So a code change
 # updates the ConfigMap and restarts the server's container in the same pod, which keeps /data;
-# only a change of the rendered server-job.yaml (the image, the entry or any other field; the Job
-# carries its SHA-256), or a failed Job, replaces the Job and its pod.
+# a commit whose src/ tree equals the live one changes neither; only a change of the rendered
+# server-job.yaml (the image, the entry or any other field; the Job carries its SHA-256), or a
+# failed Job, replaces the Job and its pod.
 # Last, dispatch/deploy-dispatch.sh gives the service the same URL in cluster dispatch, where Legion
 # issue pods run (CODEGRAPH_QUERY_DISPATCH_CONTEXT= with an empty value skips it).
 set -euo pipefail
@@ -69,10 +70,17 @@ bytes=$(wc -c < "$work/code.tar.gz")
 # A ConfigMap holds at most 1 MiB, and binaryData is stored base64-encoded.
 [ $(( 4 * ((bytes + 2) / 3) )) -lt 1000000 ] || die "the code archive is $bytes bytes, too large for a ConfigMap"
 sha=$(sha256sum "$work/code.tar.gz" | cut -d' ' -f1)
+# The files the server and its build Jobs run: the git tree of src/. test/deploy.test.mjs runs this one-line function
+# and code_action: keep (the live ConfigMap records the same tree and the server runs that ConfigMap's code, so a
+# test-only or docs-only commit restarts nothing and kills no build) or update. Args: the live tree, this deploy's
+# tree, the live ConfigMap's SHA-256, the running server's.
+served_tree() { git -C "$1" rev-parse "$2:$QUERY_PATH/src"; }
+code_action() { if [ -n "$1" ] && [ "$1" = "$2" ] && [ -n "$3" ] && [ "$3" = "$4" ]; then echo keep; else echo update; fi; }
+tree=$(served_tree "$repo" "$commit")
 
 kubectl create configmap codegraph-query-code --namespace "$NAMESPACE" \
   --from-file=code.tar.gz="$work/code.tar.gz" --from-literal=code.sha256="$sha" --from-literal=code.commit="$commit" \
-  --dry-run=client -o yaml \
+  --from-literal=code.tree="$tree" --dry-run=client -o yaml \
   | kubectl label --local -f - -o yaml app.kubernetes.io/name=codegraph-query app.kubernetes.io/component=code \
   > "$work/code-configmap.yaml"
 
@@ -150,7 +158,12 @@ else
   pod=$(live_pod)
   running=''
   [ -z "$pod" ] || running=$(kc exec "$pod" -c server -- cat /opt/codegraph-query/.code.sha256 2>/dev/null || true)
-  if [ -n "$pod" ] && [ "$running" != "$sha" ]; then
+  IFS=/ read -r live_tree live_commit live_sha <<< "$(kc get configmap codegraph-query-code --ignore-not-found -o jsonpath='{.data.code\.tree}/{.data.code\.commit}/{.data.code\.sha256}')" || true
+  [[ "$ENTRY" == /opt/codegraph-query/src/* ]] || live_tree=''
+  if [ -n "$pod" ] && [ "$(code_action "$live_tree" "$tree" "$live_sha" "$running")" = keep ]; then
+    echo "deploy.sh: live code commit $live_commit has the same served tree (src/ $tree) as $commit; the ConfigMap and the server stay as they are" >&2
+    sha=$live_sha commit=$live_commit
+  elif [ -n "$pod" ] && [ "$running" != "$sha" ]; then
     apply -f "$work/code-configmap.yaml"
     # The kubelet swaps a mounted ConfigMap within about a minute; wait for it, then restart the
     # server container (SIGTERM to its shell), which unpacks the new code in the same pod.

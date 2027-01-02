@@ -137,3 +137,34 @@ test("a server-job.yaml change in any field replaces the Job; the same template 
   assert.match(await action("codegraph-query", `other@sha256:${"b".repeat(64)} ${entry} ${first.sha}`, ""), /^replace: /, "a Job of another image was kept");
   assert.match(await action("codegraph-query", want, "True"), /^replace: /, "a failed Job was kept");
 });
+
+// A test-only or docs-only commit changes the archive's SHA-256 but not the files the server and its build Jobs run
+// (src/): such a deploy keeps the ConfigMap and the running server, so no in-flight build is killed.
+test("a docs-only change keeps the live code and the server; a src/ change updates and restarts them", async () => {
+  const repo = tmpdir("cgq-deploy-tree.");
+  git(repo, "init", "--quiet", "--initial-branch=main", "--template=");
+  const commit = (files) => {
+    write(repo, files);
+    git(repo, "add", "-A");
+    git(repo, "commit", "--quiet", "-m", "c");
+    return git(repo, "rev-parse", "HEAD");
+  };
+  const c1 = commit({ [`${QUERY_PATH}/src/main.mjs`]: "export {};\n", [`${QUERY_PATH}/test/a.test.mjs`]: "1\n", [`${QUERY_PATH}/deploy/README.md`]: "a\n" });
+  const docs = commit({ [`${QUERY_PATH}/test/a.test.mjs`]: "2\n", [`${QUERY_PATH}/deploy/README.md`]: "b\n" });
+  const code = commit({ [`${QUERY_PATH}/src/main.mjs`]: "export const x = 1;\n" });
+  const run = async (names, script, env) => {
+    const r = await runFunctions(names, script, { REPO: repo, ...env });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.toString().trim();
+  };
+  const tree = (c) => run(["served_tree"], 'served_tree "$REPO" "$C"', { C: c });
+  const sha = async (c) => execFileSync("sha256sum", { input: (await runFunctions(["code_archive"], 'code_archive "$REPO" "$C"', { REPO: repo, C: c })).stdout }).toString().split(" ")[0];
+  assert.notEqual(await sha(docs), await sha(c1), "the docs-only commit's archive differs, so the SHA-256 alone would restart the server");
+  const [t1, tDocs, tCode] = [await tree(c1), await tree(docs), await tree(code)];
+  assert.match(t1, /^[0-9a-f]{40}$/);
+  const action = (liveTree, newTree, liveSha, runningSha) => run(["code_action"], 'code_action "$A" "$B" "$C" "$D"', { A: liveTree, B: newTree, C: liveSha, D: runningSha });
+  assert.equal(await action(t1, tDocs, "s1", "s1"), "keep", "a docs-only change restarted the server");
+  assert.equal(await action(t1, tCode, "s1", "s1"), "update", "a src/ change kept the old code");
+  assert.equal(await action("", tDocs, "s1", "s1"), "update", "a ConfigMap without a recorded tree was kept");
+  assert.equal(await action(t1, tDocs, "s1", "s0"), "update", "a server not yet on the ConfigMap's code was kept");
+});
