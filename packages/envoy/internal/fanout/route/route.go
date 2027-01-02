@@ -142,10 +142,10 @@ const (
 // ListEntry is what route reads of one entry on a session's list subject: its kind; its topics and
 // rights; the change by which the session came (came_by); the number of its first writing, which a
 // repeat keeps, 0 reading as its own number; its Envoy-List-Write and Envoy-List-Write-Before; for a
-// handover, the session that gets the direct mail; and its own number and stored time in the log,
-// which route sets from the message. An entry counts for the log's own age, 72 hours after the log
-// stored it, after which a slice that starts later would not know it; one whose stored time is 0,
-// not known, never ends by its age.
+// handover, the session that gets the direct mail; the number from which it counts, which for an entry
+// that route reads is its own number in the log; and its stored time there. An entry counts for the
+// log's own age, 72 hours after the log stored it, after which a slice that starts later would not know
+// it; one whose stored time is 0, not known, never ends by its age.
 type ListEntry struct {
 	Session     string
 	Kind        string
