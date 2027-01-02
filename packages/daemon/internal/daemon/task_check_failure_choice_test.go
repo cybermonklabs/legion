@@ -135,8 +135,8 @@ func TestACIFailureRetriesASavedReportedProducer(t *testing.T) {
 
 func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 	for _, tc := range []struct {
-		name                                        string
-		successor, fallback, lost, accepted, unread bool
+		name                                                      string
+		successor, fallback, lost, accepted, unread, vacantAtMove bool
 	}{
 		{name: "the same worker reclaims the named role"},
 		{name: "the next worker claims the named role", successor: true},
@@ -145,6 +145,7 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 		{name: "the worker reclaims the role after an accepted reply was lost", lost: true, accepted: true},
 		{name: "the next worker is not told of a send that the worker read after its accepted reply was lost", successor: true, lost: true, accepted: true},
 		{name: "the next worker claims the role after the worker left unread a send whose accepted reply was lost", successor: true, lost: true, accepted: true, unread: true},
+		{name: "the next worker is told under a key of its own after the role refused the first key at the move", lost: true, vacantAtMove: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -301,6 +302,63 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 					live.wantStored(t, "after the worker's receipt", summary, 0, 0)
 				}
 				release()
+				if tc.vacantAtMove {
+					// The worker's process ends after the send whose reply was lost, and the next worker's launch
+					// is recorded while the role is vacant. The notice moves on under the first key, and the role
+					// service refuses it for good. The key is given up with that refusal, so once the next worker
+					// holds the role the notice reaches it under a key of its own, not the refused one again.
+					const next = "ses_claims_next"
+					if err := st.EndUnstartedTaskLaunch(ctx, launch); err != nil {
+						t.Fatal(err)
+					}
+					tag, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("record the end of the first worker's process: %v (%v)", tag, err)
+					}
+					nextID := launch.TaskLaunch
+					nextID.Launch++
+					nextLaunch, err := st.ReserveTaskLaunch(ctx, nextID, launch.TeamRun, role)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := st.RecordTaskSession(ctx, nextLaunch, next); err != nil {
+						t.Fatal(err)
+					}
+					var keys []string
+					send := func(what string) error {
+						t.Helper()
+						now = now.Add(time.Hour)
+						after := reopen()
+						after.notices = ciRolePublisher{pub, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+							keys = append(keys, key)
+							return pub.Publish(ctx, topic, message, payload, key)
+						}}
+						row := claimedRow(t, after, id)
+						answer := after.execute(ctx, row)
+						after.settle(ctx, row, answer)
+						t.Logf("%s: keys %q, answer %v", what, keys, answer)
+						return answer
+					}
+					if answer := send("the move while the role is vacant"); !errors.Is(answer, notify.ErrNoHolder) {
+						t.Fatalf("the moved notice at vacancy = %v, want the unclaimed refusal", answer)
+					}
+					if len(keys) != 1 || keys[0] != firstKey {
+						t.Fatalf("the moved notice went out as %q, want the first key %q", keys, firstKey)
+					}
+					nextEpoch := live.claimsAs(t, string(role), next)
+					keys = nil
+					send("the retry once the next worker holds the role")
+					if len(keys) != 1 || keys[0] == firstKey {
+						t.Fatalf("the retry went out as %q, want a key of %s in place of the refused first key %q", keys, next, firstKey)
+					}
+					if page := readRoleMail(next, nextEpoch); len(page.Copies) != 1 || !strings.Contains(page.Copies[0].Body, summary) {
+						t.Fatalf("%s reads %+v, want exactly one copy of the notice", next, page.Copies)
+					}
+					if _, pending := outboxRowOf(t, st.Pool(), id); pending {
+						t.Fatal("the notice remained pending")
+					}
+					return
+				}
 				if !moved {
 					now = now.Add(time.Hour)
 					after := reopen()
