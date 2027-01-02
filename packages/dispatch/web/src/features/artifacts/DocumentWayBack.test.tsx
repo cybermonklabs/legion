@@ -275,12 +275,10 @@ test("correcting the title back to one a stopped correction carried goes under i
   let answering = false;
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input, bounds) => {
     const key = bounds?.key ?? "";
-    let answer = answers.get(key);
-    if (answer === undefined) {
-      stored = { ...stored, name: input.name };
-      answer = documentRow(stored);
-      answers.set(key, answer);
-    }
+    const earlier = answers.get(key);
+    if (earlier === undefined) stored = { ...stored, name: input.name };
+    const answer = earlier ?? documentRow(stored);
+    answers.set(key, answer);
     return answering
       ? held.answer(() => answer)
       : Promise.reject(

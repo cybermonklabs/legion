@@ -7,6 +7,7 @@ import type {
 } from "@legion/contracts";
 import type {
   ArtifactReadV2,
+  ArtifactV2,
   PageOfArtifactV2,
   PageOfVersion,
 } from "@legion/contracts/dispatch-api-v2";

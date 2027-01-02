@@ -5,7 +5,6 @@ import type {
   DisplayTree,
   GraphReferences,
   IssueReferenceSummary,
-  MessageRead,
 } from "@legion/contracts";
 import type { ArchitectureComponentRead } from "@legion/contracts/dispatch-api-v2";
 import {
@@ -79,7 +78,7 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { WHOLE_TEXT } from "./task-comments";
-import { excerptSource, isSessionMessage, type TextSource, textSourceOf } from "./text-references";
+import { excerptSource, isSessionPost, type TextSource, textSourceOf } from "./text-references";
 import { useTreeRowWords } from "./tree-row-words";
 
 export function useNewIssuePageFreshness(): typeof EVENT_FRESH | undefined {
@@ -135,13 +134,6 @@ type ShownTarget = Omit<
 
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
 
-export const messageQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({
-    queryKey: ["issue-message", key, id],
-    queryFn: () => api.getMessage(key ?? "", id ?? ""),
-    ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
-  });
-
 export const askQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: [ASK_LOOKUP_KEY, id],
@@ -162,9 +154,6 @@ const askReferenceQuery = (id: string | undefined) =>
 const commentReferenceQuery = (id: string | undefined) =>
   queryOptions({ ...commentQuery(id), ...EVENT_FRESH });
 
-const messageReferenceQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({ ...messageQuery(key, id), ...EVENT_FRESH });
-
 export interface ReferenceData {
   readonly issue: IssueReferenceSummary | undefined;
   readonly artifact: ReferenceArtifact | undefined;
@@ -172,7 +161,7 @@ export interface ReferenceData {
   readonly markdownTree: DisplayTree | undefined;
   readonly ask: AskRead | undefined;
   readonly comment: CommentRead | undefined;
-  readonly message: MessageRead | undefined;
+  readonly message: CommentRead | undefined;
   readonly block: GraphReferences | undefined;
   readonly component: ArchitectureComponentRead | undefined;
   readonly sessionTitle: string | undefined;
@@ -221,7 +210,7 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       return;
     }
     case "message":
-      void queryClient.prefetchQuery(messageReferenceQuery(route.key, route.id));
+      void queryClient.prefetchQuery(commentReferenceQuery(route.id));
       return;
     case "ask":
       void queryClient.prefetchQuery(askReferenceQuery(route.id));
@@ -350,7 +339,7 @@ export function useReferenceData(
       : message !== undefined
         ? {
             slot: "messageQueryResult",
-            options: messageReferenceQuery(message.key, message.id),
+            options: commentReferenceQuery(message.id),
           }
         : documentSummary !== undefined
           ? { slot: "projectDocument", options: documentSummary }
@@ -459,7 +448,7 @@ export function useReferenceData(
       ? undefined
       : goneBlockPost.kind === "comment"
         ? comment?.data?.comment
-        : messageQueryResult?.data?.message;
+        : messageQueryResult?.data?.comment;
   const blockDeletion =
     documentBlockDeletion ??
     (goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post));
@@ -535,7 +524,7 @@ export function useReferenceHeadline(
     markdown,
     TITLE_NAMING,
     false,
-    isSessionMessage(source)
+    isSessionPost(source)
   );
 }
 
@@ -598,12 +587,12 @@ export function useReferenceTarget(
       authoredTree = block === undefined ? undefined : blockTextTree(block.node);
       break;
     case "message":
-      authored = message?.message.body;
-      authoredTree = message?.message.body_tree;
+      authored = message?.comment.body;
+      authoredTree = message?.comment.body_tree;
       break;
   }
   const post =
-    kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
+    kind === "comment" ? comment?.comment : kind === "message" ? message?.comment : undefined;
   const deleted =
     kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
@@ -635,8 +624,8 @@ export function useReferenceTarget(
   if (kind === "message") {
     shown = {
       title: plainHeadlineText(headline),
-      description: message?.message.body,
-      descriptionTree: message?.message.body_tree,
+      description: message?.comment.body,
+      descriptionTree: message?.comment.body_tree,
       picture: undefined,
     };
   } else if (kind === "session") {

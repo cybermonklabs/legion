@@ -18,6 +18,7 @@ import { listedRows } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
@@ -649,7 +650,7 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
   }
 });
 
-test("New document leaves the focus where the reader moved it while Create was out", async () => {
+test("while Create is out New document is held and a press on it leaves the form, and the answer leaves the focus where the reader moved it", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
   const answer = Promise.withResolvers<ArtifactUploadResponse>();
@@ -662,6 +663,11 @@ test("New document leaves the focus where the reader moved it while Create was o
     await user.paste("Design notes");
     await user.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalled());
+    const opener = screen.getByRole<HTMLButtonElement>("button", { name: "New document" });
+    expect(heldNotDisabled(opener, "New document")).toBe(true);
+    expect(opener).toHaveAttribute("aria-busy", "true");
+    await user.click(opener);
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Design notes");
     const filter = screen.getByRole("searchbox", { name: "Filter artifacts" });
     await user.click(filter);
 

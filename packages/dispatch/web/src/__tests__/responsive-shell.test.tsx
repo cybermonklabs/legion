@@ -118,7 +118,7 @@ const originalApi = {
   getMyAgentState: api.getMyAgentState,
   getMyInbox: api.getMyInbox,
   getMyState: api.getMyState,
-  listAgentMessages: api.listAgentMessages,
+  listAgentComments: api.listAgentComments,
   listAgentStates: api.listAgentStates,
   listAgents: api.listAgents,
   listArtifacts: api.listArtifacts,
@@ -692,7 +692,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   api.getMyAgentState = async () => ({
     "planner-session": { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 },
   });
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(
     390,
     0,
@@ -773,7 +773,7 @@ test("the column and the narrow rail draw their buttons with the shared controls
 test("the open agents and their narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
   const column = await screen.findByTestId("open-agents-column");
   const beside = await within(column).findByRole("button", { name: "Open Planner to the side" });
@@ -802,7 +802,7 @@ const drawn = (control: HTMLElement) => ({
 
 test("the Open agents button, an open agent's buttons and a pane's open beside draw their signs as shapes", async () => {
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
   const column = await screen.findByTestId("open-agents-column");
   const button = (name: string) => within(column).findByRole("button", { name });
@@ -831,7 +831,7 @@ test.each([
 ] as const)("Open next agent to the side, %s", async (_, open) => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   window.sessionStorage.setItem("dispatch.agents.open:alice", JSON.stringify(open));
   const rect = Element.prototype.getBoundingClientRect;
   const wide = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -874,7 +874,7 @@ test.each([
 
 test("Open next agent to the side keeps the focus and says why when, on a wide window, the room for the panes becomes too narrow for two", async () => {
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   window.sessionStorage.setItem(
     "dispatch.agents.open:alice",
     JSON.stringify(["planner-session", "reviewer-session"])

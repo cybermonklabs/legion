@@ -1,5 +1,4 @@
 import type { Artifact } from "@legion/contracts";
-import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api } from "../../api/client";

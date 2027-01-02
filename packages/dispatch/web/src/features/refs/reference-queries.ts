@@ -1,10 +1,10 @@
 import type {
   ArtifactText,
   ArtifactVersionContent,
+  CommentRead,
   GraphReferences,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
-  MessageRead,
   ReferenceQuestions,
 } from "@legion/contracts";
 import type { ArtifactV2, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
@@ -382,8 +382,8 @@ type FourSlotQueryTypes = {
     key: FourSlotQueryKey;
   };
   messageQueryResult: {
-    raw: MessageRead;
-    data: MessageRead;
+    raw: CommentRead;
+    data: CommentRead;
     key: FourSlotQueryKey;
   };
   projectDocument: {

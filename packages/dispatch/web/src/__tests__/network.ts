@@ -106,7 +106,6 @@ const shellHandlers: RequestHandler[] = [
 const SINGLE_READS = [
   "v1/asks/*",
   "v1/comments/*",
-  "v1/issues/*/messages/*",
   "v1/issues/*/summary",
   "v1/projects/*/architecture",
   "v1/reference-targets",
@@ -146,7 +145,7 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
   }
   const { path, route, url } = named;
   const query = url.searchParams;
-  const [, , second = "", , fourth = ""] = path;
+  const [, , second = ""] = path;
   const slug = query.get("slug") ?? "";
   const single = async (): Promise<unknown> => {
     switch (route) {
@@ -154,8 +153,6 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
         return api.getAsk(second);
       case "v1/comments/*":
         return api.getComment(second);
-      case "v1/issues/*/messages/*":
-        return api.getMessage(second, fourth);
       case "v1/issues/*/summary":
         return api.getIssueSummary(second);
       case "v1/reference-targets":
