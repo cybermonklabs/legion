@@ -76,7 +76,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	names, err := refs.TargetNames(ctx, s.StoreOf(ctx).Pool, who, named, s.Deps.Origins)
+	names, err := refs.TargetNames(ctx, s.Deps.Store.Pool, who, named, s.Deps.Origins)
 	if err != nil {
 		return nil, err
 	}
