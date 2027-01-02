@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/dispatchlauncher"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
@@ -33,12 +34,30 @@ func TestMain(m *testing.M) {
 func testProgram(frame testFrame) *clikit.Program {
 	root := &cobra.Command{Use: "dispatch", Short: "Coordinate work in Dispatch"}
 	p := &clikit.Program{Root: root, Version: "test", Settings: &clikit.Settings{}, HeldRights: func() ([]clikit.Right, bool) { return nil, false }}
-	p.Migration = MigrationRows()
-	Add(p, root, frame)
+	Add(testRegistrar{program: p, frame: frame})
 	return p
 }
 
+type testRegistrar struct {
+	dispatchcli.Registrar
+	program *clikit.Program
+	frame   dispatchcli.Frame
+}
+
+func (r testRegistrar) Program() *clikit.Program { return r.program }
+func (r testRegistrar) Root() *cobra.Command     { return r.program.Root }
+func (r testRegistrar) Frame() dispatchcli.Frame { return r.frame }
+
+func (r testRegistrar) Migrate(rows ...clikit.MigrationRow) {
+	r.program.Migration = append(r.program.Migration, rows...)
+}
+
 type testFrame struct{}
+
+var (
+	_ dispatchcli.AddGroup = Add
+	_ dispatchcli.Frame    = testFrame{}
+)
 
 func forbidFrameRead() {
 	if os.Getenv("TEST_NO_FRAME_READS") == "1" {

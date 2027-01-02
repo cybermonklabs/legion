@@ -2,12 +2,13 @@ package launchercmd
 
 import (
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
 const waitRoute = "/api/v2/issues/{key}/workflow/waits/{id}"
 
-func addTaskWait(program *clikit.Program, parent *cobra.Command, frame Frame) {
+func addTaskWait(program *clikit.Program, parent *cobra.Command, frame dispatchcli.Frame) {
 	cmd := &cobra.Command{Use: "wait", Short: "Save what the current task is waiting for"}
 	out := clikit.AddOutputFlags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error { return runTaskWait(cmd, frame, out) }

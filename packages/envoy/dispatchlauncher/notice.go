@@ -5,13 +5,14 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
 )
 
 func noticeWait(ctx context.Context, opts WriteOptions, key string) error {
 	ctx, cancel := saveDeadline(ctx, opts.Clock, 5*time.Second)
 	defer cancel()
-	req := launcherwire.DeclareWaitRequest{ID: saveUUIDKey(), Key: key}
+	req := launcherwire.DeclareWaitRequest{ID: uuid.NewString(), Key: key}
 	line, err := (Socket{Path: opts.SocketPath}).Ask(ctx, req)
 	if err != nil {
 		var failure *Error

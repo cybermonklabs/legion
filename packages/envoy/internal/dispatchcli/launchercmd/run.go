@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchlauncher"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchdaemon"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/spf13/cobra"
@@ -63,7 +64,7 @@ func daemonError(err error) error {
 	}
 }
 
-func managedSocket(cmd *cobra.Command, frame Frame) (dispatchlauncher.Socket, error) {
+func managedSocket(cmd *cobra.Command, frame dispatchcli.Frame) (dispatchlauncher.Socket, error) {
 	path := frame.Getenv(launcherSocket)
 	if path == "" {
 		code := "LAUNCHER_REQUIRED"
@@ -78,7 +79,7 @@ func managedSocket(cmd *cobra.Command, frame Frame) (dispatchlauncher.Socket, er
 	return dispatchlauncher.Socket{Path: path}, nil
 }
 
-func agentIdentity(cmd *cobra.Command, frame Frame) (launcherwire.AgentIdentity, dispatchlauncher.Socket, error) {
+func agentIdentity(cmd *cobra.Command, frame dispatchcli.Frame) (launcherwire.AgentIdentity, dispatchlauncher.Socket, error) {
 	socket, err := managedSocket(cmd, frame)
 	if err != nil {
 		return launcherwire.AgentIdentity{}, socket, err
@@ -108,21 +109,21 @@ type doFunc func(*http.Request) (*http.Response, error)
 
 func (f doFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
 
-func dispatchTransport(frame Frame, cmd *cobra.Command, session string) dispatchlauncher.Doer {
+func dispatchTransport(frame dispatchcli.Frame, cmd *cobra.Command, session string) dispatchlauncher.Doer {
 	return doFunc(func(req *http.Request) (*http.Response, error) {
 		req.Header.Set("User-Agent", userAgent(cmd, frame))
 		return frame.DispatchDoer(session).Do(req)
 	})
 }
 
-func userAgent(cmd *cobra.Command, frame Frame) string {
+func userAgent(cmd *cobra.Command, frame dispatchcli.Frame) string {
 	if value := frame.UserAgent(cmd.CommandPath()); value != "" {
 		return value
 	}
 	return clikit.UserAgent(cmd, cmd.Root().Version)
 }
 
-func newDaemonClient(cmd *cobra.Command, frame Frame) dispatchdaemon.Client {
+func newDaemonClient(cmd *cobra.Command, frame dispatchcli.Frame) dispatchdaemon.Client {
 	return dispatchdaemon.Client{Getenv: frame.Getenv, Clock: frame.Clock(), UserAgent: userAgent(cmd, frame), Files: frame}
 }
 
@@ -144,7 +145,7 @@ func daemonInput(cmd *cobra.Command, flag string) dispatchdaemon.Input {
 	return dispatchdaemon.Input{Inline: given(cmd, flag), File: given(cmd, flag+"-file")}
 }
 
-func readBody(cmd *cobra.Command, frame Frame) ([]byte, error) {
+func readBody(cmd *cobra.Command, frame dispatchcli.Frame) ([]byte, error) {
 	if value := given(cmd, "body"); value != nil {
 		return []byte(*value), nil
 	}

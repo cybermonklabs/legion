@@ -2,11 +2,12 @@ package launchercmd
 
 import (
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchdaemon"
 	"github.com/spf13/cobra"
 )
 
-func runPlanRegister(cmd *cobra.Command, frame Frame, out *clikit.Output, ref string) error {
+func runPlanRegister(cmd *cobra.Command, frame dispatchcli.Frame, out *clikit.Output, ref string) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	client := newDaemonClient(cmd, frame)
 	if !dry {

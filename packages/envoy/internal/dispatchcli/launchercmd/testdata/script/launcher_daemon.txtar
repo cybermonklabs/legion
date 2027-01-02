@@ -7,6 +7,8 @@ env TEST_MISSING_OPERATION=
 dispatch-exit 0 plan register DSP-1/plan@v3 --json --fields /plan/version
 stdout '^\{"/plan/version":3\}$'
 fixture-counts 0 0 1 1 1
+fixture-requests dispatch dispatch.json
+grep '"user_agent": "dispatch/test dispatch plan register",' dispatch.json
 fixture-sized list 1048577 oversize.json
 dispatch-exit 2 plan register DSP-1/plan@v3 --archives-json-file oversize.json
 stderr '1,048,576'

@@ -2,12 +2,14 @@
 package launchercmd
 
 import (
-	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
 // Add registers the launcher and daemon leaves. Set the frame's other Before hook first.
-func Add(program *clikit.Program, root *cobra.Command, frame Frame) {
+func Add(r dispatchcli.Registrar) {
+	program, root, frame := r.Program(), r.Root(), r.Frame()
+	r.Migrate(MigrationRows()...)
 	agent := group(root, "agent", "Inspect the calling agent")
 	task := group(root, "task", "Work on a Legion task")
 	plan := group(root, "plan", "Work with Legion plans")

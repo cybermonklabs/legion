@@ -8,11 +8,12 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchlauncher"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/spf13/cobra"
 )
 
-func runTaskStart(cmd *cobra.Command, frame Frame, out *clikit.Output) error {
+func runTaskStart(cmd *cobra.Command, frame dispatchcli.Frame, out *clikit.Output) error {
 	socket, err := managedSocket(cmd, frame)
 	if err != nil {
 		return err

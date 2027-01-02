@@ -29,6 +29,7 @@ fixture-counts 5 0 6 0 0
 fixture-requests dispatch dispatch.json
 grep '"query": "reported=cccccccc-cccc-4ccc-8ccc-cccccccccccc%3A1"' dispatch.json
 grep '"login": "Worker aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"' dispatch.json
+grep '"user_agent": "dispatch/test dispatch task start",' dispatch.json
 grep 'GET /api/internal/agents/\{session_id\}/task \[reported\]' operations.log
 env TEST_DETECTED_SESSION=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
 dispatch-exit 1 task start

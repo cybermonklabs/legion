@@ -2,10 +2,11 @@ package launchercmd
 
 import (
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
-func addReport(program *clikit.Program, root *cobra.Command, frame Frame) {
+func addReport(program *clikit.Program, root *cobra.Command, frame dispatchcli.Frame) {
 	cmd := &cobra.Command{Use: "report", Short: "Submit a report for the launcher-managed task"}
 	out := clikit.AddOutputFlags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error { return runReport(cmd, frame, out) }

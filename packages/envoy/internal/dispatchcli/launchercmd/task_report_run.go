@@ -6,10 +6,11 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchlauncher"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
-func runTaskReport(cmd *cobra.Command, frame Frame, out *clikit.Output) error {
+func runTaskReport(cmd *cobra.Command, frame dispatchcli.Frame, out *clikit.Output) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	if dry {
 		return printDryRun(cmd)
@@ -18,7 +19,7 @@ func runTaskReport(cmd *cobra.Command, frame Frame, out *clikit.Output) error {
 	return emitSaved(cmd, out, result, err)
 }
 
-func submitReport(cmd *cobra.Command, frame Frame) (dispatchlauncher.SendResult, error) {
+func submitReport(cmd *cobra.Command, frame dispatchcli.Frame) (dispatchlauncher.SendResult, error) {
 	body, err := readBody(cmd, frame)
 	if err != nil {
 		return dispatchlauncher.SendResult{}, err
@@ -30,7 +31,7 @@ func submitReport(cmd *cobra.Command, frame Frame) (dispatchlauncher.SendResult,
 	return dispatchlauncher.Report(cmd.Context(), opts, body)
 }
 
-func writeOptions(cmd *cobra.Command, frame Frame, route string) (dispatchlauncher.WriteOptions, error) {
+func writeOptions(cmd *cobra.Command, frame dispatchcli.Frame, route string) (dispatchlauncher.WriteOptions, error) {
 	identity, socket, err := agentIdentity(cmd, frame)
 	if err != nil {
 		return dispatchlauncher.WriteOptions{}, err

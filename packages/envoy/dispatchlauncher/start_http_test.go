@@ -100,8 +100,6 @@ type startDoer struct {
 }
 
 func (d *startDoer) Do(req *http.Request) (*http.Response, error) {
-	req.Header.Set("Authorization", "Bearer worker-fixture")
-	req.Header.Set("User-Agent", "dispatch/fixture task start")
 	d.calls = append(d.calls, startCall{req.Method, req.URL.EscapedPath(), req.URL.RawQuery, req.Header.Clone(), req.Body != nil, d.clock.Now()})
 	if got := d.launcher.startRequests(); len(got) != 1 {
 		d.t.Errorf("HTTP started after %d socket requests, want exactly one: %q", len(got), got)
@@ -135,8 +133,8 @@ func (d *startDoer) startAssert(t *testing.T, count int, query string) {
 		if call.method != "GET" || call.path != path || call.query != query || call.body {
 			t.Errorf("HTTP call %d = %s %s?%s body=%t, want GET %s?%s with no body", i+1, call.method, call.path, call.query, call.body, path, query)
 		}
-		if call.headers.Get("Authorization") != "Bearer worker-fixture" || call.headers.Get("User-Agent") != "dispatch/fixture task start" || call.headers.Get("Idempotency-Key") != "" {
-			t.Errorf("HTTP call %d headers = %v, want worker credential and command user agent", i+1, call.headers)
+		if call.headers.Get("Idempotency-Key") != "" {
+			t.Errorf("HTTP call %d has an idempotency key on a read", i+1)
 		}
 	}
 }

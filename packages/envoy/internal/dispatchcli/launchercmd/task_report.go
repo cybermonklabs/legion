@@ -2,12 +2,13 @@ package launchercmd
 
 import (
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
 const reportRoute = "/api/v2/issues/{key}/runs/{run}/reports"
 
-func addTaskReport(program *clikit.Program, parent *cobra.Command, frame Frame) {
+func addTaskReport(program *clikit.Program, parent *cobra.Command, frame dispatchcli.Frame) {
 	cmd := &cobra.Command{Use: "report", Short: "Save and submit the current task's report"}
 	out := clikit.AddOutputFlags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error { return runTaskReport(cmd, frame, out) }

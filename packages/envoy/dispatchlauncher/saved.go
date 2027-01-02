@@ -2,7 +2,7 @@ package dispatchlauncher
 
 import (
 	"context"
-	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
 )
 
@@ -35,12 +36,13 @@ type WriteOptions struct {
 func saveFailure(code, detail string) error { return &Error{Code: code, Detail: detail} }
 func saveUsage(code, detail string) error   { return &Error{Code: code, Detail: detail, exit: 2} }
 
-func saveUUIDKey() string {
-	var key [16]byte
-	rand.Read(key[:])
-	key[6] = key[6]&0x0f | 0x40
-	key[8] = key[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", key[:4], key[4:6], key[6:8], key[8:10], key[10:])
+func saveUUIDKey(now time.Time) string {
+	key := uuid.New()
+	millis := uint64(now.UnixMilli())
+	binary.BigEndian.PutUint16(key[:2], uint16(millis>>32))
+	binary.BigEndian.PutUint32(key[2:6], uint32(millis))
+	key[6] = key[6]&0x0f | 0x70
+	return key.String()
 }
 
 func saveReadRegular(path string) ([]byte, error) {

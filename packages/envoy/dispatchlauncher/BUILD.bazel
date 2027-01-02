@@ -18,10 +18,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/dispatchlauncher",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/dispatchclient",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/launcherwire",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -42,5 +44,8 @@ go_test(
         "wait_test.go",
     ],
     embed = [":dispatchlauncher"],
-    deps = ["//packages/envoy/launcherwire"],
+    deps = [
+        "//packages/envoy/launcherwire",
+        "@com_github_google_uuid//:uuid",
+    ],
 )
