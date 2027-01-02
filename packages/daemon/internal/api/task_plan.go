@@ -348,7 +348,10 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
 	if task.MissingParent != "" || len(task.Unresolved) != 0 {
 		return dispatch.WorkflowTask{}, errors.New("a task names a prerequisite or parent outside its selected plan")
 	}
-	definition := roles[input.Role]
+	definition, defined := roles[input.Role]
+	if !defined {
+		return dispatch.WorkflowTask{}, errors.New("a task names a role that neither the plan nor the deployment defines")
+	}
 	typ := string(definition.Type)
 	if input.Role == "joiner" {
 		typ = "joining"
