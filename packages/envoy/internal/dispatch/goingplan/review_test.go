@@ -88,3 +88,20 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 		t.Error("a write of an earlier plan, which the person saw, passed as this plan's own")
 	}
 }
+
+func TestReviewOnlyARowThatMovesAnIssueInOrOutOfWhatAStopReachesExcusesMoreStops(t *testing.T) {
+	t.Parallel()
+	for status, excused := range map[string]bool{"done": true, "in_progress": false, "backlog": false} {
+		child := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/issues/DEMO-2","body":{"status":"`+status+`"}}`)
+		child.Observation = Observation{Item: "DEMO-2", Issue: "DEMO-2", Before: json.RawMessage(`{"status":"todo"}`), After: json.RawMessage(`{"status":"` + status + `"}`)}
+		parent := callRow(t, 1, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"status":"backlog"}}`)
+		parent.Class = goingtools.Field
+		parent.Observation = Observation{Item: "DEMO-1", Issue: "DEMO-1", Before: json.RawMessage(`{"status":"todo"}`), After: json.RawMessage(`{"status":"backlog"}`),
+			Also: "Also stops 1 open issue under it."}
+		now := parent.Observation
+		now.Also, now.Under = "Also stops 2 open issues under it.", []string{"DEMO-2", "DEMO-3"}
+		if got := movedAlso(parent, now, Plan{Number: 1, Rows: []Row{child, parent}}, []Landing{{Plan: 1, Row: 0}}); got != excused {
+			t.Errorf("after DEMO-2 went from todo to %s, a second stopped issue under DEMO-1 is excused: %v, want %v", status, got, excused)
+		}
+	}
+}
