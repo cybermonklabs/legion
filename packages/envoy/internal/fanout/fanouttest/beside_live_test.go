@@ -5,6 +5,7 @@ package fanouttest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -19,12 +20,12 @@ import (
 )
 
 // troubledStream is a stream some of whose servers have trouble: the first consumer stands on one that has only the
-// entries under shows, silent questions for the stream's state wait for an answer in vain, and refused requests end
-// without one at once.
+// entries under shows, silent questions for the stream's state wait for an answer in vain, refused requests end without
+// one at once, and led questions for the state are answered by a server that does not lead and has nothing.
 type troubledStream struct {
 	jetstream.Stream
-	shows           string
-	silent, refused int
+	shows                string
+	silent, refused, led int
 }
 
 func (s *troubledStream) OrderedConsumer(ctx context.Context, cfg jetstream.OrderedConsumerConfig) (jetstream.Consumer, error) {
@@ -51,7 +52,14 @@ func (s *troubledStream) Info(ctx context.Context, opts ...jetstream.StreamInfoO
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return s.Stream.Info(ctx, opts...)
+	info, err := s.Stream.Info(ctx, opts...)
+	if s.led--; s.led >= 0 && err == nil {
+		other := *info
+		other.State = jetstream.StreamState{}
+		other.Cluster = &jetstream.ClusterInfo{Leader: "leads", Replicas: []*jetstream.PeerInfo{{Name: "leads"}}}
+		info = &other
+	}
+	return info, err
 }
 
 func makeBoth(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
@@ -120,13 +128,82 @@ func TestAReadAfterTheLoadAsksAgainWhereAQuestionGetsNoAnswer(t *testing.T) {
 	if _, err := js.PublishMsg(list, nats.Context(ctx)); err != nil {
 		t.Fatal(err)
 	}
-	trouble.refused = 1
+	b.log.within = 100 * time.Millisecond
+	trouble.silent, trouble.refused, trouble.led = 1, 1, 1
 	if seqs, stored, err := b.ListsStood(ctx, FixtureLists{}, w, 0); err != nil || !slices.Contains(seqs, 1) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
-		t.Errorf("after a question without an answer the lists stand at %v, as %+v, %v; want the one of the change at 1", seqs, stored, err)
+		t.Errorf("after three questions without the answer of its leader the lists stand at %v, as %+v, %v; want the one of the change at 1", seqs, stored, err)
 	}
 	trouble.refused = 1
 	if times, err := b.LogTimes(ctx, 1, 1); err != nil || len(times) != 1 {
 		t.Errorf("after a question without an answer the log gives %d times, %v; want the one of its entry", len(times), err)
+	}
+}
+
+func TestOnlyTheLeaderTellsTheLastCopyAndItsClock(t *testing.T) {
+	t.Parallel()
+	b, trouble, js := openTroubled(t)
+	ctx := testnats.Context(t)
+	if _, err := js.Publish(native.SessionMailboxPrefix+"a.b", nil, nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	b.mailboxes.Stream = &troubledStream{Stream: b.mailboxes.Stream, led: 1}
+	if last, err := b.LastCopy(ctx); err != nil || last != 1 {
+		t.Errorf("after the answer of a server that does not lead the newest entry is %d, %v; want 1", last, err)
+	}
+	trouble.led = 1
+	if reading, err := b.readClocks(ctx); !errors.Is(err, bus.ErrNotFromLeader) {
+		t.Errorf("the clock of a server that does not lead gives the reading %+v, %v; want none", reading, err)
+	}
+}
+
+func TestAReadWhoseStreamIsGoneEnds(t *testing.T) {
+	t.Parallel()
+	b, _, js := openTroubled(t)
+	ctx := testnats.Context(t)
+	const all = 1500
+	for range all {
+		if _, err := js.PublishAsync("notifications.agent.a", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-js.PublishAsyncComplete()
+	ended := make(chan error, 1)
+	go func() {
+		gone := false
+		ended <- b.log.eachHeader(ctx, 1, all, func(jetstream.Msg, *jetstream.MsgMetadata) error {
+			if gone {
+				return nil
+			}
+			gone = true
+			return js.DeleteStream(bus.Stream, nats.Context(ctx))
+		})
+	}()
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Errorf("a stream that went away while it was read gave all %d entries", all)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the read of a stream that is gone goes on")
+	}
+}
+
+func TestALoadEndsSoonAfterAMessageWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	ctx, conn := testnats.Context(t), testnats.Connect(t, url)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.agent.>"}, NoAck: true}, nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	w := readWindow(t, replayOf(t, []string{"a"}, messageAt(1, 0, "notifications.agent.a", 0), messageAt(2, time.Second, "notifications.agent.a", 0), messageAt(3, time.Minute, "notifications.agent.a", 0)),
+		Arrangement{Name: "test", Span: time.Hour, Sets: 1, Paced: true, NoConditions: true})
+	loaded, err := Load(ctx, conn, w, LoadConfig{Shared: true, NoLists: true, AnswerWithin: 200 * time.Millisecond})
+	if !errors.Is(err, ErrAnswer) || loaded == nil || len(loaded.Seqs) != 0 || loaded.Refused != 0 || loaded.Seconds > 30 {
+		t.Errorf("the log took the messages and answered none: %v with %+v; want the log's failure long before the third message is due", err, loaded)
 	}
 }
 
