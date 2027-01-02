@@ -3126,7 +3126,7 @@ export class DispatchClient {
     try {
       read = await this.#read(
         ["api", "v2", "issues", await this.#resolveIssue(issue)],
-        { include: "check_in" },
+        { include: "check_in", exclude: "artifacts" },
         { noRouteStands: true }
       );
     } catch (error) {

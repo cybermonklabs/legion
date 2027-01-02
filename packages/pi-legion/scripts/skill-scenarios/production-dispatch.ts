@@ -6,12 +6,14 @@ import type {
   Ask,
   Comment,
   IssueDetails,
-  IssueSummary,
   MessageRead,
 } from "@legion/contracts";
+import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
 import { outage } from "@legion/contracts/http-status";
+import { everyRow } from "@legion/contracts/whole-list";
 import { credentialDeadline, type RequestCredential } from "@legion/envoy-client/bearer";
 import { type DispatchEnvironment, dispatchSettings } from "@legion/envoy-client/dispatch-config";
+import { listMoved } from "@legion/envoy-client/dispatch-http";
 import { envoyConfigPath, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
 import { messageFor } from "@legion/envoy-client/errors";
 
@@ -110,12 +112,14 @@ export class ProductionDispatch {
     return this.#get(route);
   }
 
-  async issues(): Promise<IssueSummary[]> {
-    const answer = await this.#get<unknown>(["api", "v1", "issues"]);
-    if (!Array.isArray(answer)) {
-      throw new Error("GET /api/v1/issues answered something other than a JSON array of issues");
-    }
-    return answer as IssueSummary[];
+  issues(): Promise<IssueListItemV2[]> {
+    const route = ["api", "v2", "issues"];
+    return everyRow<IssueListItemV2>(
+      ({ limit, offset }) =>
+        this.#get(route, { sort: "created", limit: `${limit}`, offset: `${offset}` }),
+      ({ key }) => key,
+      listMoved(route)
+    );
   }
 
   issue(key: string): Promise<IssueDetails> {

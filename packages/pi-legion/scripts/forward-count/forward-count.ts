@@ -1303,15 +1303,19 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function listIssues(
+function listIssues(
   dispatch: DispatchReader,
   project: string,
   from: string
 ): Promise<{ key: string }[]> {
-  const query = new URLSearchParams({ project, updated_since: `${from}T00:00:00Z` });
-  const issues = await dispatch.get<unknown>(`/api/v1/issues?${query}`);
-  if (!Array.isArray(issues)) throw new ReadFailed("the issue listing is not an array");
-  return issues as { key: string }[];
+  const route = ["api", "v2", "issues"];
+  const query = new URLSearchParams({ project, updated_from: `${from}T00:00:00Z` });
+  return everyRow<{ key: string }>(
+    ({ limit, offset }) =>
+      dispatch.get(`/${route.join("/")}?${query}&limit=${limit}&offset=${offset}`),
+    ({ key }) => key,
+    listMoved(route)
+  );
 }
 
 async function lineOf(input: {
@@ -1376,7 +1380,7 @@ async function lineOf(input: {
   let requirementIds: string[] | null = null;
   if (kind === "retro") {
     try {
-      const read = await dispatch.get<IssueCoverage>(`/api/v1/issues/${row.issue}/coverage`);
+      const read = await dispatch.get<IssueCoverage>(`/api/v2/issues/${row.issue}/coverage`);
       if (read.requirements === null)
         throw new ReadFailed("the response holds no requirements array");
       requirementIds = read.requirements.map((requirement) => requirement.block_id);
