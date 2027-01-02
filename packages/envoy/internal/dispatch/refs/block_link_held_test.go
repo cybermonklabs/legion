@@ -184,11 +184,12 @@ func TestAHeldReadListsAnAnsweredAsksShapedEdgeAsTheUnheldReadDoes(t *testing.T)
 
 // TestEachHeldStatementAnswersAReaderWhoSeesEveryRowAsTheUnheldOne holds every held statement of
 // the graph read to the unheld one for a reader whose viewer is held but may read every project.
-// The seed holds a block's link, a link that only a build before wrote, in block_refs, and an
-// answered ask's shaped, whose edge names the ask's node. It also holds a typed pointer whose
-// target's type its attribute lists, one whose target's type it does not, and a private document that links to them. Each issue, document, block and ask
-// resolves alike for the held reader and for the same reader with a viewer that sees every row, and
-// each one it resolves, as a route resolves the node it reads first, answers both alike: Edges in
+// The seed holds a link of each form that a block of a document makes - a mention, a mention that the
+// build before wrote into block_refs, and an answered ask's shaped - a typed pointer whose target's type
+// its attribute lists and one whose target's type it does not, and a private document that links to
+// them. Each issue, document, block and ask resolves alike for the held reader and for the same reader
+// with a viewer that sees every row, and each one it resolves, as a route resolves the node it reads
+// first, answers both alike: Edges in
 // and out, the whole-documents read of a document, and the Closure of each issue. The readers are
 // alice, and a reader who proves no author against the server's reader.
 func TestEachHeldStatementAnswersAReaderWhoSeesEveryRowAsTheUnheldOne(t *testing.T) {
@@ -212,13 +213,15 @@ func TestEachHeldStatementAnswersAReaderWhoSeesEveryRowAsTheUnheldOne(t *testing
 	private := renderTypedVersion(t, "A private note on "+specURL+"r1 here.\n\nAnother note on dispatch://"+spec.issue+" here.\n")
 	seed.notes.indexWhole(t, 1, private, heldSeedWriter)
 
-	if got, want := heldColumn(t, pool, "read the links of the documents", `select distinct block_id || ' ' || kind from text_links where from_kind = 'artifact' and block_id = any('{a1,k1,n1}') order by 1`),
-		[]string{"a1 shaped", "k1 serves", "n1 mentions"}; !slices.Equal(got, want) {
-		t.Fatalf("text_links holds the links %q, want %q, so the oracle would compare nothing of the missing ones", got, want)
+	if got, want := heldColumn(t, pool, "read the kinds of the blocks' links", `select distinct kind from text_links where from_kind = 'artifact' and block_id <> '' order by 1`),
+		[]string{"mentions", "serves", graphstore.TupleShaped}; !slices.Equal(got, want) {
+		t.Fatalf("the blocks' links have the kinds %q, want %q, so the oracle would compare nothing of the missing ones", got, want)
 	}
-	if got, want := heldColumn(t, pool, "read the typed pointers", `select from_node || ' serves ' || to_id from block_refs where kind = 'serves' order by 1`),
+	if got, want := heldColumn(t, pool, "read the typed pointers", `
+		select a.ref_key || '#' || l.block_id || ' serves ' || l.to_id from text_links l join artifacts a on a.id = l.from_id
+		where l.from_kind = 'artifact' and l.kind = 'serves' order by 1`),
 		[]string{checks.address("k1") + " serves " + spec.address("r1"), checks.address("k2") + " serves " + spec.address("c1")}; !slices.Equal(got, want) {
-		t.Fatalf("block_refs holds the pointers %q, want %q", got, want)
+		t.Fatalf("text_links holds the pointers %q, want %q", got, want)
 	}
 
 	var reads []Query
