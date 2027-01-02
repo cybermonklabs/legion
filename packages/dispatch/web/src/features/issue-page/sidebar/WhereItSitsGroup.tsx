@@ -114,7 +114,7 @@ export function WhereItSitsGroup({
         </div>
       </Property>
       <Property label={PROPERTY_LABELS.parent} marks={rowMarks(PROPERTY_LABELS.parent, "parent")}>
-        <div className={`flex min-w-0 flex-col items-start gap-1 ${pressClearance}`}>
+        <div className={`flex min-w-0 flex-row items-center gap-1 ${pressClearance}`}>
           {issue.parent === null ? (
             <NoneValue />
           ) : (

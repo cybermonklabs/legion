@@ -421,7 +421,8 @@ function ItemControls({
       onKeyDown={hear}
     >
       <p className={`flex flex-wrap items-center gap-2 ${pressClearance}`} data-focused-controls="">
-        <PageButton
+        <button
+          className="text-sm"
           onClick={() =>
             writePin(queryClient, issueKey, (dismissed) => ({
               id: pinId,
@@ -429,9 +430,10 @@ function ItemControls({
             }))
           }
           ref={pinControl}
+          type="button"
         >
           {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
-        </PageButton>
+        </button>
         {!isClosed && head && comment !== undefined && !decisionUnread ? (
           <PageButton
             onClick={(event) => {
