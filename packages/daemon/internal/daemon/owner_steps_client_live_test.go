@@ -201,14 +201,18 @@ func (l *ownerStepsClientLive) plannedChecks(planned string) {
 			t.Fatalf("the implementer's state read through the current client %s, want the issue %s", state, planned)
 		}
 		var named struct {
+			Key     string `json:"key"`
 			Workers map[string]struct {
 				Claim struct {
 					Session string `json:"session"`
 				} `json:"claim"`
 			} `json:"workers"`
 		}
-		if err := json.Unmarshal(read.Issue, &named); err != nil || named.Workers["implementer"].Claim.Session != implementer.worker.session {
-			t.Fatalf("the implementer's state read names the implementer session %+v (%v), want %s", named.Workers, err, implementer.worker.session)
+		if err := json.Unmarshal(read.Issue, &named); err != nil || named.Key != planned {
+			t.Fatalf("the implementer's state read names issue %q (%v), want %s", named.Key, err, planned)
+		}
+		if named.Workers["implementer"].Claim.Session != implementer.worker.session {
+			t.Fatalf("the implementer's state read names the implementer session %+v, want %s", named.Workers, implementer.worker.session)
 		}
 		// Control: the daemon refuses a state read that presents no claim credential, so the read
 		// above was served on the credential the client itself sent.
