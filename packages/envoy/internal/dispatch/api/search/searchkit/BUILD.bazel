@@ -124,7 +124,10 @@ go_library(
 go_test(
     name = "searchkit_test",
     size = "small",  # keep
-    srcs = ["search_meaning_stand_ins_test.go"],
+    srcs = [
+        "search_meaning_stand_ins_test.go",
+        "search_measure_print_test.go",
+    ],
     embed = [":searchkit"],
     shards = 1,  # keep
     deps = ["//packages/envoy/internal/dispatch/api/core"],
