@@ -703,6 +703,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		opened := DispatchAskOpened{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), AuthorSession: session, Mark: event.mark()}
 		if ask.WithdrawnAnswer != nil && !ask.WithdrawnAnswer.At.IsZero() {
 			opened.WithdrawnAnswerAt = &ask.WithdrawnAnswer.At
+			opened.WithdrawnDocuments = ask.documents()
 		}
 		return opened, nil
 	case "ask.answered", "ask.resolved":
@@ -1043,6 +1044,9 @@ type askPayload struct {
 		ArtifactID       string `json:"artifact_id"`
 		Version          *int   `json:"version"`
 		RequestedVersion *int   `json:"requested_version"`
+		Documents        []struct {
+			ArtifactID string `json:"artifact_id"`
+		} `json:"documents"`
 	} `json:"approval"`
 	Resolution *struct {
 		Kind          string `json:"kind"`
@@ -1072,6 +1076,22 @@ func (a askPayload) artifact() string {
 		return ""
 	}
 	return a.Approval.ArtifactID
+}
+
+func (a askPayload) documents() []string {
+	if a.artifact() == "" {
+		return nil
+	}
+	var documents []string
+	for _, document := range a.Approval.Documents {
+		if document.ArtifactID != "" && !slices.Contains(documents, document.ArtifactID) {
+			documents = append(documents, document.ArtifactID)
+		}
+	}
+	if !slices.Contains(documents, a.Approval.ArtifactID) {
+		documents = append([]string{a.Approval.ArtifactID}, documents...)
+	}
+	return documents
 }
 
 func askKind(kind string, unread *[]string) string {

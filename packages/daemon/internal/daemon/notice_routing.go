@@ -322,6 +322,15 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 
 func (r *outbox) keptAfterTakeBack(ctx context.Context, tx pgx.Tx, kept record.KeptDecisions) (record.KeptDecisions, error) {
 	standing := record.KeptDecisions{KeptApproval: kept.KeptApproval}
+	if kept.Approved > 0 {
+		withdrawn, err := r.records.KeptApprovalWithdrawn(ctx, tx, "", kept.KeptApproval)
+		if err != nil {
+			return record.KeptDecisions{}, err
+		}
+		if withdrawn {
+			standing.KeptApproval = record.KeptApproval{}
+		}
+	}
 	for _, mark := range kept.Decisions {
 		reopened, err := r.records.KeptAskReopened(ctx, tx, mark)
 		if err != nil {
@@ -345,7 +354,7 @@ func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.Out
 	kept := *pinned.CatchUp.Kept
 	reopened, err := store.ReadOnly(ctx, r.pool, "check the saved catch-up for a reopened ask", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		standing, err := r.keptAfterTakeBack(ctx, tx, kept)
-		return len(standing.Decisions) < len(kept.Decisions), err
+		return len(standing.Decisions) < len(kept.Decisions) || standing.Approved < kept.Approved, err
 	})
 	if err != nil || !reopened {
 		return false, err
@@ -388,6 +397,48 @@ func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.Out
 		return workflow.QueueCatchUp(ctx, tx, r.records, r.gatedSteps, *issue, launch, relaunch, r.now().UTC())
 	})
 	return true, err
+}
+
+// tellTakenBack tells architect each decision, and the approval kept for the root, that the catch-up of row
+// named in first and that stopped standing after the catch-up's check read it: a person took the answer back,
+// or Dispatch opened the ask again. The catch-up has said it, and a sent notice cannot be recalled. Dispatch
+// tells the opening only to the sessions that it told the answer to, and here the daemon told it, so the
+// daemon tells the opening too. What still stands is recorded as told to architect, so that the intake of a
+// later take-back tells it (record.TellTakenBack). A catch-up that was not told, or that nobody read, tells
+// nothing.
+func (r *outbox) tellTakenBack(ctx context.Context, row record.OutboxRow, payload record.Notice, first record.FirstPublish, architect claim.Token) error {
+	var pinned markedNotice
+	if err := json.Unmarshal([]byte(first.Payload), &pinned); err != nil {
+		return fmt.Errorf("read the sent catch-up of outbox row %d: %w", row.ID, err)
+	}
+	if !pinned.NamesKept() {
+		return nil
+	}
+	_, key := payload.Published(row.ID)
+	var opened record.KeptDecisions
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		opened = record.KeptDecisions{}
+		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
+		if err != nil || !told {
+			return err
+		}
+		if unread, err := r.records.Processed(ctx, tx, record.KeptUnreadSource, key); err != nil || unread {
+			return err
+		}
+		opened, err = record.TellTakenBackOfCatchUp(ctx, tx, r.records, row.Issue, key, string(architect), *pinned.CatchUp.Kept, r.now())
+		return err
+	}); err != nil {
+		return fmt.Errorf("tell %s that a decision the catch-up of outbox row %d named no longer stands: %w", architect, row.ID, err)
+	}
+	for _, mark := range opened.Decisions {
+		r.log.Info("outbox catch-up named a decision that no longer stands: its architect is told", "row", row.ID, "issue", row.Issue,
+			"architect", architect, "ref", mark.Ref, "decision", mark.Decision)
+	}
+	if opened.Approved > 0 {
+		r.log.Info("outbox catch-up named an approval that no longer stands: its architect is told", "row", row.ID, "issue", row.Issue,
+			"architect", architect, "step", opened.Step.OrSpec(), "artifact", opened.Artifact, "approved", opened.Approved)
+	}
+	return nil
 }
 
 func (r *outbox) goalCheckPlanLink(ctx context.Context, issue string, plan record.PlanVersion) string {

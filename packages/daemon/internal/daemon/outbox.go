@@ -2770,7 +2770,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if payload.NamesKept() {
 		if before, accepted := r.sentBefore(ctx, row); accepted {
-			return r.noticeAnswered(ctx, row, payload, tree, architect, before.published, nil)
+			if err := r.noticeAnswered(ctx, row, payload, tree, architect, before.published, nil); err != nil {
+				return err
+			}
+			return r.tellTakenBack(ctx, row, payload, first, architect)
 		}
 		withdrawn, err := r.replaceCatchUpAfterTakeBack(ctx, row, payload, first)
 		if err != nil {
@@ -2778,7 +2781,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		if withdrawn {
 			r.log.Info("outbox catch-up finished without resending an answer that was taken back", "row", row.ID, "issue", row.Issue)
-			return nil
+			return r.tellTakenBack(ctx, row, payload, first, architect)
 		}
 	}
 	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
@@ -2787,7 +2790,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 	}
-	return r.noticeAnswered(ctx, row, payload, tree, architect, taken, published)
+	if err := r.noticeAnswered(ctx, row, payload, tree, architect, taken, published); err != nil || !payload.NamesKept() {
+		return err
+	}
+	return r.tellTakenBack(ctx, row, payload, first, architect)
 }
 
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {

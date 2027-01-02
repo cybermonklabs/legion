@@ -603,6 +603,9 @@ type DispatchAskOpened struct {
 	AuthorSession     string
 	Mark              record.EventMark
 	WithdrawnAnswerAt *time.Time
+	// WithdrawnDocuments names each document an approval request names, whose reviews the withdrawn
+	// answer wrote: the request's document list, or its one document where the payload has no list.
+	WithdrawnDocuments []string
 }
 
 func (f DispatchAskOpened) namedIssue() (string, bool) { return f.Key, true }
