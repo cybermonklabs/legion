@@ -7,7 +7,7 @@ import (
 )
 
 var goingTables = []string{
-	"going_events", "going_plan_landings", "going_plan_rows", "going_plans", "going_request_posts", "going_request_sources",
+	"going_plan_landings", "going_plan_rows", "going_plans", "going_request_posts", "going_request_sources",
 	"going_requests", "going_run_events", "going_run_steps", "going_runs",
 }
 
