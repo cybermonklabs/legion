@@ -156,7 +156,7 @@ mapfile -t nats_flags <<< "$nats_stamp"
 CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
 case "$test_name" in
-  TestImageDriftNativeKind|TestImageDriftConvertedKind)
+  TestImageDriftKind|TestImageDriftNativeKind|TestImageDriftConvertedKind)
     CGO_ENABLED=0 go -C "$root/packages/envoy" build -tags testhooks -o "$work/bin/dispatch" ./cmd/dispatch ||
       fail "scratch Dispatch did not build"
     if [[ $test_name == TestImageDriftConvertedKind ]]; then

@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -103,4 +104,56 @@ func imageDriftNoWorkspaceEffects(s *upgradeStep, since time.Time) {
 		s.fail("the lifecycle action recorded a workspace notice, request or preservation: %v", bad)
 	}
 	s.note("the store observer read %d writes for %s, with no workspace check, consent request, alert or preserved-pod record during the lifecycle action", seen, r.issue)
+}
+
+func imageDriftWorkspaceNotice(body string) string {
+	for _, marker := range releaseConsentWords {
+		if strings.Contains(body, marker) {
+			return marker
+		}
+	}
+	for _, marker := range []string{"workspace-kept", "workspace-taken", "workspace-no-reader"} {
+		if strings.Contains(body, marker) {
+			return marker
+		}
+	}
+	return ""
+}
+
+func (p *nativeImageDrift) controlWorkspaceNotice(s *upgradeStep) {
+	const control = `{"kind":"workspace-kept"}`
+	path := "/api/v2/issues/" + p.run.issue + "/fixture-workspace-notice"
+	req, err := http.NewRequestWithContext(p.run.t.Context(), http.MethodPost, p.transport.url+path, strings.NewReader(control))
+	if err != nil {
+		s.fail("construct the workspace notice observer control: %v", err)
+	}
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		s.fail("send the workspace notice observer control: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode < 400 {
+		s.fail("the unrecognized workspace notice control returned HTTP %d", response.StatusCode)
+	}
+	for _, call := range p.transport.callsOf("") {
+		if call.Method == req.Method && call.Path == path && call.Status == response.StatusCode && imageDriftWorkspaceNotice(call.Body) == "workspace-kept" {
+			s.note("the live Dispatch observer recorded the planted workspace notice at %s", call.At.Format(time.RFC3339Nano))
+			return
+		}
+	}
+	s.fail("the live Dispatch observer missed the planted workspace notice")
+}
+
+func (p *nativeImageDrift) noDispatchWorkspaceNotice(s *upgradeStep, since time.Time) {
+	var writes int
+	for _, call := range p.transport.callsOf("") {
+		if call.At.Before(since) {
+			continue
+		}
+		writes++
+		if marker := imageDriftWorkspaceNotice(call.Body); marker != "" {
+			s.fail("the lifecycle action sent a workspace effect to live Dispatch: %s %s contained %q", call.Method, call.Path, marker)
+		}
+	}
+	s.note("the live Dispatch observer found no workspace effect in %d mutation requests during the release", writes)
 }

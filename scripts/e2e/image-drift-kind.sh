@@ -20,6 +20,61 @@ verify_live() {
   done
 }
 
+verify_lifecycle_note() {
+  local report=$1 step=$2 prefix=$3
+  jq -e --arg step "$step" --arg prefix "$prefix" '
+    any(.steps[]; .name == $step and .ok == true and
+        any(.notes[]?; startswith($prefix)))
+  ' "$report" >/dev/null ||
+    { printf 'FAIL kind: missing evidence for %s in %s\n' "$step" "$report" >&2; return 1; }
+}
+
+jq_clock='
+  def time_order:
+    (capture("^(?<seconds>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.(?<fraction>[0-9]{1,9}))?Z$") //
+     error("invalid recorded timestamp")) |
+    [(.seconds + "Z" | fromdateiso8601), (((.fraction // "") + "000000000")[:9] | tonumber)];
+'
+
+verify_converted_receipt() {
+  local evidence=$1 case=$2
+  jq -e --arg case "$case" --slurpfile kube "$evidence/kubernetes.json" "$jq_clock"'
+    def eviction: .Method == "POST" and (.Path | endswith("/eviction"));
+    def job_scan: (.Path | endswith("/exec") or startswith("/apis/batch/") and (split("/") | index("jobs") != null));
+    . as $proof |
+    ($kube[0] | map(select(eviction)) | sort_by(.At | time_order)) as $evictions |
+    ($kube[0] | map(select(job_scan))) as $scans |
+    .originalUid and (.auditStart | time_order) < (.due | time_order)
+    and .launcherAfterDue > 0 and .launcherAfterDue <= (.launcherFrames | length)
+    and all(.launcherFrames[]; test("job|^launcher_(admission|exec|run_command)$") | not)
+    and any($kube[0][]; (.At | time_order) >= ($proof.due | time_order))
+    and (if $case == "undeclared-job" then
+           ($scans | length) == 1 and $scans[0] == .jobsControl
+           and .jobsControl.Method == "GET" and .jobsControl.Path == "/apis/batch/v1/jobs" and .jobsControl.Status == 403
+           and (.jobsControl.At | time_order) < (.auditStart | time_order)
+         else ($scans | length) == 0 end)
+    and (if $case == "backlog-stops-with-report-pending" then
+           ($evictions | length) == 0 and .release == null
+         else
+           .firstEviction == $evictions[0]
+           and all($evictions[]; .UID == $proof.originalUid and .Path == $proof.firstEviction.Path and .Project and .Account)
+           and ([$evictions[] | select(.Status == 200 or .Status == 201)] | length) == 1
+           and (.release | time_order) < (.firstEviction.At | time_order)
+         end)
+    and (if $case == "report-clears-first" or $case == "writer-clears-first" then
+           .writer.podUid == .originalUid and .writer.session and .writer.generation > 0
+           and (.writer.completed | time_order) < (.writer.idle | time_order)
+           and (.writer.writerTime | time_order) < (.writer.sampled | time_order)
+           and .acceptedReport.id and .acceptedReport.run and .acceptedReport.launch > 0
+           and ((.acceptedReport.received_at | time_order) as $report
+             | (.writer.idle | time_order) as $idle
+             | if $case == "report-clears-first" then $report < $idle and (.release | time_order) == $idle
+               else $idle < $report and (.release | time_order) == $report end)
+         else true end)
+  ' "$evidence/converted-image-drift.json" >/dev/null ||
+    { printf 'FAIL kind: invalid launcher, Kubernetes or release evidence for %s\n' "$case" >&2; return 1; }
+}
+
 verify_only=false
 if [[ ${1:-} == --verify ]]; then
   verify_only=true
@@ -92,6 +147,31 @@ for case in "${cases[@]}"; do
     { printf 'FAIL kind %s: no successful lifecycle steps for %s\n' "$test_name" "$case" >&2; exit 1; }
   jq -e 'type == "array" and length > 0' "$evidence/kubernetes.json" >/dev/null ||
     { printf 'FAIL kind %s: no Kubernetes requests for %s\n' "$test_name" "$case" >&2; exit 1; }
+  if [[ $part == replacement && $case == project-release ]]; then
+    verify_lifecycle_note "$evidence/report.json" original-worker-begins-a-native-task 'pod '
+    verify_lifecycle_note "$evidence/report.json" dirty-worktree 'native worker pod '
+    verify_lifecycle_note "$evidence/report.json" workspace-notice-recorder-control 'the live Dispatch observer recorded the planted workspace notice at '
+    verify_lifecycle_note "$evidence/report.json" project-release-holds-unfinished-task-then-deletes-dirty-pod 'recorded an unfinished-task hold beyond its bound for sandbox '
+    verify_lifecycle_note "$evidence/report.json" release-no-direct-or-helper-workspace-reads 'the observers saw '
+    verify_lifecycle_note "$evidence/report.json" release-no-direct-or-helper-workspace-reads 'the live Dispatch observer found no workspace effect in '
+    jq -e "$jq_clock"'
+      .originalUid and .attempt and .launch > 0 and .binding and .originalProcess.pid > 0
+      and .released.id > 0 and .released.sandbox and .released.claim
+      and (.released.heldAt | time_order) < (.released.passedAt | time_order)
+      and (.released.boundAt | time_order) <= (.released.passedAt | time_order)
+      and (.released.passedAt | time_order) < (.deletedAt | time_order)
+    ' "$evidence/native-image-drift.json" >/dev/null ||
+      { printf 'FAIL replacement: no exact unfinished task hold and deletion in the release receipt\n' >&2; exit 1; }
+  fi
+  if [[ $part == replacement && $case == issue-completion ]]; then
+    issue=$(jq -er '.issue' "$evidence/report.json")
+    jq -e --arg issue "$issue" "$jq_clock"'
+      .originalUid and .closed.issue == $issue and .closed.state == "closed" and .closed.revision > 0
+      and (.deletedAt | time_order | first) > 0
+    ' "$evidence/native-image-drift.json" >/dev/null ||
+      { printf 'FAIL replacement: no committed Dispatch close and original pod deletion\n' >&2; exit 1; }
+    verify_lifecycle_note "$evidence/report.json" completion-no-direct-or-helper-workspace-reads 'the live Dispatch observer found no workspace effect in '
+  fi
   if [[ $part == native ]]; then
     jq -e '.originalUid and .originalProcess.pid > 0 and .round.round and .attempt and .launch > 0 and .binding and .eviction.UID == .originalUid' \
       "$evidence/native-image-drift.json" >/dev/null ||
@@ -101,14 +181,62 @@ for case in "${cases[@]}"; do
     jq -e '.Original and (.Calls | length > 0)' "$evidence/eviction-refusal.json" >/dev/null ||
       { printf 'FAIL admission: no eviction refusal receipt for %s\n' "$case" >&2; exit 1; }
   fi
+  if [[ $test_name == TestImageDriftConvertedKind ]]; then
+    verify_converted_receipt "$evidence" "$case"
+    verify_lifecycle_note "$evidence/report.json" observed-kubernetes-and-launcher-without-job-scan 'observed '
+    if [[ $case != backlog-stops-with-report-pending ]]; then
+      verify_lifecycle_note "$evidence/report.json" eviction-follows-release-and-names-original-uid 'first eviction request at '
+    fi
+    case "$case" in
+      active-turn)
+        verify_lifecycle_note "$evidence/report.json" release-active-turn 'observed turn '
+        ;;
+      report-clears-first|writer-clears-first)
+        verify_lifecycle_note "$evidence/report.json" "establish-$case" 'the daemon accepted the running async-job report from plugin session '
+        verify_lifecycle_note "$evidence/report.json" "release-$case" 'writer completion marker from original UID '
+        verify_lifecycle_note "$evidence/report.json" "release-$case" 'observed writer end from plugin session '
+        verify_lifecycle_note "$evidence/report.json" "release-$case" 'Dispatch accepted key '
+        ;;
+      undeclared-job)
+        verify_lifecycle_note "$evidence/report.json" cluster-wide-job-request-is-visible-to-the-recorder \
+          'the daemon recorder saw the planted GET /apis/batch/v1/jobs returned by Kubernetes with HTTP 403 at '
+        jq -e 'any(.[]; .Method == "GET" and .Path == "/apis/batch/v1/jobs" and .Status == 403 and (.At | type == "string"))' \
+          "$evidence/kubernetes.json" >/dev/null ||
+          { printf 'FAIL kind %s: no recorded cluster-wide jobs control response\n' "$test_name" >&2; exit 1; }
+        ;;
+    esac
+  fi
 done
 if [[ $part == native ]]; then
   evidence="$IMAGE_DRIFT_EVIDENCE_DIR/live/$test_name/kept-volume-report"
-  jq -e '.successorUid and .successorUid != .originalUid and .originalDisk.pvcUid and .originalDisk.pvUid
-         and .successorDisk == .originalDisk and .savedBytes and .savedBytes == .readBytes and .quietUntil and .reportKey
-         and any(.reportCalls[]; .status == 403 and .key != "")' \
-    "$evidence/native-image-drift.json" >/dev/null ||
-    { printf 'FAIL native: no saved report observed on the remounted volume\n' >&2; exit 1; }
+  image=$(jq -er '.images[1]' "$evidence/report.json")
+  issue=$(jq -er '.issue' "$evidence/report.json")
+  jq -e --arg image "$image" --arg issue "$issue" "$jq_clock"'
+    . as $receipt |
+    (.savedBytes | @base64d | fromjson) as $saved |
+    .successorUid and .successorUid != .originalUid and .successorImage == $image
+    and .successorProcess.pid > 0 and .successorProcess.started and .successorSession
+    and .successorTask.state == "started" and .successorTask.issue == $issue
+    and .successorTask.task_key == "default/read-kept-report" and .successorTask.session == .successorSession
+    and .successorTask.attempt and .successorTask.attempt != .attempt and .successorTask.launch > 0
+    and (.successorTask.binding_id | strings | length > 0)
+    and .reader.pid > 1 and .reader.roleInitPid > 1 and .reader.pid != .reader.roleInitPid and .reader.generation > 0
+    and (.readTool | startswith("upgrade_kept_report_"))
+    and .originalDisk.pvcUid and .originalDisk.pvUid and .successorDisk == .originalDisk
+    and .savedBytes and .savedBytes == .readBytes
+    and (.eviction.At | time_order) < (.successorTask.at | time_order)
+    and (.successorTask.at | time_order) <= (.readAt | time_order)
+    and ((.readAt | time_order) | .[0] += 60) <= (.quietUntil | time_order)
+    and $saved.v == 1 and $saved.kind == "report" and $saved.key == .reportKey
+    and $saved.issue == $issue and $saved.attempt == .attempt and $saved.launch == .launch
+    and $saved.session == .session and $saved.binding_id == .binding and $saved.method == "PUT"
+    and $saved.path == ("/api/v2/issues/" + $issue + "/runs/" + .attempt + "/reports")
+    and .originalIp and any(.reportCalls[]; .status == 403 and .key == $saved.key and .path == $saved.path
+      and .method == $saved.method and .body == $saved.body and .source == $receipt.originalIp
+      and (.answer | fromjson | .code == "RUN_REPORT_FORBIDDEN"))
+    and all(.reportCalls[]; (.at | time_order) < ($receipt.eviction.At | time_order))
+  ' "$evidence/native-image-drift.json" >/dev/null ||
+    { printf 'FAIL native: no saved report read by the successor on the remounted volume\n' >&2; exit 1; }
 fi
 if [[ $part == admission || $part == --admission-only ]]; then
   log="$IMAGE_DRIFT_EVIDENCE_DIR/live/$test_name/proof.log"

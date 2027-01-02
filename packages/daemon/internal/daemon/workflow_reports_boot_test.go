@@ -63,14 +63,14 @@ func TestABootedDaemonReplacesThePodOfAnExactlyRetiredReport(t *testing.T) {
 	rt := &bootSavedReportRuntime{pauseRuntime: r.rt, pod: pod, refusal: refusal}
 	r.o.runtime = fakeRuntime(rt, r.built).runtime
 	r.o.holdOutbox = func(row record.OutboxRow) bool { return row.Issue == issue }
-	showRetired := func(binding string) {
+	showRetired := func(number uint64) {
 		r.board.showWorkflow(issue, dispatch.WorkflowSnapshot{Issue: issue, Project: r.cfg.Project, Revision: 1,
 			Open: true, Labeled: true, Status: "in_progress", Admission: dispatch.WorkflowAdmission{Eligible: true},
 			Attempts: []dispatch.WorkflowAttempt{{ID: launch.Attempt, TaskKey: launch.Task,
-				Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, BindingID: binding, Retired: true}}}},
+				Launches: []dispatch.WorkflowLaunch{{Number: number, Retired: true}}}},
 		})
 	}
-	showRetired("00000000-0000-4000-8000-000000000001")
+	showRetired(launch.Launch + 1)
 	r.boot()
 	path := "/api/v2/issues/" + issue + "/workflow"
 	r.board.startCountingReads()
@@ -85,15 +85,15 @@ func TestABootedDaemonReplacesThePodOfAnExactlyRetiredReport(t *testing.T) {
 	}
 	reconcile()
 	if got := r.replacedPods(issue); got != 0 {
-		t.Fatalf("pod %s was replaced %d times with a retirement for another binding, want it kept", pod, got)
+		t.Fatalf("pod %s was replaced %d times with a retirement for another launch number, want it kept", pod, got)
 	}
 
 	reads := r.board.pathReads(path)
-	showRetired(launch.BindingID)
+	showRetired(launch.Launch)
 	reconcile()
 	calls := r.rt.CallsOf("ReplaceIssuePod")
 	if len(calls) != 1 || calls[0].Issue != issue || calls[0].PodUID != pod {
-		t.Fatalf("replacements after Dispatch retired the report's exact launch binding = %+v, want one for %s pod %s (workflow reads since retirement: %d)",
+		t.Fatalf("replacements after Dispatch retired the report's exact local launch = %+v, want one for %s pod %s (workflow reads since retirement: %d)",
 			calls, issue, pod, r.board.pathReads(path)-reads)
 	}
 	if got, read := r.rt.Runtime.IssuePod(issue); !read || got != "" {

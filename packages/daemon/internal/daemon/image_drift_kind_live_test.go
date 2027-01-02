@@ -24,14 +24,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -80,7 +77,16 @@ func TestImageDriftKind(t *testing.T) {
 				}
 			})
 			r.step("observe-real-workspace-before-replacement", func(s *upgradeStep) { imageDriftWorktree(s, state.dirty) })
-			r.step("the-absent-role-slot-makes-the-image-update-due", r.makeDue)
+			if state.budget {
+				r.step("arm-pod-disruption-budget", holdImageDriftBudget)
+			}
+			var notBefore time.Time
+			r.step("the-absent-role-slot-makes-the-image-update-due", func(s *upgradeStep) {
+				r.makeDue(s)
+				if round := r.round(s); round.OpenedAt != nil {
+					notBefore = *round.OpenedAt
+				}
+			})
 			if !state.budget {
 				r.step("due-update-keeps-original-pod-while-the-turn-runs", func(s *upgradeStep) {
 					observeImageDriftHold(s, kube, "working", "", traceStart)
@@ -90,38 +96,30 @@ func TestImageDriftKind(t *testing.T) {
 					r.step("due-update-records-the-writer-hold-after-the-turn-ends", func(s *upgradeStep) {
 						observeImageDriftHold(s, kube, "background", "working", traceStart)
 					})
-					r.step("writer-ends-without-replacing-the-unfinished-worker", func(s *upgradeStep) {
-						clearing := time.Now()
+					r.step("arm-pod-disruption-budget", holdImageDriftBudget)
+					r.step("the-original-plugin-writer-ends", func(s *upgradeStep) {
+						if calls := kube.evictions(); len(calls) != 0 {
+							s.fail("eviction was requested while the original writer was still running: %+v", calls)
+						}
 						marker := imageDriftWriterMarker(s)
 						imageDriftExec(s, "signal the plugin writer to finish", `touch `+marker+`-stop`, false)
-						imageDriftExec(s, "the writer's completion marker", `test "$(cat `+marker+`)" = done`, true)
-						observeImageDriftHold(s, kube, "unfinishedTask", "background", clearing)
+						markerTime := imageDriftExec(s, "the writer's completion marker", `grep '^done ' `+marker, true)
+						var err error
+						notBefore, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(strings.TrimPrefix(markerTime, "done ")))
+						if err != nil {
+							s.fail("the original writer returned an invalid completion marker %q: %v", markerTime, err)
+						}
+						s.note("original plugin writer recorded completion at %s", notBefore)
 					})
-				} else {
-					r.step("original-worker-declares-a-wait", imageDriftDeclareWait)
 				}
-			}
-			betweenTurns := time.Now()
-			if state.published {
-				r.step("due-update-keeps-original-pod-between-turns-with-an-unfinished-task", func(s *upgradeStep) {
-					observeImageDriftHold(s, kube, "unfinishedTask", "working", betweenTurns)
-				})
-			} else {
-				r.step("due-update-keeps-original-waiting-worker", func(s *upgradeStep) {
-					observeImageDriftHold(s, kube, "unfinishedTask", "working", betweenTurns)
-					imageDriftReadWait(s)
-				})
 			}
 			if state.dirty {
 				r.step("start-a-process-without-declaring-a-worker-job", startImageDriftUndeclaredJob)
 			}
-			if state.budget || state.dirty {
-				r.step("arm-pod-disruption-budget", holdImageDriftBudget)
-			}
 			r.step("original-process-exits", r.exitOriginal)
 			if state.budget || state.dirty {
 				r.step("budget-refuses-and-daemon-retries-the-original-uid", func(s *upgradeStep) {
-					liftImageDriftBudget(s, kube, state.dirty)
+					liftImageDriftBudget(s, kube, state.dirty, notBefore)
 				})
 			}
 			r.step("kubernetes-evicts-original-before-replacement", r.awaitEviction)
@@ -131,20 +129,34 @@ func TestImageDriftKind(t *testing.T) {
 		})
 	}
 	t.Run("issue-completion", func(t *testing.T) {
-		r, wire, kube := startImageDriftCase(t, driverLog, true)
+		proof := startNativeImageDrift(t, driverLog, false, false)
+		r := proof.run
 		defer r.writeReport()
-		r.step("dirty-worktree", func(s *upgradeStep) { imageDriftWorktree(s, true) })
+		observeImageDriftWorkspaceEffects(t, r)
+		r.step("original-worker-begins-a-native-task", proof.original)
+		r.step("dirty-worktree", proof.dirtyWorkspace)
+		r.step("workspace-notice-recorder-control", proof.controlWorkspaceNotice)
 		traceStart := time.Now()
-		r.step("completed-issue-deletes-dirty-pod", completeImageDriftIssue)
-		r.step("completion-no-direct-or-helper-workspace-reads", func(s *upgradeStep) { imageDriftNoReads(s, wire, kube, traceStart) })
+		r.step("completed-issue-deletes-dirty-pod", proof.completeIssue)
+		r.step("completion-no-direct-or-helper-workspace-reads", func(s *upgradeStep) {
+			imageDriftNoReads(s, proof.wire, proof.kube, traceStart)
+			proof.noDispatchWorkspaceNotice(s, traceStart)
+		})
 	})
 	t.Run("project-release", func(t *testing.T) {
-		r, wire, kube := startImageDriftCase(t, driverLog, true)
+		proof := startNativeImageDrift(t, driverLog, false, false)
+		r := proof.run
 		defer r.writeReport()
-		r.step("dirty-worktree", func(s *upgradeStep) { imageDriftWorktree(s, true) })
+		observeImageDriftWorkspaceEffects(t, r)
+		r.step("original-worker-begins-a-native-task", proof.original)
+		r.step("dirty-worktree", proof.dirtyWorkspace)
+		r.step("workspace-notice-recorder-control", proof.controlWorkspaceNotice)
 		traceStart := time.Now()
-		r.step("project-release-holds-unfinished-task-then-deletes-dirty-pod", releaseImageDriftProject)
-		r.step("release-no-direct-or-helper-workspace-reads", func(s *upgradeStep) { imageDriftNoReads(s, wire, kube, traceStart) })
+		r.step("project-release-holds-unfinished-task-then-deletes-dirty-pod", proof.releaseProject)
+		r.step("release-no-direct-or-helper-workspace-reads", func(s *upgradeStep) {
+			imageDriftNoReads(s, proof.wire, proof.kube, traceStart)
+			proof.noDispatchWorkspaceNotice(s, traceStart)
+		})
 	})
 }
 
@@ -228,43 +240,6 @@ func observeImageDriftHold(s *upgradeStep, kube *imageDriftKubernetes, present, 
 	s.note("original pod %s is held with no eviction request: %s", r.pod1.UID, line)
 }
 
-const imageDriftWaitReason = "the result of a separate check"
-
-func imageDriftDeclareWait(s *upgradeStep) {
-	r := s.r
-	wake := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Second)
-	act := upgradeAction{kind: "declare-wait", declareWait: map[string]any{
-		"op": "declare_wait", "waiting_on": imageDriftWaitReason, "wake_at": wake.Format(time.RFC3339),
-	}}
-	if !r.model.let(r.heldRequest, &act) {
-		s.fail("the original turn ended before it could call the Legion wait tool")
-	}
-	r.awaitTurnEnd(s)
-	imageDriftReadWait(s)
-}
-
-func imageDriftReadWait(s *upgradeStep) {
-	r := s.r
-	records := record.NewStore()
-	s.await(30*time.Second, "the current wait recorded for the original run", func() (bool, string) {
-		var run record.Run
-		var found bool
-		err := store.TransactWith(r.t.Context(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			run, found, err = records.RunOfClaim(ctx, tx, r.issue, r.generation, r.implementer)
-			return err
-		})
-		wait := run.Wait
-		if err != nil || !found || run.Ref != r.taskRef || wait == nil || wait.EndedAt != nil ||
-			wait.Session != r.session || wait.WaitingOn != imageDriftWaitReason || !wait.WakeAt.After(time.Now()) {
-			return false, fmt.Sprintf("run=%v found=%t wait=%+v error=%v", run.Ref, found, wait, err)
-		}
-		s.note("wait %s for %q is current until %s in session %s, original pod UID %s",
-			wait.ID, wait.WaitingOn, wait.WakeAt.Format(time.RFC3339), wait.Session, r.pod1.UID)
-		return true, wait.ID
-	})
-}
-
 func startImageDriftWriter(s *upgradeStep) {
 	r := s.r
 	marker := imageDriftWriterMarker(s)
@@ -274,7 +249,7 @@ until test -f "$marker-stop"; do
 	printf '%s\n' writing >"$marker"
 	sleep 1
 done
-printf '%s\n' done >"$marker"`}
+printf 'done %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%S.%NZ')" >"$marker"`}
 	if !r.model.let(r.heldRequest, &act) {
 		s.fail("the original turn ended before the plugin could start its background writer")
 	}
@@ -297,7 +272,7 @@ nohup sleep 900 </dev/null >/dev/null 2>&1 &
 printf '%s\n' "$!" >/tmp/image-drift-undeclared-pid`, false)
 }
 
-func imageDriftExec(s *upgradeStep, what, command string, retry bool) {
+func imageDriftExec(s *upgradeStep, what, command string, retry bool) string {
 	r := s.r
 	check := func() (bool, string) {
 		ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
@@ -305,59 +280,64 @@ func imageDriftExec(s *upgradeStep, what, command string, retry bool) {
 		cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", r.kubeconfig, "--context", r.kubeContext, "-n", roleProfileNamespace,
 			"exec", r.pod1.Name, "-c", runtime.IssuePodContainer, "--", "sh", "-ec", command)
 		out, err := cmd.CombinedOutput()
-		return err == nil, fmt.Sprintf("%v: %s", err, out)
+		if err != nil {
+			return false, fmt.Sprintf("%v: %s", err, out)
+		}
+		return true, string(out)
 	}
 	if retry {
-		s.await(time.Minute, what+" in the original pod", check)
-	} else if ok, detail := check(); !ok {
+		return s.await(time.Minute, what+" in the original pod", check)
+	}
+	ok, detail := check()
+	if !ok {
 		s.fail("%s in pod %s: %s", what, r.pod1.UID, detail)
 	}
+	return detail
 }
 
-func completeImageDriftIssue(s *upgradeStep) {
-	r := s.r
-	r.board.show(r.issue, "done")
-	actor := map[string]any{"kind": "session", "id": "session-proof-completion", "proven": true}
-	now := time.Now().UTC()
-	requestID := "00000000-0000-4000-8000-" + upgradeHex(r.t, 6)
-	seq, event, id := r.board.storeNextOf(r.issue, func(seq int64) map[string]any {
-		return map[string]any{
-			"issue_key": r.issue, "project": r.project, "seq": seq, "type": "issue.closed", "actor": actor,
-			"notify": true, "created_at": now.Format(time.RFC3339Nano),
-			"payload": map[string]any{
-				"key": r.issue, "status": "done", "changed": []string{"status"}, "last_seq": seq, "closed_at": now.Format(time.RFC3339Nano),
-				"close": map[string]any{"disposition": "verified", "request_id": requestID, "actor": actor},
-			},
-		}
-	})
-	subject := "notifications.dispatch.issue." + r.issue + ".issue.closed"
-	envelope, err := json.Marshal(map[string]any{
-		"event_id": id, "source": "dispatch", "source_event_id": id, "topic": subject, "dedupe_key": id,
-		"issued_at": now.UnixMilli(), "payload_summary": subject, "payload": string(event), "trace_id": id,
-	})
-	if err != nil {
-		s.fail("encode issue close: %v", err)
+func (p *nativeImageDrift) completeIssue(s *upgradeStep) {
+	r := p.run
+	base := p.world.r.scratch.base
+	setDispatchStatus(r.t, base, r.issue, "done")
+	closed, err := p.world.tasks.ReadCloseState(r.t.Context(), r.issue)
+	if err != nil || closed.Issue != r.issue || closed.State != "closed" || closed.Revision <= 0 {
+		s.fail("Dispatch did not record the close of %s: %+v (%v)", r.issue, closed, err)
 	}
-	ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
-	defer cancel()
-	if _, err := workflowJetStream(r.t, r.natsURL).Publish(ctx, subject, envelope); err != nil {
-		s.fail("publish issue close: %v", err)
-	}
-	s.await(3*time.Minute, "the daemon to record the issue completion", func() (bool, string) {
+	s.await(3*time.Minute, "the daemon to consume the committed Dispatch close", func() (bool, string) {
 		issue, err := r.issueRecord()
-		return err == nil && issue != nil && issue.Status == "done" && issue.LastDispatchSeq >= seq && issue.ClosedOnChecksAt != nil,
+		return err == nil && issue != nil && issue.Status == "done" && issue.LastDispatchSeq >= closed.Revision,
 			fmt.Sprintf("issue %+v, error %v", issue, err)
 	})
 	awaitImageDriftDeletion(s)
+	deleted := time.Now().UTC()
+	p.receipt.Closed, p.receipt.DeletedAt = &closed, &deleted
+	s.note("Dispatch closed %s at revision %d and the original dirty pod UID %s became absent", r.issue, closed.Revision, r.pod1.UID)
 }
 
-func releaseImageDriftProject(s *upgradeStep) {
-	r := s.r
-	r.heldRequest = r.model.holding()
-	if r.heldRequest == 0 {
-		s.fail("the fixture has no active turn to finish before testing the release hold")
+func (p *nativeImageDrift) dirtyWorkspace(s *upgradeStep) {
+	r := p.run
+	dir, err := rolestart.WorkspaceDir(upgradeRepository, r.issue)
+	if err != nil {
+		s.fail("derive the native worker's workspace: %v", err)
 	}
-	r.resume(s)
+	out, err := p.exec(r.pod1.Name, nil, "sh", "-ec", `
+cd "$1"
+printf '%s\n' 'work that has not been committed' > image-drift-dirty.txt
+jj diff --summary`, "observe-dirty-native-workspace", dir)
+	if err != nil || !strings.Contains(string(out), "A image-drift-dirty.txt") {
+		s.fail("native worker pod %s did not have the dirty fixture: %v: %s", r.pod1.UID, err, out)
+	}
+	s.note("native worker pod %s has an uncommitted file in its issue workspace", r.pod1.UID)
+}
+
+func (p *nativeImageDrift) releaseProject(s *upgradeStep) {
+	r := p.run
+	p.unfinished(s)
+	worker := operatorClaimOf(r.listed(r.implementer))
+	if worker.Locator == nil || worker.Locator.Sandbox == nil || worker.Locator.Sandbox.PodUID != r.pod1.UID {
+		s.fail("no sandbox locator for the original unfinished task: %+v", worker)
+	}
+	sandboxName := worker.Locator.Sandbox.Name
 	cli, err := exec.LookPath("legion")
 	if err != nil {
 		s.fail("locate the installed Legion CLI: %v", err)
@@ -369,14 +349,30 @@ func releaseImageDriftProject(s *upgradeStep) {
 		ran.code != 0 && !strings.Contains(ran.stderr, "the release goes on") {
 		s.fail("project release did not start: exit %d, %v, stdout %q, stderr %q", ran.code, ran.err, ran.stdout, ran.stderr)
 	}
-	s.await(2*time.Minute, "the release to record that the unfinished task holds its pod", func() (bool, string) {
+	witness := nativeImageDriftRelease{ID: released.ID, Sandbox: sandboxName, Claim: string(r.implementer), BoundAt: released.BoundAt.UTC()}
+	s.await(2*time.Minute, "the evaluated unfinished task hold survives the release bound on its exact sandbox", func() (bool, string) {
 		view := readImageDriftRelease(s, released.ID)
 		line, found := outcomeOf(view, r.issue)
-		return found && line.Outcome == api.ReleaseWaiting && view.FinishedAt == nil, fmt.Sprintf("%+v", line)
+		held := p.log.matching(func(rec loggedRecord) bool {
+			return rec.Attrs["release"] == float64(released.ID) && rec.Attrs["sandbox"] == sandboxName &&
+				rec.Attrs["unfinishedTask"] == "["+roundClaimName(worker.Role, r.implementer)+"]"
+		})
+		for _, record := range held {
+			if record.Message == releaseTaskLine && witness.HeldAt.IsZero() {
+				witness.HeldAt = record.at.UTC()
+			}
+			if strings.HasPrefix(record.Message, "project release: the bound came while a started agent of the pod has an unfinished task") && witness.PassedAt.IsZero() {
+				witness.PassedAt = record.at.UTC()
+			}
+		}
+		return found && line.Outcome == api.ReleaseWaiting && view.FinishedAt == nil && !witness.HeldAt.IsZero() &&
+				witness.PassedAt.After(witness.HeldAt) && !witness.PassedAt.Before(witness.BoundAt),
+			fmt.Sprintf("%+v, matching hold at %s, matching expired bound at %s", line, witness.HeldAt, witness.PassedAt)
 	})
 	r.sameProcess(s)
-	r.taskKept(s)
-	s.note("release %d leaves original pod %s and its unfinished task between turns", released.ID, r.pod1.UID)
+	p.unfinished(s)
+	s.note("release %d recorded an unfinished-task hold beyond its bound for sandbox %s and original pod UID %s, with the same process between turns",
+		released.ID, sandboxName, r.pod1.UID)
 	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", r.kubeconfig, "--context", r.kubeContext, "-n", roleProfileNamespace,
@@ -395,6 +391,8 @@ kill -TERM "$1"`, "release-worker", strconv.Itoa(r.process1.PID), r.process1.Sta
 		}
 		return found && line.Name == r.pod1.Name && line.Outcome == api.ReleaseDeleted, fmt.Sprintf("%+v", line)
 	})
+	deleted := time.Now().UTC()
+	p.receipt.Released, p.receipt.DeletedAt = &witness, &deleted
 	s.note("release %d recorded the original dirty sandbox as deleted: %s", released.ID, recorded)
 }
 
@@ -426,7 +424,8 @@ func cleanImageDriftSandbox(t *testing.T, r *upgradeRun) {
 	}
 	for _, target := range []struct{ resources, selector string }{
 		{"sandbox", "legion.dev/issue=" + r.issue},
-		{"statefulsets,pods,pvc", "legion.dev/project=" + strings.ToLower(r.project) + ",legion.dev/cache=true"},
+		{"sandbox", "legion.dev/project=" + strings.ToLower(r.project) + ",legion.dev/cache=true"},
+		{"pods,pvc", "legion.dev/project=" + strings.ToLower(r.project) + ",legion.dev/cache=true"},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", r.kubeconfig, "--context", r.kubeContext, "-n", roleProfileNamespace,
@@ -562,12 +561,18 @@ func holdImageDriftBudget(s *upgradeStep) {
 	})
 }
 
-func liftImageDriftBudget(s *upgradeStep, kube *imageDriftKubernetes, undeclaredJob bool) {
+func liftImageDriftBudget(s *upgradeStep, kube *imageDriftKubernetes, undeclaredJob bool, released time.Time) {
 	r := s.r
+	if released.IsZero() {
+		s.fail("no recorded release boundary for the original pod %s", r.pod1.UID)
+	}
 	s.await(3*time.Minute, "two refusals of the original UID under the disruption budget", func() (bool, string) {
 		calls := kube.evictions()
 		refused := 0
 		for _, call := range calls {
+			if call.At.Before(released) {
+				s.fail("the disruption budget saw an eviction request before the observed release at %s: %+v", released, call)
+			}
 			if call.Pod == r.pod1.Name && call.UID == r.pod1.UID && call.Status == http.StatusTooManyRequests {
 				refused++
 			}
@@ -985,7 +990,8 @@ func (k *imageDriftKubernetes) assertEviction(s *upgradeStep) {
 	calls := k.evictions()
 	accepted := 0
 	for _, call := range calls {
-		if call.Pod != s.r.pod1.Name || call.UID != s.r.pod1.UID {
+		if call.Path != "/api/v1/namespaces/"+roleProfileNamespace+"/pods/"+s.r.pod1.Name+"/eviction" ||
+			call.Pod != s.r.pod1.Name || call.UID != s.r.pod1.UID {
 			s.fail("the daemon asked for a different or unspecified pod UID: %+v, original pod %+v", call, s.r.pod1)
 		}
 		switch call.Status {
@@ -1015,26 +1021,29 @@ func (p imageDriftHTTPTransport) RoundTrip(request *http.Request) (*http.Respons
 }
 
 func (p imageDriftHTTPTransport) observe(request *http.Request) (*http.Response, error) {
-	path, found := strings.CutPrefix(request.URL.Path, "/api/v1/namespaces/"+roleProfileNamespace+"/pods/")
-	pod, eviction := strings.CutSuffix(path, "/eviction")
+	parts := strings.Split(strings.TrimPrefix(request.URL.Path, "/"), "/")
+	eviction := len(parts) == 7 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "namespaces" &&
+		parts[3] != "" && parts[4] == "pods" && parts[5] != "" && parts[6] == "eviction"
 	call := imageDriftKubernetesCall{At: time.Now().UTC(), Method: request.Method, Path: request.URL.Path}
-	if found && eviction && request.Method == http.MethodPost {
+	if eviction && request.Method == http.MethodPost {
 		uid, err := imageDriftEvictionUID(request)
 		if err != nil {
 			return nil, err
 		}
-		call.Pod, call.UID = pod, uid
+		call.Pod, call.UID = parts[5], uid
 		call.Project, call.Account = p.kube.project, p.kube.account
 	}
+	p.kube.mu.Lock()
+	index := len(p.kube.calls)
+	p.kube.calls = append(p.kube.calls, call)
+	p.kube.mu.Unlock()
 	response, err := p.upstream.RoundTrip(request)
 	if response != nil {
 		call.Status = response.StatusCode
 	}
-	if strings.Contains(call.Path, "/namespaces/"+roleProfileNamespace+"/") {
-		p.kube.mu.Lock()
-		p.kube.calls = append(p.kube.calls, call)
-		p.kube.mu.Unlock()
-	}
+	p.kube.mu.Lock()
+	p.kube.calls[index] = call
+	p.kube.mu.Unlock()
 	return response, err
 }
 

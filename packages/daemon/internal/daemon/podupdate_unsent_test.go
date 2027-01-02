@@ -132,26 +132,41 @@ func TestALaunchStartsInThePodWhoseDiskHoldsReports(t *testing.T) {
 }
 
 func TestPodUpdateMatchesTheRetiredLaunchOfEachReport(t *testing.T) {
-	refused := runtime.ReportAuthorityRefusal{LauncherReportAuthorityRefusal: shimwire.LauncherReportAuthorityRefusal{
-		Issue: "LEG-7", Attempt: "a1", Launch: 2, BindingID: "b2",
+	t.Parallel()
+	reportIssue := "LEG-7"
+	refused := runtime.ReportAuthorityRefusal{Claim: mustClaimToken(t, reportIssue, claim.RoleImplementer), LauncherReportAuthorityRefusal: shimwire.LauncherReportAuthorityRefusal{
+		Issue: reportIssue, Attempt: "a1", Launch: 2, BindingID: "b2",
 	}}
 	for _, tc := range []struct {
 		name, issue, attempt, binding string
+		claimIssue, teamIssue         string
 		number                        uint64
 		retired, want                 bool
 	}{
 		{name: "same retired launch", issue: "LEG-7", attempt: "a1", number: 2, binding: "b2", retired: true, want: true},
+		{name: "same retired local launch without a served binding", issue: "LEG-7", attempt: "a1", number: 2, retired: true, want: true},
+		{name: "same retired outside launch", issue: "LEG-7", attempt: "a1", claimIssue: "LEG-8", teamIssue: "LEG-8", number: 2, binding: "b2", retired: true, want: true},
+		{name: "outside launch without a served binding", issue: "LEG-7", attempt: "a1", claimIssue: "LEG-8", teamIssue: "LEG-8", number: 2, retired: true},
+		{name: "outside launch without visible team identity", issue: "LEG-7", attempt: "a1", claimIssue: "LEG-8", number: 2, retired: true},
+		{name: "snapshot names another team", issue: "LEG-7", attempt: "a1", teamIssue: "LEG-8", number: 2, retired: true},
 		{name: "another issue", issue: "LEG-8", attempt: "a1", number: 2, binding: "b2", retired: true},
 		{name: "another number", issue: "LEG-7", attempt: "a1", number: 3, binding: "b2", retired: true},
+		{name: "another local launch number without a served binding", issue: "LEG-7", attempt: "a1", number: 3, retired: true},
 		{name: "another attempt", issue: "LEG-7", attempt: "a2", number: 2, binding: "b2", retired: true},
+		{name: "another local attempt without a served binding", issue: "LEG-7", attempt: "a2", number: 2, retired: true},
 		{name: "another binding", issue: "LEG-7", attempt: "a1", number: 2, binding: "b3", retired: true},
 		{name: "same launch still open", issue: "LEG-7", attempt: "a1", number: 2, binding: "b2"},
+		{name: "same local launch still open without a served binding", issue: "LEG-7", attempt: "a1", number: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			sender := refused
+			if tc.claimIssue != "" {
+				sender.Claim = mustClaimToken(t, tc.claimIssue, claim.RoleImplementer)
+			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: tc.issue, Attempts: []dispatch.WorkflowAttempt{
-				{ID: tc.attempt, Launches: []dispatch.WorkflowLaunch{{Number: tc.number, BindingID: tc.binding, Retired: tc.retired}}},
+				{ID: tc.attempt, TeamIssue: tc.teamIssue, Launches: []dispatch.WorkflowLaunch{{Number: tc.number, BindingID: tc.binding, Retired: tc.retired}}},
 			}}
-			if got := retiredReportLaunch(snapshot, refused); got != tc.want {
+			if got := retiredReportLaunch(snapshot, sender); got != tc.want {
 				t.Fatalf("Dispatch retirement matches the saved report: %t, want %t", got, tc.want)
 			}
 		})
@@ -192,7 +207,7 @@ func TestPodUpdateReadsReportRetirementBeforeTakingTheLaunchTurn(t *testing.T) {
 			return dispatch.WorkflowSnapshot{}, errors.New("Dispatch is away")
 		}
 		return dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{
-			{ID: launch.Attempt, Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, BindingID: launch.BindingID, Retired: true}}},
+			{ID: launch.Attempt, Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, Retired: true}}},
 		}}, nil
 	})
 	rig.rt.HoldReplacePod(func() {

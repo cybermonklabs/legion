@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -77,26 +78,57 @@ func TestImageDriftConvertedKind(t *testing.T) {
 }
 
 type convertedKind struct {
-	r               *upgradeRun
-	kube            *imageDriftKubernetes
-	board           *scratchDispatch
-	client          *dispatch.HTTPClient
-	front           string
-	stream          convertedKindStream
-	reports         convertedKindReportGate
-	pluginModel     *upgradeModel
-	plugin          claim.Token
-	generation      uint64
-	waitID          string
-	expectSuccessor bool
-	started         launcherwire.TaskStarted
-	pid             int
-	processStamp    string
-	planArtifact    string
-	watch           watch.Interface
-	due             time.Time
-	dueConfirmed    time.Time
-	grace           time.Duration
+	r                *upgradeRun
+	kube             *imageDriftKubernetes
+	board            *scratchDispatch
+	client           *dispatch.HTTPClient
+	front            string
+	daemonURL        string
+	activityMu       sync.Mutex
+	writerActivity   []convertedWriterActivity
+	writerDone       convertedWriterDone
+	writerSession    string
+	writerGeneration uint64
+	receipt          convertedKindReceipt
+	stream           convertedKindStream
+	reports          convertedKindReportGate
+	pluginModel      *upgradeModel
+	plugin           claim.Token
+	generation       uint64
+	waitID           string
+	expectSuccessor  bool
+	started          launcherwire.TaskStarted
+	pid              int
+	processStamp     string
+	dispatchAudit    *pgx.Conn
+	planArtifact     string
+	watch            watch.Interface
+	due              time.Time
+	dueConfirmed     time.Time
+	grace            time.Duration
+}
+
+type convertedKindReceipt struct {
+	OriginalUID      string                    `json:"originalUid"`
+	AuditStart       time.Time                 `json:"auditStart"`
+	Due              time.Time                 `json:"due"`
+	Release          *time.Time                `json:"release,omitempty"`
+	FirstEviction    *imageDriftKubernetesCall `json:"firstEviction,omitempty"`
+	LauncherFrames   []string                  `json:"launcherFrames"`
+	LauncherAfterDue int                       `json:"launcherAfterDue"`
+	JobsControl      *imageDriftKubernetesCall `json:"jobsControl,omitempty"`
+	AcceptedReport   *report.Receipt           `json:"acceptedReport,omitempty"`
+	Writer           *convertedWriterReceipt   `json:"writer,omitempty"`
+}
+
+type convertedWriterReceipt struct {
+	PodUID     string    `json:"podUid"`
+	Session    string    `json:"session"`
+	Generation uint64    `json:"generation"`
+	Completed  time.Time `json:"completed"`
+	WriterTime time.Time `json:"writerTime"`
+	Idle       time.Time `json:"idle"`
+	Sampled    time.Time `json:"sampled"`
 }
 
 func startConvertedKind(t *testing.T, log, name string) *convertedKind {
@@ -120,8 +152,29 @@ cat "${XDG_STATE_HOME:?}/agent/saved/task.json"`}}
 	r.model.mu.Unlock()
 	f.kube = observeImageDriftKubernetes(t, r)
 	t.Cleanup(func() { cleanImageDriftSandbox(t, r) })
+	t.Cleanup(func() {
+		f.receipt.OriginalUID, f.receipt.Due = r.pod1.UID, f.due.UTC()
+		body, err := json.MarshalIndent(f.receipt, "", "  ")
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, "converted-image-drift.json"), body, 0o600)
+		}
+		if err != nil {
+			t.Errorf("write converted image drift evidence: %v", err)
+		}
+	})
 	f.startDispatch(t)
 	f.seed(t, name)
+	if name == "revoked-report-authority" || name == "replaced-attempt" || name == "removed-task" {
+		f.observeDispatchTransitions(t)
+	}
+	f.daemonURL = "http://" + net.JoinHostPort(r.host, strconv.Itoa(r.apiPort))
+	if f.plugin != "" {
+		f.observeWriterActivity(t)
+	}
+	if name == "undeclared-job" {
+		r.step("cluster-wide-job-request-is-visible-to-the-recorder", f.controlClusterJobRequest)
+	}
+	f.receipt.AuditStart = time.Now().UTC()
 	f.r.step("installed-converted-worker-starts", func(s *upgradeStep) {
 		f.boot(s, r.images[0])
 		f.observeOriginal(s)
@@ -287,7 +340,7 @@ func (f *convertedKind) boot(s *upgradeStep, image string) {
 		t.Fatal(err)
 	}
 	file := writeUpgradeConfig(t, upgradeFile{Dir: dir, Project: r.project, StateDir: r.stateDir, DSN: r.dsn, Bind: r.bind, AdvertiseHost: r.host,
-		Port: r.apiPort, WorkerStreamPort: r.streamPort, DaemonURL: "http://" + net.JoinHostPort(r.host, strconv.Itoa(r.apiPort)), EnvoyURL: r.listener,
+		Port: r.apiPort, WorkerStreamPort: r.streamPort, DaemonURL: f.daemonURL, EnvoyURL: r.listener,
 		DispatchURL: f.front, NatsURLs: []string{r.natsURL}, EnvoyTokenFile: r.envoyTokenFile, OperatorTokenFile: r.operatorTokenFile, Broker: r.broker,
 		Instructions: r.instructions, Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, RouteConfigMap: upgradeRouteConfigMap, GitBaseURL: r.origin.base, GitCAFile: r.origin.caFile})
 	r.cfg = loadRoleProfileConfig(t, file)
@@ -318,7 +371,7 @@ func (f *convertedKind) observeOriginal(s *upgradeStep) {
 	r := f.r
 	s.await(8*time.Minute, "installed launcher state with a real child and conversation", func() (bool, string) {
 		pods := r.livePods(s)
-		if len(pods) != 1 || !slices.Contains(pods[0].Images, r.images[0]) {
+		if len(pods) != 1 || pods[0].WorkerImage != r.images[0] {
 			return false, fmt.Sprint(pods)
 		}
 		state, ok := f.stream.latest(pods[0].UID, string(claim.RoleImplementer), false)
@@ -431,10 +484,10 @@ func (f *convertedKind) run(name string) {
 		case "another-run-after-not-yet":
 			f.saveReport(s, convertedKindNotYet)
 		case "unreadable-report":
-			f.endTurn(s, nil)
+			f.endTurn(s, nil, "")
 			f.plantUnreadable(s)
 		default:
-			f.endTurn(s, nil)
+			f.endTurn(s, nil, "")
 		}
 	})
 	r.step("planned-update-of-original-image", func(s *upgradeStep) {
@@ -459,9 +512,9 @@ func (f *convertedKind) run(name string) {
 		switch name {
 		case "active-turn":
 			f.crossGrace(s, "working", "unfinishedTask")
-			f.active(s)
-			released = time.Now()
-			f.endTurn(s, nil)
+			turn := f.active(s)
+			ended := f.endTurn(s, nil, turn)
+			released = ended.at
 		case "unfinished-between-turns", "accepted-work":
 			f.crossGrace(s, "unfinishedTask", "working")
 			f.activeAttempt(s)
@@ -517,7 +570,7 @@ func (f *convertedKind) run(name string) {
 			startImageDriftUndeclaredJob(s)
 			holdImageDriftBudget(s)
 			released = f.exit(s)
-			liftImageDriftBudget(s, f.kube, true)
+			liftImageDriftBudget(s, f.kube, true, released)
 		case "replaced-attempt":
 			f.crossGrace(s, "unfinishedTask", "working")
 			released = f.replaceAttempt(s)
@@ -554,11 +607,12 @@ func (f *convertedKind) openDue(s *upgradeStep) {
 	s.note("controller's round %s for original image %s, new image %s, reasons %q, requested at %s", answer.Round, r.images[0], r.images[1], answer.Reasons, before.Format(time.RFC3339Nano))
 }
 
-func (f *convertedKind) active(s *upgradeStep) {
+func (f *convertedKind) active(s *upgradeStep) string {
 	r := f.r
-	s.await(time.Minute, "a live ACP turn of the original process", func() (bool, string) {
+	return s.await(time.Minute, "a live ACP turn of the original process", func() (bool, string) {
 		state, ok := f.stream.latest(r.pod1.UID, string(claim.RoleImplementer), false)
-		if !ok || state.Child == nil || state.Child.Agent == nil || state.Child.Agent.Turn == "" || state.Child.PID != f.pid || r.model.holding() == 0 {
+		if !ok || state.Child == nil || state.Child.Agent == nil || state.Child.Agent.Turn == "" ||
+			state.Child.Generation != f.generation || state.Child.Agent.Session != r.session || state.Child.PID != f.pid || r.model.holding() == 0 {
 			return false, fmt.Sprintf("launcher %+v, model request %d", state, r.model.holding())
 		}
 		s.note("launcher reports turn %s of session %s and PID %d; provider response %d is open", state.Child.Agent.Turn, r.session, f.pid, r.model.holding())
@@ -574,17 +628,21 @@ func (f *convertedKind) activeAttempt(s *upgradeStep) {
 	s.note("Dispatch still shows current attempt %s, launch %d, with no report", a.ID, f.started.Launch)
 }
 
-func (f *convertedKind) endTurn(s *upgradeStep, action *upgradeAction) {
+func (f *convertedKind) endTurn(s *upgradeStep, action *upgradeAction, turn string) convertedKindFrame {
 	r := f.r
 	at := time.Now()
 	if held := r.model.holding(); held == 0 || !r.model.let(held, action) {
 		s.fail("the provider turn ended before it could be released")
 	}
+	var ended convertedKindFrame
 	s.await(4*time.Minute, "the original launcher's turn-end frame", func() (bool, string) {
-		end, ok := f.stream.endAfter(r.pod1.UID, r.session, at)
-		return ok, fmt.Sprintf("%+v", end)
+		var found bool
+		ended, found = f.stream.endAfter(r.pod1.UID, r.session, f.generation, turn, at)
+		return found, fmt.Sprintf("%+v", ended.end)
 	})
-	s.note("original session %s ended its turn", r.session)
+	s.note("observed turn %s end from session %s generation %d of original UID %s at %s", ended.end.End.Turn,
+		r.session, ended.end.Generation, r.pod1.UID, ended.at.Format(time.RFC3339Nano))
+	return ended
 }
 
 func (f *convertedKind) declareWait(s *upgradeStep, own bool) {
@@ -599,7 +657,7 @@ nohup sh -c 'until test -e "$1-stop"; do sleep 1; done; touch "$1-done"' own-job
 echo "$!" >"$marker-pid"
 `, marker)
 	}
-	f.endTurn(s, &upgradeAction{kind: "wait", command: command + fmt.Sprintf("dispatch declare-wait --waiting-on %q --wake-at %q %s", reason, wake, flags)})
+	f.endTurn(s, &upgradeAction{kind: "wait", command: command + fmt.Sprintf("dispatch declare-wait --waiting-on %q --wake-at %q %s", reason, wake, flags)}, "")
 	f.observeWait(s, own)
 }
 
@@ -681,9 +739,14 @@ func (f *convertedKind) evicted(s *upgradeStep, released time.Time) {
 	r := f.r
 	f.kube.assertEviction(s)
 	calls := f.kube.evictions()
-	if released.IsZero() || len(calls) == 0 || calls[0].At.Before(released) {
+	if released.IsZero() || len(calls) == 0 {
+		s.fail("missing eviction request or release time: %+v, %s", calls, released)
+	}
+	first := slices.MinFunc(calls, func(a, b imageDriftKubernetesCall) int { return a.At.Compare(b.At) })
+	if !first.At.After(released) {
 		s.fail("eviction request %+v did not follow the observed release at %s", calls, released)
 	}
+	f.receipt.Release, f.receipt.FirstEviction = &released, &first
 	ctx, cancel := context.WithTimeout(r.t.Context(), 3*time.Minute)
 	defer cancel()
 	for {
@@ -712,7 +775,7 @@ func (f *convertedKind) evicted(s *upgradeStep, released time.Time) {
 						return true, "original pod absent"
 					}
 					if err == nil && string(got.UID) != r.pod1.UID {
-						if !slices.Contains(upgradePodOf(*got).Images, r.images[1]) {
+						if upgradePodOf(*got).WorkerImage != r.images[1] {
 							s.fail("successor UID %s does not use the new image", got.UID)
 						}
 						return true, fmt.Sprintf("successor UID %s", got.UID)
@@ -722,7 +785,7 @@ func (f *convertedKind) evicted(s *upgradeStep, released time.Time) {
 				if f.expectSuccessor {
 					s.await(5*time.Minute, "a distinct successor UID running the new image", func() (bool, string) {
 						for _, pod := range r.livePods(s) {
-							if pod.UID != r.pod1.UID && !pod.Deleting && pod.Phase == string(corev1.PodRunning) && slices.Contains(pod.Images, r.images[1]) {
+							if pod.UID != r.pod1.UID && !pod.Deleting && pod.Phase == string(corev1.PodRunning) && pod.WorkerImage == r.images[1] {
 								r.report.Successor = &pod
 								s.note("receipt preceded eviction of %s and successor pod %s UID %s image %s", r.pod1.UID, pod.Name, pod.UID, r.images[1])
 								return true, pod.UID
@@ -731,7 +794,8 @@ func (f *convertedKind) evicted(s *upgradeStep, released time.Time) {
 						return false, r.claimLine()
 					})
 				}
-				s.note("the first eviction request followed release at %s; original UID %s had EvictionByEvictionAPI; %s", released, r.pod1.UID, replacement)
+				s.note("first eviction request at %s followed the observed release at %s; original UID %s had EvictionByEvictionAPI; %s",
+					first.At.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano), r.pod1.UID, replacement)
 				return
 			}
 		}
@@ -832,8 +896,8 @@ func (f *convertedKind) reportDuringTurn(s *upgradeStep, keepTurn bool) {
 		return
 	}
 	s.await(2*time.Minute, "launcher sends the end after the accepted report", func() (bool, string) {
-		end, ok := f.stream.endAfter(r.pod1.UID, r.session, at)
-		return ok, fmt.Sprintf("%+v", end)
+		end, ok := f.stream.endAfter(r.pod1.UID, r.session, f.generation, "", at)
+		return ok, fmt.Sprintf("%+v", end.end)
 	})
 }
 
@@ -868,7 +932,12 @@ func (f *convertedKind) awaitReceipt(s *upgradeStep) time.Time {
 			got.Status != report.Accepted && got.Status != report.Applied {
 			s.fail("Dispatch readback does not match the launcher submission: got %+v, wire %+v, error %v", got, row, err)
 		}
-		at = row.At
+		attempt, found := taskAttemptOf(f.workflow(s), f.started.Attempt)
+		if !found || attempt.Report == nil || attempt.Report.ID != got.ID || attempt.Report.ReceivedAt == nil {
+			return false, "the workflow snapshot has not published the exact receipt's storage time"
+		}
+		at = attempt.Report.ReceivedAt.UTC()
+		f.receipt.AcceptedReport = attempt.Report
 		s.note("Dispatch accepted key %s as receipt %s for attempt %s launch %d session %s and commit %s at %s (readback status %s)", row.Key, got.ID, got.Run, got.Launch, got.Session, got.Commit, at, got.Status)
 		return true, got.ID
 	})
@@ -884,9 +953,7 @@ func (f *convertedKind) tell(s *upgradeStep, token claim.Token, text string) {
 }
 
 func (f *convertedKind) exit(s *upgradeStep) time.Time {
-	at := f.signalExit(s)
-	f.awaitExit(s, at)
-	return at
+	return f.awaitExit(s, f.signalExit(s))
 }
 
 func (f *convertedKind) signalExit(s *upgradeStep) time.Time {
@@ -896,20 +963,23 @@ func (f *convertedKind) signalExit(s *upgradeStep) time.Time {
 	f.exec(s, `test "$(ps -p "$1" -o lstart= | xargs)" = "$2"
 kill -KILL "$1"
 while test -d "/proc/$1"; do sleep .1; done`, strconv.Itoa(f.pid), strings.Join(strings.Fields(f.processStamp), " "))
-	r.report.OriginalExited = &at
 	s.note("signalled the exact original pod %s PID %d and observed disappearance from /proc", r.pod1.UID, f.pid)
 	return at
 }
 
-func (f *convertedKind) awaitExit(s *upgradeStep, at time.Time) {
+func (f *convertedKind) awaitExit(s *upgradeStep, after time.Time) time.Time {
 	r := f.r
+	var observed time.Time
 	s.await(2*time.Minute, "the installed launcher reports exit of the original process generation", func() (bool, string) {
-		exit, ok := f.stream.exitAfter(r.pod1.UID, string(claim.RoleImplementer), f.generation, at)
-		if ok {
-			s.note("launcher reports generation %d exited with code %d and signal %q", exit.Generation, exit.Code, exit.Signal)
+		exit, at := f.stream.exitAfter(r.pod1.UID, string(claim.RoleImplementer), f.generation, after)
+		if !at.IsZero() {
+			observed = at.UTC()
+			s.note("launcher reports generation %d exited with code %d and signal %q, arriving at %s", exit.Generation, exit.Code, exit.Signal, observed)
 		}
-		return ok, fmt.Sprintf("%+v", exit)
+		return !observed.IsZero(), fmt.Sprintf("%+v", exit)
 	})
+	r.report.OriginalExited = &observed
+	return observed
 }
 
 func (f *convertedKind) stopRunner(s *upgradeStep) time.Time {
@@ -920,8 +990,7 @@ func (f *convertedKind) stopRunner(s *upgradeStep) time.Time {
 	if status != http.StatusOK {
 		s.fail("stop the original converted runner without waiting for its report: HTTP %d %s", status, body)
 	}
-	f.awaitExit(s, at)
-	return at
+	return f.awaitExit(s, at)
 }
 
 func (f *convertedKind) backlog(s *upgradeStep) {
@@ -973,7 +1042,6 @@ func (f *convertedKind) retireAuthority(s *upgradeStep) time.Time {
 	if err != nil || string(pod.UID) != r.pod1.UID || pod.Status.PodIP == "" {
 		s.fail("read the original sender's pod IP for the report refusal: %v", err)
 	}
-	at := time.Now()
 	retired, err := f.client.RetireReportLaunch(r.t.Context(), f.started.Issue, f.started.Attempt, f.started.Launch)
 	if err != nil || !retired.Retired {
 		s.fail("retire the original sender at Dispatch: %+v %v", retired, err)
@@ -1008,7 +1076,7 @@ func (f *convertedKind) retireAuthority(s *upgradeStep) time.Time {
 			x.Key, r.pod1.UID, f.started.BindingID)
 		return true, x.Key
 	})
-	return at
+	return f.dispatchTransition(s, "retired", saved.Attempt, saved.Launch)
 }
 
 func (f *convertedKind) awaitNextRun(s *upgradeStep) {
@@ -1037,6 +1105,88 @@ func convertedKindMarker(role claim.Role, suffix string) string {
 	return filepath.Join(launcher.RoleStateHome(string(role)), "converted-drift-"+suffix)
 }
 
+type convertedWriterActivity struct {
+	at      time.Time
+	sampled time.Time
+	session string
+	work    claim.BackgroundWork
+}
+
+type convertedWriterDone struct {
+	at      time.Time
+	written time.Time
+	uid     string
+}
+
+const convertedWriterDonePath = "/fixture/writer-done"
+
+func (f *convertedKind) observeWriterActivity(t *testing.T) {
+	t.Helper()
+	r := f.r
+	next := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(r.apiPort))})
+	f.daemonURL = serveRoleProfileHTTP(t, r.bind, r.host, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost && req.URL.Path == convertedWriterDonePath {
+			at := time.Now()
+			data, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 256))
+			written, timeErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
+			uid := req.Header.Get("Fixture-Pod-UID")
+			if err != nil || timeErr != nil || uid == "" {
+				http.Error(w, "the writer must supply its completion clock and pod UID", http.StatusBadRequest)
+				return
+			}
+			f.activityMu.Lock()
+			if f.writerDone.at.IsZero() {
+				f.writerDone = convertedWriterDone{at: at, written: written, uid: uid}
+			}
+			f.activityMu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if req.Method != http.MethodPost || req.URL.Path != "/legion/v1/claims/activity" {
+			next.ServeHTTP(w, req)
+			return
+		}
+		at := time.Now()
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			http.Error(w, "could not read the activity report", http.StatusBadRequest)
+			return
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		var activity claim.ActivityRequest
+		if json.Unmarshal(body, &activity) != nil || activity.ClaimToken != f.plugin {
+			next.ServeHTTP(w, req)
+			return
+		}
+		response := httptest.NewRecorder()
+		next.ServeHTTP(response, req)
+		if response.Code == http.StatusNoContent {
+			f.activityMu.Lock()
+			f.writerActivity = append(f.writerActivity, convertedWriterActivity{
+				at: at, sampled: activity.Activity.At, session: activity.SessionID, work: activity.Activity.BackgroundWork,
+			})
+			f.activityMu.Unlock()
+		}
+		for name, values := range response.Header() {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(response.Code)
+		_, _ = io.Copy(w, response.Body)
+	}))
+}
+
+func (f *convertedKind) writerReport(after, sampledAfter time.Time, running bool) (convertedWriterActivity, bool) {
+	f.activityMu.Lock()
+	defer f.activityMu.Unlock()
+	for _, sample := range f.writerActivity {
+		if sample.at.After(after) && sample.sampled.After(sampledAfter) && sample.session == f.writerSession && sample.work.Running == running &&
+			(!running || slices.Contains(sample.work.Kinds, "async-job")) {
+			return sample, true
+		}
+	}
+	return convertedWriterActivity{}, false
+}
+
 func (f *convertedKind) startWriter(s *upgradeStep) {
 	r := f.r
 	marker := convertedKindMarker(claim.RoleTester, "writer")
@@ -1046,7 +1196,10 @@ until test -f "$marker-stop"; do
   printf writing >"$marker"
   sleep 1
 done
-printf done >"$marker"`, marker)})
+printf done >"$marker"
+date -u '+%%Y-%%m-%%dT%%H:%%M:%%S.%%NZ' |
+  curl --fail --silent --show-error --max-time 10 -H "Fixture-Pod-UID: ${POD_UID:?}" \
+    --data-binary @- %q`, marker, f.daemonURL+convertedWriterDonePath)})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{
 		Tree: r.issue, Issue: r.issue, Role: claim.RoleTester, OldPrompt: "Start the fixture writer.",
 	}, true)
@@ -1057,20 +1210,62 @@ printf done >"$marker"`, marker)})
 	s.await(time.Minute, "a plugin process on the original pod", func() (bool, string) {
 		pid, ok, err := readPodRoleProcess(r.kubeconfig, r.kubeContext, roleProfileNamespace, r.pod1.Name, claim.RoleTester)
 		if err == nil && ok {
+			worker := operatorClaimOf(r.listed(f.plugin))
+			if worker.Session == "" || worker.Generation == 0 || worker.Locator == nil || worker.Locator.Sandbox == nil ||
+				worker.Locator.Sandbox.PodUID != r.pod1.UID {
+				return false, "the writer's exact plugin session, generation and pod UID are not registered"
+			}
+			f.writerSession, f.writerGeneration = worker.Session, worker.Generation
 			s.note("plugin claim %s PID %d started %s on pod %s", f.plugin, pid.PID, pid.Started, r.pod1.UID)
 		}
 		return err == nil && ok, fmt.Sprintf("%+v: %v", pid, err)
+	})
+	s.await(time.Minute, "the original plugin session reports its running writer to the daemon", func() (bool, string) {
+		got, ok := f.writerReport(time.Time{}, time.Time{}, true)
+		saved, found, err := r.st.ClaimActivity(r.t.Context(), f.plugin, f.writerGeneration)
+		if !ok || err != nil || !found || !saved.Background || saved.At.Before(got.sampled) {
+			return false, fmt.Sprintf("running sample %+v, stored %+v: %v", got, saved, err)
+		}
+		s.note("the daemon accepted the running async-job report from plugin session %s at %s", got.session, got.at.Format(time.RFC3339Nano))
+		return true, fmt.Sprintf("%+v", got)
 	})
 }
 
 func (f *convertedKind) stopWriter(s *upgradeStep) time.Time {
 	f.still(s)
-	at := time.Now()
+	worker := operatorClaimOf(f.r.listed(f.plugin))
+	if worker.Session != f.writerSession || worker.Generation != f.writerGeneration ||
+		worker.Locator == nil || worker.Locator.Sandbox == nil || worker.Locator.Sandbox.PodUID != f.r.pod1.UID {
+		s.fail("the original plugin writer changed before its release: %+v", worker)
+	}
+	signalled := time.Now()
 	marker := convertedKindMarker(claim.RoleTester, "writer")
 	f.exec(s, `test "$(cat "$1")" = writing; touch "$1-stop"`, marker)
-	imageDriftExec(s, "the plugin writer's completion marker", `test "$(cat `+strconv.Quote(marker)+`)" = done`, true)
-	s.note("plugin writer on original UID %s ended after %s", f.r.pod1.UID, at)
-	return at
+	var done convertedWriterDone
+	s.await(time.Minute, "the original pod's writer sends its completion marker", func() (bool, string) {
+		f.activityMu.Lock()
+		defer f.activityMu.Unlock()
+		done = f.writerDone
+		if !done.at.IsZero() && (done.uid != f.r.pod1.UID || !done.at.After(signalled)) {
+			s.fail("the writer completion marker does not follow the signal on the original pod: %+v", done)
+		}
+		return !done.at.IsZero(), fmt.Sprintf("%+v", done)
+	})
+	s.note("writer completion marker from original UID %s at %s, worker clock %s", done.uid,
+		done.at.Format(time.RFC3339Nano), done.written.Format(time.RFC3339Nano))
+	var ended convertedWriterActivity
+	s.await(time.Minute, "the daemon accepts a fresh idle sample after the original writer completes", func() (bool, string) {
+		var found bool
+		ended, found = f.writerReport(done.at, done.written, false)
+		return found, fmt.Sprintf("%+v", ended)
+	})
+	f.receipt.Writer = &convertedWriterReceipt{
+		PodUID: done.uid, Session: f.writerSession, Generation: f.writerGeneration,
+		Completed: done.at.UTC(), WriterTime: done.written.UTC(), Idle: ended.at.UTC(), Sampled: ended.sampled.UTC(),
+	}
+	s.note("observed writer end from plugin session %s generation %d of original UID %s at %s, worker sample %s", f.writerSession,
+		f.writerGeneration, done.uid, ended.at.Format(time.RFC3339Nano), ended.sampled.Format(time.RFC3339Nano))
+	return ended.at
 }
 
 func (f *convertedKind) releaseMixed(s *upgradeStep, reportFirst bool) time.Time {
@@ -1079,35 +1274,85 @@ func (f *convertedKind) releaseMixed(s *upgradeStep, reportFirst bool) time.Time
 	if reportFirst {
 		got := f.acceptReport(s)
 		f.hold(s, got, "background", "reportOwed")
-		return f.stopWriter(s)
+		ended := f.stopWriter(s)
+		if !ended.After(got) {
+			s.fail("observed writer end at %s before the report was accepted at %s", ended, got)
+		}
+		return ended
 	}
 	got := f.stopWriter(s)
 	f.hold(s, got.Add(upgradeTick), "reportOwed", "background")
-	return f.acceptReport(s)
+	accepted := f.acceptReport(s)
+	if !accepted.After(got) {
+		s.fail("report was accepted at %s before observing the writer end at %s", accepted, got)
+	}
+	return accepted
+}
+
+func (f *convertedKind) controlClusterJobRequest(s *upgradeStep) {
+	cfg, err := kubeClient(config.Kubernetes{Kubeconfig: f.kube.config, Context: "kind-proof"})
+	if err != nil {
+		s.fail("read the observed daemon kubeconfig: %v", err)
+	}
+	const jobs = "/apis/batch/v1/jobs"
+	ctx, cancel := context.WithTimeout(s.r.t.Context(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Host+jobs, nil)
+	if err != nil {
+		s.fail("make a cluster-wide jobs request: %v", err)
+	}
+	before := time.Now()
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		s.fail("send the cluster-wide jobs request through the daemon observer: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		s.fail("the disposable daemon's cluster-wide jobs request returned HTTP %d, want 403", response.StatusCode)
+	}
+	for _, call := range f.kube.operations() {
+		if call.At.After(before) && call.Path == jobs && call.Method == http.MethodGet && call.Status == response.StatusCode && convertedKubernetesJobScan(call) {
+			f.receipt.JobsControl = &call
+			s.note("the daemon recorder saw the planted %s %s returned by Kubernetes with HTTP %d at %s",
+				call.Method, call.Path, call.Status, call.At.Format(time.RFC3339Nano))
+			return
+		}
+	}
+	s.fail("the daemon recorder missed the planted cluster-wide jobs request")
+}
+
+func convertedKubernetesJobScan(call imageDriftKubernetesCall) bool {
+	return strings.HasSuffix(call.Path, "/exec") ||
+		strings.HasPrefix(call.Path, "/apis/batch/") && slices.Contains(strings.Split(call.Path, "/"), "jobs")
 }
 
 func (f *convertedKind) noJobScan(s *upgradeStep) {
-	out := f.stream.outboundAfter(f.due)
-	ops := f.kube.operations()
-	if len(out) == 0 || len(ops) == 0 {
-		s.fail("no observed launcher traffic or Kubernetes calls during the installed update")
-	}
+	out := f.stream.outboundAfter(f.receipt.AuditStart)
+	outAfterDue := f.stream.outboundAfter(f.due)
+	calls, callsAfterDue := 0, 0
 	for _, frame := range out {
 		if convertedJobScan(frame) {
 			s.fail("the daemon searched for jobs through launcher frame %q", frame)
 		}
 	}
-	for _, call := range ops {
-		if !call.At.Before(f.due) && (strings.HasSuffix(call.Path, "/exec") || strings.Contains(call.Path, "/jobs")) {
-			s.fail("the daemon searched or executed in the pod during replacement: %+v", call)
+	for _, call := range f.kube.operations() {
+		if call.At.Before(f.receipt.AuditStart) {
+			continue
+		}
+		calls++
+		if !call.At.Before(f.due) {
+			callsAfterDue++
+		}
+		if convertedKubernetesJobScan(call) {
+			s.fail("the daemon searched or executed in the pod after initial boot began: %+v", call)
 		}
 	}
-	for _, control := range []string{"launcher_admission", "launcher_list_jobs"} {
-		if !convertedJobScan(control) {
-			s.fail("the worker-wire scanner did not detect its positive control %s", control)
-		}
+	if len(outAfterDue) == 0 || callsAfterDue == 0 {
+		s.fail("no observed launcher traffic or Kubernetes calls during the installed update")
 	}
-	s.note("observed %d launcher writes and %d Kubernetes calls, with no job inspection request", len(out), len(ops))
+	f.receipt.LauncherFrames, f.receipt.LauncherAfterDue = out, len(outAfterDue)
+	s.note("observed %d launcher writes and %d Kubernetes calls since before the first boot, including %d and %d after due, with no job inspection request",
+		len(out), calls, len(outAfterDue), callsAfterDue)
 }
 
 func convertedJobScan(frame string) bool {
@@ -1127,7 +1372,6 @@ func (f *convertedKind) replaceAttempt(s *upgradeStep) time.Time {
 		s.fail("close original attempt %s before a fresh take: %+v %v", held.Attempt, closed, err)
 	}
 	f.still(s)
-	at := time.Now()
 	_, err = f.client.OpenTaskRelease(ctx, held.Issue, held.TaskKey, dispatch.TaskReleaseOpen{
 		TeamRun: held.TeamRun, ReleaseID: closed.ReleaseID,
 		Ended: []dispatch.TaskLaunchEnd{{Attempt: held.Attempt, Number: held.Launch, BindingID: held.BindingID}},
@@ -1162,7 +1406,7 @@ func (f *convertedKind) replaceAttempt(s *upgradeStep) time.Time {
 		}
 		return false, fmt.Sprintf("%+v", view.Attempts)
 	})
-	return at
+	return f.dispatchTransition(s, "released", held.Attempt, 0)
 }
 
 func (f *convertedKind) removeTask(s *upgradeStep) time.Time {
@@ -1174,7 +1418,6 @@ func (f *convertedKind) removeTask(s *upgradeStep) time.Time {
 	if updated != f.planArtifact {
 		s.fail("the revised plan document has ID %s, want %s", updated, f.planArtifact)
 	}
-	at := time.Now()
 	_, err := f.client.PutTaskPlan(r.t.Context(), r.issue, workflow.PlanID(r.issue, r.generation), dispatch.TaskPlanWrite{
 		Generation: r.generation, Source: "owner", Group: "owner", PlanDocument: &dispatch.PlanDocument{ArtifactID: f.planArtifact, Version: 2}, Tasks: []dispatch.WorkflowTask{},
 		Cancellations: []report.PlanTaskCancellation{{Task: convertedKindTask, Reason: "The fixture needs no further work."}},
@@ -1193,7 +1436,64 @@ func (f *convertedKind) removeTask(s *upgradeStep) time.Time {
 		}
 		return false, fmt.Sprintf("%+v", view)
 	})
-	return at
+	return f.dispatchTransition(s, "cancelled", f.started.Attempt, 0)
+}
+
+func (f *convertedKind) observeDispatchTransitions(t *testing.T) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), f.board.database)
+	if err != nil {
+		t.Fatalf("open the disposable Dispatch store for workflow transition observations: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	f.dispatchAudit = conn
+	_, err = conn.Exec(t.Context(), `
+		create table image_drift_transitions (
+			issue text not null, task text, attempt text not null, launch bigint not null,
+			kind text not null, at timestamptz not null default clock_timestamp()
+		);
+		create function image_drift_slot_transition() returns trigger language plpgsql as $observe$
+		begin
+			if old.attempt is not null then
+				if new.cancelled and not old.cancelled then
+					insert into image_drift_transitions(issue, task, attempt, launch, kind)
+						values (new.issue_key, new.task_key, old.attempt::text, 0, 'cancelled');
+				elsif new.attempt is null and new.release_id is not null then
+					insert into image_drift_transitions(issue, task, attempt, launch, kind)
+						values (new.issue_key, new.task_key, old.attempt::text, 0, 'released');
+				end if;
+			end if;
+			return new;
+		end;
+		$observe$;
+		create function image_drift_launch_transition() returns trigger language plpgsql as $observe$
+		begin
+			insert into image_drift_transitions(issue, attempt, launch, kind)
+				values (new.issue_key, new.run_id::text, new.launch, 'retired');
+			return new;
+		end;
+		$observe$;
+		create trigger image_drift_slot_transition after update on workflow_task_slots
+			for each row execute function image_drift_slot_transition();
+		create trigger image_drift_launch_transition after update of retired on workflow_run_launches
+			for each row when (new.retired and not old.retired) execute function image_drift_launch_transition();
+	`)
+	if err != nil {
+		t.Fatalf("observe exact Dispatch workflow transitions in the disposable store: %v", err)
+	}
+}
+
+func (f *convertedKind) dispatchTransition(s *upgradeStep, kind, attempt string, launch uint64) time.Time {
+	var at *time.Time
+	err := f.dispatchAudit.QueryRow(f.r.t.Context(), `
+		select min(at) from image_drift_transitions
+		where issue = $1 and (task is null or task = $2) and attempt = $3 and launch = $4 and kind = $5
+	`, f.started.Issue, f.started.TaskKey, attempt, int64(launch), kind).Scan(&at)
+	if err != nil || at == nil || !at.After(f.due) {
+		s.fail("no committed Dispatch transition %s for %s launch %d after the update was due: %v (%v)", kind, attempt, launch, at, err)
+	}
+	s.note("Dispatch committed %s for task %s attempt %s launch %d at %s", kind, f.started.TaskKey, attempt, launch, at.UTC())
+	return at.UTC()
 }
 
 const convertedKindRejectBinding = 3
@@ -1354,27 +1654,28 @@ func (s *convertedKindStream) latest(uid, role string, held bool) (shimwire.Laun
 	return shimwire.LauncherState{}, false
 }
 
-func (s *convertedKindStream) endAfter(uid, session string, after time.Time) (shimwire.LauncherTurnEnded, bool) {
+func (s *convertedKindStream) endAfter(uid, session string, generation uint64, turn string, after time.Time) (convertedKindFrame, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, row := range slices.Backward(s.frames) {
-		if row.uid == uid && row.at.After(after) && row.end != nil && row.end.Session == session {
-			return *row.end, true
+	for _, row := range s.frames {
+		if row.uid == uid && row.at.After(after) && row.end != nil && row.end.Session == session &&
+			row.end.Generation == generation && row.end.End.Turn != "" && (turn == "" || row.end.End.Turn == turn) {
+			return row, true
 		}
 	}
-	return shimwire.LauncherTurnEnded{}, false
+	return convertedKindFrame{}, false
 }
 
-func (s *convertedKindStream) exitAfter(uid, role string, generation uint64, after time.Time) (shimwire.LauncherExit, bool) {
+func (s *convertedKindStream) exitAfter(uid, role string, generation uint64, after time.Time) (shimwire.LauncherExit, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, row := range slices.Backward(s.frames) {
+	for _, row := range s.frames {
 		if row.uid == uid && row.role == role && row.at.After(after) && row.state != nil && !row.held &&
 			row.state.LastExit != nil && row.state.LastExit.Generation == generation {
-			return *row.state.LastExit, true
+			return *row.state.LastExit, row.at
 		}
 	}
-	return shimwire.LauncherExit{}, false
+	return shimwire.LauncherExit{}, time.Time{}
 }
 
 func (s *convertedKindStream) outboundAfter(after time.Time) []string {

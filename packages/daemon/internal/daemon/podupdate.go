@@ -795,8 +795,11 @@ func retiredReportLaunch(snapshot dispatch.WorkflowSnapshot, refused runtime.Rep
 		return false
 	}
 	attempt, found := taskAttemptOf(snapshot, refused.Attempt)
+	issue, _ := refused.Claim.IssueKey()
+	local := issue == snapshot.Issue && (attempt.TeamIssue == "" || attempt.TeamIssue == issue)
 	return found && slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
-		return launch.Retired && launch.Number == refused.Launch && launch.BindingID == refused.BindingID
+		return launch.Retired && launch.Number == refused.Launch &&
+			(launch.BindingID == refused.BindingID || local && launch.BindingID == "")
 	})
 }
 

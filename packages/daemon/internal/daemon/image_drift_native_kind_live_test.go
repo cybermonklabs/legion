@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -76,11 +77,13 @@ func TestImageDriftNativeKind(t *testing.T) {
 			}
 			proof.run.step("only-the-eligible-original-uid-is-evicted", proof.evicted)
 			if arm.kept {
-				proof.run.step("successor-launcher-reads-the-same-report-from-the-same-volume", proof.keptReport)
+				proof.run.step("successor-process-reads-the-same-report-from-the-same-volume", proof.keptReport)
 			}
 		})
 	}
 }
+
+const nativeKeptSuccessorTask = "read-kept-report"
 
 type nativeImageDrift struct {
 	run       *upgradeRun
@@ -89,9 +92,11 @@ type nativeImageDrift struct {
 	kube      *imageDriftKubernetes
 	wire      *releaseWire
 	transport *nativeImageDriftDispatch
+	log       *recordingLog
 	kept      bool
 	before    dispatch.WorkflowAttempt
 	launch    report.Submission
+	readMark  int
 	eligible  time.Time
 	request   launcherwire.SavedReport
 	saved     []byte
@@ -100,26 +105,46 @@ type nativeImageDrift struct {
 }
 
 type nativeImageDriftReceipt struct {
-	OriginalUID   string                             `json:"originalUid"`
-	Process       releasePodProcess                  `json:"originalProcess"`
-	HeldAt        time.Time                          `json:"heldAt"`
-	Round         upgradeRound                       `json:"round"`
-	Task          string                             `json:"task"`
-	Attempt       string                             `json:"attempt"`
-	Launch        uint64                             `json:"launch"`
-	Session       string                             `json:"session"`
-	Binding       string                             `json:"binding"`
-	Accepted      *report.Receipt                    `json:"accepted,omitempty"`
-	Cancelled     *dispatch.WorkflowTaskCancellation `json:"cancelled,omitempty"`
-	Eviction      *imageDriftKubernetesCall          `json:"eviction,omitempty"`
-	SuccessorUID  string                             `json:"successorUid,omitempty"`
-	OriginalDisk  *nativeImageDriftVolume            `json:"originalDisk,omitempty"`
-	SuccessorDisk *nativeImageDriftVolume            `json:"successorDisk,omitempty"`
-	ReportKey     string                             `json:"reportKey,omitempty"`
-	SavedBytes    []byte                             `json:"savedBytes,omitempty"`
-	ReadBytes     []byte                             `json:"readBytes,omitempty"`
-	ReportCalls   []nativeImageDriftCall             `json:"reportCalls,omitempty"`
-	QuietUntil    time.Time                          `json:"quietUntil,omitempty"`
+	OriginalUID      string                             `json:"originalUid"`
+	OriginalIP       string                             `json:"originalIp,omitempty"`
+	Process          releasePodProcess                  `json:"originalProcess"`
+	HeldAt           time.Time                          `json:"heldAt"`
+	Round            upgradeRound                       `json:"round"`
+	Task             string                             `json:"task"`
+	Attempt          string                             `json:"attempt"`
+	Launch           uint64                             `json:"launch"`
+	Session          string                             `json:"session"`
+	Binding          string                             `json:"binding"`
+	Accepted         *report.Receipt                    `json:"accepted,omitempty"`
+	Cancelled        *dispatch.WorkflowTaskCancellation `json:"cancelled,omitempty"`
+	Closed           *dispatch.CloseState               `json:"closed,omitempty"`
+	Released         *nativeImageDriftRelease           `json:"released,omitempty"`
+	DeletedAt        *time.Time                         `json:"deletedAt,omitempty"`
+	Eviction         *imageDriftKubernetesCall          `json:"eviction,omitempty"`
+	SuccessorUID     string                             `json:"successorUid,omitempty"`
+	SuccessorImage   string                             `json:"successorImage,omitempty"`
+	SuccessorProcess *releasePodProcess                 `json:"successorProcess,omitempty"`
+	SuccessorSession string                             `json:"successorSession,omitempty"`
+	SuccessorTask    *launcherwire.TaskStarted          `json:"successorTask,omitempty"`
+	ReadTool         string                             `json:"readTool,omitempty"`
+	Reader           *nativeReadProcess                 `json:"reader,omitempty"`
+	ReadAt           *time.Time                         `json:"readAt,omitempty"`
+	OriginalDisk     *nativeImageDriftVolume            `json:"originalDisk,omitempty"`
+	SuccessorDisk    *nativeImageDriftVolume            `json:"successorDisk,omitempty"`
+	ReportKey        string                             `json:"reportKey,omitempty"`
+	SavedBytes       []byte                             `json:"savedBytes,omitempty"`
+	ReadBytes        []byte                             `json:"readBytes,omitempty"`
+	ReportCalls      []nativeImageDriftCall             `json:"reportCalls,omitempty"`
+	QuietUntil       time.Time                          `json:"quietUntil,omitempty"`
+}
+
+type nativeImageDriftRelease struct {
+	ID       int64     `json:"id"`
+	Sandbox  string    `json:"sandbox"`
+	Claim    string    `json:"claim"`
+	HeldAt   time.Time `json:"heldAt"`
+	BoundAt  time.Time `json:"boundAt"`
+	PassedAt time.Time `json:"passedAt"`
 }
 
 func startNativeImageDrift(t *testing.T, driverLog string, remove, kept bool) *nativeImageDrift {
@@ -191,12 +216,14 @@ func startNativeImageDrift(t *testing.T, driverLog string, remove, kept bool) *n
 	worldRig := &rig{liveAgentProof: liveAgentProof{liveProof: liveProof{t: t, st: r.st, project: r.ptoken, records: record.NewStore()}}, scratch: scratch}
 	worldRig.cfg.Project = project
 	issue := firstMessageIssue(t, worldRig, "Image drift with a native task", false)
-	var child struct{ Key string }
-	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Independent child", "parent": issue}, &child)
-	if child.Key == "" {
-		t.Fatal("Dispatch created no child to keep the issue open after task completion")
+	if !strings.HasSuffix(t.Name(), "/issue-completion") {
+		var child struct{ Key string }
+		dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Independent child", "parent": issue}, &child)
+		if child.Key == "" {
+			t.Fatal("Dispatch created no child to keep the issue open after task completion")
+		}
+		setDispatchStatus(t, scratch.base, child.Key, "backlog")
 	}
-	dispatchCall(t, scratch.base, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "backlog"}, nil)
 	r.issue, r.generation = issue, 1
 	r.implementer, err = claim.NewToken(r.ptoken, issue, claim.RoleImplementer)
 	if err != nil {
@@ -204,9 +231,14 @@ func startNativeImageDrift(t *testing.T, driverLog string, remove, kept bool) *n
 	}
 	r.report.Project, r.report.Issue, r.report.Implementer, r.report.Controller = project, issue, string(r.implementer), string(r.controller)
 	r.origin.setBranch(claim.IssueBranch(issue), r.origin.head(r.origin.branch))
+	identity := upgradeAction{kind: "identity", command: `printf 'NATIVE-ORIGINAL %s\n' "${POD_UID:?missing pod UID}"`}
+	if kept {
+		identity.promptContains = nativeTaskWaitingPrompt(issue, "implementer")
+		identity.command = "set -eu\ndispatch task start\n" + identity.command
+	}
 	r.model.mu.Lock()
 	r.model.issue, r.model.implementer, r.model.controller = issue, string(r.implementer), string(r.controller)
-	r.model.queue = []upgradeAction{{kind: "identity", command: `printf 'NATIVE-ORIGINAL %s\n' "${POD_UID:?missing pod UID}"`}}
+	r.model.queue = []upgradeAction{identity}
 	r.model.mu.Unlock()
 
 	p := &nativeImageDrift{run: r, wire: &releaseWire{t: t}, transport: transport, kept: kept}
@@ -221,7 +253,7 @@ func startNativeImageDrift(t *testing.T, driverLog string, remove, kept bool) *n
 		p.request.Key = "a81cbd10-7310-4bf1-bd25-" + upgradeHex(t, 6)
 	}
 	t.Cleanup(func() {
-		p.receipt.ReportCalls = transport.callsOf(p.request.Key)
+		p.receipt.ReportCalls = p.retainedReportCalls()
 		body, err := json.MarshalIndent(p.receipt, "", "  ")
 		if err == nil {
 			err = os.WriteFile(filepath.Join(dir, "native-image-drift.json"), body, 0o600)
@@ -258,13 +290,6 @@ func (p *nativeImageDrift) boot(s *upgradeStep, image string) {
 			Type: config.SandboxMicroVM, CanaryIssues: []string{r.issue},
 			MicroVM: &config.MicroVMConfig{ComputeClass: "test-microvm", RuntimeClass: "gvisor", StorageClass: "standard", DefaultMemory: 256, KeepVolume: true},
 		}
-		if r.boots > 1 {
-			r.cfg.Runtime.Kubernetes.Setup = []string{"/bin/sh", "-ec", `
-if [ "${POD_UID:?}" != "$1" ]; then
-    { printf '%s\n' "$POD_UID"; cat -- "$2"; } > "$3.tmp"
-    mv -- "$3.tmp" "$3"
-fi`, "read-kept-report", r.pod1.UID, p.savedPath(), p.readPath()}
-		}
 	}
 	if r.boots == 1 {
 		p.world.r.cfg = r.cfg
@@ -285,6 +310,10 @@ fi`, "read-kept-report", r.pod1.UID, p.savedPath(), p.readPath()}
 	}
 	listen := upgradeSocketListen(r.streamSocket, r.streamPort)
 	log := slog.New(slog.NewJSONHandler(evidenceFile(t, filepath.Join(dir, "daemon.log")), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	if strings.HasSuffix(t.Name(), "/project-release") {
+		p.log = newRecordingLog(log)
+		log = slog.New(p.log)
+	}
 	r.d = startDaemonLoggingFor(t, t, r.cfg, overrides{
 		listen: upgradeSocketListen(r.apiSocket, r.apiPort),
 		streamListen: func(network, address string) (net.Listener, error) {
@@ -315,8 +344,12 @@ func (p *nativeImageDrift) seed(s *upgradeStep) {
 		task.BlockID = p.worker.blockID
 	}
 	plan.Tasks = []dispatch.WorkflowTask{task}
+	if p.kept {
+		plan.Tasks = append(plan.Tasks, dispatch.WorkflowTask{ID: nativeKeptSuccessorTask, Role: task.Role, Type: task.Type,
+			Agent: task.Agent, Needs: []string{task.ID}, Merges: new(false), Text: "Read the report kept on the issue volume."})
+	}
 	if selected, err := p.world.tasks.PutTaskPlan(t.Context(), r.issue, workflow.PlanID(r.issue, r.generation), plan); err != nil ||
-		selected.Source != plan.Source || len(selected.Tasks) != 1 || selected.Tasks[0].Role != task.Role {
+		selected.Source != plan.Source || len(selected.Tasks) != len(plan.Tasks) || selected.Tasks[0].Role != task.Role {
 		s.fail("select the original native task of %s: plan %+v, error %v", r.issue, selected, err)
 	}
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -351,7 +384,7 @@ func (p *nativeImageDrift) original(s *upgradeStep) {
 		if c.Session == "" || c.LastTurnEnd == nil || !claimHeldIn(c, supervise.StateIdle, nil) || len(pods) != 1 || pods[0].Phase != string(corev1.PodRunning) {
 			return false, fmt.Sprintf("%s, pods %+v, model output %q", r.claimLine(), pods, output)
 		}
-		if pods[0].UID == "" || !slices.Contains(pods[0].Images, r.images[0]) || !strings.Contains(output, "NATIVE-ORIGINAL "+pods[0].UID) {
+		if pods[0].UID == "" || pods[0].WorkerImage != r.images[0] || !strings.Contains(output, "NATIVE-ORIGINAL "+pods[0].UID) {
 			return false, fmt.Sprintf("original pod %+v and model output %q", pods[0], output)
 		}
 		r.pod1, r.session = pods[0], c.Session
@@ -473,6 +506,38 @@ func (p *nativeImageDrift) beforeTransition(s *upgradeStep) {
 func (p *nativeImageDrift) completeTask(s *upgradeStep) {
 	p.beforeTransition(s)
 	r := p.run
+	if p.kept {
+		p.readMark = r.model.last()
+		r.model.enqueue(upgradeAction{kind: "kept_report", promptContains: nativeTaskWaitingPrompt(r.issue, nativeKeptSuccessorTask),
+			command: fmt.Sprintf(`set -eu
+test "${POD_UID:?}" != %q
+dispatch task start
+task_file="${XDG_STATE_HOME:?}/agent/saved/task.json"
+jq -e --arg task %q '.state == "started" and .task_key == $task' "$task_file" >/dev/null
+task=$(base64 -w0 -- "$task_file")
+pid=$$
+while [ "$pid" -gt 1 ]; do
+  mapfile -d '' -t argv <"/proc/$pid/cmdline"
+  if [[ ${argv[1]-} == launcher && ${argv[2]-} == role-init ]]; then
+    slot=
+    generation=
+    for ((i=3; i+1<${#argv[@]}; i++)); do
+      case "${argv[i]}" in
+        --role) slot=${argv[i+1]} ;;
+        --generation) generation=${argv[i+1]} ;;
+        --) break ;;
+      esac
+    done
+    test "$slot" = implementer
+    test "$generation" -gt 0
+    break
+  fi
+  pid=$(ps -p "$pid" -o ppid= | tr -d '[:space:]')
+done
+test "$pid" -gt 1
+body=$(base64 -w0 -- %q)
+printf 'NATIVE-KEPT-REPORT %%s %%s %%s %%s %%s %%s\n' "$POD_UID" "$$" "$pid" "$generation" "$task" "$body"`, r.pod1.UID, "default/"+nativeKeptSuccessorTask, p.savedPath())})
+	}
 	receipt, err := p.world.tasks.SubmitRunReport(r.t.Context(), r.issue, p.before.ID, p.launch)
 	if err != nil || !receipt.ForLaunch(r.issue, p.before.ID, p.launch.Launch, p.launch.Session) || receipt.Status != report.Accepted || receipt.Commit != p.launch.Commit {
 		s.fail("Dispatch did not accept the exact original launch report: %+v, %v", receipt, err)
@@ -531,7 +596,9 @@ func (p *nativeImageDrift) evicted(s *upgradeStep) {
 	if len(calls) != 1 || calls[0].At.Before(p.eligible) || calls[0].Account != p.kube.account || calls[0].Project != p.kube.project {
 		s.fail("want exactly one eviction request after the native task ended at %s, from the installed daemon identity: %+v", p.eligible, calls)
 	}
-	p.receipt.Eviction = &calls[0]
+	eviction := calls[0]
+	eviction.At = eviction.At.UTC()
+	p.receipt.Eviction = &eviction
 }
 
 func (p *nativeImageDrift) awaitOriginalEviction(s *upgradeStep) {
@@ -616,10 +683,6 @@ func (p *nativeImageDrift) savedPath() string {
 	return filepath.Join(launcher.RoleStateHome("implementer"), "agent/saved", p.request.Key+launcherwire.SavedRequestSuffix)
 }
 
-func (p *nativeImageDrift) readPath() string {
-	return filepath.Join(launcher.VolumeRoot, "scratch", "native-retained-"+p.request.Key)
-}
-
 func (p *nativeImageDrift) exec(pod string, stdin []byte, argv ...string) ([]byte, error) {
 	r := p.run
 	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
@@ -656,6 +719,7 @@ func (p *nativeImageDrift) leaveSavedReport(s *upgradeStep) {
 	if err != nil || string(pod.UID) != r.pod1.UID || pod.Status.PodIP == "" {
 		s.fail("read the original transport source pod %s: %+v (%v)", r.pod1.UID, pod, err)
 	}
+	p.receipt.OriginalIP = pod.Status.PodIP
 	s.await(3*time.Minute, "real Dispatch to refuse the original launcher's exact report bytes and key", func() (bool, string) {
 		calls := p.transport.callsOf(p.request.Key)
 		for _, call := range calls {
@@ -675,40 +739,136 @@ func (p *nativeImageDrift) leaveSavedReport(s *upgradeStep) {
 func (p *nativeImageDrift) keptReport(s *upgradeStep) {
 	r := p.run
 	var successor upgradePod
-	s.await(10*time.Minute, "the launcher-started read of the retained bytes in a new UID on the new image", func() (bool, string) {
+	s.await(10*time.Minute, "the installed successor's model tool reads the retained report in a new pod on the new image", func() (bool, string) {
 		pods := r.livePods(s)
-		if len(pods) != 1 || pods[0].UID == "" || pods[0].UID == r.pod1.UID || pods[0].Phase != string(corev1.PodRunning) || !slices.Contains(pods[0].Images, r.images[1]) {
+		if len(pods) != 1 || pods[0].UID == "" || pods[0].UID == r.pod1.UID || pods[0].Phase != string(corev1.PodRunning) ||
+			pods[0].WorkerImage != r.images[1] {
 			return false, fmt.Sprintf("pods %+v", pods)
 		}
 		successor = pods[0]
-		output, err := p.exec(successor.Name, nil, "cat", "--", p.readPath())
-		if err != nil {
-			return false, fmt.Sprintf("read %s in pod %s: %s (%v)", p.readPath(), successor.UID, output, err)
+		worker := operatorClaimOf(r.listed(r.implementer))
+		if worker.Session == "" || worker.Locator == nil || worker.Locator.Sandbox == nil || worker.Locator.Sandbox.PodUID != successor.UID {
+			return false, fmt.Sprintf("no assigned implementer session on successor %s: %s", successor.UID, r.claimLine())
 		}
-		uid, body, found := bytes.Cut(output, []byte("\n"))
-		if !found || string(uid) != successor.UID || !bytes.Equal(body, p.saved) {
-			s.fail("the successor launcher's receipt has UID %q and bytes %q, want %s and %q", uid, body, successor.UID, p.saved)
+		for _, request := range r.model.since(p.readMark, "implementer") {
+			id, output, ok := r.model.output(request.seq)
+			if !ok || !strings.HasPrefix(id, "upgrade_kept_report_") {
+				continue
+			}
+			process := r.process(s, successor)
+			read, err := readNativeKeptReport(output, successor.UID, worker.Generation)
+			if err != nil || !bytes.Equal(read.bytes, p.saved) {
+				s.fail("the successor's real tool %s did not read the original %d saved bytes: %v, output %q", id, len(p.saved), err, output)
+			}
+			if read.task.Issue != r.issue || read.task.Attempt == p.before.ID || read.task.Session != worker.Session ||
+				read.task.TaskKey != "default/"+nativeKeptSuccessorTask || read.task.BindingID == "" || !read.task.At.After(p.receipt.Eviction.At) {
+				s.fail("the successor read under the wrong task or session: %+v", read.task)
+			}
+			attempt, found := taskAttemptOf(p.snapshot(s), read.task.Attempt)
+			if !found || !attempt.Current || attempt.TaskKey != read.task.TaskKey || attempt.TeamRun != read.task.TeamRun ||
+				!slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+					return !launch.Retired && launch.Number == read.task.Launch && launch.Session == read.task.Session &&
+						(launch.BindingID == "" || launch.BindingID == read.task.BindingID)
+				}) {
+				return false, fmt.Sprintf("Dispatch has no current launch matching the reader's task-start file: %+v", read.task)
+			}
+			local, found, err := r.st.LatestTaskLaunch(r.t.Context(), r.issue, read.task.TaskKey, read.task.Attempt)
+			if err != nil || !found || local.Claim != r.implementer || local.ProcessGeneration != read.process.Generation ||
+				local.Launch != read.task.Launch || local.BindingID != read.task.BindingID || local.Session != read.task.Session ||
+				local.ProcessLocator == nil || local.ProcessLocator.Sandbox == nil || local.ProcessLocator.Sandbox.PodUID != successor.UID {
+				return false, fmt.Sprintf("the daemon has no exact launch for the reader's task-start file: %+v (%v)", local, err)
+			}
+			p.receipt.SuccessorTask = &read.task
+			at := time.Now().UTC()
+			p.receipt.SuccessorProcess, p.receipt.SuccessorSession = &process, worker.Session
+			p.receipt.ReadTool, p.receipt.ReadBytes, p.receipt.ReadAt = id, read.bytes, &at
+			p.receipt.Reader = &read.process
+			return true, id
 		}
-		p.receipt.ReadBytes = body
-		return true, successor.UID
+		return false, "no retained report tool result from the new worker"
 	})
 	volume := p.mountedVolume(s, successor)
 	if volume != p.volume {
 		s.fail("successor %s mounts %+v, original %s mounted %+v", successor.UID, volume, r.pod1.UID, p.volume)
 	}
 	p.receipt.SuccessorUID, p.receipt.SuccessorDisk = successor.UID, &volume
+	p.receipt.SuccessorImage = r.images[1]
 	r.report.Successor = &successor
 	quietUntil := time.Now().Add(time.Minute)
 	s.await(time.Minute+upgradeTick, "a minute of observed report transport after the successor reads the file", func() (bool, string) {
-		for _, call := range p.transport.callsOf(p.request.Key) {
-			if !call.At.Before(successor.Created) {
-				s.fail("the retained report was resent after the successor pod was created: %+v", call)
+		for _, call := range p.retainedReportCalls() {
+			if !call.At.Before(p.receipt.Eviction.At) {
+				s.fail("the retained report was resent after the original pod eviction request: %+v", call)
 			}
 		}
-		return !time.Now().Before(quietUntil), fmt.Sprintf("%d original report requests", len(p.transport.callsOf(p.request.Key)))
+		return !time.Now().Before(quietUntil), fmt.Sprintf("%d original launch report requests", len(p.retainedReportCalls()))
 	})
 	p.receipt.QuietUntil = time.Now().UTC()
-	s.note("successor %s launcher read %d original bytes from PVC %s (%s) and PV %s (%s), with no stale report request", successor.UID, len(p.saved), volume.Claim, volume.PVCUID, volume.PV, volume.PVUID)
+	s.note("successor %s process %d in session %s read %d original bytes with tool %s from PVC %s (%s) and PV %s (%s), with no stale report request",
+		successor.UID, p.receipt.SuccessorProcess.PID, p.receipt.SuccessorSession, len(p.saved), p.receipt.ReadTool, volume.Claim, volume.PVCUID, volume.PV, volume.PVUID)
+}
+
+type nativeReadProcess struct {
+	PID         int    `json:"pid"`
+	RoleInitPID int    `json:"roleInitPid"`
+	Generation  uint64 `json:"generation"`
+}
+
+type nativeKeptRead struct {
+	process nativeReadProcess
+	task    launcherwire.TaskStarted
+	bytes   []byte
+}
+
+func nativeTaskWaitingPrompt(issue, task string) []string {
+	return []string{
+		fmt.Sprintf("A task of %s waits for you: default/%s, attempt ", issue, task),
+		"A task of yours waits, and you have not started it.",
+	}
+}
+
+func readNativeKeptReport(output, uid string, generation uint64) (nativeKeptRead, error) {
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 7 || fields[0] != "NATIVE-KEPT-REPORT" {
+			continue
+		}
+		pid, pidErr := strconv.Atoi(fields[2])
+		roleInitPID, initErr := strconv.Atoi(fields[3])
+		gotGeneration, genErr := strconv.ParseUint(fields[4], 10, 64)
+		if fields[1] != uid || pidErr != nil || initErr != nil || genErr != nil ||
+			pid <= 1 || roleInitPID <= 1 || pid == roleInitPID || gotGeneration != generation || generation == 0 {
+			return nativeKeptRead{}, fmt.Errorf("tool result names %q, want UID %s and a child of role generation %d", fields[1:5], uid, generation)
+		}
+		data, err := base64.StdEncoding.DecodeString(fields[5])
+		if err != nil {
+			return nativeKeptRead{}, fmt.Errorf("decode the task-start file in the tool result: %w", err)
+		}
+		read := nativeKeptRead{process: nativeReadProcess{PID: pid, RoleInitPID: roleInitPID, Generation: gotGeneration}}
+		if err := json.Unmarshal(data, &read.task); err != nil {
+			return nativeKeptRead{}, fmt.Errorf("read the task-start file in the tool result: %w", err)
+		}
+		read.bytes, err = base64.StdEncoding.DecodeString(fields[6])
+		return read, err
+	}
+	return nativeKeptRead{}, fmt.Errorf("tool result has no retained report")
+}
+
+func (p *nativeImageDrift) retainedReportCalls() []nativeImageDriftCall {
+	if p.request.Key == "" {
+		return nil
+	}
+	var calls []nativeImageDriftCall
+	for _, call := range p.transport.callsOf("") {
+		if call.Method != p.request.Method || call.Path != p.request.Path {
+			continue
+		}
+		var submission report.Submission
+		if call.Key == p.request.Key || json.Unmarshal([]byte(call.Body), &submission) == nil && submission.Launch == p.request.Launch {
+			calls = append(calls, call)
+		}
+	}
+	return calls
 }
 
 type nativeImageDriftCall struct {
@@ -738,7 +898,8 @@ func newNativeImageDriftDispatch(t *testing.T, r *upgradeRun, upstream string) *
 	recorder := &nativeImageDriftDispatch{}
 	recorder.url = serveRoleProfileHTTP(t, r.bind, r.host, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
-		if req.Method != http.MethodPut || (!strings.HasSuffix(path, "/reports") && !strings.Contains(path, "/plans/")) {
+		at := time.Now().UTC()
+		if req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions {
 			proxy.ServeHTTP(w, req)
 			return
 		}
@@ -749,13 +910,17 @@ func newNativeImageDriftDispatch(t *testing.T, r *upgradeRun, upstream string) *
 		}
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		source, _, _ := net.SplitHostPort(req.RemoteAddr)
-		call := nativeImageDriftCall{At: time.Now().UTC(), Method: req.Method, Path: path, Source: source,
+		call := nativeImageDriftCall{At: at, Method: req.Method, Path: path, Source: source,
 			Key: req.Header.Get("Idempotency-Key"), Body: string(body)}
+		recorder.mu.Lock()
+		index := len(recorder.calls)
+		recorder.calls = append(recorder.calls, call)
+		recorder.mu.Unlock()
 		response := httptest.NewRecorder()
 		proxy.ServeHTTP(response, req)
 		call.Status, call.Answer = response.Code, response.Body.String()
 		recorder.mu.Lock()
-		recorder.calls = append(recorder.calls, call)
+		recorder.calls[index] = call
 		recorder.mu.Unlock()
 		for key, values := range response.Header() {
 			w.Header()[key] = values

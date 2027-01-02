@@ -197,13 +197,14 @@ type upgradeSnapshot struct {
 }
 
 type upgradePod struct {
-	Name       string    `json:"name"`
-	UID        string    `json:"uid"`
-	Phase      string    `json:"phase"`
-	Created    time.Time `json:"created"`
-	Deleting   bool      `json:"deleting"`
-	Images     []string  `json:"images"`
-	Containers []string  `json:"containers"`
+	Name        string    `json:"name"`
+	UID         string    `json:"uid"`
+	Phase       string    `json:"phase"`
+	Created     time.Time `json:"created"`
+	Deleting    bool      `json:"deleting"`
+	Images      []string  `json:"images"`
+	WorkerImage string    `json:"workerImage"`
+	Containers  []string  `json:"containers"`
 }
 
 type upgradeRound struct {
@@ -952,7 +953,7 @@ func (r *upgradeRun) successor(s *upgradeStep) {
 	s.await(10*time.Minute, "one successor pod on the new image", func() (bool, string) {
 		pods := r.livePods(s)
 		if len(pods) == 1 && pods[0].UID != r.pod1.UID && pods[0].Phase == string(corev1.PodRunning) &&
-			slices.Contains(pods[0].Images, r.images[1]) {
+			pods[0].WorkerImage == r.images[1] {
 			pod = pods[0]
 			return true, pod.UID
 		}
@@ -974,6 +975,9 @@ func (r *upgradeRun) successor(s *upgradeStep) {
 		}
 		return false, r.claimLine()
 	})
+	if !slices.Contains(strings.Split(out, "\n"), "UPGRADE-POD-UID "+pod.UID) {
+		s.fail("the successor's installed tool did not return the UID of pod %s: %q", pod.UID, out)
+	}
 	if !first.carries(r.commit1Call) || !first.at.After(r.exitAt) {
 		s.fail("the first subsequent turn %d at %s did not resume original session history after exit at %s",
 			first.seq, first.at.Format(time.RFC3339Nano), r.exitAt.Format(time.RFC3339Nano))
@@ -1048,6 +1052,11 @@ func upgradePodOf(pod corev1.Pod) upgradePod {
 	for _, container := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
 		if !slices.Contains(p.Images, container.Image) {
 			p.Images = append(p.Images, container.Image)
+		}
+	}
+	for _, container := range pod.Spec.Containers {
+		if container.Name == runtime.IssuePodContainer {
+			p.WorkerImage = container.Image
 		}
 	}
 	for _, status := range pod.Status.ContainerStatuses {

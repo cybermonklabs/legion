@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,14 +34,15 @@ import (
 const upgradeHoldBound = 15 * time.Minute
 
 type upgradeAction struct {
-	kind          string
-	held          []string
-	holdEnd       bool
-	publishAll    bool
-	discardCommit string
-	command       string
-	background    bool
-	declareWait   map[string]any
+	promptContains []string
+	kind           string
+	held           []string
+	holdEnd        bool
+	publishAll     bool
+	discardCommit  string
+	command        string
+	background     bool
+	declareWait    map[string]any
 }
 
 type upgradeRequest struct {
@@ -175,7 +177,7 @@ func (m *upgradeModel) answerImplementer(ctx context.Context, w http.ResponseWri
 		anthropicTail(stream, "end_turn", ends)
 		return
 	}
-	act, ok := m.next()
+	act, ok := m.next(r.req)
 	if !ok {
 		streamAnthropicBlocks(w, model, "end_turn", anthropicText("Automatic upgrade proof: no act is due in this turn, and the workspace stays as it is."))
 		return
@@ -199,13 +201,23 @@ func (m *upgradeModel) tool(r *upgradeRequest, act upgradeAction) anthropicBlock
 	return anthropicToolUse(id, "bash", input)
 }
 
-func (m *upgradeModel) next() (upgradeAction, bool) {
+func (m *upgradeModel) next(req roleProfileMessages) (upgradeAction, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.queue) == 0 {
 		return upgradeAction{}, false
 	}
 	act := m.queue[0]
+	if len(act.promptContains) > 0 {
+		if len(req.Messages) == 0 {
+			return upgradeAction{}, false
+		}
+		req.Messages = req.Messages[len(req.Messages)-1:]
+		text := req.userText()
+		if !slices.ContainsFunc(act.promptContains, func(fragment string) bool { return strings.Contains(text, fragment) }) {
+			return upgradeAction{}, false
+		}
+	}
 	m.queue = m.queue[1:]
 	return act, true
 }
