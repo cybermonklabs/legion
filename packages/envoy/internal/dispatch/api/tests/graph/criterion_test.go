@@ -4,10 +4,13 @@ package graph_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -226,22 +229,30 @@ func TestARequirementUnderACriterionStandsUnderItWithCriteriaAndUnderItsParentWi
 	}
 }
 
-// An issue that holds no criterion reads byte for byte the same with include=criteria and without
-// it, the cursor of a long read included; include=criteria goes with view=conversation alone; and
-// once the issue holds a criterion, a cursor read in one form is refused in the other.
+// An issue that holds no criterion reads its first page byte for byte the same with include=criteria
+// and without it, the page's cursor included; include=criteria goes with view=conversation alone. Once
+// the issue holds a criterion whose requirements stand across the end of the first page, a cursor
+// read in one form is refused in the other, and the pages of each form, read to the last, list
+// every node once under its parent: the criterion's requirements under the criterion with
+// include=criteria, and without it under the criterion's own parent, with no criterion listed.
 func TestAnIssueWithNoCriterionReadsTheSameWithAndWithoutCriteria(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	source := rig.source()
+	underSource := graphstore.KindComment + " " + lastID(source)
+	parents := map[string]string{lastID(source): graphstore.KindIssue + " " + rig.issue}
 	for batch := range 3 {
 		ops := make([]map[string]any, 70)
 		for index := range ops {
 			ops[index] = map[string]any{"op": "create", "kind": "requirement", "text": "Write " + strconv.Itoa(batch*70+index) + " keeps its order.", "under": source}
 		}
-		rig.write("write 70 requirements", nodeOperationsAgent, ops...)
+		for _, written := range rig.write("write 70 requirements", nodeOperationsAgent, ops...) {
+			parents[lastID(written.Address)] = underSource
+		}
 	}
-	rig.write("alice rejects one", "alice", nodeOp("delete", rig.requirement(nodeOperationsAgent, source)))
-	rig.comment("alice", map[string]any{"body": "A reply.", "reply_to": lastID(source)})
+	rejected := rig.write("alice rejects one", "alice", nodeOp("delete", rig.requirement(nodeOperationsAgent, source)))[0]
+	reply := rig.comment("alice", map[string]any{"body": "A reply.", "reply_to": lastID(source)})
+	parents[lastID(rejected.Address)], parents[lastID(reply)] = underSource, underSource
 	for _, login := range []string{"alice", "bob"} {
 		without, with := rig.conversationRead(login, false).Body.String(), rig.conversationRead(login, true).Body.String()
 		if with != without {
@@ -252,27 +263,97 @@ func TestAnIssueWithNoCriterionReadsTheSameWithAndWithoutCriteria(t *testing.T) 
 		rig.refused("GET "+target, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+target, nil, "bob"),
 			http.StatusBadRequest, "INVALID_QUERY")
 	}
-	rig.criterion("alice", source, "Writes keep their order.")
-	page := func(criteria bool) displaymodel.IssueTreeRead {
+	read := func(cursor *string, criteria bool) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.DecodeBody[displaymodel.IssueTreeRead](t, rig.conversationRead("bob", criteria))
-	}
-	next := func(cursor *string, criteria bool) *httptest.ResponseRecorder {
-		t.Helper()
-		if cursor == nil {
-			t.Fatal("the first page holds no cursor")
+		target := "/api/v2/issues/" + rig.issue + "/tree?view=conversation"
+		if cursor != nil {
+			target += "&cursor=" + url.QueryEscape(*cursor)
 		}
-		target := "/api/v2/issues/" + rig.issue + "/tree?view=conversation&cursor=" + *cursor
 		if criteria {
 			target += "&include=criteria"
 		}
 		return apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, "bob")
 	}
-	withCursor, withoutCursor := page(true).Cursor, page(false).Cursor
-	rig.refused("a cursor read with include=criteria, sent without it", next(withCursor, false), http.StatusBadRequest, "INVALID_QUERY")
-	rig.refused("a cursor read without include=criteria, sent with it", next(withoutCursor, true), http.StatusBadRequest, "INVALID_QUERY")
-	apitest.WantStatus(t, "the next page read as the first was", next(withCursor, true), http.StatusOK)
-	apitest.WantStatus(t, "the next page read as the first was", next(withoutCursor, false), http.StatusOK)
+	page := func(cursor *string, criteria bool) displaymodel.IssueTreeRead {
+		t.Helper()
+		return apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.WantStatus(t, "read a page of the conversation", read(cursor, criteria), http.StatusOK))
+	}
+	first := page(nil, false).Nodes
+	if len(first) != 200 {
+		t.Fatalf("the first page lists %d nodes, want 200", len(first))
+	}
+	if anchor := first[196]; anchor.Kind != graphstore.KindRequirement || anchor.Parent == nil || anchor.Parent.ID != lastID(source) {
+		t.Fatalf("the first page's 197th node is the %s %s under %+v, want a requirement under the source", anchor.Kind, anchor.ID, anchor.Parent)
+	}
+	criterion := rig.create("alice writes a criterion after the 197th node", "alice", map[string]any{
+		"kind": graphstore.KindCriterion, "text": "Writes keep their order.", "under": source, "after": "dispatch://requirement/" + first[196].ID,
+	})
+	ops := make([]map[string]any, 4)
+	for index := range ops {
+		ops[index] = map[string]any{"op": "create", "kind": "requirement", "text": "Reload " + strconv.Itoa(index) + " keeps the order.", "under": criterion.Address}
+	}
+	lifted := map[string]bool{}
+	for _, written := range rig.write("alice writes 4 requirements under the criterion", "alice", ops...) {
+		lifted[lastID(written.Address)] = true
+	}
+	withCursor, withoutCursor := page(nil, true).Cursor, page(nil, false).Cursor
+	if withCursor == nil || withoutCursor == nil {
+		t.Fatalf("the first pages hold the cursors %v with include=criteria and %v without it, want both", withCursor, withoutCursor)
+	}
+	rig.refused("a cursor read with include=criteria, sent without it", read(withCursor, false), http.StatusBadRequest, "INVALID_QUERY")
+	rig.refused("a cursor read without include=criteria, sent with it", read(withoutCursor, true), http.StatusBadRequest, "INVALID_QUERY")
+	for _, criteria := range []bool{true, false} {
+		want, above := maps.Clone(parents), underSource
+		if criteria {
+			want[lastID(criterion.Address)], above = underSource, graphstore.KindCriterion+" "+lastID(criterion.Address)
+		}
+		for id := range lifted {
+			want[id] = above
+		}
+		got, liftedOn := map[string]string{}, [3]int{}
+		var cursor *string
+		for number := 0; ; number++ {
+			if number == 3 {
+				t.Fatalf("include=criteria %t: the read runs past 3 pages", criteria)
+			}
+			listed := page(cursor, criteria)
+			for _, node := range listed.Nodes {
+				if _, twice := got[node.ID]; twice {
+					t.Errorf("include=criteria %t: the %s %s is listed twice", criteria, node.Kind, node.ID)
+				}
+				got[node.ID] = "no parent"
+				if node.Parent != nil {
+					got[node.ID] = node.Parent.Kind + " " + node.Parent.ID
+				}
+				if lifted[node.ID] {
+					liftedOn[number]++
+				}
+			}
+			if cursor = listed.Cursor; cursor == nil {
+				break
+			}
+		}
+		var wrong []string
+		for id, parent := range want {
+			if held, ok := got[id]; !ok {
+				wrong = append(wrong, id+" is not listed, want it under "+parent)
+			} else if held != parent {
+				wrong = append(wrong, id+" is listed under "+held+", want "+parent)
+			}
+		}
+		for id, held := range got {
+			if _, ok := want[id]; !ok {
+				wrong = append(wrong, id+" is listed under "+held+", want it not listed")
+			}
+		}
+		if slices.Sort(wrong); len(wrong) > 0 {
+			t.Errorf("include=criteria %t: the pages list %d nodes, want %d:\n%s", criteria, len(got), len(want), strings.Join(wrong, "\n"))
+		}
+		if split := map[bool][3]int{true: {2, 2}, false: {3, 1}}[criteria]; liftedOn != split {
+			t.Errorf("include=criteria %t: the pages list %v of the criterion's requirements, want %v, as the criterion stands right after the first page's 197th node",
+				criteria, liftedOn, split)
+		}
+	}
 }
 
 // A criterion is edited, moved, settled, deleted and restored as a requirement is: an agent's
