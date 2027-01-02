@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "unsubscriberequests",
+    srcs = ["unsubscriberequests.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchops/unsubscriberequests",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/platform/keyset",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
+        "//packages/envoy/internal/dispatch/platform/resource",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
