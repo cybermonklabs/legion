@@ -447,9 +447,13 @@ func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(at rol
 		b.awaitBack(t)
 		b.helper.listeners = every
 		require.Empty(t, places, "the places at which the part has not stopped on the way to the %s", goal)
+		t.Logf("AID the part is back at %s", time.Now().UTC().Format("05.000"))
 		b.finishes(t, b.newMover(t, goal))
+		t.Logf("AID the next mover ended at %s", time.Now().UTC().Format("05.000"))
 	}
 	b.goesOn(t)
+	t.Logf("AID the lines went on at %s", time.Now().UTC().Format("05.000"))
+	defer func() { t.Logf("AID all is there at %s", time.Now().UTC().Format("05.000")) }()
 	t.Logf("%d calls met an outage and were sent again", b.traffic.unanswered.Load())
 	b.requireNothingLost(t)
 }
