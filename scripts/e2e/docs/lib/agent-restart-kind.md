@@ -66,7 +66,7 @@ Build the copy with the patch, and the run must fail with the text.
 | `no-whole-probe.patch` | `silent-node-restart` | `the pod was replaced` |
 | `told-at-each-failure.patch` | `create-refused` | `the controller was told N times` |
 | `told-nobody.patch` | `create-refused` | `the controller was not told` |
-| `told-at-each-refused-write.patch` | the case `save-failure` | `the architect was told N times of the refusals of 3 minutes, want once` |
-| `refused-writes-ignored.patch` | the case `save-failure` | `the architect was told 0 times of the refusals of 3 minutes, want once` |
+| `told-at-each-refused-write.patch` | `save-fails` | `the architect was told N times` |
+| `refused-writes-ignored.patch` | `save-fails` | `the architect was not told` |
 
 `launcher-lock.patch` is no control: it puts the fault of its run into the launcher, and the run must pass.
