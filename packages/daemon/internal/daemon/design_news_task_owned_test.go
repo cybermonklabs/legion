@@ -102,13 +102,17 @@ func (s *workerApprovalNoticeStub) ReplayTaskLaunchNotice(_ context.Context, lau
 
 func TestApprovingTheDesignOfAParkedRootDoesNotLaunchOrNotifyAWorker(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"backlog", "icebox"} {
+	for _, status := range []string{"in_progress", "backlog", "icebox"} {
 		t.Run(status, func(t *testing.T) {
 			t.Parallel()
 			r := newNewsReconcileRig(t)
 			worker := r.holder(reconcileRoot, claim.RolePlanner, supervise.StateIdle, 1)
+			stoppedBy := reconcileRoot
+			if status == "in_progress" {
+				stoppedBy = ""
+			}
 			r.inTx(func(tx pgx.Tx) error {
-				if _, err := tx.Exec(r.ctx, `update issues set status = $2, dispatch_status = $2, stopped_by = $1 where key = $1`, reconcileRoot, status); err != nil {
+				if _, err := tx.Exec(r.ctx, `update issues set status = $2, dispatch_status = $2, stopped_by = $3 where key = $1`, reconcileRoot, status, stoppedBy); err != nil {
 					return err
 				}
 				if _, err := tx.Exec(r.ctx, `with custody as (insert into task_issue_custody (issue) values ($1) returning team_run)
@@ -121,13 +125,33 @@ func TestApprovingTheDesignOfAParkedRootDoesNotLaunchOrNotifyAWorker(t *testing.
 				return r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: reconcileRoot, Step: record.DesignStepSpec,
 					ArtifactID: reconcileDoc, LatestVersion: version, ApprovedVersion: &version, EverOpened: true})
 			})
+			var sends int
 			r.runner.dispatch = &workerApprovalNoticeStub{changeSetDispatch: r.client,
-				reply: func(method string, _ claim.TaskLaunch, _ string, _ claim.TaskLaunchProof, key, _ string) (report.TaskLaunchNoticeReceipt, error) {
-					t.Fatalf("approval of a parked root sent %s notice %s", method, key)
-					return report.TaskLaunchNoticeReceipt{}, nil
+				reply: func(method string, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof, key, _ string) (report.TaskLaunchNoticeReceipt, error) {
+					sends++
+					if method != "POST" || session != "parked-worker" || launch.Issue != reconcileRoot || launch.Task != "plan" {
+						t.Fatalf("unexpected approval %s for %s, launch %+v", method, session, launch)
+					}
+					return report.TaskLaunchNoticeReceipt{
+						Issue: launch.Issue, Task: launch.Task, Run: launch.Attempt, Launch: launch.Launch,
+						TeamRun: proof.TeamRun, BindingID: proof.BindingID, Session: session, NoticeKey: key,
+						DeliveryState: report.TaskNoticeSent, EnvelopeID: "listener-envelope",
+					}, nil
 				}}
 			if err := r.reconcile(0); err != nil {
 				t.Fatal(err)
+			}
+			if err := r.runner.deliverWorkerApprovals(r.ctx, record.OutboxRow{Issue: reconcileRoot}); err != nil {
+				t.Fatal(err)
+			}
+			if status == "in_progress" {
+				if sends != 1 {
+					t.Fatalf("approval of the active root sent %d worker notices, want one", sends)
+				}
+				return
+			}
+			if sends != 0 {
+				t.Fatalf("approval of a parked root sent %d worker notices, want none", sends)
 			}
 			root := readIssue(t, r.pool, reconcileRoot)
 			if root == nil || root.Status != status || root.StoppedBy != reconcileRoot || len(r.newsStarts()) != 0 {
