@@ -606,8 +606,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return false, nil
 	}
 	if state == RunRed && push.CauseVerdict == string(CauseLands) && !storedTimeout && !slices.ContainsFunc(jobs, func(job RunJob) bool {
-		conclusion := cievidence.Conclusion(job.Conclusion)
-		return conclusion.IsExactTimeout() || conclusion.Class() == cievidence.ClassCancelled
+		return cievidence.Conclusion(job.Conclusion).IsExactTimeout()
 	}) {
 		return b.endWhenReady(ctx, s, push, StagingLands)
 	}
@@ -638,6 +637,11 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
+		if verdict == CauseLands {
+			if state, _ := b.readinessAtConclusion(ctx, s, push); state == readinessPending {
+				return false, errPeerReadPending
+			}
+		}
 		return false, err
 	}
 	switch verdict {
