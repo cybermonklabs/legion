@@ -3778,6 +3778,49 @@ test("a draft entering a channel that owes a mention is seeded in front of it", 
   }
 });
 
+test.each([
+  { afterSend: false, when: "as it opens" },
+  { afterSend: true, when: "after a send" },
+])(
+  "a draft carried off a reply in a thread leaves that reply's names behind, $when",
+  async ({ afterSend }) => {
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const user = userEvent.setup();
+    const root = {
+      actor: plannerAuthor,
+      excerpt: "Question",
+      id: "comment-1",
+      mentions: [],
+      parentKind: "comment",
+    } as const;
+    const { rerender, view } = renderComposer({
+      box: "margin-thread-reply",
+      onCancelReply: () => rerender({ box: "margin-thread-reply", replyTo: root, standing: true }),
+      replyTo: { ...root, id: "comment-2", mentions: [plannerMention] },
+    });
+
+    try {
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
+      await user.click(field);
+      if (afterSend) {
+        await user.paste("first");
+        await user.click(screen.getByRole("button", { name: "Send" }));
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
+        await user.click(field);
+      }
+      await user.paste("hello");
+      expect(field.value).toBe(`${plannerLink} hello`);
+      await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+      await waitFor(() => expect(field.value).toBe("hello"));
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
+  }
+);
+
 test("a Send pressed before the names are read puts the channel's mention in front of the draft", async () => {
   const names = await loadDraftParties();
   const loading = Promise.withResolvers<typeof names>();
