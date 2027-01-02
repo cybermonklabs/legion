@@ -94,12 +94,14 @@ func SessionServices() []string {
 	return []string{
 		LiveSubjects,
 		ReadServiceAnswers,
-		native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>",
+		roleServiceAnswers,
 	}
 }
 
 // ReadServiceAnswers are the addresses on which the read service answers sessions and programs.
 const ReadServiceAnswers = native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>"
+
+const roleServiceAnswers = native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>"
 
 // SessionCallSubjects are the subjects on which a session asks the read service and the role service.
 func SessionCallSubjects() []string {
@@ -109,7 +111,9 @@ func SessionCallSubjects() []string {
 // SessionsAnswerNothingOn are the subjects that come to the sessions and that no session answers: its mail as it
 // arrives, and the answers of the services. The verifier takes every other subject that comes to them for a
 // question, whose asker names where the answer goes.
-func SessionsAnswerNothingOn() []string { return append(SessionServices(), LiveSubjects) }
+func SessionsAnswerNothingOn() []string {
+	return []string{LiveSubjects, ReadServiceAnswers, roleServiceAnswers}
+}
 
 // StoredSends are the subjects on which a login of account stores a message of its own in the log of StepNative,
 // where its stack or its record gives it the right. Each crosses as a service, so the log's answer comes back to
