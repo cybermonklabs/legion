@@ -353,7 +353,6 @@ go_library(
         "total_rows.go",
         "transaction_schema.go",
         "undelivered_event.go",
-        "unread_replies.go",
         "unsubscribe_requests.go",
         "v2_asks.go",
         "v2_documents.go",

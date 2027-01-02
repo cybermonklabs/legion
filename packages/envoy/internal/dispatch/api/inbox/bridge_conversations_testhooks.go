@@ -46,6 +46,8 @@ var ScanMyReplyAnswerForTest = scanMyReplyAnswer
 
 var ScanMyReplyRowForTest = scanMyReplyRow
 
+var UnreadDirectRepliesArgsForTest = unreadDirectRepliesArgs
+
 var WithAfterForTest = withAfter
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it

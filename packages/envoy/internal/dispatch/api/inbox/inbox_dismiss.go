@@ -298,7 +298,7 @@ func readInboxNamedRoots(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, read *inboxReadThreads, credential []byte,
 ) error {
 	if roots := seenByCaller(ctx, rows.roots); len(roots) > 0 {
-		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots, credential)
+		args := append(unreadDirectRepliesArgs(actor.ID), roots, credential)
 		if err := readInboxAgentRows(ctx, tx, read, plan.agentByID, args); err != nil {
 			return err
 		}
@@ -316,7 +316,7 @@ func seenByCaller(ctx context.Context, ids []string) []string {
 func checkInboxDismissAgentRoots(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, read *inboxReadThreads, credential []byte,
 ) error {
-	marks := core.UnreadDirectRepliesArgs(actor.ID, nil)
+	marks := unreadDirectRepliesArgs(actor.ID)
 	newest := inboxDismissSeenOf(read.rootVersions, read.agentRoots)
 	drawn := read.drawnUnread
 	if drawn == nil {
