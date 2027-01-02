@@ -14,6 +14,7 @@ import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { footnoteHandlers } from "./footnote-writer.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import { lineFeedText } from "./line-feeds.js";
+import { literalLineBreakHandlers } from "./literal-line-breaks.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
@@ -128,6 +129,7 @@ export async function createHeadlessProof(
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
         ...hardBreakHandlers,
+        ...literalLineBreakHandlers,
         ...autolinkHandlers,
         ...footnoteHandlers,
         ...rootHandlers,

@@ -2,7 +2,7 @@ import { defaultHandlers, type Handle, type Options, type State } from "mdast-ut
 import type { Processor } from "unified";
 import { unsupportedDirectiveReason } from "./block-schema.js";
 
-function readsAsDirective(read: string): boolean {
+export function readsAsDirective(read: string): boolean {
   return unsupportedDirectiveReason(read, 0) !== undefined;
 }
 
@@ -75,12 +75,12 @@ function escapingRefusedLines(
   };
 }
 
-const toMarkdownExtension: Options = {
-  handlers: {
-    heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
-    paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
-  },
+export const directiveLikeLineHandlers = {
+  heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
+  paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
 };
+
+const toMarkdownExtension: Options = { handlers: directiveLikeLineHandlers };
 
 export function remarkEscapeDirectiveLikeLines(this: Processor): void {
   const data = this.data();

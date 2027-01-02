@@ -239,6 +239,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     It writes a task whose first child is an empty paragraph and whose second child is a bullet list, an ordered list or a heading as a plain item, which that rule then takes as any other item: a task's box cannot stand before a line break, no Markdown reads an empty task back as a task, and the Go renderer writes an empty task as a plain empty item and refuses one that holds more.
     It writes every other task as the preset writes it.
     It also writes a spread first sub-item that stands right after a paragraph of words and holds an empty paragraph and then a block other than a paragraph or a list, and that is not a task, without that paragraph, so the block's first line goes on the sub-item's marker line, as the Go renderer writes it.
+    A spread item that holds an empty paragraph and then a footnote has the footnote on its marker line too.
     Otherwise remark would write the empty paragraph as nothing, which leaves the marker alone on its line, and put a blank line after it.
     CommonMark lets an item begin with at most one blank line, and the bare marker's line is that one, so the blank line after it ends the item at its marker and the block reads back outside it.
     Both files also give their markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
@@ -267,7 +268,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
     The `root` handler comes from `./root-writer`, which reads the footnotes of the document and then calls `hardBreakHandlers.root`; `footnoteHandlers` from `./footnote-writer` and `tableHandlers` from `./table-writer` stand beside it.
-    All three modules are legion's own.
+    `literalLineBreakHandlers` from `./literal-line-breaks` stands right after `hardBreakHandlers`, and it replaces that module's `html` handler and the `heading` and `paragraph` handlers that the remark plugin of `./directive-like-lines` adds, and writes `inlineCode`: it keeps the line breaks of code and of comments where the written block reads back with them.
+    All these modules are legion's own.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` calls `firstRefusedParagraphLine` from `./paragraph-lines`, Legion's own module, once, with the tree, the markdown it was given and `unsupportedDirectiveReason`, and with no filter of reasons.
@@ -368,7 +370,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/block-schema.ts`'s `blockSchemaPlugins` gives way to `typedBlockSpecs`, which validates the schema and answers each type's name and `typedBlockSpec`; legion's own `./milkdown-plugins` wraps each of those specs in a `$nodeSchema` for the live editor.
     `src/dispatch-marks.ts`'s `dispatchAskAttr`, `dispatchAskSchema` and `dispatchMarkPlugins` give way to the plain spec `dispatchAskSpec`, whose `toDOM` spreads no attribute context, which nothing set; `./milkdown-plugins` wraps it in a `$markSchema`.
     `src/editor/schema/block-ids.ts` drops `blockIdSchemas`, its imports of the presets and of the fork's code-block and frontmatter schemas, and the `Ctx` and `$NodeSchema` types they needed; `./block-ids-plugin.ts` builds the live editor's block-id plugins (4).
-    `src/lib.ts` takes `frontmatterSchema`, `codeBlockSchemaExt`, `proofMarkPlugins`, `dispatchMarkPlugins`, `blockSchemaPlugins`, `sublistOnMarkerLineSchema`, `configureDispatchLinks` and `milkdownRemarkPlugins` from `./milkdown-plugins` in place of the fork's schema modules, `./dispatch-links`, `./dispatch-marks`, `./block-schema`, `./empty-list-paragraph` and `./remark-plugins`, and installs them without casts.
+    `src/lib.ts` takes `frontmatterSchema`, `codeBlockSchemaExt`, `proofMarkPlugins`, `dispatchMarkPlugins`, `blockSchemaPlugins`, `sublistOnMarkerLineSchema`, `coveredCellsWrittenSchema`, `configureDispatchLinks` and `milkdownRemarkPlugins` from `./milkdown-plugins` in place of the fork's schema modules, `./dispatch-links`, `./dispatch-marks`, `./block-schema`, `./empty-list-paragraph` and `./remark-plugins`, and installs them without casts.
     `src/lib-headless.ts` builds its schema with `createProofSchema` without awaiting it, and keeps no document for a view context (`currentDoc`, `viewDoc`), which only the commonmark preset's paragraph writer read.
     `tests/headless-schemas.test.ts` and `tests/markdown-round-trip-corpus.test.ts`, legion's own, hold the headless and live paths to one another.
 

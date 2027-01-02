@@ -48,9 +48,15 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - A Markdown table has no cell over several columns or rows.
   The writer puts an empty cell in each place that such a cell covers, so each cell after it stays under its own heading (`src/covered-cells.ts`).
-  It counts at most 1,000 columns for one cell and 100,000 covered cells for one document, as the Go writer does (`maxColspan` and `maxSpanCells` in `packages/envoy/internal/dispatch/pmdoc/render_table.go`).
+  It counts at most 1,000 columns for one cell and 100,000 covered cells for one document, the two numbers of the Go writer (`maxColspan` and `maxSpanCells` in `packages/envoy/internal/dispatch/pmdoc/render_table.go`).
   The tables of one document grow by at most 10,000 cells in all, because a longer text holds the page for seconds.
-  A table past one of these limits is written without the empty cells.
+  A table past one of these limits is written without the empty cells, where the Go writer fills cells until its budget ends.
+
+- Markdown has no form for some line breaks in code and in a comment: in a heading of level 3 to 6, in a table cell, in a comment that opens a heading, and in code that would open a code fence.
+  The writer puts a space there, as the Go writer does, so both copies read one document with all its words (`src/literal-line-breaks.ts`).
+  Elsewhere it keeps each break, and it reads the written block where a line starts with a character that can open another block.
+  If the block does not read back, the writer joins such a line of code with a space, and puts four spaces before such a line of a comment.
+  It reads a whole block at a time, because a reading for each line takes seconds for long code.
 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.

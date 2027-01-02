@@ -11,7 +11,7 @@ type Break = Parameters<typeof defaultHandlers.break>[0];
 type Html = Parameters<typeof defaultHandlers.html>[0];
 type Root = Parameters<typeof defaultHandlers.root>[0];
 
-const PAST_ANY_BLOCK = "    ";
+export const PAST_ANY_BLOCK = "    ";
 
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
 const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|$)`, "i");
@@ -39,6 +39,10 @@ function interruptsParagraph(html: string, alone: boolean): boolean {
     NAMED_BLOCK_START.test(html) ||
     opensGoldmarkOnlyBlock(html, alone)
   );
+}
+
+export function opensHtmlBlock(html: string): boolean {
+  return interruptsParagraph(html, true);
 }
 
 export function indexIn(parent: Parent, node: unknown, state: State): number {
@@ -133,6 +137,10 @@ function writesLineEnding(node: Phrasing, parent: Parent, state: State, info: In
 }
 
 const htmlWritten = new WeakMap<State, WeakMap<Html, string>>();
+
+export function forgetWrittenHtml(state: State): void {
+  htmlWritten.delete(state);
+}
 
 function lineBefore(
   parent: Parent,

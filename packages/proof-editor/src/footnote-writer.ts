@@ -1,6 +1,7 @@
 import type { Handle, Info, State } from "mdast-util-to-markdown";
 import { nonInterruptingSublistJoin, opensWithSecondBlock } from "./empty-list-paragraph.js";
 import { engineReader, indexIn } from "./hard-break-before-html.js";
+import { noteCheckbox, startsLine } from "./written-lines.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Definition = Extract<Parent["children"][number], { type: "footnoteDefinition" }>;
@@ -31,7 +32,6 @@ interface Spelled {
 }
 
 const spelledByName = new WeakMap<State, ReadonlyMap<string, Spelled>>();
-const afterCheckbox = new WeakSet<Written>();
 const startsBelowItsName = new WeakSet<Definition>();
 
 function referringKey(name: string): string {
@@ -92,13 +92,26 @@ const spelledAlone: Spelling = (name, state) =>
     state.associationId({ identifier: code }) === code ? code : `\\${code}`
   );
 
-const spelledWithEachSignEscaped: Spelling = (name) => name.replace(/[!-/:-@[-`{-~]/g, "\\$&");
+function spelledWithSameSignsEscaped(names: ReadonlySet<string>, state: State): Spelling {
+  const escaped = new Set("\\");
+  for (const name of names) {
+    for (const spell of [spelledBesideWords, spelledAlone]) {
+      for (const [, sign = ""] of spell(name, state).matchAll(/\\([!-/:-@[-`{-~])/g))
+        escaped.add(sign);
+    }
+  }
+  return (name) =>
+    name.replace(/[!-/:-@[-`{-~]/g, (sign) => (escaped.has(sign) ? `\\${sign}` : sign));
+}
 
 function spellingOf({ names, referred }: Naming, state: State): Spelling {
   if (!referred) return spelledAlone;
   const findsEachName = (spell: Spelling) =>
     new Set([...names].map((name) => referringKey(spell(name, state)))).size === 1;
-  return [spelledBesideWords, spelledAlone].find(findsEachName) ?? spelledWithEachSignEscaped;
+  return (
+    [spelledBesideWords, spelledAlone].find(findsEachName) ??
+    spelledWithSameSignsEscaped(names, state)
+  );
 }
 
 export function noteFootnoteReferences(root: Parent, state: State): void {
@@ -120,11 +133,7 @@ export function noteFootnoteReferences(root: Parent, state: State): void {
       namings.set(key, naming);
     }
     if (!("children" in node)) return;
-    if (node.type === "listItem" && typeof node.checked === "boolean") {
-      const [first] = node.children;
-      const opening = first?.type === "paragraph" ? first.children?.[0] : undefined;
-      if (opening !== undefined) afterCheckbox.add(opening);
-    }
+    noteCheckbox(node);
     for (const child of node.children) visit(child, inCell || node.type === "tableCell");
   };
   visit(root, false);
@@ -245,8 +254,7 @@ function referenceHandler(
   state: State,
   info: Info
 ): string {
-  const readsAsDefinition =
-    info.before === "\n" && !afterCheckbox.has(node) && colonFollows(node, parent, state, info);
+  const readsAsDefinition = startsLine(node, info) && colonFollows(node, parent, state, info);
   return `${OPENING}${writtenName(node, state)}]${readsAsDefinition ? "\\" : ""}`;
 }
 referenceHandler.peek = () => "[";

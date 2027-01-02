@@ -16767,7 +16767,7 @@
       ]
     },
     "yjs_update_v1_b64": "AS0BAAcBC3Byb3NlbWlycm9yAwpibG9ja3F1b3RlBwABAAMJcGFyYWdyYXBoBwABAQYEAAECDUEgcXVvdGUgd2l0aCCGAQ8KaW5saW5lQ29kZQJ7fYQBEA9jb2RlCjxiPgphY3Jvc3OGAR8KaW5saW5lQ29kZQRudWxshAEgByBsaW5lcy4oAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwtidWxsZXRfbGlzdAcAASoDCWxpc3RfaXRlbQcAASsDCXBhcmFncmFwaAcAASwGBAABLQ1BbiBpdGVtIHdpdGgghgE6CmlubGluZUNvZGUCe32EATsRY29kZQo8L2IgPgphY3Jvc3OGAUwKaW5saW5lQ29kZQRudWxshAFNByBsaW5lcy4oAAEsB2Jsb2NrSWQBdwhiLTAwMDAwNSgAASsFbGFiZWwBdwPigKIoAAErCGxpc3RUeXBlAXcGYnVsbGV0KAABKwZzcHJlYWQBeSgAASsHYmxvY2tJZAF3CGItMDAwMDA0KAABKgZzcHJlYWQBeSgAASoHYmxvY2tJZAF3CGItMDAwMDAzhwEqAwlwYXJhZ3JhcGgHAAFcBgQAAV0LQSByZWZlcmVuY2WHAV0DEmZvb3Rub3RlX3JlZmVyZW5jZSgAAWkFbGFiZWwBdwFmhwFpBgQAAWsBLigAAVwHYmxvY2tJZAF3CGItMDAwMDA2hwFcAxNmb290bm90ZV9kZWZpbml0aW9uBwABbgMJcGFyYWdyYXBoBwABbwYEAAFwEkEgZGVmaW5pdGlvbiB3aXRoIIYBggEKaW5saW5lQ29kZQJ7fYQBgwERY29kZQo8YnIvPgphY3Jvc3OGAZQBCmlubGluZUNvZGUEbnVsbIQBlQEHIGxpbmVzLigAAW8HYmxvY2tJZAF3CGItMDAwMDA4KAABbgVsYWJlbAF3AWYoAAFuB2Jsb2NrSWQBdwhiLTAwMDAwNwA=",
-    "rendered_by_milkdown": "> A quote with `code <b>\n> across` lines.\n\n* An item with `code </b >\n  across` lines.\n\nA reference[^f].\n\n[^f]: A definition with `code <br/>\n    across` lines.\n",
+    "rendered_by_milkdown": "> A quote with `code\n> <b>\n> across` lines.\n\n* An item with `code\n  </b >\n  across` lines.\n\nA reference[^f].\n\n[^f]: A definition with `code\n    <br/>\n    across` lines.\n",
     "reading": {
       "tables": [],
       "paragraphs": [
