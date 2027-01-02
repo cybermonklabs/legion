@@ -14,6 +14,10 @@ import (
 // BaseBehindRead marks a Base that is the first parent of GitHub's test merge, a commit in the
 // history of the default branch older than the tip that the read saw: such a result counts only
 // where a result read before a push counts (PullRequest.ReadinessBeforePush), never for a landing.
+// CensusOwedFrom is the earliest invalidation that a read of this observation, or of one before it
+// with answers it keeps, answered less than five minutes after: the readiness census lists the
+// repository again at least five minutes after it. An invalidation that erases those answers
+// clears it, and a read five minutes or more after it drops it.
 type GitHubReadiness struct {
 	Head                string                 `json:"head"`
 	BaseRef             string                 `json:"base_ref"`
@@ -34,10 +38,12 @@ type GitHubReadiness struct {
 	BaseBehindRead      bool                   `json:"base_behind_read,omitempty"`
 	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`
 	ReadAt              time.Time              `json:"read_at"`
+	CensusOwedFrom      *time.Time             `json:"census_owed_from,omitempty"`
 }
 
 func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {
 	o.ReadAt = time.Time{}
+	o.CensusOwedFrom = nil
 	if o.Rules != nil {
 		rules := *o.Rules
 		rules.ReadAt = time.Time{}

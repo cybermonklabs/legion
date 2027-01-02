@@ -1509,9 +1509,11 @@ func TestReadinessRepairWakesTheCensusForAnEventItRead(t *testing.T) {
 	}
 	tag, err := r.pool.Exec(ctx, `update pull_request_window_facts set
 		github_readiness_invalidated_at = github_readiness_invalidated_at - interval '10 minutes',
+		github_readiness = jsonb_set(github_readiness, '{census_owed_from}',
+			to_jsonb((github_readiness->>'census_owed_from')::timestamptz - interval '10 minutes')),
 		github_readiness_fence = jsonb_build_object('head', head_sha, 'retry', true, 'retries', 1,
 			'retry_at', clock_timestamp() - interval '1 second')
-		where repo = 'acme/widgets' and number = 7`)
+		where repo = 'acme/widgets' and number = 7 and github_readiness ? 'census_owed_from'`)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("setup: owe #7 a retry ten minutes after its invalidation: %v, %v", tag, err)
 	}
@@ -1525,6 +1527,80 @@ func TestReadinessRepairWakesTheCensusForAnEventItRead(t *testing.T) {
 	}
 	requireNotifiedBeforeMarker(t, ctx, r.pool, listener, MergeWindowReadinessBackstopChannel,
 		"a repair read ten minutes after the invalidation", false)
+}
+
+// A repair read answers #7 right after its invalidation, so the census owes a listing five minutes
+// after its last attempt (windowReadinessEventCensus). A census attempt then starts less than five
+// minutes after that invalidation, which leaves the listing owed. Another event then makes #7
+// unread again. A review event clears only the review, so the early read's conflict answer stays:
+// the census still owes its listing at most five minutes after its last attempt, as main's census
+// every five minutes would list. In the control a push to #7 clears every answer of the early read,
+// and no listing is owed for it.
+//
+// Fails where a later invalidation that keeps an early read's answers takes away the listing that
+// read owes, which leaves those answers uncorrected until the hourly census.
+func TestGitHubReadinessAnEventThatKeepsAnEarlyReadsAnswersKeepsItsCensus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		p    map[string]string
+		owed bool
+	}{
+		{"a review keeps the conflict answer", map[string]string{"kind": "review", "number": "7", "action": "submitted", "state": "approved", "head_sha": "head-7"}, true},
+		{"control, a push to the pull clears every answer", map[string]string{"kind": "pr", "number": "7", "action": "synchronize"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			seedWindowRepository(t, ctx, r.pool)
+			seedDueReadinessPulls(t, r, fake, 7, 7)
+			if _, err := r.refreshGitHubReadiness(ctx); err != nil && !errors.Is(err, errReadinessIncomplete) {
+				t.Fatal(err)
+			}
+			if !scaleReadinessStored(t, r, 7) {
+				t.Fatal("control: the repair did not store #7")
+			}
+			if _, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = clock_timestamp()
+				where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
+			owed := func() (string, time.Duration) {
+				t.Helper()
+				scopes, err := r.owedReadinessScopes(ctx, []string{"acme/widgets"})
+				if err != nil || len(scopes) != 1 {
+					t.Fatalf("read the census due of acme/widgets: %v, %v", scopes, err)
+				}
+				return scopes[0].reason, scopes[0].due.Sub(r.clock.Now())
+			}
+			if reason, _ := owed(); reason != "pull request event" {
+				t.Fatalf("control: after an early read of #7 and a census attempt inside its five minutes the census is due for %q; want a listing for the event", reason)
+			}
+			tx, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := invalidateWindowReadiness(ctx, tx, windowSource{repo: "acme/widgets", p: tc.p}); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var unread bool
+			if err := r.pool.QueryRow(ctx, `select github_readiness_invalidated_at > (github_readiness->>'read_at')::timestamptz
+				from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&unread); err != nil || !unread {
+				t.Fatalf("control: the event did not make #7 unread: %t, %v", unread, err)
+			}
+			reason, wait := owed()
+			if tc.owed && (reason != "pull request event" || wait > windowReadinessPushDelay) {
+				t.Errorf("after an event that keeps the early read's answers the census is due for %q in %s; want the listing for the early read within %s", reason, wait, windowReadinessPushDelay)
+			}
+			if !tc.owed && reason == "pull request event" {
+				t.Errorf("after an event that clears every answer of the early read the census still owes a listing for it, in %s", wait)
+			}
+		})
+	}
 }
 
 func primeNativeReviewPolicyPull(t *testing.T, mergeable string, more ...int) (*WindowReconcile, *windowTestGitHub) {

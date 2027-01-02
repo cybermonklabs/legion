@@ -655,8 +655,7 @@ func (r *WindowReconcile) readTargetedReadinessFacts(ctx context.Context, repo w
 		}
 		if _, wakeErr := r.pool.Exec(readinessWriteContext(ctx), `select pg_notify($3, '') where exists (
 			select from pull_request_window_facts f where f.repo = $1 and f.number = any($2::int[])
-				and (f.github_readiness->>'read_at')::timestamptz > f.github_readiness_invalidated_at
-				and (f.github_readiness->>'read_at')::timestamptz < f.github_readiness_invalidated_at + `+windowReadinessEventDelay+`)`,
+				and (f.github_readiness->>'census_owed_from') is not null)`,
 			repo.full, stored, MergeWindowReadinessBackstopChannel); wakeErr != nil {
 			r.logger.Warn("dispatch: merge window readiness census wake", "repo", repo.full, "error", wakeErr)
 		}

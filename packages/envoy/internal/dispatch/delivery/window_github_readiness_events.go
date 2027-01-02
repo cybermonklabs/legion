@@ -599,6 +599,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		default:
 			if h.o != nil {
 				h.o.Conflict, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", "", nil, nil
+				h.o.CensusOwedFrom = nil
 				if kind != "pr" || p["action"] != "edited" {
 					h.o.MergeabilityPending, h.o.NonCandidate = false, false
 				}

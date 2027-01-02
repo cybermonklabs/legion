@@ -43,13 +43,33 @@ var windowReadinessEventDelay = `make_interval(secs => ` + fmt.Sprint(windowRead
 // after. A read right after an event can get GitHub's answer from before the event: the census lists
 // the repository again (windowReadinessEventDue), at most once in five minutes however many pull
 // requests change, where a read of each pull request again would send a request for each of them.
-// An invalidation no read has answered yet is the repair's, as main's due query has it.
-var windowReadinessEventCensus = `select min(f.github_readiness_invalidated_at) as first from pull_request_window_facts f
+// The stored observation keeps that invalidation (census_owed_from, windowReadinessOwedObservation)
+// while it keeps the early read's answers, so a later invalidation that leaves them, as by a status,
+// does not take the census away. An invalidation no read has answered yet is the repair's, as main's
+// due query has it.
+var windowReadinessEventCensus = `select min(least(
+		case when f.github_readiness_invalidated_at + ` + windowReadinessEventDelay + ` > coalesce(` + windowReadinessLastAttempt + `, '-infinity')
+			and (f.github_readiness->>'read_at')::timestamptz > f.github_readiness_invalidated_at
+			and (f.github_readiness->>'read_at')::timestamptz < f.github_readiness_invalidated_at + ` + windowReadinessEventDelay + `
+			then f.github_readiness_invalidated_at end,
+		case when (f.github_readiness->>'census_owed_from')::timestamptz + ` + windowReadinessEventDelay + ` > coalesce(` + windowReadinessLastAttempt + `, '-infinity')
+			then (f.github_readiness->>'census_owed_from')::timestamptz end)) as first
+	from pull_request_window_facts f
 	where f.repo = w.repo
-		and f.github_readiness_invalidated_at + ` + windowReadinessEventDelay + ` > coalesce(` + windowReadinessLastAttempt + `, '-infinity')
-		and (f.github_readiness->>'read_at')::timestamptz > f.github_readiness_invalidated_at
-		and (f.github_readiness->>'read_at')::timestamptz < f.github_readiness_invalidated_at + ` + windowReadinessEventDelay + `
 		and exists (select from pull_request_heads h where lower(h.repo) = f.repo and h.number = f.number and h.state = 'open')`
+
+// windowReadinessOwedObservation is the observation $5 as the facts row f stores it, with
+// census_owed_from (mergewindow.GitHubReadiness.CensusOwedFrom): the earlier of the row's
+// invalidation, where the read answered it less than five minutes after it, and the row's own
+// census_owed_from, where the read came less than five minutes after that.
+var windowReadinessOwedObservation = `(select case when owed is null then $5::jsonb - 'census_owed_from'
+		else jsonb_set($5::jsonb, '{census_owed_from}', to_jsonb(owed)) end
+	from (select least(
+		case when ($5::jsonb->>'read_at')::timestamptz > f.github_readiness_invalidated_at
+			and ($5::jsonb->>'read_at')::timestamptz < f.github_readiness_invalidated_at + ` + windowReadinessEventDelay + `
+			then f.github_readiness_invalidated_at end,
+		case when (f.github_readiness->>'census_owed_from')::timestamptz + ` + windowReadinessEventDelay + ` > ($5::jsonb->>'read_at')::timestamptz
+			then (f.github_readiness->>'census_owed_from')::timestamptz end) as owed) o)`
 
 // windowReadinessEventDue is when the census windowReadinessEventCensus owes, joined as ev, is due:
 // five minutes after the last census attempt, as main's census every five minutes. The time does not
@@ -1690,10 +1710,10 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 				select version from pull_request_event_window_checks
 				where repo = $1 and number = $2 and head_sha = $3 and not unread and (select serving from ci_lane_serving)) as unchanged
 		), written as (
-			update pull_request_window_facts f set github_readiness = $5, github_readiness_fence = $6,
+			update pull_request_window_facts f set github_readiness = `+windowReadinessOwedObservation+`, github_readiness_fence = $6,
 				draft = coalesce(f.draft, case when f.head_sha = $8 then $9::boolean end)
 			from checks where f.repo = $1 and f.number = $2 and checks.unchanged
-				and (f.github_readiness is distinct from $5 or f.github_readiness_fence is distinct from $6
+				and (f.github_readiness is distinct from `+windowReadinessOwedObservation+` or f.github_readiness_fence is distinct from $6
 					or f.draft is null and f.head_sha = $8 and $9::boolean is not null)
 		)
 		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence, viewVersion, p.Head, draft).Scan(&checksUnchanged)
