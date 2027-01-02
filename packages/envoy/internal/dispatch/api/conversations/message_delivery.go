@@ -544,6 +544,7 @@ type PendingMessageDelivery struct {
 	urgency       *string
 	connectedOnly bool
 	frame         []byte
+	wake          *bool
 	project       string
 	message       model.Message
 	anyPrivate    bool
@@ -685,10 +686,11 @@ func finishPendingMessageDelivery(
 			return err
 		}
 	}
+	event := conversationkit.MessageEvent(
+		written, model.MessageCreated, written.Author, thread.Payload(written, model.ReferenceChanges{}),
+	)
 	frame, err := json.Marshal(model.DeliveryFrame{
-		Event: conversationkit.MessageEvent(
-			written, model.MessageCreated, written.Author, thread.Payload(written, model.ReferenceChanges{}),
-		),
+		Event:    event,
 		Delivery: model.FrameDelivery{Attempt: pending.attempt, Mode: pending.resolved.Delivery},
 	})
 	if err != nil {
@@ -697,7 +699,7 @@ func finishPendingMessageDelivery(
 	if message.IssueKey != nil {
 		pending.project, _ = contracts.IssueProject(*message.IssueKey)
 	}
-	pending.frame, pending.message = frame, message
+	pending.frame, pending.message, pending.wake = frame, message, new(deliveryWake(event))
 	return tx.Commit(ctx)
 }
 

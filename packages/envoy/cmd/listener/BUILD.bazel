@@ -1475,6 +1475,7 @@ go_test(
         "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
+        "publish_wake_test.go",
         "q1_held_reconnect_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",

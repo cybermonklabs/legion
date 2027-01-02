@@ -199,7 +199,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		project: pending.project, target: target, route: conversationkit.MessageTarget(m.Message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.Message.ID},
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
-		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
+		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, wake: pending.wake, connectedOnly: state.connectedOnly,
 		directSend: directSend, throughRoleService: m.throughRoleService,
 		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
 	}, nil, nil

@@ -231,7 +231,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	return resolvedDelivery{
 		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
-		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
+		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame, wake: new(deliveryWake(event)),
 		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited, throughRoleService: c.throughRoleService,
 	}, nil, nil
 }

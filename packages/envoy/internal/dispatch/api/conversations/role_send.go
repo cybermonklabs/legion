@@ -87,6 +87,7 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 
 func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {
 	message := listenerSendInput("", d.target.Delivery, d.body, "", d.urgency, d.wanted, d.frame, false).EnvelopeMessage()
+	message.Wake = d.wake
 	envelope := contracts.MessageEnvelope(message, subjectnames.RoleTopic(role), envoybus.PublishDedupePrefix+d.idempotencyKey)
 	envelope.SourceEventID = envoybus.DispatchPostEventID(d.post)
 	return envelope

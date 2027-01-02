@@ -70,6 +70,7 @@ go_test(
         "listener_maybe_stored_test.go",
         "listener_readiness_test.go",
         "listener_refused_key_test.go",
+        "listener_wake_test.go",
         "listener_wire_contract_test.go",
         "role_service_test.go",
         "send_limit_test.go",

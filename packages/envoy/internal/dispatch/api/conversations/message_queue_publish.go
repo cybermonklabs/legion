@@ -36,10 +36,12 @@ func (s *Server) QueueForUnknownSession(
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	envelope := queuedEnvelope(listenerSendInput(
+	input := listenerSendInput(
 		session, pending.resolved.Delivery, message.Body, key,
 		pending.urgency, wanted, frame, false,
-	))
+	)
+	input.Wake = pending.wake
+	envelope := queuedEnvelope(input)
 	if err := envelope.Validate(); err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
