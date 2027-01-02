@@ -1,11 +1,13 @@
 package natsgrant_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -30,5 +32,30 @@ func TestANativeSessionIsBoundToItsSessionAndItsContext(t *testing.T) {
 	for _, row := range [][2]string{{"*", contextID}, {"ses.a", contextID}, {"ses:a", contextID}, {"", contextID}, {"ses_a", "*"}, {"ses_a", ""}, {"ses_a", "projects"}} {
 		_, err := natsgrant.NativeSession(row[0], row[1])
 		require.Error(t, err, row)
+	}
+}
+
+func TestASessionStoresMessagesUnderItsOwnProjectsAndATeamsAsAFullMember(t *testing.T) {
+	t.Parallel()
+	person := func(edit func(*native.TokenAnswer)) native.TokenAnswer {
+		rights := native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: []string{"P1", "P2"}, OnBehalfOf: "person:a@example.com", Member: native.TokenMemberFull}
+		edit(&rights)
+		return rights
+	}
+	agents := []string{"notifications.agent._.*", "notifications.agent.P1.*", "notifications.agent.P2.*"}
+	for name, row := range map[string]struct {
+		rights natsgrant.Permissions
+		token  native.TokenAnswer
+	}{
+		"a full member": {natsgrant.Permissions{Publish: append(slices.Clone(agents), "notifications.team.>"), PublishDeny: []string{"notifications.team.program.>"}},
+			person(func(*native.TokenAnswer) {})},
+		"a limited member": {natsgrant.Permissions{Publish: agents}, person(func(r *native.TokenAnswer) { r.Member = native.TokenMemberLimited })},
+		"no project":       {natsgrant.Permissions{Publish: agents[:1]}, person(func(r *native.TokenAnswer) { r.Member, r.Projects = native.TokenMemberLimited, nil })},
+		"read only":        {natsgrant.Permissions{}, person(func(r *native.TokenAnswer) { r.ReadOnly = true })},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, row.rights, natsgrant.SessionSends(row.token))
+		})
 	}
 }

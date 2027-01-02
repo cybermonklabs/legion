@@ -191,6 +191,9 @@ func declareNative() (Layout, error) {
 	for _, subject := range SessionServices() {
 		n.service(SessionAccount, ClientsAccount, subject, Response{})
 	}
+	for _, sent := range SessionSendSubjects() {
+		n.service(JetStreamAccount, SessionAccount, sent, Response{})
+	}
 	n.stream(MailboxesAccount, SessionAccount, LiveSubjects)
 	n.service(ProgramsAccount, ClientsAccount, ReadServiceAnswers, Response{})
 	n.stream(ProgramsAccount, ClientsAccount, bus.CatchupSessionSubjects)
@@ -201,7 +204,7 @@ func declareNative() (Layout, error) {
 	for _, shown := range []string{bus.SessionReplies("*"), contracts.AgentStreamFramesSubject("*"), acprelay.Subject("*", "up.*")} {
 		n.stream(SessionAccount, ClientsAccount, shown)
 	}
-	for _, asked := range []string{contracts.AgentStreamControlSubject("*"), acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*")} {
+	for _, asked := range SessionQuestions() {
 		n.stream(ClientsAccount, SessionAccount, asked)
 	}
 	n.stream(MoveToolAccount, ClientsAccount, natsgrant.CatchupMoveEnds)

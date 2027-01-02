@@ -1719,6 +1719,18 @@
       "answers": "one"
     },
     {
+      "from": "JETSTREAM",
+      "to": "SESSION",
+      "subject": "notifications.agent.*.*",
+      "answers": "one"
+    },
+    {
+      "from": "JETSTREAM",
+      "to": "SESSION",
+      "subject": "notifications.team.>",
+      "answers": "one"
+    },
+    {
       "from": "STORE",
       "to": "CLIENTS",
       "subject": "envoy.ci.copies.>",

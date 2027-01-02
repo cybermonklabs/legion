@@ -159,6 +159,31 @@ func TestATokenRequestThatSaysWhatItsProgramRunsIsToldThePath(t *testing.T) {
 	}
 }
 
+func TestATokenThatLetsItsSessionInOnNativeSaysThatTheSessionStoresItsOwnMessages(t *testing.T) {
+	t.Parallel()
+	var question pathQuestion
+	f := newExchangeFixture(t, question.configure, func(c *oauth.Config) { c.Paths.OwnSends = true })
+	f.registers(t, account, "pod-uid-1", "implementer-g2")
+	key := newKey(t)
+	for _, row := range []struct {
+		name   string
+		told   sessionpath.Told
+		answer map[string]any
+	}{
+		{"native", sessionpath.Told{Path: sessionpath.Native}, map[string]any{"envoy_path": "native", "envoy_sends": "own"}},
+		{"legacy", sessionpath.Told{Path: sessionpath.Legacy}, map[string]any{"envoy_path": "legacy"}},
+		{"too_old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld},
+			map[string]any{"envoy_path": "native", "envoy_path_problem": "program_too_old"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			question.answers(row.told, nil)
+			status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g2", url.Values{"envoy_paths": {"legacy native"}}), key)
+			accessTokenOf(t, status, body)
+			answersPath(t, body, row.answer)
+		})
+	}
+}
+
 func TestANarrowedTokenCarriesItsSessionsPath(t *testing.T) {
 	t.Parallel()
 	var question pathQuestion

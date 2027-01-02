@@ -250,10 +250,13 @@ func writesAndAnswers(j *judge) {
 		if !o.hasGrant || j.jetStream(o.account) {
 			continue
 		}
-		written := slices.IndexFunc(j.arrivals, func(x arrival) bool {
-			return x.Service != nil && x.From == o.account && j.jetStream(x.Account) && !readsAlone(x.Subject) && publishes(o.grant, x.Subject)
-		})
-		if written < 0 {
+		var written []string
+		for _, x := range j.arrivals {
+			if x.Service != nil && x.From == o.account && j.jetStream(x.Account) && !readsAlone(x.Subject) && publishes(o.grant, x.Subject) {
+				written = append(written, x.Subject)
+			}
+		}
+		if len(written) == 0 || o.Kind == natslayout.KindSession && j.askedByWritersAlone(written) {
 			continue
 		}
 		for _, entry := range o.grant.Publish {
@@ -261,10 +264,17 @@ func writesAndAnswers(j *judge) {
 				continue
 			}
 			if first, _, _ := strings.Cut(entry, "."); strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">" {
-				j.refuse(RuleWritesAndAnswers, o.account, entry, "%s answers there and also sends %s to a store, so who asks it could aim the answer at the store", occupantName(o.Occupant), j.arrivals[written].Subject)
+				j.refuse(RuleWritesAndAnswers, o.account, entry, "%s answers there and also sends %s to a store, so who asks it could aim the answer at the store", occupantName(o.Occupant), written[0])
 			}
 		}
 	}
+}
+
+func (j *judge) askedByWritersAlone(written []string) bool {
+	return !slices.ContainsFunc(j.occupants(), func(asker occupant) bool {
+		asks := slices.ContainsFunc(natslayout.SessionQuestions(), func(question string) bool { return publishes(asker.grant, question) })
+		return asks && slices.ContainsFunc(written, func(subject string) bool { return !publishesAll(asker.grant, subject) })
+	})
 }
 
 func sessionServerCall(j *judge) {
@@ -293,7 +303,10 @@ func (j *judge) serverCallFrom(account string) {
 		j.refuse(RuleSessionServerCall, a.Name, strings.Join(a.JetStream.Streams, ", "), "%s has stores, and the server answers a call from there on them", a.Name)
 	}
 	for _, i := range a.ServiceImports {
-		j.refuse(RuleSessionServerCall, a.Name, i.Subject, "%s takes no service, this one is from %s", a.Name, i.From)
+		if account == natslayout.SessionAccount && i.From == j.holder(bus.Stream) && slices.Contains(natslayout.SessionSendSubjects(), i.Subject) {
+			continue
+		}
+		j.refuse(RuleSessionServerCall, a.Name, i.Subject, "%s takes no such service, this one is from %s", a.Name, i.From)
 	}
 }
 

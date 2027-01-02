@@ -106,6 +106,21 @@ func requireTheNativeGrantAlone(t *testing.T, a *session) {
 	require.Equal(t, "session/ses_a", decision.Name)
 }
 
+func TestASessionStoresItsOwnMessagesWhereTheStackLetsItAndOnNativeAlone(t *testing.T) {
+	t.Parallel()
+	a := newSession(t, "ses_a", 15*time.Minute)
+	rights := native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: []string{"P1"}, OnBehalfOf: "person:person@example.com", Member: native.TokenMemberFull}
+	a.authorize(t, rights)
+	granted := func(path sessionpath.Path, allowed bool) natsgrant.Permissions {
+		decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(path), NativeGrant: natsgrant.NativeSession,
+			Lists: listAnswer("a-list", nil, nil), SessionSends: allowed}, nil, a.request(t, "nonce"))
+		require.NoError(t, err)
+		return decision.Grant
+	}
+	require.Equal(t, granted(sessionpath.Legacy, false), granted(sessionpath.Legacy, true))
+	require.Equal(t, joined(granted(sessionpath.Native, false), natsgrant.SessionSends(rights)), granted(sessionpath.Native, true))
+}
+
 func TestASessionOnNativeIsAnsweredNoStreamCallWhileStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	const create = "$JS.API.STREAM.CREATE.KV_example"

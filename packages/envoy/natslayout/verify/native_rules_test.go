@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -30,6 +31,8 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	session, err := natsgrant.NativeSession("ses_a", strings.Repeat("a", 64))
 	require.NoError(t, err)
+	sends := natsgrant.SessionSends(native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: []string{"P1"}, Member: native.TokenMemberFull})
+	session.Publish, session.PublishDeny = append(session.Publish, sends.Publish...), append(session.PublishDeny, sends.PublishDeny...)
 	program, err := natsgrant.Program("program_a", strings.Repeat("a", 64))
 	require.NoError(t, err)
 	roleServiceWithLiveMail := natsgrant.RoleService()
@@ -258,6 +261,7 @@ func nativeHoles() []nativeHole {
 		{"mail-that-names-who-sends", callerShared, func(t *testing.T, in *Input) { serviceImport(t, &in.Layout, fanout, sessionsMail).Share = true }, RuleCallerShared, sessionsMail},
 		{"one-login-writes-and-answers", writesAndAnswers, also(roleStorage, one(sessionsAnswers), nil), RuleWritesAndAnswers, sessionsAnswers},
 		{"one-login-writes-and-answers-everybody", writesAndAnswers, also(roleStorage, one("*.ses_a.>"), nil), RuleWritesAndAnswers, "*.ses_a.>"},
+		{"a-login-that-may-not-write-asks-a-session", writesAndAnswers, also(auditRead, one("agentstream.*.control"), nil), RuleWritesAndAnswers, "_INBOX.*.ses_a.>"},
 		{"one-login-writes-and-answers-where-it-hears", writesAndAnswers, also(roleStorage, one("_INBOX.>"), one("_INBOX.>")), RuleWritesAndAnswers, "_INBOX.>"},
 
 		{"another-login-sends-live-mail", liveMailSender, also(catchupAnswer, one("envoy.live.session.ses_a.c"), nil), RuleLiveMailSender, "catchup-answer/catchup-answer"},

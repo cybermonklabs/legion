@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/topology"
@@ -231,7 +232,7 @@ func TestEachRightOfASessionAndOfAProgramHasAWayAtNative(t *testing.T) {
 	for _, row := range []struct {
 		kind, account string
 		grant         func(name, contextID string) (natsgrant.Permissions, error)
-	}{{KindSession, SessionAccount, natsgrant.NativeSession}, {KindProgram, ProgramsAccount, natsgrant.Program}} {
+	}{{KindSession, SessionAccount, sessionThatStoresItsSends}, {KindProgram, ProgramsAccount, natsgrant.Program}} {
 		t.Run(row.kind, func(t *testing.T) {
 			t.Parallel()
 			grant, err := row.grant("ses_a", strings.Repeat("a", 64))
@@ -239,6 +240,13 @@ func TestEachRightOfASessionAndOfAProgramHasAWayAtNative(t *testing.T) {
 			requireAWay(t, row.account, grant)
 		})
 	}
+}
+
+func sessionThatStoresItsSends(sessionID, contextID string) (natsgrant.Permissions, error) {
+	grant, err := natsgrant.NativeSession(sessionID, contextID)
+	sends := natsgrant.SessionSends(native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: []string{"P1"}, Member: native.TokenMemberFull})
+	grant.Publish, grant.PublishDeny = slices.Concat(grant.Publish, sends.Publish), slices.Concat(grant.PublishDeny, sends.PublishDeny)
+	return grant, err
 }
 
 func requireAWay(t *testing.T, account string, grant natsgrant.Permissions) {
@@ -249,7 +257,8 @@ func requireAWay(t *testing.T, account string, grant natsgrant.Permissions) {
 		return slices.ContainsFunc(streams, func(e StreamExport) bool { return bus.SubjectContains(e.Subject, subject) })
 	}
 	for _, subject := range grant.Publish {
-		require.True(t, carried(subject, own.StreamExports), "nothing carries %s out of %s", subject, account)
+		stored := slices.ContainsFunc(own.ServiceImports, func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, subject) })
+		require.True(t, stored || carried(subject, own.StreamExports), "nothing carries %s out of %s", subject, account)
 	}
 	for _, entry := range grant.Subscribe {
 		subject := strings.Fields(entry)[0]
@@ -269,7 +278,9 @@ func requireAWay(t *testing.T, account string, grant natsgrant.Permissions) {
 	for _, i := range own.StreamImports {
 		require.True(t, reached(i.LocalSubject(), grant.Subscribe), "nobody there hears %s", i.LocalSubject())
 	}
-	require.Empty(t, own.ServiceImports)
+	for _, i := range own.ServiceImports {
+		require.True(t, reached(i.Subject, grant.Publish), "nobody there sends %s", i.Subject)
+	}
 }
 
 func TestTheReadersSeeEveryStoreAtNative(t *testing.T) {

@@ -50,6 +50,8 @@ func TestTheSettingsOfTheSessionPaths(t *testing.T) {
 		"sessions-alone": {map[string]string{NATSNativeSessionsVariable: "ses_a"}, NATSSessionPaths{Rules: sessionpath.Rules{OfferedTo: []string{"ses_a"}}}},
 		"new-path-alone": {map[string]string{NATSNewSessionPathVariable: "native"}, NATSSessionPaths{Rules: sessionpath.Rules{NewSessions: sessionpath.Native}}},
 		"install-alone":  {map[string]string{NATSNativeInstallVariable: "tool 1.2.3"}, NATSSessionPaths{Install: "tool 1.2.3"}},
+		"sends-allowed":  {map[string]string{NATSSessionSendsVariable: " allowed "}, NATSSessionPaths{SendsAllowed: true}},
+		"sends-told":     {map[string]string{NATSSessionSendsVariable: "announced"}, NATSSessionPaths{SendsAllowed: true, SendsAnnounced: true}},
 		"all-four":       {fourSessionPathSettings(), NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, OfferedTo: []string{"ses_a"}, NewSessions: sessionpath.Legacy}, Install: "tool 1.2.3"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -74,6 +76,7 @@ func TestTheSettingsOfTheSessionPathsRefuse(t *testing.T) {
 		"too-many-sessions":   {NATSNativeSessionsVariable, namedSessions(MaxNATSNativeSessions + 1)},
 		"unknown-path":        {NATSNewSessionPathVariable, "ended"},
 		"two-lines":           {NATSNativeInstallVariable, "tool 1.2.3\nor later"},
+		"unknown-sends":       {NATSSessionSendsVariable, "on"},
 		"install-line-length": {NATSNativeInstallVariable, strings.Repeat("a", maxNATSNativeInstall+1)},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -47,6 +47,9 @@ type PathSettings struct {
 	ListDiffers func(ctx context.Context, session string, list sessionlist.List) ([]string, error)
 	// Install is one line with the versions of the programs that can run sessionpath.Native.
 	Install string
+	// OwnSends has the answer to a token that lets its session in on sessionpath.Native say that the session may
+	// store its own messages (oauthwire.ExtraSends).
+	OwnSends bool
 }
 
 const pathReadLimit = time.Second
@@ -94,6 +97,9 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	}
 	if told.Path != "" {
 		response.SetExtra(oauthwire.ExtraPath, string(told.Path))
+	}
+	if p.paths.OwnSends && told.Path == sessionpath.Native && told.Problem == "" {
+		response.SetExtra(oauthwire.ExtraSends, oauthwire.SendsOwn)
 	}
 	if told.Place != nil {
 		response.SetExtra(oauthwire.ExtraPathPlace, *told.Place)

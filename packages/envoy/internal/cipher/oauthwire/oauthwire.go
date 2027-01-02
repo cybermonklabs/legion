@@ -99,6 +99,11 @@ const (
 	// session that never moved. It is absent where that is not known: without a path, and beside
 	// not_moved, whose path is not the stored one. It is no claim of the token.
 	ExtraPathPlace = "envoy_path_place"
+	// ExtraSends is SendsOwn beside the path native where the servers let the session store its own messages.
+	// Without it, as from a broker built before it, the session sends through the listener. It is no claim of
+	// the token.
+	ExtraSends = "envoy_sends"
+	SendsOwn   = "own"
 	// ExtraPathProblem is why the session's program takes no mail with the token.
 	ExtraPathProblem = "envoy_path_problem"
 	// ExtraListDiffers is, beside the problem another_list alone, the parts in which the token's list

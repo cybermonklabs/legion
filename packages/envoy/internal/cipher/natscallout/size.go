@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -27,6 +28,10 @@ const unencodable = math.MaxInt
 const measuredSession = "00000000-0000-7000-8000-000000000000"
 
 var measuredContext = strings.Repeat("0", sha256.Size*2)
+
+var measuredRights = native.TokenAnswer{
+	Scope: native.RoleScopeNamed, Member: native.TokenMemberFull, Projects: slices.Repeat([]string{"PROJECTKEY"}, oauthwire.MaxProjects),
+}
 
 // A label is as long whatever its record's id is, so any id measures it. Two equal records get one label,
 // so an account that is measured beside a service's name has an id of its own.
@@ -183,6 +188,9 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 				return Decision{}, false, nil
 			}
 			decision.Grant, err = deps.NativeGrant(measuredSession, measuredContext)
+			if deps.SessionSends {
+				decision.Grant = joined(decision.Grant, natsgrant.SessionSends(measuredRights))
+			}
 			return decision, true, err
 		}})
 	}

@@ -156,6 +156,9 @@ func pathGrant(deps Deps, valid answerDeadline, admission sessionpath.Admission,
 	if err != nil {
 		return unknown(err)
 	}
+	if deps.SessionSends {
+		grant = joined(grant, natsgrant.SessionSends(*valid.stated))
+	}
 	return deps.answered(grant), nil
 }
 

@@ -653,7 +653,7 @@ func main() {
 		fatal(err)
 		callout.today.Store(service)
 		if cfg.NATS.NativeURLs != nil {
-			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)
+			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps, cfg.NATS.SessionPaths), startCut)
 		}
 		go func() {
 			level, err := service.Answering(ctx)
