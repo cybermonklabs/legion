@@ -797,6 +797,17 @@ type supervisor struct {
 	attempt uuid.UUID
 	answers chan toolwrap.Ready
 	exited  chan struct{}
+	// handoff closes the call's launch right against the child the reaper made, once. It runs
+	// when the helper is released or aborted, after the fenced tool_started, so the close
+	// adds no round trip between the plan and the start.
+	handoff func()
+}
+
+// handOff runs the supervisor's handoff, if it has one.
+func (s *supervisor) handOff() {
+	if s.handoff != nil {
+		s.handoff()
+	}
 }
 
 // startToolwrap starts the call's helper and follows it. The helper is forked by this
@@ -867,11 +878,13 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 		return nil, fmt.Errorf("launch toolwrap through the reaper: %w", err)
 	}
 	// Past this line a process exists. No failure below may claim nothing was cloned. The right
-	// is handed off against that process now, before anything else can fail.
+	// is handed off against that process when the helper is released or aborted, whichever
+	// comes first: every path past here reaches one of them. Until then the right stays
+	// consumed, which keeps the incarnation's evidence owed, as it must be while the child lives.
 	launch.child = &child
-	e.closeLaunch(ctx, launch)
 	sup := &supervisor{in: inW, pid: child.PID, attempt: attempt,
-		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{})}
+		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{}),
+		handoff: sync.OnceFunc(func() { e.closeLaunch(ctx, launch) })}
 	key := callKey{session: spec.Session, call: spec.Call}
 	if e.namespaced {
 		spec.NamespacePID = child.PID
@@ -967,6 +980,8 @@ func (s *supervisor) answer(ctx context.Context) (toolwrap.Ready, error) {
 // reaper's child, so this signals the pid rather than waiting on a process this executor does
 // not own: the ending still comes from the reaper's record, through s.exited.
 func (s *supervisor) abort(grace time.Duration) {
+	// The helper existed, whatever becomes of it now: its right is handed off to it.
+	defer s.handOff()
 	_ = s.in.Close()
 	select {
 	case <-s.exited:
@@ -979,6 +994,7 @@ func (s *supervisor) abort(grace time.Duration) {
 }
 
 func (s *supervisor) release() error {
+	defer s.handOff()
 	_, err := s.in.WriteString(toolwrap.GoLine)
 	_ = s.in.Close()
 	if err != nil {
