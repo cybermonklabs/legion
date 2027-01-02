@@ -39,6 +39,7 @@ export function stopPopupKey(event: KeyboardEvent) {
 export type RestoreFocus = () => HTMLElement | false | null | undefined;
 
 export const PANEL = "[data-anchored-panel]";
+const OPEN_MODAL = "[aria-modal]:not([data-closed])";
 
 export function focused() {
   const active = document.activeElement;
@@ -78,7 +79,7 @@ function focusMovedAway(invoker: HTMLElement | null, openBefore: readonly Elemen
   const active = focused();
   if (active === null || active === document.body || active === invoker) return false;
   const panel = active.closest(PANEL);
-  return panel === null || openBefore.includes(panel);
+  return panel === null || openBefore.includes(panel) || panel.matches(OPEN_MODAL);
 }
 
 export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus) {
