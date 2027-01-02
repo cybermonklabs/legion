@@ -150,6 +150,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			"DISPATCH_GITHUB_READ_BROKER_PROFILE", "DISPATCH_GITHUB_READ_REPOSITORY",
 			"DISPATCH_GITHUB_READ_BROKER_SERVICE", "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE",
 		}},
+		{"service ends at the listener", dispatchArgsWith(setListenerAsksServiceEnds), nil},
 		{"web search", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.WebSearchKind = pulumi.StringRef("parallel")
 			a.WebSearchEndpoint = pulumi.String(webSearchEndpoint)

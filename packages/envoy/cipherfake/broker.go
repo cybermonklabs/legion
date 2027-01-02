@@ -1,7 +1,7 @@
 // Package cipherfake is a stand-in for the secrets broker (Cipher) for the tests of a program that
 // calls it. A Broker is an http.Handler that keeps what a test puts in it in memory, and answers the
-// approver routes that ciphercontrol calls, the note of who lost access, token introspection and the
-// token endpoint. It speaks the broker's protocol and holds none of its policy: who may ask for which
+// approver routes that ciphercontrol calls, the note of who lost access, token introspection, the
+// question whether a service has ended and the token endpoint. It speaks the broker's protocol and holds none of its policy: who may ask for which
 // secret, and who a workload is, are what the test put in. TestTheFakeAnswersAsTheBrokerDoes holds
 // its answers to the broker's own.
 package cipherfake
@@ -51,6 +51,7 @@ type state struct {
 	projects            map[string][]string
 	subjects            map[subject]Token
 	refreshTokens       map[string]refreshToken
+	serviceEnds         map[serviceEnd]time.Time
 	deviceGrantOff      bool
 	dispatchSignIn      bool
 }
@@ -59,6 +60,7 @@ func emptyState() state {
 	return state{
 		held: map[string]bool{}, projects: map[string][]string{},
 		subjects: map[subject]Token{}, refreshTokens: map[string]refreshToken{},
+		serviceEnds: map[serviceEnd]time.Time{},
 	}
 }
 
@@ -83,6 +85,7 @@ func New() *Broker {
 		"POST /v1/person-signins/{id}/revoke":                   b.revokeSignIn,
 		"POST /v1/access-losses":                                b.tellLosses,
 		"POST /v1/oauth/introspect":                             b.introspect,
+		"GET " + cipherwire.ServiceEndsPath:                     b.readServiceEnd,
 	} {
 		b.routes.HandleFunc(pattern, b.toAnAccount(answer))
 	}
@@ -106,7 +109,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.routes.ServeHTTP(w, r)
 }
 
-// Reset drops every row, decision, loss, hold, project list, subject and refresh token, and turns the
+// Reset drops every row, decision, loss, hold, project list, subject, refresh token and end of a service, and turns the
 // device grant on and the Dispatch sign-in off. An access token stays what it was, live or revoked,
 // as does a broker that stopped answering.
 func (b *Broker) Reset() {

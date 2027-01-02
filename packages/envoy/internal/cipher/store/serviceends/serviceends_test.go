@@ -130,6 +130,28 @@ func TestAPodKeepsItsFirstEndAndAnAccountItsLast(t *testing.T) {
 	}
 }
 
+func TestTheTimeOfAnEndIsTheZeroTimeWhereNothingEnded(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	for _, row := range []struct{ kind, record, other string }{
+		{serviceends.KindPod, podUID, otherPod},
+		{serviceends.KindAccount, account, otherAccount},
+	} {
+		endedAtCutoff(t, s, row.kind, row.record)
+		at, err := s.EndedAt(t.Context(), row.kind, row.record)
+		require.NoError(t, err)
+		require.True(t, at.Equal(cutoff), "the end of the %s counts from %s, want %s", row.kind, at, cutoff)
+		at, err = s.EndedAt(t.Context(), row.kind, row.other)
+		require.NoError(t, err)
+		require.True(t, at.IsZero(), "another %s counts as ended from %s", row.kind, at)
+	}
+
+	_, err := s.Pool.Exec(t.Context(), `update service_ends set ended_at = 'infinity'`)
+	require.NoError(t, err)
+	_, err = s.EndedAt(t.Context(), serviceends.KindPod, podUID)
+	require.Error(t, err, "a row that cannot be read is not the absence of one")
+}
+
 func TestAnEndAndARightWaitForEachOther(t *testing.T) {
 	t.Parallel()
 	issued := time.Now().Add(-time.Minute)

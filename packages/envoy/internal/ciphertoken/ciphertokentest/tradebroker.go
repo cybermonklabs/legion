@@ -30,6 +30,7 @@ import (
 // Each binding expires an hour past the present of the clock it stamps on.
 type TradeBroker struct {
 	Server *httptest.Server
+	ServiceEnds
 
 	mu        sync.Mutex
 	bound     map[string]ciphertoken.Introspection
@@ -47,6 +48,9 @@ func NewTradeBroker(t testing.TB, now clock.Clock) *TradeBroker {
 }
 
 func (b *TradeBroker) serve(w http.ResponseWriter, r *http.Request) {
+	if b.ServiceEnds.serves(w, r) {
+		return
+	}
 	if r.Method == http.MethodPost && r.URL.Path == ciphertoken.IntrospectPath {
 		b.introspect(w, r)
 		return

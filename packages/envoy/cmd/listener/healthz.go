@@ -129,7 +129,10 @@ func (f *firstReadiness) hold(ctx context.Context, d *listenerDeps, answer healt
 		return unadmitted == nil
 	})
 	if copies && lease && selection {
-		return answer
+		if !d.serviceEnds.waits(ctx) {
+			return answer
+		}
+		held.Error = waitsForServiceEnds
 	}
 	switch reported := answer.body.Error; {
 	case strings.Contains(reported, held.Error):

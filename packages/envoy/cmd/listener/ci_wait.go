@@ -128,14 +128,21 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			}, func(name string, settles time.Time) { keptConsumer, keptSettles = name, settles })
 			if cleanup != nil {
 				defer func() {
-					if r.Context().Err() == nil {
+					if r.Context().Err() == nil || serviceRefused(r.Context()) != nil {
 						_ = http.NewResponseController(w).Flush()
 					}
 					cleanup()
 				}()
 			}
 		}
+		refused := serviceRefused(r.Context())
 		switch {
+		case refused != nil:
+			status, _, answer := serviceRefusal(refused)
+			if status == http.StatusServiceUnavailable {
+				w.Header().Set("Retry-After", "1")
+			}
+			writeJSON(w, status, answer)
 		case r.Context().Err() != nil:
 			return
 		case errors.Is(context.Cause(ctx), errCheckWaitCredential):

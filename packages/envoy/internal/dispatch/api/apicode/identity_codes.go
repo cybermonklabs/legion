@@ -49,6 +49,14 @@ var (
 )
 
 var (
+	// ServiceCallerEnded is a 401 because the caller's credential has ended, as a revoked token's has.
+	ServiceCallerEnded = both("SERVICE_CALLER_ENDED", http.StatusUnauthorized, "The operator has ended the pod or the Google account of the caller's service-account token. Dispatch takes no token of that pod, and no token that the account got before its end. Another pod of the service is not affected.")
+	// ServiceCallerUnchecked is never a 401 or a 403: the broker reads Dispatch with such a token, and takes
+	// those two for a refusal of its own account.
+	ServiceCallerUnchecked = both("SERVICE_CALLER_UNCHECKED", http.StatusServiceUnavailable, "The secrets broker has not said for ten minutes, or never to this process, whether a service's pod or account has ended, so Dispatch takes no service-account token for now. The token is not refused; try again in a minute.")
+)
+
+var (
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden, "The operation needs a person's verified browser sign-in, and the request's credential is none, such as for linking a GitHub account or deciding a credential request.")
 )
 

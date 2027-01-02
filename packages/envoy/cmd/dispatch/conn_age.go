@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/serviceend"
 )
 
 const maxConnAge = 60 * time.Second
@@ -45,5 +46,6 @@ func newHTTPServer(handler http.Handler, observer *accesslog.Observer, answers h
 		base = accesslog.WithObserver(base, observer)
 	}
 	server.BaseContext = func(net.Listener) context.Context { return base }
+	serviceend.CutsEnded(server)
 	return server
 }

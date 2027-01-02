@@ -128,6 +128,7 @@ go_library(
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/serviceend",
         "//packages/envoy/poolguard",
         "@com_github_danielgtaylor_huma_v2//:huma",
         "@com_github_google_uuid//:uuid",

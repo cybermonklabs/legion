@@ -13,6 +13,9 @@ const RequestWriteMargin = 15 * time.Second
 
 const HeaderApproverBrowser = "Dispatch-Approver-Browser"
 
+// HeaderAnswerID carries the id of each answer that the broker's own code writes, refused or not.
+const HeaderAnswerID = "X-Broker-Answer-Id"
+
 const ReleaseDeadline = 25 * time.Second
 
 const RelayedDeadline = 4 * time.Second
@@ -28,6 +31,24 @@ const LossesDeadline = 15 * time.Second
 // across the network between them. The broker's tests hold each bound above to it, and
 // Dispatch's tests hold its broker client's window to RelayedDeadline plus it.
 const CallerMargin = time.Second
+
+// ServiceEndsPath is where a service asks whether the operator has ended one pod or one Google account. Its
+// query names the pod by ServiceEndPod or the account by ServiceEndAccount, and not both.
+const (
+	ServiceEndsPath   = "/v1/service-ends"
+	ServiceEndPod     = "pod_uid"
+	ServiceEndAccount = "account"
+)
+
+// ServiceEnd is GET /v1/service-ends' answer.
+type ServiceEnd struct {
+	// Whether the operator has ended the pod or the account. A pod or an account that the broker
+	// does not know is not ended.
+	Ended bool `json:"ended"`
+	// From when the end counts, by the database's clock; absent where nothing ended. An account's end takes
+	// each token that Google issued at that time or before it, and a pod's end takes every token of the pod.
+	EndedAt time.Time `json:"ended_at,omitzero"`
+}
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.

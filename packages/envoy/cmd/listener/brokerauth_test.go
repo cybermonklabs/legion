@@ -687,6 +687,15 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 			wantMissing: []string{EnvProofOrigins + " entry 2 of 2"},
 		},
 		{
+			name: "a broker address without a scheme is refused",
+			env: map[string]string{
+				EnvBrokerURL:              "broker.example:9090",
+				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				EnvPublicURL:              "https://listener.example",
+			},
+			wantMissing: []string{EnvBrokerURL, "http(s)"},
+		},
+		{
 			name: "an empty proof origin is refused by its position",
 			env: map[string]string{
 				EnvBrokerURL:              "https://broker.example",

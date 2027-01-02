@@ -40,6 +40,7 @@ const (
 	jobDatabaseSampler
 	jobSignIn
 	jobServiceTokens
+	jobServiceEnds
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
 	jobEmbedderKeepWarm
@@ -147,6 +148,7 @@ var jobs = [...]struct {
 	jobDatabaseSampler:                {"database sampler", roles.All, nil, nil},
 	jobSignIn:                         {"sign-in discovery", apiRole, nil, nil},
 	jobServiceTokens:                  {"service token discovery", apiRole, nil, nil},
+	jobServiceEnds:                    {"service ends", apiRole, nil, nil},
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},

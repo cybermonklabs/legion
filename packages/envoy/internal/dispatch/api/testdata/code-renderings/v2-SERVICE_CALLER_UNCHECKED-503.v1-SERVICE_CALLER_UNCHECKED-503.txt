@@ -1,0 +1,3 @@
+v1 v2 SERVICE_CALLER_UNCHECKED 503, v1 SERVICE_CALLER_UNCHECKED 503	503	application/json	{}	{"code":"SERVICE_CALLER_UNCHECKED","error":"m"}
+v2 problem v2 SERVICE_CALLER_UNCHECKED 503, v1 SERVICE_CALLER_UNCHECKED 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#service_caller_unchecked","title":"Service Unavailable","status":503,"detail":"m","code":"SERVICE_CALLER_UNCHECKED","error":"m"}
+v2 v2 SERVICE_CALLER_UNCHECKED 503, v1 SERVICE_CALLER_UNCHECKED 503	503	application/json	{}	{"code":"SERVICE_CALLER_UNCHECKED","error":"m"}

@@ -11,12 +11,14 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/serviceend"
 )
 
 func sessionSigningKey(boot bootConfig, dataDir string) (auth.SigningKeys, error) {
@@ -66,6 +68,14 @@ func oidcOptions(boot bootConfig) []oidc.LazyOption {
 		oidc.WithDiscoveryRetrySpacing(boot.OIDCDiscoveryRetry),
 		oidc.WithDiscoveryRetryFirst(boot.OIDCDiscoveryRetry),
 	}, oidcGiveUp(boot)...)
+}
+
+func serviceEndChecker(boot bootConfig) *serviceend.Checker {
+	if boot.AgentSecretsURL == "" || len(boot.OIDCIssuers) == 0 {
+		return nil
+	}
+	account := ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile)
+	return serviceend.New(serviceend.NewCipher(boot.AgentSecretsURL, account, nil), clock.Real(), slog.Default())
 }
 
 func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL string) (*ciphertoken.Verifier, error) {

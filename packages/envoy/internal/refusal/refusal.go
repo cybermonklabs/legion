@@ -48,6 +48,8 @@ var (
 	EdgeCredential            = newCause("edge_credential_refused", false)
 	IdentityIssuerUnavailable = newCause("identity_issuer_unavailable", false)
 	IdentityToken             = newCause("identity_token_refused", false)
+	ServiceEnded              = newCause("service_ended", false)
+	ServiceEndUnknown         = newCause("service_end_unknown", false)
 	BrokerTokenRequired       = newCause("broker_token_required", false)
 	Unauthorized              = newCause("unauthorized", false)
 	Method                    = newCause("method", false)

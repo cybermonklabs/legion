@@ -28,6 +28,7 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/serviceends",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/logtest",

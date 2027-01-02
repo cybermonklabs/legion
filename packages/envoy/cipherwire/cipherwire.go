@@ -22,8 +22,16 @@ const LossesDeadline = wire.LossesDeadline
 const CallerMargin = wire.CallerMargin
 
 const (
+	HeaderAnswerID          = wire.HeaderAnswerID
 	HeaderApproverBrowser   = wire.HeaderApproverBrowser
 	KindPersonSignInApprove = wire.KindPersonSignInApprove
+)
+
+// The route that says whether a pod or an account has ended, as internal/cipher/wire names it.
+const (
+	ServiceEndsPath   = wire.ServiceEndsPath
+	ServiceEndPod     = wire.ServiceEndPod
+	ServiceEndAccount = wire.ServiceEndAccount
 )
 
 // MaxAccessLosses is internal/cipher/wire.MaxAccessLosses, which Dispatch cuts its notes to.
@@ -53,6 +61,7 @@ type (
 	Refusal                     = wire.Refusal
 	RevokeByApproverRequest     = wire.RevokeByApproverRequest
 	RevokePersonSignInRequest   = wire.RevokePersonSignInRequest
+	ServiceEnd                  = wire.ServiceEnd
 	StateResponse               = wire.StateResponse
 )
 

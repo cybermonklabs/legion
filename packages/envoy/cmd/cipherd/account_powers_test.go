@@ -19,6 +19,7 @@ const (
 	listenerCaller  = "listener"
 	reviewCaller    = "access-review"
 	introspection   = "/v1/oauth/introspect"
+	serviceEnds     = "/v1/service-ends"
 	grantLogRoute   = "/v1/grant-log"
 	grantLogQuery   = grantLogRoute + "?since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z"
 	powersApprover  = "ada@example.com"
@@ -61,6 +62,7 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 	}{
 		{method: http.MethodPost, pattern: introspection, path: introspection,
 			contentType: "application/x-www-form-urlencoded", body: "token=a-token-nobody-issued", caller: listenerCaller},
+		{method: http.MethodGet, pattern: serviceEnds, path: serviceEnds + "?pod_uid=" + unknownID, caller: listenerCaller},
 		{method: http.MethodPost, pattern: "/v1/oauth/revoke", path: "/v1/oauth/revoke",
 			contentType: "application/x-www-form-urlencoded", body: "token=a-token-nobody-issued", caller: dispatchCaller},
 		{method: http.MethodGet, pattern: "/v1/pending", path: "/v1/pending?approver=" + powersApprover, caller: dispatchCaller},
@@ -91,7 +93,7 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 		for _, who := range callers {
 			t.Run("as "+who.name+": "+route.method+" "+route.pattern, func(t *testing.T) {
 				status, body := live.callAs(t, route.method, route.path, who.token, route.contentType, route.body)
-				if who.name != route.caller && !(route.pattern == introspection && who.name == dispatchCaller) {
+				if who.name != route.caller && !((route.pattern == introspection || route.pattern == serviceEnds) && who.name == dispatchCaller) {
 					if status != http.StatusForbidden || body["code"] != lacksPower {
 						t.Fatalf("%s %s as %s = %d %v, want 403 %s: a listed caller reaches the routes its own name carries and no others",
 							route.method, route.pattern, who.name, status, body, lacksPower)
@@ -111,6 +113,11 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 				case introspection:
 					if status != http.StatusOK || body["active"] != false {
 						t.Fatalf("%s %s as %s = %d %v, want 200 and an inactive token: a caller listed to read a token back must reach it",
+							route.method, route.pattern, who.name, status, body)
+					}
+				case serviceEnds:
+					if status != http.StatusOK || body["ended"] != false {
+						t.Fatalf("%s %s as %s = %d %v, want 200 and a pod that nobody ended: a caller that checks other services' tokens must reach it",
 							route.method, route.pattern, who.name, status, body)
 					}
 				case grantLogRoute:

@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/serviceend"
 )
 
 type startupState struct {
@@ -117,6 +118,7 @@ type startupState struct {
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
 	serviceTokens          *oidc.VerifierSet
+	serviceEnds            *serviceend.Checker
 	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient

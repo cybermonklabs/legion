@@ -72,6 +72,7 @@ type half interface {
 	revoke(t *testing.T, accessToken string)
 	// refreshToken is a machine login's refresh token, bound to key.
 	refreshToken(t *testing.T) (refresh string, key *ecdsa.PrivateKey)
+	endService(t *testing.T, pod, account string)
 	// delegation is a server, a daemon's access token with its key, and a session registered there.
 	delegation(t *testing.T) (at server, daemonToken string, daemonKey *ecdsa.PrivateKey, session string)
 }
@@ -1005,6 +1006,34 @@ var conformance = []struct {
 	}},
 	{"losses: no bearer", "401 ACCOUNT_TOKEN_INVALID", func(t *testing.T, b half) reply {
 		return server{url: b.base().url}.post(t, accessLosses, oneLoss)
+	}},
+
+	{"a service's end: a pod that nobody ended", "200 {ended:false}", func(t *testing.T, b half) reply {
+		return b.base().get(t, cipherwire.ServiceEndsPath+"?pod_uid="+unknownUUID)
+	}},
+	{"a service's end: a pod that the operator ended", "200 {ended:true ended_at:string}", func(t *testing.T, b half) reply {
+		const pod = "00000000-0000-4000-8000-00000000000e"
+		b.endService(t, pod, "")
+		return b.base().get(t, cipherwire.ServiceEndsPath+"?pod_uid="+pod)
+	}},
+	{"a service's end: an account that the operator ended", "200 {ended:true ended_at:string}", func(t *testing.T, b half) reply {
+		const account = "ended-machine@example-project.iam.gserviceaccount.com"
+		b.endService(t, "", account)
+		return b.base().get(t, cipherwire.ServiceEndsPath+"?account="+account)
+	}},
+	{"a service's end: an account by the address of an ended one in another case", "200 {ended:false}", func(t *testing.T, b half) reply {
+		const account = "other-machine@example-project.iam.gserviceaccount.com"
+		b.endService(t, "", account)
+		return b.base().get(t, cipherwire.ServiceEndsPath+"?account="+strings.ToUpper(account))
+	}},
+	{"a service's end: a query that names neither", "400 INVALID_REQUEST", func(t *testing.T, b half) reply {
+		return b.base().get(t, cipherwire.ServiceEndsPath)
+	}},
+	{"a service's end: a query that names both", "400 INVALID_REQUEST", func(t *testing.T, b half) reply {
+		return b.base().get(t, cipherwire.ServiceEndsPath+"?pod_uid="+unknownUUID+"&account=a@example.com")
+	}},
+	{"a service's end: no bearer", "401 ACCOUNT_TOKEN_INVALID", func(t *testing.T, b half) reply {
+		return server{url: b.base().url}.get(t, cipherwire.ServiceEndsPath+"?pod_uid="+unknownUUID)
 	}},
 
 	{"metadata", "200 {device_authorization_endpoint:string dpop_signing_alg_values_supported:[ES256] " +

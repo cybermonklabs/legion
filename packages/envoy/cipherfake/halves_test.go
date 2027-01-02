@@ -209,6 +209,11 @@ func (b *brokerHalf) refreshToken(t *testing.T) (string, *ecdsa.PrivateKey) {
 	return granted.member("refresh_token"), key
 }
 
+func (b *brokerHalf) endService(t *testing.T, pod, account string) {
+	t.Helper()
+	b.broker.EndService(t, pod, account)
+}
+
 func (b *brokerHalf) delegation(*testing.T) (server, string, *ecdsa.PrivateKey, string) {
 	return b.trades(), b.exchange.Daemon.AccessToken, b.exchange.Daemon.Key, b.exchange.Subject.Session
 }
@@ -360,6 +365,14 @@ func (b *fakeHalf) revoke(_ *testing.T, accessToken string) { b.RevokeToken(acce
 func (b *fakeHalf) refreshToken(t *testing.T) (string, *ecdsa.PrivateKey) {
 	key := newKey(t)
 	return b.MintRefreshToken(cipherfake.Token{Scope: cipheroauth.Scope, Thumbprint: thumbprint(t, key)}), key
+}
+
+func (b *fakeHalf) endService(_ *testing.T, pod, account string) {
+	if pod != "" {
+		b.EndPod(pod)
+		return
+	}
+	b.EndAccount(account, time.Now())
 }
 
 func (b *fakeHalf) delegation(t *testing.T) (server, string, *ecdsa.PrivateKey, string) {

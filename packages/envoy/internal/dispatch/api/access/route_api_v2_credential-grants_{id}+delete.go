@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"person its enrollment acts for: every other grant they may see is refused them with that same 403, " +
 			"with Dispatch's own message for that code. While Dispatch does not " +
 			"answer the broker what kind of member the caller is (a timeout, a failed connection, a gateway's 502, " +
-			"503 or 504, a 408 or a 429 whatever its body names, Dispatch's own DATABASE_UNAVAILABLE or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code " +
+			"503 or 504, a 408 or a 429 whatever its body names, Dispatch's own DATABASE_UNAVAILABLE, OIDC_ISSUER_UNAVAILABLE or SERVICE_CALLER_UNCHECKED, or a 500 naming no code " +
 			"or INTERNAL, which Dispatch answers while its database fails), and the broker did not keep the caller as " +
 			"a full member, only the person the grant names as its " +
 			"approver ends it as an approver: every revoke through a group or as anyone then, whatever session " +

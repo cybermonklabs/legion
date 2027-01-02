@@ -164,6 +164,7 @@ type healthBody struct {
 	MissingStreams *[]string `json:"missing_streams"`
 	SignIn         *bool     `json:"signin"`
 	ServiceTokens  *bool     `json:"service_tokens"`
+	ServiceEnds    *bool     `json:"service_ends"`
 }
 
 func (h healthBody) String() string {

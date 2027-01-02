@@ -145,13 +145,16 @@ type Deps struct {
 	RereadRate *RereadRate
 	// TokenLimit bounds POST /v1/oauth/token per source address; nil means DefaultTokenLimit.
 	TokenLimit *ratelimit.Limit
-	// AccountLimit bounds non-introspection account routes, the service, operator and
+	// AccountLimit bounds the account routes without a bucket of their own, the service, operator and
 	// edge-listener classes, and the approval and sign-in routes per source address.
 	// It is spent before verification or page reads. Nil means DefaultAccountLimit.
 	AccountLimit *ratelimit.Limit
 	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
 	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
 	IntrospectionLimit *ratelimit.Limit
+	// ServiceEndLimit bounds GET /v1/service-ends, the route declaring asksServiceEnds, per source
+	// address. It is spent once before caller verification. Nil means DefaultServiceEndLimit.
+	ServiceEndLimit *ratelimit.Limit
 	// SessionPathLimit bounds the routes of a session's mail path per source address.
 	// It is spent once before caller verification. Nil means DefaultSessionPathLimit.
 	SessionPathLimit *ratelimit.Limit
@@ -284,13 +287,15 @@ type server struct {
 	rereadLimiter *ratelimit.Keyed
 	rereadOverall *ratelimit.Bucket
 	// tokenLimiter is TokenLimit applied per source address (address).
-	// accountLimiter is the bucket approval traffic and bearer traffic share, but for introspection
-	// and the routes of a session's mail path.
+	// accountLimiter is the bucket approval traffic and bearer traffic share, but for introspection,
+	// the question about ended services and the routes of a session's mail path.
 	tokenLimiter   *ratelimit.Keyed
 	accountLimiter *ratelimit.Keyed
-	// introspectionLimiter is independent of accountLimiter, keyed on the same address rule.
+	// introspectionLimiter and serviceEndLimiter are independent of accountLimiter and of each other,
+	// keyed on the same address rule.
 	introspectionLimiter *ratelimit.Keyed
-	// sessionPathLimiter is independent of both, keyed on the same address rule.
+	serviceEndLimiter    *ratelimit.Keyed
+	// sessionPathLimiter is independent of these three, keyed on the same address rule.
 	sessionPathLimiter *ratelimit.Keyed
 	// holdFloors is this process's floor of each NATS writer hold record (recordFloors), kept
 	// for as long as the routes Register mounted serve. holdRowFloor is its floor of the hold row
@@ -387,6 +392,10 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.IntrospectionLimit != nil {
 		introspection = *deps.IntrospectionLimit
 	}
+	serviceEnd := DefaultServiceEndLimit
+	if deps.ServiceEndLimit != nil {
+		serviceEnd = *deps.ServiceEndLimit
+	}
 	sessionPath := DefaultSessionPathLimit
 	if deps.SessionPathLimit != nil {
 		sessionPath = *deps.SessionPathLimit
@@ -400,6 +409,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		tokenLimiter:         ratelimit.NewKeyed(token),
 		accountLimiter:       ratelimit.NewKeyed(account),
 		introspectionLimiter: ratelimit.NewKeyed(introspection),
+		serviceEndLimiter:    ratelimit.NewKeyed(serviceEnd),
 		sessionPathLimiter:   ratelimit.NewKeyed(sessionPath),
 		holdFloors:           newRecordFloors(),
 		holdRowFloor:         deps.NATSHold.RowFloor,
@@ -477,10 +487,10 @@ const (
 // one a listed caller's token does (accountAuth), or the operator's beside it
 // (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
 // listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
-// declaring readsTokensBack spends DefaultIntrospectionLimit, one of a session's mail path
-// DefaultSessionPathLimit, and the other classes spend DefaultAccountLimit. Each bucket's refusal is
-// 429 RATE_LIMITED with Retry-After. Forged tokens past the bucket cost no verification and no fetch
-// of the issuer's keys.
+// declaring readsTokensBack spends DefaultIntrospectionLimit, the one declaring asksServiceEnds
+// DefaultServiceEndLimit, one of a session's mail path DefaultSessionPathLimit, and the other routes
+// and classes spend DefaultAccountLimit. Each bucket's refusal is 429 RATE_LIMITED with Retry-After.
+// Forged tokens past the bucket cost no verification and no fetch of the issuer's keys.
 // A sound token of a pod or an account that the operator has ended is 403 service_ended on each of
 // these routes, and 503 while the broker cannot read that.
 // A listed caller must then hold the power its row declares, a service's token must name an
@@ -1343,8 +1353,8 @@ type signInStatusResponse struct {
 // signInStatus answers the broker's sign-in status to any caller. It is read from Postgres on
 // every call rather than from this process's memory, so every replica and every restart answers
 // the same thing. It spends its source address's bucket first, the one the approval page's
-// routes share with the bearer routes other than introspection and a session's path
-// (accountAddressAllows, DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
+// routes and the bearer routes without a bucket of their own share (accountAddressAllows,
+// DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
 // so nothing else bounds it. Being JSON and public, it refuses in JSON, but names the address
 // rather than the ServiceAccount token refuseAccountAddress names: this caller sent none.
 func (s *server) signInStatus(w http.ResponseWriter, r *http.Request) {

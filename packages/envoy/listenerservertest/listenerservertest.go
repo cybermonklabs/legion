@@ -111,7 +111,8 @@ func WithCILane() Option {
 }
 
 // WithBroker has the listener take the access tokens the token broker at url answers for, each with
-// a DPoP proof that names the listener by Server.URL.
+// a DPoP proof that names the listener by Server.URL. A listener that also takes an issuer's identity tokens asks
+// that broker whether their pods have ended, and answers them 503 where it does not serve cipherwire.ServiceEndsPath.
 func WithBroker(url string) Option {
 	return func(s *settings) { s.brokerURL = url }
 }

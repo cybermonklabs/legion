@@ -18,7 +18,9 @@
 // document schema numbers the process reads and creates, which the document socket's admission
 // takes (docs.Service.authorize), its embedder's identity, and whether it stores files in a bucket;
 // and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
-// The database refuses registrations at protocol 0 (migration 20261221082654). These registration tables hold
+// The database refuses registrations at protocol 0 (migration 20261221082654). The row also
+// records, with each heartbeat, whether the process admits other services (AnyAdmitsServices,
+// migration 20270102133200). These registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -124,10 +126,13 @@ type Instance struct {
 	EmbedderIdentity string
 	FileStore        bool
 	GoingRunShape    int
+	AdmitsServices   func() bool
 	Clock            clock.Clock
 	HeartbeatTimeout time.Duration
 	instanceHooks
 }
+
+func (i Instance) admitsServices() bool { return i.AdmitsServices != nil && i.AdmitsServices() }
 
 // Process is one row of the registry.
 type Process struct {
@@ -258,6 +263,23 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
 	return live, nil
+}
+
+const selectAdmitsServices = `
+	select exists (
+		select from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1) and admits_services)`
+
+// AnyAdmitsServices reports whether a live process, as Live counts one, admits other services: its
+// last registration or heartbeat recorded that Instance.AdmitsServices held. Live leaves the column
+// out, since a program of this build also reads it in a database that has not had the column's
+// migration yet.
+func AnyAdmitsServices(ctx context.Context, db store.Queryer) (bool, error) {
+	var admits bool
+	if err := db.QueryRow(ctx, selectAdmitsServices, LiveWindow.Seconds()).Scan(&admits); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process admits services: %w", err)
+	}
+	return admits, nil
 }
 
 // EveryLiveServes reports whether every live process (Live) serves commit, comparing each
@@ -541,9 +563,9 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($13::integer, 0))
-			on conflict (instance) do update set heartbeat_at = now()
+				going_run_shape, admits_services)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($13::integer, 0), $15)
+			on conflict (instance) do update set heartbeat_at = now(), admits_services = excluded.admits_services
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
@@ -571,7 +593,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording); err != nil {
+		store.OwnerLockProtocol, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording,
+		instance.admitsServices()); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -663,7 +686,8 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		return nil, err
 	}
 	if live {
-		if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, r.ID); err != nil {
+		if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now(), admits_services = $2 where instance = $1`,
+			r.ID, r.instance.admitsServices()); err != nil {
 			return nil, err
 		}
 		return nil, tx.Commit(ctx)

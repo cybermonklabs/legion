@@ -79,7 +79,7 @@ var (
 	errStillAsking = errors.New("projectaccess: dispatch has not answered a call already in flight")
 )
 
-var outageCodes = []string{"DATABASE_UNAVAILABLE", "DATABASE_BUSY", "OIDC_ISSUER_UNAVAILABLE"}
+var outageCodes = []string{"DATABASE_UNAVAILABLE", "DATABASE_BUSY", "OIDC_ISSUER_UNAVAILABLE", "SERVICE_CALLER_UNCHECKED"}
 
 const internalCode = "INTERNAL"
 

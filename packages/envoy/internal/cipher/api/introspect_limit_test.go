@@ -21,13 +21,14 @@ const isolationID = "00000000-0000-4000-8000-000000000000"
 
 type bucketIsolationRow struct {
 	method, pattern, query, body, contentType string
-	introspection, sessionPath, page          bool
+	introspection, apart, sessionPath, page   bool
 }
 
 func bucketIsolationRows() []bucketIsolationRow {
 	return []bucketIsolationRow{
 		{method: "POST", pattern: "/v1/oauth/introspect", body: "token=unknown", contentType: "application/x-www-form-urlencoded", introspection: true},
 		{method: "POST", pattern: "/v1/oauth/introspect/batch", body: `{"tokens":["unknown"]}`, introspection: true},
+		{method: "GET", pattern: "/v1/service-ends", query: "?pod_uid=" + isolationID, apart: true},
 		{method: "POST", pattern: "/v1/oauth/revoke", body: "token=unknown", contentType: "application/x-www-form-urlencoded"},
 		{method: "GET", pattern: "/v1/pending", query: "?approver=" + testApprover},
 		{method: "GET", pattern: "/v1/pending/count", query: "?approver=" + testApprover},
@@ -158,6 +159,12 @@ func TestEveryAccountAndPageRouteHasABucketIsolationRow(t *testing.T) {
 				}
 				return
 			}
+			if row.apart {
+				if got.status != http.StatusOK {
+					t.Fatalf("a route with a bucket of its own after the account drain = %d %s, want 200", got.status, got.body)
+				}
+				return
+			}
 			if row.sessionPath {
 				if got.status == http.StatusTooManyRequests {
 					t.Fatalf("a session path's route after the account drain = %d %s, want an answer of its own", got.status, got.body)
@@ -200,7 +207,7 @@ func TestADrainedIntrospectionBucketRefusesNoApprovalPage(t *testing.T) {
 				t.Fatalf("after introspection exhaustion = %d %s, want a handler answer, not a bucket refusal or outage", got.status, got.body)
 			}
 			switch row.pattern {
-			case "/v1/pending", "/v1/pending/count", "/v1/grants", "/v1/launcher-credentials", "/v1/person-signins", "/v1/grant-log", "/signin/status":
+			case "/v1/service-ends", "/v1/pending", "/v1/pending/count", "/v1/grants", "/v1/launcher-credentials", "/v1/person-signins", "/v1/grant-log", "/signin/status":
 				if got.status != http.StatusOK {
 					t.Fatalf("healthy control = %d %s, want 200", got.status, got.body)
 				}
@@ -237,7 +244,7 @@ func (s isolationSource) RoundTrip(r *http.Request) (*http.Response, error) {
 	return s.base.RoundTrip(r)
 }
 
-func TestTheIntrospectionBucketIs2800ASecondBurst22400(t *testing.T) {
+func TestEachAddressBucketHasItsRateAndItsBurst(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
@@ -247,6 +254,7 @@ func TestTheIntrospectionBucketIs2800ASecondBurst22400(t *testing.T) {
 	}{
 		{"introspection", api.DefaultIntrospectionLimit, 22400, 2800},
 		{"account", api.DefaultAccountLimit, 200, 50},
+		{"service ends", api.DefaultServiceEndLimit, 3200, 400},
 		{"session path", api.DefaultSessionPathLimit, 1000, 500},
 	} {
 		t.Run(row.name, func(t *testing.T) {

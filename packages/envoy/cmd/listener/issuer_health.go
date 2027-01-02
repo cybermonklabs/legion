@@ -42,4 +42,8 @@ func issuerHealthFields(auth listenerAPIAuth, health *listenerwire.Health) {
 		read := auth.google.verifier.Discovered()
 		health.Google = &read
 	}
+	if auth.ends != nil {
+		answered := auth.ends.AnsweredOnce()
+		health.ServiceEnds = &answered
+	}
 }

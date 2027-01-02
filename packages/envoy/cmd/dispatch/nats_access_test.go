@@ -101,7 +101,7 @@ func TestReadyzNamesWhatEachNATSConnectionMisses(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			response := httptest.NewRecorder()
-			readyzHandler(nil, nil, row.outbox, row.access).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+			readyzHandler(nil, nil, row.outbox, row.access, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 			var got readyzResponse
 			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
 				t.Fatalf("read /readyz %s: %v", response.Body, err)

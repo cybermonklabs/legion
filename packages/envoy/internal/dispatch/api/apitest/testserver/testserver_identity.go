@@ -11,10 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/serviceend"
 )
 
 type IdentityTestOptions struct {
 	Oidc            core.ServiceTokenVerifier
+	ServiceEnds     *serviceend.Checker
 	BrokerTokens    func(*store.Store) *ciphertoken.Verifier
 	AgentSecretsURL string
 }
@@ -33,6 +35,7 @@ func identityTestInput(t testing.TB, options IdentityTestOptions, brokerTokens *
 	}
 	return access.IdentityDepsInput{
 		OIDC:                  options.Oidc,
+		ServiceEnds:           options.ServiceEnds,
 		BrokerTokens:          brokerTokens,
 		AgentSecretsURL:       options.AgentSecretsURL,
 		AgentSecretsTokenFile: agentSecretsTokenFile,

@@ -122,7 +122,7 @@ func (state *startupState) registerBeforeLoops() bool {
 }
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
-	return registrationTestHooks(joinRegistry(state.ctx, state.database, processes.Instance{
+	instance := processes.Instance{
 		Commit:           buildCommit,
 		DashboardBuild:   state.release.DashboardBuild,
 		SigningKeys:      state.signingKey.Fingerprints(),
@@ -130,7 +130,11 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: state.embedderIdentity(),
 		FileStore:        state.fileStore != nil,
-	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe))
+	}
+	if state.boot.Roles.Has(dispatchroles.API) {
+		instance.AdmitsServices = state.serviceEnds.AnsweredOnce
+	}
+	return registrationTestHooks(joinRegistry(state.ctx, state.database, instance, state.release.DashboardAssets, state.gate, state.boot.BootProbe))
 }
 
 func (state *startupState) embedderIdentity() string {

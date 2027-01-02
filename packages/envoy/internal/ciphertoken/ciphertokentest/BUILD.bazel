@@ -4,12 +4,14 @@ go_library(
     name = "ciphertokentest",
     srcs = [
         "brokertokentest.go",
+        "serviceends.go",
         "tradebroker.go",
     ],
     data = ["//packages/envoy/internal/ciphertoken:all_files"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",

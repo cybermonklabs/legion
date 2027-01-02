@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/serviceend"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
@@ -84,6 +85,7 @@ type listenerDeps struct {
 	senderLimit                  *senderLimit
 	dispatchPrincipal            string
 	relaySockets                 *relaySockets
+	serviceEnds                  *serviceEndsGate
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
 	presence                     *presenceWriter
@@ -504,13 +506,15 @@ func ciCopiesLine(github *webhook.GitHubWebhook) (string, []slog.Attr) {
 }
 
 func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server {
-	return &http.Server{
+	server := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: storeRequestWaitOr(listenerconn.FirstRequestLimit),
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      max(storeRequestWaitOr(10*time.Second), sendRequestBound(10*time.Second)),
 		IdleTimeout:       listenerIdleTimeout,
 	}
+	serviceend.CutsEnded(server)
+	return server
 }
 
 const listenerIdleTimeout = 650 * time.Second
@@ -802,6 +806,14 @@ func main() {
 	if brokerTokenAuth != nil {
 		brokerTokenAuth.logger = logger.Slog()
 	}
+	serviceEnds := newServiceEnds(os.Getenv, logger.Slog())
+	ownServiceURL, err := resolveOwnServiceURL(os.Getenv)
+	if err != nil {
+		fatalListener(err)
+	}
+	if serviceEnds != nil {
+		go serviceEnds.Run(context.Background())
+	}
 	trustedProxies, err := parseTrustedProxyRanges(os.Getenv(trustedProxyRangesEnvVar))
 	if err != nil {
 		fatalListener(err)
@@ -812,6 +824,7 @@ func main() {
 		verifier:       apiVerifier,
 		accounts:       oidcAccounts,
 		google:         googleCallers,
+		ends:           serviceEnds,
 		brokers:        brokerTokenAuth,
 		edgeProjects:   cfg.EdgeProjects,
 		trustedProxies: trustedProxies,
@@ -823,6 +836,7 @@ func main() {
 		fatalListener(err)
 	}
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
+	logger.Info("listener service ends: " + describeServiceEnds(serviceEnds))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(apiAuthConfig))
 	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(apiAuthConfig))
 	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
@@ -1557,6 +1571,7 @@ func main() {
 		senderLimit:          senderMessageLimit,
 		dispatchPrincipal:    dispatchPrincipal,
 		relaySockets:         sockets,
+		serviceEnds:          newServiceEndsGate(serviceEnds, ownServiceURL),
 		repositories:         repositories,
 		privateProjects:      private,
 		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},

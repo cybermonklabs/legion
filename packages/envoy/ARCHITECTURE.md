@@ -500,7 +500,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
   Its tests import neither `ciphertest` nor a package of the broker's server.
   They use `cipherfake` for the broker's approver routes, its token endpoint and the note that it takes of a lost box, and the tests of issue creation and of two builds side by side run the compiled `cmd/cipherd`.
-  The one test of Dispatch's that runs the broker itself beside the listener's program is `internal/lossdispatchtest/losshttp`, outside those folders.
+  Two tests run the broker itself beside Dispatch and the listener's program: `internal/lossdispatchtest/losshttp`, outside those folders, and the one in `cmd/dispatch` that ends a pod, which runs all three as compiled programs.
   Those three internal Cipher packages import no package of Dispatch.
   Access-token issuance, stored expiry, advertised lifetime, validation and introspection share wall time by default.
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
@@ -2086,6 +2086,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A stream's other work runs beside its questions where it can wait for a lock (`streamDefinition`).
   A new event stream, and a route outside the table that reads a body, has to ask for itself (`CallerStillResolves`, `routes/rum.go`).
   What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
+  The end of a service's pod or account is the exception, which cuts a download or a listing too (`serviceend.Running`).
 
 - The bytes of each body longer than 64 KiB that a route table's write brings count toward 256 MiB in each process, from their arrival until its handler returns or the body is refused (`core.LargeBodies`, `internal/dispatch/api/core/requestkit/body_drain.go`), which bounds the memory of request bodies.
   A write whose next bytes would pass that limit is refused without a wait for room.
@@ -6341,6 +6342,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No other route uses that connection, so nothing stands in front of an end.
   No transaction spans both and no queue brings a missing half: the call answers 503 and says what is not confirmed, and the operator sends it again.
   Where the broker cuts no connection, nobody reads the login's half, so the call stores the broker's alone and answers 409.
+
+- Dispatch and the Envoy listener check a service's platform token by themselves, so they ask for the broker's half over HTTP, `GET /v1/service-ends` (`internal/serviceend`).
+  Each verifies the token and finds the service in its own list first, so that a stranger causes no question, and the question never carries the token.
+  It names a pod by its uid alone: the pod's cluster is no part of it, and a uid that the broker does not know is not ended.
+  The right to ask is one of its own (`asksServiceEnds`) with a bucket of its own, so a flood of questions takes nothing from an approval or an introspection.
+  An answer stands for 6 seconds and a question lasts 1 second at most, which keeps the refusal within ten seconds of the end.
+  A plain request is judged again each second until its handler has returned, and the end closes its connection with all that waits on it (`serviceend.Watch`).
+  An answer whose handler has returned was given while the right stood, so a slow client may read it to its end.
+  An end cuts an answer at once, and a silent broker only within a minute after its ten minutes, since it would otherwise break the work of each service that it once let in.
+  A known end never lapses, while the lack of an answer lets a service in for ten minutes after the last answer to any question, so an outage of the broker does not end the work of each service at once.
+  Each process asks about itself once a minute, so that only silence counts as silence.
+  It asks a broker from before the question about itself alone, every five minutes: that broker refuses each question twice, and many refusals of one code set off its operators' alert.
+  So nobody is refused there, and once that broker is updated an ended service can stay in for up to five minutes more.
+  A new process that no answer has reached refuses every service, so it stays out of traffic while another one admits them, and only then: otherwise nothing would serve people when all start in an outage.
+  Dispatch reads from `server_processes` whether another server admits services, and the listener from `/healthz` of its own Service, since it keeps no record of which of its copies serve.
 
 - The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
   The end is stored first, and waits for no lock that a request can hold: the ended one can keep its own row busy, and a renewal that waits for that row has the lock of the end already.

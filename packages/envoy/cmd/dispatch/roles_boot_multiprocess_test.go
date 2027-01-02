@@ -83,6 +83,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		if !upkeepSQLBool(t, database, `select exists (select from server_process_search_upkeep where instance::text = $1)`, instances[i]) {
 			t.Errorf("DISPATCH_ROLES=%q registered no knowledge of the search upkeep, which keeps it from activating", setting.value)
 		}
+		if admits := upkeepSQLBool(t, database, `select admits_services from server_processes where instance::text = $1`, instances[i]); admits != (setting.set&apiRole != 0) {
+			t.Errorf("DISPATCH_ROLES=%q registered that it admits services: %t", setting.value, admits)
+		}
 		for path, status := range map[string]int{"/healthz": http.StatusOK, "/livez": http.StatusNoContent, "/metrics": http.StatusOK} {
 			p.call(t, http.MethodGet, path, "", status)
 		}
@@ -202,7 +205,7 @@ func rolesBootJobs(set roles.Set) []string {
 	var want []string
 	for id, job := range jobs {
 		switch jobID(id) {
-		case jobPprof, jobNATSStreamPresence, jobGitHubRatePublisher, jobSignIn, jobServiceTokens, jobGitHubRateReading,
+		case jobPprof, jobNATSStreamPresence, jobGitHubRatePublisher, jobSignIn, jobServiceTokens, jobServiceEnds, jobGitHubRateReading,
 			jobNATSAccess,
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
