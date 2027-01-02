@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/issues` with `changed_after` gives two right answers. With `ref` and
+  `include=check_in` it lists the changed issues that the reference names, where it listed none.
+  With `include=check_in,billing_owner_email` each issue carries its billing owner's address, which
+  was missing.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: INFRA-10462

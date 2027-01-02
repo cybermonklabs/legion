@@ -462,6 +462,7 @@ func (read *v2IssueListRead) snapshotViewer(s *Server, r *http.Request, tx pgx.T
 		if err != nil {
 			return ctx, viewer, err
 		}
+		keys = slices.DeleteFunc(keys, func(key string) bool { return !viewer.Reads(core.LegionProjectOf(key)) })
 		read.keepKeys(keys)
 	}
 	if err := s.seeListingAgentsIn(ctx, tx, read.taken, read.routeStatus); err != nil {
