@@ -321,15 +321,20 @@ type RunPage struct {
 // person approved its plan and did not undo it all, whether the person dropped it, whether its
 // reply is withheld because the person can no longer see what it was made from, whether it
 // read GitHub or the web, so that its reply holds words from outside Dispatch, and whether the bar
-// took its words as a question and answered it, so that it asked for no change.
+// took its words as a question and answered it, so that it asked for no change. Left holds the steps
+// in which the bar told the person what the turn's plan left out of its words (question.LeftOut),
+// the oldest first, so that a later turn knows what "yes, that too" means; a turn that is withheld
+// gives none. An agent of an earlier build ignores Left, as it decodes a claim's answer without
+// refusing a member it does not know (Client.do).
 type EarlierTurn struct {
-	Words    string `json:"words"`
-	Reply    string `json:"reply,omitempty"`
-	Done     bool   `json:"done,omitempty"`
-	Dropped  bool   `json:"dropped,omitempty"`
-	Withheld bool   `json:"withheld,omitempty"`
-	Outside  bool   `json:"outside,omitempty"`
-	Question bool   `json:"question,omitempty"`
+	Words    string   `json:"words"`
+	Reply    string   `json:"reply,omitempty"`
+	Done     bool     `json:"done,omitempty"`
+	Dropped  bool     `json:"dropped,omitempty"`
+	Withheld bool     `json:"withheld,omitempty"`
+	Outside  bool     `json:"outside,omitempty"`
+	Question bool     `json:"question,omitempty"`
+	Left     []string `json:"left,omitempty"`
 }
 
 // PlanWaiting and PlanMade are the states a claim reports for a run that already has a plan:

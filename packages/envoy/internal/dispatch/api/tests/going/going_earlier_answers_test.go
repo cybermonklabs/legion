@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -368,5 +370,64 @@ func TestAnAnswerFromAListThatIsOpenToAllIsKeptWithoutTheProjectItsReaderNeverSa
 	}
 	if sight := sights[claim.Run.ID]; !apiMoveGoing.GoingRunSightListedForTest(&sight) || apiMoveGoing.GoingRunSightHiddenForTest(&sight) || !apiMoveGoing.GoingRunSightMadeFromForTest(&sight)[*apiMoveGoing.NewGoingSourceForTest(apiMoveGoing.GoingSourceFieldsForTest{Kind: apiMoveGoing.SourceProjectForTest, Id: apitest.CommandWitnessProject})] {
 		t.Fatalf("the run is seen as %+v, want a list that names %s and hides nothing", sight, apitest.CommandWitnessProject)
+	}
+}
+
+// TestWhatAPlanLeftOutReachesTheNextPlanOnlyWhileItsTurnMayBeGiven: the steps in which the bar told
+// the person what a turn's plan left out (question.LeftOut) reach the planner of the next turn, the
+// oldest first, at most goingEarlierTurns of them and at most contracts.GoingWordsMax UTF-16 units in
+// all, a line past a bound left out whole. Such a line can name an item, so once the person may no
+// longer read what the turn was made from, its lines are withheld with its reply, also where the turn
+// gave no reply, as a plan's turn does.
+func TestWhatAPlanLeftOutReachesTheNextPlanOnlyWhileItsTurnMayBeGiven(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/FERRY-1/comments", map[string]any{"body": "The harbour code is " + apitest.HarbourCode}, "")
+	apitest.RequireCommandStatus(t, "comment on FERRY-1", res, http.StatusCreated)
+	comment := apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, res).ID
+	c := w.Converse(t, w.Bob)
+	if input := c.Ask(t, "what is FERRY-1 about", apitest.HarbourAnswer, &apitest.ScriptedDecisions{}); !strings.Contains(input, apitest.HarbourCode) {
+		t.Fatalf("the first turn was not made from the comment, so this test sees nothing:\n%s", input)
+	}
+	first := c.Last
+	apitest.SeedExec(t, w.Db, "make the first turn a change", `update going_runs set line = 'do' where id = $1::uuid`, first)
+	apitest.SeedExec(t, w.Db, "take the first turn's reply out, as a plan's turn gives none", `delete from going_run_events where run_id = $1::uuid and name = 'reply'`, first)
+	lines := make([]string, apiMoveGoing.ChangeEarlierTurnsForTest+1)
+	for at := range lines {
+		lines[at] = question.LeftOut + "“tell Ana that the gate opens at " + strconv.Itoa(at) + " o'clock”. Say so if you want it too."
+	}
+	lines[1] = question.LeftOut + strings.Repeat("x", contracts.GoingWordsMax)
+	for at, line := range lines {
+		apitest.SeedExec(t, w.Db, "save a line of what the plan left out", `insert into going_run_steps (run_id, step, kind, body, note)
+			values ($1::uuid, $2, $3, '{}', $4)`, first, 1000+at, agentwire.StepModel, line)
+	}
+	planned := func(words string) string {
+		shown := &apitest.ShownStates{}
+		c.Plan(t, words, &apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}, Shown: shown})
+		return shown.All()
+	}
+	states := planned("yes, that too")
+	for at, line := range lines {
+		if want := at != 1 && at < apiMoveGoing.ChangeEarlierTurnsForTest; strings.Contains(states, line) != want {
+			t.Errorf("while bob may read the comment, line %d reached the next plan: %t, want %t", at, !want, want)
+		}
+	}
+	if t.Failed() {
+		t.Fatalf("the next plan's model read:\n%s", states)
+	}
+	if res := apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/comments/"+comment, nil, ""); res.Code/100 != 2 {
+		t.Fatalf("delete the comment: HTTP %d %s", res.Code, res.Body)
+	}
+	states = planned("and the rest")
+	for at, line := range lines {
+		if strings.Contains(states, line) {
+			t.Errorf("after the comment was deleted, line %d of the first turn still reached a plan:\n%s", at, states)
+		}
+	}
+	if !strings.Contains(states, "and the rest") {
+		t.Fatalf("control: the plan after the deletion read none of its own words, so it shows nothing:\n%s", states)
 	}
 }

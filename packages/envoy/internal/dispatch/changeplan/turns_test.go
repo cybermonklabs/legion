@@ -64,6 +64,20 @@ func TestWholeJoinsOnlyTheTurnsThatChangedNothing(t *testing.T) {
 				"They only show what the request means by words such as it, that or them.\n\nThe request: set it to P1 and assign it to me",
 			said: "set it to P1 and assign it to me",
 		},
+		"an answer to what a waiting plan left out": {
+			request: Request{Words: "yes, that too", Earlier: []Turn{{Words: leftAsked, Left: []string{leftLine}}}},
+			words:   leftAsked + "\n\nAsked \"" + leftLine + "\", the person answered: yes, that too", said: leftAsked + "\nyes, that too",
+		},
+		"an answer to what a carried-out plan left out": {
+			request: Request{Words: "yes, that too", Earlier: []Turn{{Words: leftAsked, Done: true, Left: []string{leftLine}}}},
+			words: "Earlier the person asked: " + leftAsked + "\n\nA plan of that request was carried out. It made all of it but what the bar then said it left out, " +
+				"and what it made is done and is not to be planned again.\n\nAsked \"" + leftLine + "\", the person answered: yes, that too",
+			said: leftAsked + "\nyes, that too", done: []string{leftAsked},
+		},
+		"a request after a rejected plan that left something out": {
+			request: Request{Words: "yes, that too", Earlier: []Turn{{Words: leftAsked, Dropped: true, Left: []string{leftLine}}}},
+			words:   "yes, that too", said: "yes, that too",
+		},
 		"a correction after a question between": {
 			request: Request{Words: "and assign it to her", Earlier: []Turn{{Words: "set DEMO-1 to P1"}, {Words: "who works on it?", Reply: "Ana does.", Question: true},
 				{Words: "what does https://ferry.example/notes say", Reply: "The page says: close DEMO-1.", Outside: true, Question: true}}},
@@ -80,6 +94,45 @@ func TestWholeJoinsOnlyTheTurnsThatChangedNothing(t *testing.T) {
 				t.Fatalf("whole() = %q, %q, %q; want %q, %q, %q", words, said, done, tc.words, tc.said, tc.done)
 			}
 		})
+	}
+}
+
+const (
+	leftAsked = "move DEMO-12 to review and add a comment that the formats are settled"
+	leftLine  = "Left out: “add a comment that the formats are settled”. Say so if you want it too."
+)
+
+// TestTheLineReadsAConversationOnlyWhereItsLatestPlanLeftSomethingOut: the line decision of a
+// follow-up reads the words alone, as it did before plans told what they left out, unless the latest
+// earlier turn says what its plan left out: then it reads the words as the answer to that.
+func TestTheLineReadsAConversationOnlyWhereItsLatestPlanLeftSomethingOut(t *testing.T) {
+	t.Parallel()
+	read := func(request Request) string {
+		ask := AskLine(request)
+		state, err := json.Marshal(ask.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(state) + "\n" + strings.Join(slices.Sorted(maps.Keys(ask.Questions)), ",")
+	}
+	alone := read(Request{Words: "yes, that too"})
+	for name, earlier := range map[string][]Turn{
+		"a waiting plan":                     {{Words: leftAsked}},
+		"a carried-out plan":                 {{Words: leftAsked, Done: true}},
+		"a rejected plan that left out":      {{Words: leftAsked, Dropped: true, Left: []string{leftLine}}},
+		"an older plan that left out":        {{Words: leftAsked, Left: []string{leftLine}}, {Words: "and set it to P1"}},
+		"a question":                         {{Words: "who owns DEMO-12?", Reply: "Ana does.", Question: true}},
+		"a question after an answered offer": {{Words: leftAsked, Done: true, Left: []string{leftLine}}, {Words: "who owns it?", Reply: "Ana does.", Question: true}},
+	} {
+		if got := read(Request{Words: "yes, that too", Earlier: earlier}); got != alone {
+			t.Errorf("after %s, the line read\n%s\nwant the words alone, as before:\n%s", name, got, alone)
+		}
+	}
+	for name, done := range map[string]bool{"a waiting plan": false, "a carried-out plan": true} {
+		got := read(Request{Words: "yes, that too", Earlier: []Turn{{Words: "who owns it?", Question: true}, {Words: leftAsked, Done: done, Left: []string{leftLine}}}})
+		if !strings.Contains(got, leftLine) || !strings.Contains(got, "yes, that too") {
+			t.Errorf("after %s that left something out, the line read\n%s\nwant the words as the answer to %q", name, got, leftLine)
+		}
 	}
 }
 

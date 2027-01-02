@@ -256,7 +256,7 @@ func (w *Work) runRequest() changeplan.Request {
 	}
 	for _, turn := range w.run.Earlier {
 		request.Earlier = append(request.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside,
-			Question: turn.Question})
+			Question: turn.Question, Left: turn.Left})
 	}
 	return request
 }

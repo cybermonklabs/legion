@@ -38,7 +38,14 @@ func (c *conversation) Ask(t *testing.T, words, answer string, decisions *apites
 
 func (c *conversation) File(t *testing.T, words string) string {
 	t.Helper()
-	c.Script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
+	return c.Plan(t, words, &apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
+}
+
+// Plan starts a change run of words that continues the conversation, with decisions that file one
+// new issue, waits for its plan and stops the run. It answers what the writer read.
+func (c *conversation) Plan(t *testing.T, words string, decisions *apitest.ScriptedDecisions) string {
+	t.Helper()
+	c.Script.Store(decisions)
 	c.Writer.Say(`{"issues":[{"title":"Change the lock of the gate"}]}`)
 	asked := c.Writer.Count()
 	res := apitest.DispatchRequest(t, c.As, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Continues: c.Last}, "")

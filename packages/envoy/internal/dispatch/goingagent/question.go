@@ -96,9 +96,12 @@ func (w *Work) asksBeside(reading question.Reading) bool {
 	return reading.Asked.Asks
 }
 
+// lineRequest is what the line decision reads: the run's request without the issues ticked on its
+// page. AskLine keeps of its earlier turns only the latest, and only where that turn has lines that
+// say what its plan left out.
 func (w *Work) lineRequest() changeplan.Request {
 	request := w.runRequest()
-	request.Earlier, request.Selected = nil, nil
+	request.Selected = nil
 	return request
 }
 

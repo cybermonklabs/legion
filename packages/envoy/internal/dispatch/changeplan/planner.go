@@ -147,7 +147,9 @@ func (r Request) selectionInto(input map[string]any) {
 // its plan was carried out, and Dropped that the person rejected or undid it, so nothing of it is
 // to be planned again. Outside says that it read GitHub or the web, so that its reply holds words
 // from outside Dispatch, which a plan never takes. Question says that the bar took its words as a
-// question and answered it, so that it asked for no change and Reply is the answer.
+// question and answered it, so that it asked for no change and Reply is the answer. Left holds the
+// lines in which the bar told the person what the turn's plan left out of its words, so that a later
+// "yes, that too" or "no, that is fine" answers them.
 type Turn struct {
 	Words    string
 	Reply    string
@@ -155,6 +157,7 @@ type Turn struct {
 	Dropped  bool
 	Outside  bool
 	Question bool
+	Left     []string
 }
 
 func (r Request) whole() (words, said string, done []string) {
@@ -170,6 +173,13 @@ func (r Request) whole() (words, said string, done []string) {
 	var b strings.Builder
 	var own, answered []string
 	asked := ""
+	if open > 0 {
+		if last := r.Earlier[open-1]; last.Done && len(last.Left) != 0 {
+			fmt.Fprintf(&b, "Earlier the person asked: %s\n\nA plan of that request was carried out. It made all of it but what the bar "+
+				"then said it left out, and what it made is done and is not to be planned again.", last.Words)
+			own, asked = append(own, last.Words), offered(last.Left)
+		}
+	}
 	add := func(words string) {
 		own = append(own, words)
 		switch {
@@ -191,6 +201,9 @@ func (r Request) whole() (words, said string, done []string) {
 		if turn.Outside {
 			asked = ""
 		}
+		if len(turn.Left) != 0 {
+			asked = strings.TrimSpace(asked + " " + offered(turn.Left))
+		}
 	}
 	add(r.Words)
 	words = b.String()
@@ -199,6 +212,20 @@ func (r Request) whole() (words, said string, done []string) {
 			". They only show what the request means by words such as it, that or them.\n\nThe request: " + words
 	}
 	return words, strings.Join(own, "\n"), done
+}
+
+// offered is what the bar said a plan left out, in one line.
+func offered(left []string) string {
+	return strings.Join(left, " ")
+}
+
+// lastOffer keeps of earlier the latest turn alone, where the bar said what its plan left out, and
+// nothing otherwise: what the line decision reads of a conversation (AskLine).
+func lastOffer(earlier []Turn) []Turn {
+	if last := len(earlier) - 1; last >= 0 && len(earlier[last].Left) != 0 && !earlier[last].Dropped {
+		return earlier[last:]
+	}
+	return nil
 }
 
 func (r Request) carriedOut() []string {

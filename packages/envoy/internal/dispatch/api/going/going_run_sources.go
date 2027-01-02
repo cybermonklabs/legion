@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -618,6 +619,7 @@ func (a *AgentListener) keepReadRecord(ctx context.Context, run, token string, r
 type goingTurn struct {
 	goingrun.EarlierTurn
 	Withheld, Outside bool
+	Left              []string
 }
 
 var goingOutsideTools = []string{agentwire.KindGitHub, agentwire.KindWeb, agentwire.KindWebSearch}
@@ -644,13 +646,18 @@ func (a *AgentListener) earlierTurns(ctx context.Context, run string, reader mod
 	if err != nil {
 		return nil, fmt.Errorf("read which earlier turns read outside Dispatch: %w", err)
 	}
+	left, err := goingLeftOut(ctx, a.S.Deps.Store.Pool, runs)
+	if err != nil {
+		return nil, err
+	}
 	turns := make([]goingTurn, len(found))
 	for i, turn := range found {
 		sight := sights[turn.ID]
 		switch {
-		case turn.Reply == "":
+		case turn.Reply == "" && len(left[turn.ID]) == 0:
 		case sight.Listed && !sight.Hidden:
 			sources.record(sight.madeFrom)
+			turns[i].Left = left[turn.ID]
 		default:
 			turn.Reply = ""
 			turns[i].Withheld = true
@@ -659,6 +666,33 @@ func (a *AgentListener) earlierTurns(ctx context.Context, run string, reader mod
 		turns[i].Outside = slices.Contains(outside, turn.ID)
 	}
 	return turns, nil
+}
+
+// goingLeftOut answers, by run, the steps in which the bar told the person what the run's plan left
+// out of its words (question.LeftOut), the oldest first, within the bounds a turn's own words have: at
+// most goingEarlierTurns lines, and at most contracts.GoingWordsMax UTF-16 units in all. A line past
+// either bound is left out whole. Such a line can name an item, so a turn gives its lines only where it
+// may give its reply (earlierTurns).
+func goingLeftOut(ctx context.Context, q store.Queryer, runs []string) (map[string][]string, error) {
+	rows, err := q.Query(ctx, `select s.run_id::text, s.note from (
+		select run_id, step, note, row_number() over (partition by run_id order by step) as line from going_run_steps
+		where run_id = any($1::uuid[]) and kind = $2 and starts_with(note, $3)) s
+		where s.line <= $4 order by s.run_id, s.step`, runs, agentwire.StepModel, question.LeftOut, goingEarlierTurns)
+	if err != nil {
+		return nil, fmt.Errorf("read what the plans of earlier turns left out: %w", err)
+	}
+	type line struct{ Run, Note string }
+	lines, err := pgx.CollectRows(rows, pgx.RowToStructByPos[line])
+	if err != nil {
+		return nil, fmt.Errorf("read what the plans of earlier turns left out: %w", err)
+	}
+	left, used := map[string][]string{}, map[string]int{}
+	for _, l := range lines {
+		if units := used[l.Run] + text.Units16(l.Note); units <= contracts.GoingWordsMax {
+			used[l.Run], left[l.Run] = units, append(left[l.Run], l.Note)
+		}
+	}
+	return left, nil
 }
 
 type goingRunSight struct {
