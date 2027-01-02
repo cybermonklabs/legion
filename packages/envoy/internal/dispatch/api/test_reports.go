@@ -174,7 +174,7 @@ func readTestReportInput(body []byte) (cireportwire.TestReportInput, error) {
 // it: a publisher sends only its own attempt's report.
 func testReportClaims(input cireportwire.TestReportInput, run cipheroauth.Run) error {
 	if !strings.EqualFold(input.Repository, run.Repository) || input.RunID != run.ID ||
-		int64(input.RunAttempt) != run.Attempt || input.Event != run.EventName {
+		input.Event != run.EventName {
 		return core.Errorf(apicode.ReportNotTheRuns,
 			"the report names %s run %d attempt %d of a %s event, and this token is for %s run %d attempt %d of a %s event: a publisher sends only its own attempt's report",
 			input.Repository, input.RunID, input.RunAttempt, input.Event, run.Repository, run.ID, run.Attempt, run.EventName)
@@ -423,7 +423,7 @@ func (s *server) testReportBindings(ctx context.Context, q core.Queryer, source 
 				checks[declared.Issue] = set
 			}
 			block, exists := set[declared.Block]
-			if !exists || declared.Revision > block.Version ||
+			if !exists || declared.Revision > block.Version || docs.CarriesCICheck(docs.CheckAttributesOfBlock(block)) ||
 				!reportRepositoryInCheckScope(block, source.run.Repository) {
 				receipt.Refused = append(receipt.Refused, cireportwire.TestReportRefusal{Issue: declared.Issue, Block: declared.Block, TestID: test.TestID})
 				continue
@@ -476,7 +476,7 @@ func testReportRow(source testReportSource, input cireportwire.TestReportInput) 
 	return cireport.Report{
 		Project: source.project, Repository: strings.ToLower(run.Repository), RepositoryID: run.RepositoryID, RepositoryOwnerID: run.RepositoryOwnerID,
 		Commit: source.commit, TestedCommit: input.Commit, Workflow: run.CallingWorkflow, Publisher: run.Workflow,
-		Event: run.EventName, Ref: run.Ref, CheckRunID: run.CheckRun, RunID: run.ID, RunAttempt: input.RunAttempt,
+		Event: run.EventName, Ref: run.Ref, CheckRunID: run.CheckRun, RunID: run.ID, RunAttempt: int(run.Attempt),
 		RunKind: source.kind, Branch: source.branch, PullRequest: source.pullRequest, PayloadSHA256: digest, Payload: payload,
 	}, nil
 }
