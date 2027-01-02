@@ -61,11 +61,11 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 		paged.Items[0].ID != every.Items[1].ID || paged.Limit == nil || *paged.Limit != 1 || paged.Offset == nil || *paged.Offset != 1 {
 		t.Fatalf("bob's nodes at limit 1, offset 1 = %+v, want the second of %+v", paged, every.Items)
 	}
-	first := read("/api/v2/nodes?person=bob&limit=1")
-	if first.Total != 2 || len(first.Items) != 1 || first.Items[0].ID != every.Items[0].ID || first.Next == nil {
-		t.Fatalf("bob's nodes at limit 1 = %+v, want the first of %+v and the address of the next page", first, every.Items)
+	newest := read("/api/v2/nodes?person=bob&limit=1")
+	if newest.Total != 2 || len(newest.Items) != 1 || newest.Items[0].ID != every.Items[0].ID || newest.Next == nil {
+		t.Fatalf("bob's nodes at limit 1 = %+v, want the first of %+v and the address of the next page", newest, every.Items)
 	}
-	if last := read(*first.Next); last.Total != 2 || len(last.Items) != 1 || last.Items[0].ID != every.Items[1].ID || last.Next != nil {
+	if last := read(*newest.Next); last.Total != 2 || len(last.Items) != 1 || last.Items[0].ID != every.Items[1].ID || last.Next != nil {
 		t.Fatalf("the page behind bob's first node = %+v, want the second of %+v and no next page", last, every.Items)
 	}
 	if most := read("/api/v2/nodes?person=bob&limit=200"); len(most.Items) != 2 {
