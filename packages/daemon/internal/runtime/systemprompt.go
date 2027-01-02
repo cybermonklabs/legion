@@ -12,20 +12,28 @@ import (
 
 const SystemPromptFile = "system-prompt.md"
 
+type promptArm struct {
+	Experiment string `json:"experiment"`
+	Arm        string `json:"arm"`
+	Text       string `json:"text"`
+}
+
 func ComposePrompt(parts PromptParts) (string, error) {
-	return composePrompt(&parts)
+	prompt, _, err := composePrompt(&parts, false)
+	return prompt, err
 }
 
 func ComposeLaunchPrompt(spec *SpawnSpec) (string, error) {
-	return composePrompt(&spec.Prompt)
+	prompt, _, err := composePrompt(&spec.Prompt, Of(spec.Backend) == BackendOmp)
+	return prompt, err
 }
 
-func composePrompt(parts *PromptParts) (string, error) {
+func composePrompt(parts *PromptParts, separateTrial bool) (string, []promptArm, error) {
 	var role strings.Builder
 	for _, path := range parts.RolePromptPaths {
 		text, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("prompt file: %w", err)
+			return "", nil, fmt.Errorf("prompt file: %w", err)
 		}
 		role.Write(text)
 	}
@@ -47,18 +55,29 @@ func composePrompt(parts *PromptParts) (string, error) {
 	for _, path := range [...]string{parts.PlanGuidancePath, parts.DeploymentInstructionsPath} {
 		if path != "" {
 			if err := appendFile(path); err != nil {
-				return "", err
+				return "", nil, err
 			}
 		}
 	}
+	var arms []promptArm
 	for _, instruction := range parts.VariantInstructions {
-		if instruction.Path != "" {
+		if separateTrial && instruction.LiveTrial {
+			var passage string
+			if instruction.Path != "" {
+				text, err := os.ReadFile(instruction.Path)
+				if err != nil {
+					return "", nil, fmt.Errorf("prompt file: %w", err)
+				}
+				passage = strings.TrimRight(string(text), "\n")
+			}
+			arms = append(arms, promptArm{instruction.Experiment, instruction.Arm, passage})
+		} else if instruction.Path != "" {
 			if err := appendFile(instruction.Path); err != nil {
-				return "", err
+				return "", nil, err
 			}
 		}
 	}
-	return strings.Join(fragments, "\n\n"), nil
+	return strings.Join(fragments, "\n\n"), arms, nil
 }
 
 const RepositoryRolePreamble = "## Your repository's guidance for this role\n\n" +
