@@ -19,7 +19,7 @@ import (
 
 func keywordSearchOn(t *testing.T, handler http.Handler, ctx context.Context, q string) displaymodel.SearchResponse {
 	t.Helper()
-	target := "/api/v1/search/results?" + url.Values{"q": {q}, "keywords_only": {"true"}}.Encode()
+	target := "/api/v1/search?" + url.Values{"q": {q}, "keywords_only": {"true"}}.Encode()
 	response := apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "").WithContext(ctx))
 	if response.Code != http.StatusOK {
 		t.Fatalf("alice searches %s: %d %s", target, response.Code, response.Body.String())
@@ -42,7 +42,7 @@ func TestTheChecksOfNamedKeysAndNumbersRunInTheOwnerStep(t *testing.T) {
 	testserver.SeedMember(t, database, deps, "alice", "full", "")
 	apitest.DrainSearchItems(t, t.Context(), database)
 
-	requests := testserver.RoutesOnRequests(t, database, served, "GET /api/v1/search/results")
+	requests := testserver.RoutesOnRequests(t, database, served, "GET /api/v1/search")
 	judged, statements := storetest.WithOwnRequestStatements(t.Context())
 	named := meets + " " + misses + ` "` + phrase + `"`
 	for _, pool := range []struct {
