@@ -46,6 +46,13 @@ describe("a list right under a table in a list item", () => {
 describe("a word keeps no backslash that it can do without", () => {
   const same = [
     ["an underscore inside a word", "pg_textsearch and a__b_c"],
+    ["a star between blanks", "5 * 3, a ** b and **c * d** *"],
+    ["an underscore between blanks", "a _ b, c __ d and a_b"],
+    ["a star between blanks in a heading", "# 5 * 3"],
+    ["a star between blanks in a table cell", "| 5 * 3 |\n| --- |\n| * |"],
+    ["a star beside a letter, a digit or a sign", "2\\*3, a \\*b, c\\* d and (\\* e)"],
+    ["a star that could open a list", "\\* a * b"],
+    ["letters of two units", "a🐀b a𠀀b **a🐀b** *a𠀀b* `a🐀b\nc`"],
     ["a bare bracket", "see [x], arr[0], [a][b] and [^c]"],
     ["a bare bracket behind a pipe that opens the line", "\\| [x] b"],
     ["a bare bracket in a heading", "# a_b [x]"],
