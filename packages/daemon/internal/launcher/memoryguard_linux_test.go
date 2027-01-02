@@ -631,7 +631,7 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 				}
 			}
 		}
-		t.Fatalf("pid %d has below it %q, want one with the argument %q", parent, seen, argument)
+		t.Fatalf("pid %d has below it %v, want one with the argument %q", parent, seen, argument)
 		return 0
 	}
 	agent := childWith(roleInit, "--mode", true)
