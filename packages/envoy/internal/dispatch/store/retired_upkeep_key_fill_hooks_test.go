@@ -106,6 +106,8 @@ func TestTheKeyFillEndsWheneverItsTablesAreRetired(t *testing.T) {
 			store := openSwitchedStore(t)
 			retire(t, store)
 			requireKeyFillEnds(t, store)
+			switchExec(t, store.Pool, `update key_fills set next_block = 0, stale = 0, done_at = null`)
+			requireKeyFillEnds(t, store)
 		})
 	}
 }
