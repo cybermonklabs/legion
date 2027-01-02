@@ -18,6 +18,7 @@ import (
 const filteredBefore = "it said so when this list was made"
 
 var filteredSights = map[string]string{
+	"GET /api/v2/artifacts":                           "ids= names artifacts of any project, and leaves out those that the caller may not see, as reference-reads does",
 	"GET /api/v2/ci-verification":                     filteredBefore,
 	"GET /api/v2/design-gate-changes":                 filteredBefore,
 	"GET /api/v2/issues":                              filteredBefore,

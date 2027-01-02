@@ -33,6 +33,7 @@ type pagedList struct {
 	sendAll  func(target string) *httptest.ResponseRecorder
 	hidden   string
 	noHidden string
+	unsorted bool
 	seed     func()
 	join     func(first bool)
 	leave    func(id string)
@@ -474,8 +475,16 @@ func (list pagedList) read(send func(string) *httptest.ResponseRecorder, target 
 	return ids, answer, nil
 }
 
+func (list pagedList) first(sort string, limit int) string {
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if !list.unsorted {
+		query.Set("sort", sort)
+	}
+	return apitest.WithQuery(list.target, query.Encode())
+}
+
 func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort string, limit int) ([]string, *int, error) {
-	ids, answer, err := list.read(send, apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {strconv.Itoa(limit)}}.Encode()))
+	ids, answer, err := list.read(send, list.first(sort, limit))
 	if err == nil && answer.Next != nil {
 		err = fmt.Errorf("the fixture's list is longer than %d rows", limit)
 	}
@@ -484,7 +493,7 @@ func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort st
 
 func (list pagedList) follow(sort string, disturb func()) ([]string, error) {
 	var read []string
-	target := apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {"1"}}.Encode())
+	target := list.first(sort, 1)
 	for pages := 1; pages <= 50; pages++ {
 		ids, answer, err := list.read(list.send, target)
 		if err != nil {
