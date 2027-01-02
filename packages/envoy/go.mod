@@ -68,6 +68,7 @@ require (
 	github.com/synadia-io/orbit.go/jetstreamext v0.4.0
 	github.com/testcontainers/testcontainers-go v0.44.0
 	github.com/testcontainers/testcontainers-go/modules/nats v0.44.0
+	github.com/tommie/v8go v0.45.0
 	github.com/wasilibs/go-pgquery v0.0.0-20261027025405-3048dd293555
 	github.com/yuin/goldmark v1.8.6
 	github.com/zricethezav/gitleaks/v8 v8.30.1
@@ -233,6 +234,13 @@ require (
 	github.com/tidwall/sjson v1.2.5 // indirect
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
+	github.com/tommie/v8go/deps/android_amd64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/android_arm64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/darwin_amd64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/darwin_arm64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/linux_amd64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/linux_arm64 v0.0.0-20261205081245-0b015d583a76 // indirect
+	github.com/tommie/v8go/deps/windows_amd64 v0.0.0-20261205081245-0b015d583a76 // indirect
 	github.com/ulikunitz/xz v0.5.12 // indirect
 	github.com/wasilibs/go-re2 v1.9.0 // indirect
 	github.com/wasilibs/wazero-helpers v0.0.0-20250123031827-cd30c44769bb // indirect

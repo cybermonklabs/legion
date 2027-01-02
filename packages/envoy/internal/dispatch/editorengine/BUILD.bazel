@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags editorengine
+
+# keep
+config_setting(
+    name = "linked",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {
+        "@rules_go//go/config:pure": "False",
+        "@rules_go//go/config:tags": "editorengine",
+    },
+)
+
+go_library(
+    name = "editorengine",
+    srcs = [
+        "engine.go",
+        "engine_stub.go",
+        "engine_v8.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/editorengine",
+    visibility = ["//packages/envoy:__subpackages__"],
+    # keep
+    deps = select({
+        ":linked": ["@com_github_tommie_v8go//:v8go"],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "editorengine_test",
+    size = "small",
+    srcs = [
+        "engine_test.go",
+        "start_test.go",
+    ],
+    embed = [":editorengine"],
+    shards = 1,  # keep
+)
+
+# keep
+go_tagged_test(
+    name = "editorengine_v8_test",
+    of = "editorengine_test",
+    tag = "editorengine",
+)

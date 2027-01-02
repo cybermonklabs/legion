@@ -236,6 +236,7 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/editorengine",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
@@ -342,6 +343,18 @@ go_binary(
     name = "dispatch",
     embed = [":dispatch_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "dispatch_editor",
+    embed = [":dispatch_lib"],
+    gotags = [
+        "editorengine",
+        "netgo",
+        "osusergo",
+    ],
+    pure = "off",
 )
 
 # keep
@@ -1358,6 +1371,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/editorengine",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
