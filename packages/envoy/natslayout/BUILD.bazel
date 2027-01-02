@@ -9,6 +9,7 @@ go_library(
         "declared.go",
         "file_entry.go",
         "graph_digest.go",
+        "hub_link.go",
         "layout.go",
         "native.go",
         "native_rights.go",

@@ -1388,8 +1388,9 @@ take nothing, and each sender sends again. Use it once every session is on the p
 
 **What it needs:**
 
-- **The link:** the new servers reach the old ones' JetStream API as `$JS.OLD.API`, in each account that
-  gets a store, and the old servers deliver there on `MIRROR.<stream>`.
+- **[The link](#the-link-between-the-two-sets-of-servers):** the new servers reach the old ones' JetStream
+  API as `$JS.OLD.API`, in each account that gets a store, and the old servers deliver there on
+  `MIRROR.<stream>`.
 - **A Service of the type `ExternalName`** whose name every program uses for the log. The command turns it.
 - **One token** that the auth service accepts for these logins: `service` and `connection-cut` on the old
   servers, and the operator of each account on the new ones. `natsgrant.LogMoveSource` and
@@ -1422,6 +1423,27 @@ stands in the stores' metadata, under `envoy_log_move`, and for the number of th
 annotation `envoy-infra-log-move/pods` of its Deployment. `envoy-infra topology apply` leaves a store with
 that entry as it is, and says so. Run two of these commands never at once, and change the listener's
 Deployment never during a switch.
+
+### The link between the two sets of servers
+
+The input `hubLink` of a clustered hub makes one side of the link. The old servers open the connection, on
+port 7422 of the new ones, and sign in there with a key. It carries what the mirrors of the moved stores need:
+the calls that make and end a mirror's reader, its flow control, and the messages. No other call and no program's
+message crosses.
+
+1. **Make a user key** (`nk -gen user`). Put its seed in a Secret in the old servers' namespace.
+2. **On the old servers,** set `hubLink.seed` to that Secret's `secretName` and `secretKey`. The deploy starts
+   the pods again, one by one.
+3. **On the new servers,** set `hubLink.publicKey` to the key's public half, and `hubLink.oldHub` to the
+   `namespace` and the `name` of the old hub. The deploy starts the pods again. They then have the account
+   `HUB_LINK`, in which no user sits, and take the connection from the old servers' pods alone.
+4. **On the old servers,** add `hubLink.newServers`, the host of the new servers' Service with the port:
+   `<service>.<namespace>.svc.cluster.local:7422`. It needs a deploy of its own after step 2: the servers take
+   it by a reload, and refuse one whose seed they do not have.
+
+Take it away in the other order once the log has moved: `newServers` first, which closes the connection by a reload,
+then the rest. The old servers keep the name `$JS.OLD.API` until they start again. It gives nobody more than
+`$JS.API` does, since they judge a call under it as the call itself.
 
 ## The hub's listener
 

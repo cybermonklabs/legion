@@ -3870,6 +3870,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two open copies of a store would each take messages that the other lacks, so a new store opens only while the old one takes nothing, and the old one opens again only while no new one has taken a message.
   How far the move came stands in the stores' metadata alone (`topology.LogMoveMetadataKey`), so another process can end what one began.
   The topology step leaves a store with that key as it is: the declared settings would open a held store, or make a filling mirror a store of its own.
+  The mirrors fill over a link that carries their own calls and messages alone (`natslayout.Layout.Linked`): an account of the new servers in which no user sits has one export for each of them, so a program on one side reaches nothing on the other.
 
 - The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`: `ENVOY_MAILBOXES`, `envoy_private_projects`, `envoy_session_records` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
   It keeps an identity that stands, and each metadata key that starts with `envoy_recovery.`, which an operator's recovery writes beside a new identity.

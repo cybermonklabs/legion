@@ -11,6 +11,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_family_nonwriter_live_test.go
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
+# gazelle:exclude layout_hub_link_live_test.go
 # gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_listener_reply_address_live_test.go
 # gazelle:exclude layout_native_live_test.go
@@ -79,6 +80,7 @@ go_library(
         "dispatch_env.go",
         "dispatch_roles.go",
         "fanout.go",
+        "hub_link.go",
         "hub_users.go",
         "input_error.go",
         "listener_alarms.go",
@@ -356,6 +358,7 @@ go_test(
         "layout_fanout_live_test.go",
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
+        "layout_hub_link_live_test.go",
         "layout_listener_own_keys_live_test.go",
         "layout_listener_reply_address_live_test.go",
         "layout_native_live_test.go",

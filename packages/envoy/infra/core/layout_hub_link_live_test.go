@@ -1,5 +1,3 @@
-//go:build natslive
-
 package core_test
 
 import (
@@ -161,7 +159,7 @@ func TestTheMirrorsFillThroughTheHubLink(t *testing.T) {
 	oldAdmin := connectStatic(t, oldServer.srv.ClientURL(), admin)
 	oldJS := rigJetStream(t, oldAdmin.Conn)
 
-	newHub := linkHub(t, natslayout.StepContainment, &core.HubLink{Key: key})
+	newHub := linkHub(t, natslayout.StepNative, &core.HubLink{Key: key})
 	layout := newHub.layout(t, nil)
 	streams := []*movedStream{
 		{stream: bus.Stream, subject: "notifications.dispatch.moved"},
