@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  GET /api/v2/artifacts/{id} answers a fault in its own query, such as version=0 or an unknown include=, with 400 INVALID_INPUT. The code was INVALID_QUERY. An unknown key stays 400 QUERY_KEY_UNKNOWN, and every right request has the answer that it had. The published document now states explode: false for include, and the server still takes include=text&include=blocks as well as include=text,blocks.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-10464

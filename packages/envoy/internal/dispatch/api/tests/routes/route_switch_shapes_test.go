@@ -58,7 +58,7 @@ func (shape switchedShape) inTheLists() bool {
 	return shape.method == http.MethodGet && going.GoingAgentReadRoute(pattern) || going.GoingWriteRoute(shape.method, pattern)
 }
 
-func (shape switchedShape) row(s *core.Server) core.RouteRow {
+func (shape switchedShape) row(entryOf func(method, pattern string) core.RouteRowForTest) core.RouteRow {
 	row := core.RouteRowForTest{
 		Method: shape.method, Pattern: shape.address, Versions: core.OnlyV2ForAPI,
 		Description: "One address for each kind.", By: shape.by, Cases: core.Cases{},
@@ -84,7 +84,7 @@ func (shape switchedShape) row(s *core.Server) core.RouteRow {
 	for _, name := range slices.Sorted(maps.Keys(shape.cases)) {
 		stated := shape.cases[name]
 		method, pattern, _ := strings.Cut(stated.entry, " ")
-		entry := testserver.RegisteredRow(s, method, pattern)
+		entry := entryOf(method, pattern)
 		row.Cases[name] = core.Case{Entry: entry, Path: stated.path}
 		row.Shape, row.List, row.NoSession = entry.Shape, entry.List, entry.NoSession
 		if entry.Body.Kind != 0 {
@@ -211,10 +211,14 @@ func TestTheServerStartsWithCasesAtEveryShapeOfAddress(t *testing.T) {
 	var beside []core.RouteRowForTest
 	for _, shape := range shapes {
 		if !shape.inTheLists() {
-			table = append(table, shape.row)
+			table = append(table, func(s *core.Server) core.RouteRow {
+				return shape.row(func(method, pattern string) core.RouteRowForTest { return testserver.RegisteredRow(s, method, pattern) })
+			})
 			continue
 		}
-		row := shape.row(rig.Served.Server)
+		row := shape.row(func(method, pattern string) core.RouteRowForTest {
+			return testserver.ServedRow(t, rig.Served, method, pattern)
+		})
 		beside = append(beside, row)
 		faults := api.ServerCaseFaultsForTest(rig.Served, requestkit.MountRowForTest(row))
 		if len(faults) != 1 || !strings.Contains(faults[0], "stands in the lists of a run of the command bar") {
