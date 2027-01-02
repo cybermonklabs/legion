@@ -639,7 +639,7 @@ func TestAnotherStopsCleanupIsNotProof(t *testing.T) {
 	operator := model.Actor{Kind: "user", ID: "octo"}
 	fake := clocktest.New(time.Time{})
 	stopper, waits, rechecked := stopProbe(s, fake)
-	release, sent := holdStopSend(t, stopper, repo, nil)
+	release, sent := holdStopSend(t, stopper, repo, context.DeadlineExceeded)
 	first := setStopAside(t, stopper, repo, operator, "first reason")
 	if got := stopWaits(t, first, waits); got != 1 {
 		t.Fatalf("the first stop read %d sends, want 1", got)
@@ -658,8 +658,8 @@ func TestAnotherStopsCleanupIsNotProof(t *testing.T) {
 	}
 	fake.Advance(time.Minute)
 	release()
-	if err := testwait.Receive(t, "the send to return after its deadline", sent); err != nil {
-		t.Fatal(err)
+	if err := testwait.Receive(t, "the send to return after its deadline", sent); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the send returned %v, want deadline exceeded", err)
 	}
 	firstFailure := unconfirmedStop(t, testwait.Receive(t, "the first stop to report the unanswered send", first))
 	if firstFailure.Unanswered != 1 || sendRecords(t, pool, repo) != 0 {
@@ -1057,7 +1057,7 @@ func TestAStopTakesARemovalAfterItsCommitAsNoProof(t *testing.T) {
 	operator := model.Actor{Kind: "user", ID: "octo"}
 	fake := clocktest.New(time.Time{})
 	reporter, waits, rechecked := stopProbe(s, fake)
-	release, sent := holdStopSend(t, reporter, repo, nil)
+	release, sent := holdStopSend(t, reporter, repo, context.DeadlineExceeded)
 	reported := setStopAside(t, reporter, repo, operator, "first reason")
 	if got := stopWaits(t, reported, waits); got != 1 {
 		t.Fatalf("the reporting stop read %d sends, want 1", got)
@@ -1065,12 +1065,12 @@ func TestAStopTakesARemovalAfterItsCommitAsNoProof(t *testing.T) {
 	requirePending(t, reported, rechecked, 1)
 	committed, held := make(chan struct{}, 1), make(chan struct{})
 	allowRead := sync.OnceFunc(func() { close(held) })
-	t.Cleanup(allowRead)
 	late := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: clocktest.New(time.Time{}), Committed: func([]string) {
 		committed <- struct{}{}
 		<-held
 	}})
 	stopped := setStopAside(t, late, repo, operator, "second reason")
+	t.Cleanup(allowRead)
 	testwait.UntilBeforeAnswer(t, "the second stop to commit", "SetOperatorStop", stopped, func() (struct{}, bool) {
 		select {
 		case <-committed:
@@ -1081,8 +1081,8 @@ func TestAStopTakesARemovalAfterItsCommitAsNoProof(t *testing.T) {
 	})
 	fake.Advance(time.Minute)
 	release()
-	if err := testwait.Receive(t, "the send to return after its deadline", sent); err != nil {
-		t.Fatal(err)
+	if err := testwait.Receive(t, "the send to return after its deadline", sent); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the send returned %v, want deadline exceeded", err)
 	}
 	if failure := unconfirmedStop(t, testwait.Receive(t, "the first stop to report the unanswered send", reported)); failure.Unanswered != 1 || sendRecords(t, pool, repo) != 0 {
 		t.Fatalf("the first stop reported %+v, want one unanswered record removed", failure)
