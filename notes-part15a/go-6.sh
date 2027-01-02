@@ -1,0 +1,2 @@
+N=packages/envoy/internal/cipher
+bash /legion/scratch/tmp/impl/part15a/run.sh 6 $1 "steps 1 and 2 on part 5, all labels" --bazel //$N/natscallout:natscallout_login_keys_test --bazel //$N/natscallout:natscallout_test --bazel //$N/natslogin:natslogin_test --bazel //packages/envoy/cmd/cipherd:cipherd_test --bazel //packages/envoy/scripts:airlock_mutants_apply_test --bazel //:gazelle_test --bazel //:changelog_fragments_test --bazel //scripts:bun_test_semantic_line_breaks_guides
