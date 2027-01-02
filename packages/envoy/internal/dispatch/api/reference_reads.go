@@ -42,5 +42,5 @@ func referenceReadRoutes() []string {
 }
 
 func (s *server) mountReferenceRead(mux *http.ServeMux, route core.ApiRoute) {
-	mux.Handle(route.Method+" "+route.Pattern, withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.answers(route)))
+	mux.Handle(route.Method+" "+route.Pattern, withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(route)))
 }
