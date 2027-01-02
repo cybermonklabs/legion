@@ -1385,7 +1385,7 @@ stays() {
   read_of "$1" && of "$1" -e --argjson now "$(now)" '[.lines[].at | numbers][0] | . != null and $now - . > 90000' >/dev/null
 }
 join_agent() {
-  within 3600 "the implementer runs" stays implementer || lack "no implementer takes an ACP client, so nobody can read its conversation" || return 1
+  within 420 "the implementer runs" stays implementer || lack "no implementer takes an ACP client, so nobody can read its conversation" || return 1
   keep_text .runs_on "$(of implementer .program)"
   jq -e "$rules"'(.name // .program) as $name | .runs_on | is($name)' "$at/evidence.json" >/dev/null
 }
