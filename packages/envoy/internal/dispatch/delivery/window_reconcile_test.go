@@ -98,6 +98,7 @@ type windowTestGitHub struct {
 	nextReviews          map[int][]any
 	spelling             string
 	base                 string
+	branch               string
 	comparison           string
 	comparisonOf         map[string]string // by base...head, over comparison
 	comparisons          []string
@@ -325,7 +326,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				base = "base"
 			}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
+				"defaultBranchRef": map[string]any{"name": cmp.Or(state.branch, "main"), "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}, nil)
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
@@ -477,7 +478,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		state.mu.Lock()
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
-		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
+		branch, defaultBranch, ruleTime := req.PathValue("branch"), cmp.Or(state.branch, "main"), state.readinessRuleTime
 		rules, refused, fail := state.readinessBranchRules, state.rulesRefused, state.readinessRulesFail
 		state.mu.Unlock()
 		if refused {
@@ -490,7 +491,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			mustEncode(t, w, map[string]any{"message": "Server Error " + readinessRepairCanary})
 			return
 		}
-		if branch != "main" && ruleTime == nil {
+		if branch != defaultBranch && ruleTime == nil {
 			http.NotFound(w, req)
 			return
 		}

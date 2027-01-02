@@ -8,3 +8,32 @@ begin
   end if;
 end
 $$;
+
+create function public.base_tip_of_older_build() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'INSERT' then
+    if new.pushed_at is null and new.observed_at > statement_timestamp() then
+      new.pushed_at := new.observed_at;
+    end if;
+    return new;
+  end if;
+  if (new.pushed_sha, new.pushed_at) is distinct from (old.pushed_sha, old.pushed_at) or new.sha = old.sha then
+    return new;
+  end if;
+  if new.observed_at > statement_timestamp() then
+    new.pushed_sha := null;
+    new.pushed_at := new.observed_at;
+  elsif old.pushed_at is not null and new.sha is distinct from old.pushed_sha then
+    if old.pushed_at > new.observed_at - interval '1 minute' then
+      return null;
+    end if;
+    new.pushed_sha := new.sha;
+    new.pushed_at := new.observed_at;
+  end if;
+  return new;
+end
+$$;
+revoke execute on function public.base_tip_of_older_build() from public;
+
+create trigger base_tip_of_older_build before insert or update of sha
+  on public.workflow_task_readiness_base_tips for each row execute function public.base_tip_of_older_build();

@@ -880,7 +880,7 @@ func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 func (h *Harness) RecordDefaultBranch(branch string) {
 	h.t.Helper()
 	if tag := h.Exec(`with followed as (
-			update merge_window_repositories set followed_branch = $2, read_at = clock_timestamp() where repo = $1
+			update merge_window_repositories set followed_branch = $2, read_at = statement_timestamp() where repo = $1
 			returning repo, followed_branch, followed_commit, read_at
 		), named as (
 			insert into repository_default_branches (repo, default_branch, read_at) select repo, followed_branch, read_at from followed
@@ -898,7 +898,7 @@ func (h *Harness) RecordDefaultBranch(branch string) {
 func (h *Harness) RecordBase(commit string) {
 	h.t.Helper()
 	if tag := h.Exec(`with followed as (
-			update merge_window_repositories set followed_commit = $2, base_moved_at = clock_timestamp() where repo = $1
+			update merge_window_repositories set followed_commit = $2, base_moved_at = statement_timestamp() where repo = $1
 			returning repo, followed_branch, followed_commit, base_moved_at
 		)
 		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) select repo, followed_branch, followed_commit, base_moved_at from followed

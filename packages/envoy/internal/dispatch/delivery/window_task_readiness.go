@@ -31,8 +31,8 @@ func oweWindowTaskReadiness(ctx context.Context, tx pgx.Tx, repo string, number 
 
 // RecordTaskBaseTip records sha as the head of base, a branch of repo (lower case), that a read
 // of GitHub which started at at answered, unless a read that started later recorded one first. For
-// windowBaseLag after a push GitHub can still answer the head before it, so until then the answer
-// counts only if it is the head that the push named. It reports whether the recorded head is new or
+// windowBaseLag after the branch moved GitHub can still answer the head before it, so until then the
+// answer counts only if it is the head of that move. It reports whether the recorded head is new or
 // moved.
 func RecordTaskBaseTip(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time) (bool, error) {
 	return recordBaseTip(ctx, tx, repo, base, sha, "", at)
@@ -54,10 +54,13 @@ func recordBaseTip(ctx context.Context, tx pgx.Tx, repo, base, sha, compared str
 			where repo = $1 and base_ref = $2
 			for no key update
 		), tip as (
-			update workflow_task_readiness_base_tips held set sha = $3, observed_at = $4
+			update workflow_task_readiness_base_tips held set sha = $3, observed_at = $4,
+				pushed_sha = case when before.sha = $3 then before.pushed_sha when before.pushed_at is not null then $3 end,
+				pushed_at = case when before.pushed_at is null or before.sha = $3 or before.pushed_sha = $3 then before.pushed_at
+					else $4::timestamptz end
 			from before where held.repo = $1 and held.base_ref = $2 and before.observed_at < $4
 				and (before.pushed_at is null or before.pushed_at <= $4::timestamptz - $6::interval
-					or before.sha = nullif($5, '') or coalesce(before.pushed_sha = $3, true))
+					or before.sha = nullif($5, '') or before.pushed_sha = $3)
 			returning before.sha is distinct from $3 as moved
 		)
 		select exists(select from tip where moved)`, repo, base, sha, at, compared, windowBaseLag).QueryRow(func(row pgx.Row) error { return row.Scan(&changed) })
@@ -90,10 +93,12 @@ func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, a
 		   or exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
 		on conflict (repo, base_ref) do update
 		set sha = case when held.sha in ($3, excluded.sha) then excluded.sha end, observed_at = excluded.observed_at,
-			pushed_sha = excluded.pushed_sha, pushed_at = excluded.pushed_at
+			pushed_sha = case when held.sha in ($3, excluded.sha) or $5 > coalesce(held.pushed_at, held.observed_at) then excluded.pushed_sha end,
+			pushed_at = greatest(excluded.pushed_at, held.pushed_at)
 		where (held.sha, held.pushed_sha) is distinct from (excluded.sha, excluded.pushed_sha)
 		  and (held.sha in ($3, excluded.sha) or $5::timestamptz is null or $5 >= case
-			when held.sha is null or held.sha = held.pushed_sha then coalesce(held.pushed_at, held.observed_at) else held.observed_at end)`, repo, base, before, after, at)
+			when held.pushed_at is not null and held.pushed_sha is null then '-infinity'
+			else date_trunc('second', coalesce(held.pushed_at, held.observed_at)) end)`, repo, base, before, after, at)
 	return err
 }
 

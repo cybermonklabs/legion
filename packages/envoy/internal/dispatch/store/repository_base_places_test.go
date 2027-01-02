@@ -51,12 +51,16 @@ func TestTheBaseOfARepositoryMovesToItsOnePlace(t *testing.T) {
 			t.Errorf("%s moved to %q, want %q", repository, got, want)
 		}
 	}
+	if got, want := readText(t, database, `select string_agg(repo || to_char(pushed_at at time zone 'utc', ' HH24:MI'), ', ' order by repo)
+		from workflow_task_readiness_base_tips where pushed_at is not null`), "acme/moved-later 12:00, acme/not-known 11:30"; got != want {
+		t.Errorf("the last moves are known of %q, want %q", got, want)
+	}
 }
 
 const (
 	olderFollowsPush = `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`
-	olderReadsWindow = `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, $2, $3, '{}', clock_timestamp())
+	olderReadsWindow = `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, $2, $3, '{}', statement_timestamp())
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $4 or merge_window_repositories.default_branch <> excluded.default_branch
 				then excluded.base_sha else merge_window_repositories.base_sha end,
@@ -109,21 +113,21 @@ func TestTheOlderBuildsBaseReachesItsOnePlace(t *testing.T) {
 			"trunk | main c6, release d1 | followed main c6", "main c6", "BASE-1"},
 		{"the window reads again and finds nothing new", []write{{`update merge_window_repositories set read_at = clock_timestamp() where repo = $1`, nil}},
 			"trunk | main c6, release d1 | followed main c6", "main c6", ""},
-		{"GitHub names the branch again", []write{{namesBranch, []any{"main"}}}, "main | main c6, release d1 | followed main c6", "main c6", "BASE-1"},
+		{"GitHub names the branch again", []write{{namesBranch, []any{"main"}}}, "main | main c6, release d1, trunk not known | followed main c6", "main c6", "BASE-1"},
 		{"a read finds the commit of a push that did not come yet", []write{{storesTip, []any{"main", "c7"}}},
-			"main | main c7, release d1 | followed main c6", "main c6", "BASE-1"},
+			"main | main c7, release d1, trunk not known | followed main c6", "main c6", "BASE-1"},
 		{"the older build follows that push", []write{{olderFollowsPush, []any{"refs/heads/main", "c7", "c6"}}},
-			"main | main c7, release d1 | followed main c7", "main c7", "BASE-1"},
+			"main | main c7, release d1, trunk not known | followed main c7", "main c7", "BASE-1"},
 		{"a push comes after a lost one", []write{{`update workflow_task_readiness_base_tips
 			set sha = null, pushed_sha = 'c9', observed_at = clock_timestamp(), pushed_at = clock_timestamp() where repo = $1 and base_ref = 'main'`, nil}},
-			"main | main not known, release d1 | followed main c7", "main c7", "BASE-1"},
+			"main | main not known, release d1, trunk not known | followed main c7", "main c7", "BASE-1"},
 		{"the older build reads the lost one from GitHub", []write{{olderReadsWindow, []any{"main", "c8", "c7"}}},
-			"main | main not known, release d1 | followed main c8", "main c8", "BASE-1"},
+			"main | main not known, release d1, trunk not known | followed main c8", "main c8", "BASE-1"},
 		{"the older build reads the last one", []write{{olderReadsWindow, []any{"main", "c9", "c8"}}},
-			"main | main c9, release d1 | followed main c9", "main c9", "BASE-1"},
+			"main | main c9, release d1, trunk not known | followed main c9", "main c9", "BASE-1"},
 		{"the window takes the repository up again", []write{{`delete from merge_window_repositories where repo = $1`, nil},
 			{`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', 'c9', '{}', now())`, nil}},
-			"main | main c9, release d1 | followed main c9", "main c9", "BASE-1"},
+			"main | main c9, release d1, trunk not known | followed main c9", "main c9", "BASE-1"},
 	} {
 		execFixture(t, ctx, database, "clear what is owed", `delete from check_states_owed`)
 		for _, w := range step.writes {
