@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 const usage = `usage: bun scripts/e2e/agent-machine.ts --config LEGION_YAML --run-dir DIR [OPTIONS]
@@ -118,7 +118,7 @@ const times = (file: string) =>
 
 async function main() {
   if (existsSync(dir)) throw new Unknown(`${dir} is there already`);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dirname(dir), { recursive: true });
   const spec = resolve(values["spec-file"]);
   await runner("create", "--case", `agent-machine-${values.program}`, "--spec-file", spec);
   const { issue } = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as { issue: string };
