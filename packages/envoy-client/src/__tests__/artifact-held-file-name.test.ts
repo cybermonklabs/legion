@@ -273,7 +273,7 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
     return Response.json(held.map(artifactOf));
   }
-  if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
+  if (request.method === "GET" && pathname === "/api/v2/issues/DSP-1") {
     return Response.json({
       key: "DSP-1",
       primary_artifact_id: null,

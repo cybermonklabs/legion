@@ -546,7 +546,7 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 			[]string{f.HiddenSession}, []string{`"session_id":`}, ""},
 		{plantedEvent{name: "the holders of the roles", kind: "issue.role_holders_changed",
 			payload: map[string]any{"key": f.Seen.Issue, "holders": []any{named(f.HiddenSession), named(seen)}, "previous_holders": []any{named(f.HiddenSession)}}},
-			[]string{f.HiddenSession}, []string{`"holders":[{`, `"previous_holders":[{`, seen}, ""},
+			[]string{f.HiddenSession}, []string{`"holders":[{`, seen}, `"previous_holders":[]`},
 		{plantedEvent{name: "the session that worked a step", kind: model.StepRecordedEventType, payload: map[string]any{"id": seenRun, "issue": f.Seen.Issue, "session": f.HiddenSession}},
 			[]string{f.HiddenSession}, []string{`"session":`}, ""},
 		{plantedEvent{name: "a run of a step after a visible one and one that the hidden project recorded", kind: model.StepRecordedEventType,
@@ -1082,6 +1082,8 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	f := testserver.NewSightFixture(t)
 	const agent = "session-in-seen-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, f.Seen.Key)
+	apitest.SeedExec(t, f.Rig.Database, "record the use of the visible agent", `insert into agent_sessions (id, person) values ($1, $2)
+		on conflict (id) do update set person = excluded.person`, agent, apitest.SightRestricted)
 	for session, person := range map[string]string{agent: apitest.SightRestricted, f.HiddenSession: apitest.SightControl} {
 		apitest.SeedExec(t, f.Rig.Database, "tie "+session+" to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, session, person)
 	}
