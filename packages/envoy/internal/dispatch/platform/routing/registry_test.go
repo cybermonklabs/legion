@@ -211,6 +211,18 @@ func (itemUnion) TransformSchema(r huma.Registry, s *huma.Schema) *huma.Schema {
 	return s
 }
 
+type statedStruct struct{ Named bool }
+
+func (statedStruct) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type": ["string", "null"]}`), nil
+}
+
+func (statedStruct) InlineJSONSchema() {}
+
+type statedHolder struct {
+	Scope statedStruct `json:"scope"`
+}
+
 type advisedPayload struct {
 	ID string `json:"id"`
 }
@@ -343,6 +355,16 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 			t.Errorf("a type that describes itself inline is a component too: %v", names(registry))
 		}
 		requireJSON(t, "a value of two types", property(t, registry, "TwoTyped", "value"), `{"type": ["string", "integer"]}`)
+	})
+
+	t.Run("A struct stated in place", func(t *testing.T) {
+		registry := NewRegistry(nil)
+		registry.Schema(reflect.TypeFor[statedHolder](), true, "")
+		FinishSchemas(registry, 2, SchemaSets{})
+		requireJSON(t, "the member", property(t, registry, "StatedHolder", "scope"), `{"type": ["string", "null"]}`)
+		if held := names(registry); !slices.Equal(held, []string{"StatedHolder"}) {
+			t.Errorf("the registry holds %v, want StatedHolder alone", held)
+		}
 	})
 
 	t.Run("Item union", func(t *testing.T) {
