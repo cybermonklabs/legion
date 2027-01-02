@@ -2382,6 +2382,10 @@ func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.Sav
 		return stays
 	}
 	wayOut := heldEndWayOut("the task", former.ProcessLocator)
+	if loc := former.ProcessLocator; loc != nil && loc.Actor != nil {
+		wayOut = fmt.Sprintf(" If the task still waits, and the issue's work is saved elsewhere, `legion actor delete --issue %s --rescued` deletes its actor %s/%s (UID %s) and its volume to go on. "+
+			"The delete ends every agent in the actor.", former.Issue, loc.Actor.Atespace, loc.Actor.Name, loc.Actor.UID)
+	}
 	slot, _ := former.Claim.Slot()
 	if err := noticeKeeper(w.bootStore)(ctx, former.Issue, fmt.Sprintf("former-agent/%s/%d", former.Attempt, former.Launch),
 		fmt.Sprintf("The task %s of %s has waited since %s for the end of its former agent %s (attempt %s, launch %d). "+
