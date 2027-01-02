@@ -32,7 +32,7 @@ import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { dangerText, dockedRoom, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
@@ -50,6 +50,7 @@ import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { PlanTab } from "../plan/PlanTab";
 import { ServingSteps } from "../plan/ServingSteps";
 import { blockFragment } from "../refs/block-reference";
+import { IssueFootReferences } from "../refs/IssueReferencedBy";
 import {
   buildIssuePath,
   type IssueRoute,
@@ -636,9 +637,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </React.Suspense>
     ) : null;
 
-  return (
+  const footShown = activeTab !== "threads" && activeTab !== "artifacts";
+  const views = (
     <section
-      className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
+      className={
+        activeTab === "threads"
+          ? "flex min-h-0 flex-1 flex-col"
+          : footShown
+            ? "min-h-dvh"
+            : undefined
+      }
       ref={page}
     >
       <IssueHeader
@@ -886,5 +894,18 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
       </KeptPanel>
     </section>
+  );
+  const composerDocked = activeTab === "conversation" && conversationTree === false;
+  return (
+    <>
+      {views}
+      <div className={composerDocked ? `${dockedRoom} pb-(--docked-room)` : undefined}>
+        <IssueFootReferences
+          handTo={() => document.getElementById(tabButtonId("issue", activeTab))}
+          issueKey={issueKey}
+          shown={footShown}
+        />
+      </div>
+    </>
   );
 }

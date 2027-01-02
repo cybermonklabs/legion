@@ -130,7 +130,7 @@ describe("the seeder's writes to a stand-in preview", () => {
       ],
     });
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v2/lens-kinds",
+      "GET /api/v2/schema",
       "POST /api/v2/issues/ACME-12/lenses",
       "POST /api/v2/issues/ACME-12/lenses",
     ]);

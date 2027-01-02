@@ -54,6 +54,10 @@ type Config struct {
 	Fill                 *fanouttest.FillConfig
 }
 
+// BeganFile is the file in a run's directory that holds, as soon as the play begins, the time at which it did. A
+// record whose day is already in the log has the time at which that load began.
+const BeganFile = "began.txt"
+
 // EmptyMailboxes start a run with no copy stored, so no write of the run reads an older block.
 const EmptyMailboxes = "empty"
 
@@ -395,6 +399,10 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 			return nil
 		}
 	}
+	var toldBegan error
+	load.Began = func(at time.Time) {
+		toldBegan = os.WriteFile(filepath.Join(cfg.Out, BeganFile), []byte(at.Format(time.RFC3339Nano)+"\n"), 0o644)
+	}
 	loaded, loadErr := fanouttest.Load(loading, conn, w, load)
 	if loadErr != nil && (wait == nil || loaded == nil) {
 		if wait != nil {
@@ -403,6 +411,9 @@ func play(ctx context.Context, cfg Config, giveUp time.Duration, start StartRepl
 			loadErr = errors.Join(loadErr, end.err)
 		}
 		return fmt.Errorf("load the window: %w", loadErr)
+	}
+	if toldBegan != nil {
+		return fmt.Errorf("say when the play began: %w", toldBegan)
 	}
 	if loadErr == nil && (loaded.FirstSeq != plan.LogFirst || loaded.LastSeq != plan.LogLast) {
 		return fmt.Errorf("the load took %d to %d of the log, want %d to %d", loaded.FirstSeq, loaded.LastSeq, plan.LogFirst, plan.LogLast)
