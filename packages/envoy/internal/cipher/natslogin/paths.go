@@ -64,7 +64,7 @@ func PrepareSignIn(schema string) func(context.Context, *pgx.Conn) error {
 		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
 			return err
 		}
-		return nil
+		return sessionlist.Store{Schema: schema}.PrepareHold(ctx, conn)
 	}
 }
 
@@ -141,7 +141,7 @@ func (p Paths) HoldList(ctx context.Context, session string, list sessionlist.Li
 // ListDiffers answers the projects by which list differs from the one that the session's connections hold.
 func (p Paths) ListDiffers(ctx context.Context, session string, list sessionlist.List) ([]string, error) {
 	reading := p.reading(ctx, natscallout.ReadProjectList)
-	differs, err := p.Lists.Differs(ctx, session, list)
+	_, differs, err := p.Lists.Hold(ctx, session, list, 10*time.Minute)
 	return differs, reading(err)
 }
 
