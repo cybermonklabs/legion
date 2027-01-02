@@ -39,8 +39,8 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 		if _, err := tx.Exec(ctx, `delete from embeddings where kind = 'document_block' and id like $1 || '#old%'`, document); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, `select embeddings_enqueue_window('document_block', $1 || '#new' || g, 'new ' || g, array[]::text[])
-			from generate_series(1, $2::int) g`, document, windows); err != nil {
+		if _, err := tx.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash)
+			select 'document_block', $1 || '#new' || g, 'new ' || g, 'new' || g from generate_series(1, $2::int) g`, document, windows); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, `update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test'

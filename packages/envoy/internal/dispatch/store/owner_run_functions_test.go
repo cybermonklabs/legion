@@ -87,7 +87,6 @@ var ownerRunFunctions = []string{
 	"search_upkeep_count_rows",
 	"search_upkeep_embedding_rows",
 	"search_upkeep_issues_mark",
-	"search_upkeep_off",
 	"search_upkeep_preserve_truncated_markdown",
 	"search_upkeep_queue_truncate_refused",
 	"search_upkeep_touch_slots",

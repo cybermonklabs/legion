@@ -254,10 +254,8 @@ func nearCopyPlanWordSQL(k string) string {
 	return "('wq' || chr(97 + (" + k + ") % 26) || chr(97 + (" + k + ") / 26) || 'x')"
 }
 
-// SeedNearCopyPlanCorpus leaves empty what the triggers it turns off fill: the embeddings, the search
-// coverage and the question revisions among them. A plan test that reads one of those tables has to
-// fill it itself. Five of the triggers go with store/kepttriggers/drop.sql; the migration that drops
-// them takes them out of the list here.
+// SeedNearCopyPlanCorpus leaves empty what the triggers it turns off fill: the question revisions among
+// them. A plan test that reads one of those tables has to fill it itself.
 func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {
@@ -265,10 +263,10 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
 	unread := []struct{ table, on, triggers string }{
-		{"issues", "enable", "issues_embeddings_enqueue issues_issue_resolved_insert search_coverage_issues_rows meaning_vectors_issue_insert"},
+		{"issues", "enable", "issues_issue_resolved_insert meaning_vectors_issue_insert"},
 		{"artifacts", "enable always", "artifacts_scope_marks"},
-		{"artifacts", "enable", "artifacts_question_revisions_inserted search_coverage_artifacts_rows meaning_vectors_artifact_insert"},
-		{"artifact_versions", "enable", "artifact_versions_issue_embeddings_enqueue artifact_versions_question_revisions_written search_coverage_artifact_versions_rows"},
+		{"artifacts", "enable", "artifacts_question_revisions_inserted meaning_vectors_artifact_insert"},
+		{"artifact_versions", "enable", "artifact_versions_question_revisions_written"},
 	}
 	turn := func(on bool) {
 		for _, group := range unread {

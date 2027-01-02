@@ -188,7 +188,6 @@ func TestAStopBeforeTheRoutesOpenKeepsItsLinesPastAFullLogQueue(t *testing.T) {
 			binary := cmdtest.BuildCommand(t, row.command)
 			releaseProcessExit(t, startForReleaseBuild(t, binary, env, "migrate"), 0)
 			migrateSQL(t, database, `
-				update search_upkeep_state set marking = true, activated_at = now() where id;
 				create function forget_dashboard_builds() returns trigger language plpgsql as
 					$$ begin delete from dashboard_builds; return null; end $$;
 				create constraint trigger forget_dashboard_builds after insert on server_processes

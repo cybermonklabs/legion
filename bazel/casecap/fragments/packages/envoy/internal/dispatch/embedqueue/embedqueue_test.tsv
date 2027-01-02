@@ -2,7 +2,6 @@
 ["TestABedrockCallPastTheBoundEndsWithTheDeadline"]	900
 ["TestABedrockGroupAtItsByteBudgetIsSplitNotCutOff"]	900
 ["TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing"]	900
-["TestAFoldBesideLiveWritesLosesAndDoublesNothing"]	900
 ["TestAFullBatchOfDenseTextIsEmbeddedWithinTheByteBudgetWithoutBisection"]	900
 ["TestARestartKeepsItsIdentityActive"]	900
 ["TestASuccessfulEmbedProvesTheEmbedderForThePass"]	900
@@ -34,10 +33,8 @@
 ["TestCoverageNamesEveryKindItCoversNothingOfWithItsCount"]	900
 ["TestCoverageOfAnEmptyBacklogHasNoOldestAge"]	900
 ["TestCoverageReadsAtMostTheDeltaBound"]	900
-["TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible"]	900
 ["TestCoverageReadsTheSameRowsAtTwiceTheCorpus"]	900
 ["TestEnqueueNotifiesOnlyWhenItWritesARow"]	900
-["TestEveryCountedTableCarriesItsCountingTrigger"]	900
 ["TestEveryWriteKeepsTheCounts"]	900
 ["TestForeignRowsAnswersWhatMainsStatementAnswers"]	900
 ["TestForeignRowsReadsEmbeddingsThroughTheModelIndexes"]	900
@@ -45,7 +42,6 @@
 ["TestNoBedrockCallCarriesMoreThanItsByteBudget"]	900
 ["TestNothingToEmbedNeverReachesTheEmbedderAndIsNotCovered"]	900
 ["TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds"]	900
-["TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder"]	900
 ["TestProcessBatchACanaryThatFailsMarksNothing"]	900
 ["TestProcessBatchACanaryThatIsItselfThrottledNeverConfirmsAndPropagatesThrottled"]	900
 ["TestProcessBatchALoneHealthyRowDuringAnOutageNeverDeadLetters"]	900
@@ -54,7 +50,6 @@
 ["TestProcessBatchBisectionAbortsOnAThrottleMidway"]	900
 ["TestProcessBatchBisectsANonThrottledFailureToIsolateTheOffendingRow"]	900
 ["TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms"]	900
-["TestProcessBatchEmbedsAPendingRowTheWriteTimeTriggerEnqueued"]	900
 ["TestProcessBatchNeverDeadLettersAThrottledBatchHoweverManyTimesItRecurs"]	900
 ["TestProcessBatchNeverDeadLettersAUniformNonThrottledFailureHoweverManyTimesItRecurs"]	900
 ["TestProcessBatchNeverMarksARowPermanentWhenItsContextEndsMidBisection"]	900
@@ -72,7 +67,6 @@
 ["TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor"]	900
 ["TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows"]	900
 ["TestTheCoverageReadScansNoTableWithoutAnIndexCondition"]	900
-["TestTheCoverageRouteSendsNoStatementOfMains"]	900
 ["TestTheIdentityRecheckDropsAVectorCommittedAfterAPassThatFoundNone"]	900
 ["TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPass"]	900
 ["TestTwoCeilingsTogetherNeverPassTheLargerOne"]	900

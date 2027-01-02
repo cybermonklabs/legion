@@ -898,7 +898,7 @@ func windowHeldOf(t *testing.T, database *store.Store, document string) windowHe
 		select v.windows_owed_at is not null, row(v.version, v.store_version, v.store_owed_at, v.store_owed_rule)::text,
 		       (select row(w.*)::text from embedding_window_states w where w.kind = $2::text and w.owner_key = $1::uuid::text),
 		       (select w.block_state from embedding_window_states w where w.kind = $2::text and w.owner_key = $1::uuid::text),
-		       (select coalesce(jsonb_object_agg(e.id, row(e.*)::text), '{}') from embeddings e
+		       (select coalesce(jsonb_object_agg(e.id, row(e.*)::text), '{}') from embedding_queue e
 		        where e.kind = $2::text and split_part(e.id, '#', 1) = $1::uuid::text)
 		from document_block_versions v where v.artifact_id = $1::uuid
 	`, document, refs.DocumentWindowKind).Scan(&held.marked, &held.row, &held.stamp, &held.stamped, &held.windows); err != nil {
@@ -1136,7 +1136,7 @@ func rowsHolding(t *testing.T, database *store.Store, document, text string) []s
 		select 'mention of ' || to_kind || ' ' || to_id from refs
 		where from_kind = 'artifact' and from_id = $1::text and strpos(excerpt_text, $2) > 0
 		union all
-		select 'window ' || id from embeddings
+		select 'window ' || id from embedding_queue
 		where kind = $3 and split_part(id, '#', 1) = $1::text and strpos(text_snapshot, $2) > 0
 	`, document, text, refs.DocumentWindowKind)
 	if err != nil {

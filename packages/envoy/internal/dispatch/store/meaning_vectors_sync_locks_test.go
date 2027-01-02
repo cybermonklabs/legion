@@ -36,6 +36,13 @@ func readVectorLocks(t *testing.T, tx pgx.Tx) vectorLocks {
 	return locks
 }
 
+func labelIssueText(text string) string {
+	return `insert into embeddings (kind, id, text_snapshot, content_hash)
+		select 'issue', 'LABL-1', written, encode(sha256(convert_to(written, 'UTF8')), 'hex') from (select ` + text + ` as written) w
+		on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
+			project_key = embeddings_owner_project_key('issue', excluded.id)`
+}
+
 func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -55,7 +62,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from pg_inherits where inhparent = 'public.meaning_vectors'::regclass`).Scan(&partitions); err != nil || partitions != 32 {
 		t.Fatalf("meaning_vectors has %d partitions (%v), want 31 named and the default", partitions, err)
 	}
-	exec(`select embeddings_enqueue('issue', 'LABL-1', 'The first text')`)
+	exec(labelIssueText(`'The first text'`))
 	exec(`update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector,
 		model = 'test', embedded_hash = content_hash, embedded_at = now() where kind = 'issue' and id = 'LABL-1'`)
 	var copies int
@@ -93,7 +100,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	}
 
 	for _, reading := range measure("a text edit", func(tx pgx.Tx, run int) {
-		txExec(tx, `select embeddings_enqueue('issue', 'LABL-1', 'An edited text ' || $1::int)`, run)
+		txExec(tx, labelIssueText(`'An edited text ' || $1::int`), run)
 	}) {
 		if reading.Vectors != 0 {
 			t.Errorf("a text edit held %d locks on meaning_vectors, want none: the sync ran", reading.Vectors)
@@ -191,7 +198,7 @@ func TestMeaningVectorWritesLockOnlyTheirOwnPartition(t *testing.T) {
 	exec(`create trigger meaning_vectors_relabel after update of kind, id, project_key on embeddings
 		for each row execute function meaning_vectors_embedding_update()`)
 	for _, reading := range measure("control: a text edit under the trigger without WHEN", func(tx pgx.Tx, run int) {
-		txExec(tx, `select embeddings_enqueue('issue', 'LABL-1', 'A control text ' || $1::int)`, run)
+		txExec(tx, labelIssueText(`'A control text ' || $1::int`), run)
 	}) {
 		if reading.Vectors == 0 {
 			t.Errorf("control: a text edit under the trigger without WHEN held no lock on meaning_vectors")

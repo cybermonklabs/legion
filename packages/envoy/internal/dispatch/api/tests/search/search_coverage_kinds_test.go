@@ -27,9 +27,6 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, "delete from embedding_queue where kind = 'issue'"); err != nil {
 		t.Fatalf("delete the issue's queue row: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "delete from embeddings where kind = 'issue'"); err != nil {
-		t.Fatalf("delete the issue's old shape: %v", err)
-	}
 	held, release := apitest.HeldSearchQueue(t, database, embedder)
 	if err := embedqueue.Cover(ctx, held); err != nil {
 		t.Fatalf("the coverage pass: %v", err)

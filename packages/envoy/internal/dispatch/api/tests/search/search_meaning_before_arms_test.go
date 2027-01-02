@@ -124,9 +124,11 @@ func (r beforeArmsRows) write(t *testing.T, database *store.Store) {
 	vector := apitest.PairVectorSQL("1", r.axis, similarity)
 	identity := walkTwinEmbedder{}.Identity()
 	apitest.SeedExec(t, database, "the vectors of "+r.project+"'s issues", `
-		update embeddings e set embedded_hash = e.content_hash, model = $2, embedded_at = now(), embedding = `+vector+`
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'issue', i.key, i.title, md5(i.key), md5(i.key), $2, `+vector+`, now()
 		  from issues i cross join (values (1)) as one(w)
-		 where i.project_key = $1 and i.number between $3::int and $7::int and e.kind = 'issue' and e.id = i.key`,
+		 where i.project_key = $1 and i.number between $3::int and $7::int
+		 order by i.number`,
 		r.project, identity, r.first, 1, r.nearest, r.spread, r.last)
 	apitest.SeedExec(t, database, "the ask_part windows of "+r.project, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)

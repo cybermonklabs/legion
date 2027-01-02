@@ -3,54 +3,11 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 )
-
-const keptUpkeep = "kept upkeep"
-const keptRollback = "kept for a rollback"
-
-type triggerListing struct {
-	table, name, function, class string
-}
-
-func keptTriggers() []triggerListing {
-	list := []triggerListing{
-		{"issues", "issues_embeddings_enqueue", "embeddings_enqueue_issue", keptUpkeep},
-		{"artifact_versions", "artifact_versions_issue_embeddings_enqueue", "embeddings_enqueue_issue_spec", keptUpkeep},
-		{"issues", "search_coverage_issues_rows", "search_coverage_issues_refresh", keptUpkeep},
-		{"artifacts", "search_coverage_artifacts_rows", "search_coverage_artifacts_refresh", keptUpkeep},
-		{"artifact_versions", "search_coverage_artifact_versions_rows", "search_coverage_artifact_versions_refresh", keptUpkeep},
-		{"search_coverage_issues", "search_coverage_issue_classes", "search_coverage_issue_classes", keptUpkeep},
-		{"server_processes", "server_processes_search_upkeep_off", "search_upkeep_off", keptRollback},
-	}
-	add := func(table, name, function string) {
-		list = append(list, triggerListing{table, name, function, keptUpkeep})
-	}
-	for _, table := range []string{"issues", "artifacts", "artifact_versions", "embeddings", "components", "check_results", "handoffs"} {
-		add(table, "search_coverage_"+table+"_truncate", "search_coverage_truncated")
-	}
-	for _, event := range []string{"insert", "delete"} {
-		for _, table := range []string{"artifact_versions", "components", "check_results", "handoffs"} {
-			add(table, "search_coverage_"+table+"_"+event, "search_coverage_count_rows")
-		}
-	}
-	for _, event := range []string{"insert", "update", "delete"} {
-		add("embeddings", "search_coverage_embeddings_"+event, "search_coverage_count_embeddings")
-	}
-	return list
-}
-
-const dispatchTriggerQuery = `
-select c.relname || '.' || t.tgname || ' -> ' ||
-       case when p.pronamespace = 'public'::regnamespace then p.proname else p.oid::regprocedure::text end
-from pg_trigger t
-join pg_class c on c.oid = t.tgrelid
-join pg_proc p on p.oid = t.tgfoid
-where c.relnamespace = 'public'::regnamespace and not t.tgisinternal`
 
 var droppedObjects = []string{
 	"function embeddings_enqueue_issue()",
@@ -69,6 +26,31 @@ var droppedObjects = []string{
 	"function search_upkeep_off()",
 	"function search_coverage_issues_row_security_stamp()",
 	"trigger search_coverage_issues.zz_row_security_stamp",
+	"trigger issues.issues_embeddings_enqueue",
+	"trigger artifact_versions.artifact_versions_issue_embeddings_enqueue",
+	"trigger issues.search_coverage_issues_rows",
+	"trigger artifacts.search_coverage_artifacts_rows",
+	"trigger artifact_versions.search_coverage_artifact_versions_rows",
+	"trigger search_coverage_issues.search_coverage_issue_classes",
+	"trigger server_processes.server_processes_search_upkeep_off",
+	"trigger issues.search_coverage_issues_truncate",
+	"trigger artifacts.search_coverage_artifacts_truncate",
+	"trigger artifact_versions.search_coverage_artifact_versions_truncate",
+	"trigger embeddings.search_coverage_embeddings_truncate",
+	"trigger components.search_coverage_components_truncate",
+	"trigger check_results.search_coverage_check_results_truncate",
+	"trigger handoffs.search_coverage_handoffs_truncate",
+	"trigger artifact_versions.search_coverage_artifact_versions_insert",
+	"trigger components.search_coverage_components_insert",
+	"trigger check_results.search_coverage_check_results_insert",
+	"trigger handoffs.search_coverage_handoffs_insert",
+	"trigger artifact_versions.search_coverage_artifact_versions_delete",
+	"trigger components.search_coverage_components_delete",
+	"trigger check_results.search_coverage_check_results_delete",
+	"trigger handoffs.search_coverage_handoffs_delete",
+	"trigger embeddings.search_coverage_embeddings_insert",
+	"trigger embeddings.search_coverage_embeddings_update",
+	"trigger embeddings.search_coverage_embeddings_delete",
 	"trigger search_coverage_issues.zz_row_security_stamp_unfilled",
 	"function embedding_issue_sources_row_security_stamp()",
 	"trigger embedding_issue_sources.zz_row_security_stamp",
@@ -86,12 +68,14 @@ var droppedObjects = []string{
 	"relation embeddings_window_unembedded_since",
 	"relation embeddings_window_embedded_since",
 	"relation embeddings_dead_model",
+	"relation search_upkeep_enqueues",
 }
 
 const contractCatalog = `
 with kept_tables(oid) as (
   select oid from pg_class where relnamespace = 'public'::regnamespace
-    and relname in ('search_coverage_counts', 'search_coverage_deltas', 'search_coverage_issues', 'embedding_issue_sources')
+    and relname in ('search_coverage_counts', 'search_coverage_deltas', 'search_coverage_issues', 'embedding_issue_sources',
+      'search_upkeep_enqueues')
 )
 select 'trigger ' || c.relname || '.' || t.tgname
 from pg_trigger t join pg_class c on c.oid = t.tgrelid
@@ -123,57 +107,34 @@ union all
 select 'type ' || typname from pg_type
 where typnamespace = 'public'::regnamespace and typtype in ('d', 'e', 'r', 'm')`
 
-func TestTheDropScriptIsSectionThreesList(t *testing.T) {
+func TestTheFilesDropTheOlderUpkeepsListAndNothingElse(t *testing.T) {
 	t.Parallel()
-	ctx, db := migratedTriggerSchema(t)
-	before := catalogList(t, ctx, db, contractCatalog)
-	applyTriggerDrop(t, ctx, db)
-	after := catalogList(t, ctx, db, contractCatalog)
-	want := slices.Clone(droppedObjects)
-	for _, trigger := range keptTriggers() {
-		want = append(want, "trigger "+trigger.table+"."+trigger.name)
+	store := openStoreWithTheOlderUpkeep(t)
+	before := catalogList(t, t.Context(), store, contractCatalog)
+	if err := store.migrate(t.Context(), migrationsThrough(t, olderUpkeepGoneMigration)); err != nil {
+		t.Fatalf("migrate to %d: %v", olderUpkeepGoneMigration, err)
 	}
-	compareCatalogLists(t, catalogDifference(before, after), want)
+	after := catalogList(t, t.Context(), store, contractCatalog)
+	compareCatalogLists(t, catalogDifference(before, after), droppedObjects)
 	compareCatalogLists(t, catalogDifference(after, before), nil)
-
-	var tables []string
-	for _, step := range retiredUpkeepSteps {
-		tables = append(tables, retiredUpkeepTables(step)...)
-	}
-	var left []string
-	if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(step), '{}') `+fromKeyFillStepsLeft, keyFillStepsOver(tables)).Scan(&left); err != nil {
-		t.Fatal(err)
-	}
-	if len(left) != 0 {
-		t.Errorf("kepttriggers/drop.sql leaves the key fill of %q to run without its table", left)
-	}
 }
 
-func TestTheUpkeepTriggersAreCaAfterCommitsList(t *testing.T) {
+func TestTheRefusalLooksForEachTableColumnAndFunctionThatGoes(t *testing.T) {
 	t.Parallel()
-	ctx, db := migratedTriggerSchema(t)
-	const query = dispatchTriggerQuery + ` and p.prosrc ~* '\m(embeddings_enqueue|search_coverage_issue_refresh)\s*\(|\m(insert\s+into|update|delete\s+from|truncate(\s+table)?)\s+(public\.)?search_coverage_deltas\M'`
-	var want []string
-	for _, trigger := range keptTriggers() {
-		if trigger.class == keptUpkeep {
-			want = append(want, trigger.table+"."+trigger.name+" -> "+trigger.function)
+	var looksFor []string
+	for prefix, names := range map[string][]string{"relation ": olderUpkeepTables, "column embeddings.": olderUpkeepColumns, "function ": olderUpkeepFunctions} {
+		for _, name := range names {
+			looksFor = append(looksFor, prefix+name)
 		}
 	}
-	compareCatalogLists(t, catalogList(t, ctx, db, query), want)
-	applyTriggerDrop(t, ctx, db)
-	compareCatalogLists(t, catalogList(t, ctx, db, query), nil)
-}
-
-func migratedTriggerSchema(t *testing.T) (context.Context, *Store) {
-	t.Helper()
-	return t.Context(), openMigratedTestStore(t, latestVersion)
-}
-
-func applyTriggerDrop(t *testing.T, ctx context.Context, db *Store) {
-	t.Helper()
-	if _, err := db.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
-		t.Fatalf("apply kepttriggers/drop.sql: %v", err)
+	var goes []string
+	for _, object := range droppedObjects {
+		name, _, _ := strings.Cut(object, "(")
+		if !strings.HasPrefix(name, "trigger ") && !strings.HasPrefix(name, "relation embeddings_") && name != "relation search_upkeep_enqueues" {
+			goes = append(goes, name)
+		}
 	}
+	compareCatalogLists(t, looksFor, goes)
 }
 
 func catalogList(t *testing.T, ctx context.Context, db *Store, query string) []string {

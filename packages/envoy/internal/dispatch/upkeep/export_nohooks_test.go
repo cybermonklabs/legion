@@ -28,7 +28,3 @@ func (*TestWorker) BeforeActivationFill(func(context.Context, pgx.Tx) error) {
 func (*TestWorker) BeforeHeldRetry(func()) {
 	panic(needsHooks)
 }
-
-func (*TestWorker) BeforeWindowsDrop(func(context.Context) error) {
-	panic(needsHooks)
-}

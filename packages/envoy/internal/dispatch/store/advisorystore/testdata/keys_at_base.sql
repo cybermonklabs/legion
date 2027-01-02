@@ -247,12 +247,6 @@ select pg_try_advisory_lock(0x4C4F4F50, hashtext(:'lease')) \g /dev/null
 select 'duty-lease', 'tried', 'session', 'lease=' || :'lease', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
--- internal/dispatch/embedqueue/counts.go:93,248
-begin;
-select pg_advisory_xact_lock(hashtext('search-coverage-counts')) \g /dev/null
-select 'search-coverage-counts', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/files/backfill.go:32,47
 select pg_try_advisory_lock(0x4C4547494F4E3532) \g /dev/null
 select 'files-backfill', 'tried', 'session', '', * from fixture_advisory_locks;
@@ -903,13 +897,6 @@ select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g 
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
 rollback;
 
--- a5f526c0 internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7,
--- the lock of one issue's search coverage row, which search_coverage_issue_refresh takes
-begin;
-select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('search-coverage-issue'), pg_catalog.hashtext(:'issue')) \g /dev/null
-\echo '# captured at a5f526c0 (internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7; standalone SQL capture on an isolated database)'
-select 'search-coverage-issue', 'exclusive', 'transaction', 'issue=' || :'issue', * from fixture_advisory_locks;
-rollback;
 -- the key of internal/dispatch/api/access/project_proven_sessions.go:16, which a turn's opening tries
 begin;
 select listed.arg from pg_catalog.unnest(array[:'project']::text[]) as listed(arg)

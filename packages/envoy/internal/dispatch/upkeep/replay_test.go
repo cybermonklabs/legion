@@ -18,10 +18,9 @@ import (
 func TestAPausedWorkerRecordsEachWriteUnderItsOwnTransaction(t *testing.T) {
 	for _, scenario := range []string{"a replace delete and move", "b truncate", "b2 repeatable-read truncate", "c repeatable-read replacement", "d read-committed replacement", "e write during replay"} {
 		t.Run(scenario, func(t *testing.T) {
-			f := openFixture(t, true)
+			f := openFixture(t)
 			f.api(t)
 			w, _ := f.worker(t)
-			must(t, w.Activate(t.Context()))
 			issue := f.create(t, "Introducing the issue", "Version one.")
 			var destination model.Issue
 			if scenario[0] == 'a' {
@@ -141,10 +140,9 @@ func TestAPausedWorkerRecordsEachWriteUnderItsOwnTransaction(t *testing.T) {
 // its version waits for the issue's slot. The writer looks again, and queues the text that its own write gave the issue. A
 // move to another issue can't come in between: the write holds the document's row, whose issue is part of a key.
 func TestAVersionWriteWaitingOnASlotFollowsItsPrimaryArtifact(t *testing.T) {
-	f := openFixture(t, true)
+	f := openFixture(t)
 	f.api(t)
 	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
 	issue := f.create(t, "Title", "The first document.")
 	second := f.create(t, "Another title", "Before the replacement.").PrimaryArtifactID
 	exec(t, f.Pool, `update artifacts set issue_key = $2, is_primary = false, slug = 'second' where id = $1`, second, issue.Key)
@@ -187,11 +185,11 @@ func waitForLocked(t *testing.T, f *fixture, pid int32) {
 	})
 }
 
-func gate(t *testing.T, f *fixture, on, kept bool) {
+func gate(t *testing.T, f *fixture, on bool) {
 	t.Helper()
 	g, err := upkeep.ReadGate(t.Context(), f.Pool)
 	must(t, err)
-	if g.On != on || g.KeptTriggers != kept {
-		t.Fatalf("gate = %+v, want on=%v kept=%v", g, on, kept)
+	if g.On != on {
+		t.Fatalf("gate = %+v, want on=%v", g, on)
 	}
 }

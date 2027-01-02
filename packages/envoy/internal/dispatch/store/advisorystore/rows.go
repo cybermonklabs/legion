@@ -147,7 +147,7 @@ var Rows = []*Row{
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies,
-	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &SearchCoverageIssue, &FilesBackfill, &PriorityRank,
+	&ProjectArtifacts, &DocumentRoom, &DutyLease, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &PullRequestHeadIdentity, &MergeWindowPostBudget, &PriorityMembers,
@@ -184,7 +184,6 @@ var SQLFunctions = map[string][]*Row{
 	"priority_members_lock_shared":             {&PriorityMembers},
 	"qualified_need_reader_floor":              {&DeploymentIssueDependencies},
 	"qualified_need_track_legacy_instance":     {&DeploymentIssueDependencies},
-	"search_coverage_issue_refresh":            {&SearchCoverageIssue},
 	"session_owners_row_security_stamp":        {&SessionFirstUse},
 	"write_suggestions_row_security_stamp":     {&SessionFirstUse},
 }

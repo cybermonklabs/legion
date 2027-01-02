@@ -27,7 +27,3 @@ func (w *TestWorker) BeforeActivationFill(fn func(context.Context, pgx.Tx) error
 func (w *TestWorker) BeforeHeldRetry(fn func()) {
 	w.beforeHeldRetry = fn
 }
-
-func (w *TestWorker) BeforeWindowsDrop(fn func(context.Context) error) {
-	w.beforeWindowsDrop = fn
-}

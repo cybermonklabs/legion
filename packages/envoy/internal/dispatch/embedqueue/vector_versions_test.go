@@ -11,81 +11,72 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestOneVersionOfAVectorRowForEachChangeOfText(t *testing.T) {
-	for _, schema := range []string{"expand", "contract"} {
-		t.Run(schema, func(t *testing.T) {
-			db := storetest.Open(t)
-			if schema == "contract" {
-				mustExec(t, db.Pool, kepttriggers.DropSQL)
-			}
-			activateTestQueue(t, db)
-			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: newPlaceEmbedder(foreignIdentity)})
-			const id = "versions#1"
-			queueTestWindow(t, db, id, "First text")
-			storeOne := func() {
-				t.Helper()
-				if n, failed, blocked, _, err := ProcessBatch(t.Context(), deps); err != nil || n != 1 || failed != 0 || blocked {
-					t.Fatalf("batch stored %d vectors, failed %d, blocked %t: %v", n, failed, blocked, err)
-				}
-			}
-			storeOne()
-			var before [2]string
-			var updates int64
-			assertChanges := func(stage string, want int64) {
-				t.Helper()
-				after := vectorVersions(t, db)["document_block/"+id]
-				if after[1] == "" || before[1] != "" && (after[1] != before[1]) != (want != 0) {
-					t.Fatalf("%s: row version %v to %v, want %d updates", stage, before, after, want)
-				}
-				mustExec(t, db.Pool, `select pg_stat_force_next_flush()`)
-				expected := updates + want
-				got := testwait.Until(t, stage+" to appear in the vector-row update count", func() (int64, bool) {
-					var got int64
-					if err := db.Pool.QueryRow(t.Context(), `select n_tup_upd from pg_stat_user_tables where relname='embeddings'`).Scan(&got); err != nil {
-						t.Fatal(err)
-					}
-					return got, got >= expected
-				})
-				if got != expected {
-					t.Fatalf("%s: found %d vector updates, want %d", stage, got, expected)
-				}
-				before, updates = after, got
-			}
-			assertChanges("the first store", 0)
-			queueTestWindow(t, db, id, "Another text")
-			assertChanges("changing the current text", 0)
-			storeOne()
-			assertChanges("storing the changed text", 1)
-
-			deps.Embedder = newPlaceEmbedder(configuredIdentity)
-			if err := Cover(t.Context(), deps); err != nil {
+	db := storetest.Open(t)
+	deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: newPlaceEmbedder(foreignIdentity)})
+	const id = "versions#1"
+	queueTestWindow(t, db, id, "First text")
+	storeOne := func() {
+		t.Helper()
+		if n, failed, blocked, _, err := ProcessBatch(t.Context(), deps); err != nil || n != 1 || failed != 0 || blocked {
+			t.Fatalf("batch stored %d vectors, failed %d, blocked %t: %v", n, failed, blocked, err)
+		}
+	}
+	storeOne()
+	var before [2]string
+	var updates int64
+	assertChanges := func(stage string, want int64) {
+		t.Helper()
+		after := vectorVersions(t, db)["document_block/"+id]
+		if after[1] == "" || before[1] != "" && (after[1] != before[1]) != (want != 0) {
+			t.Fatalf("%s: row version %v to %v, want %d updates", stage, before, after, want)
+		}
+		mustExec(t, db.Pool, `select pg_stat_force_next_flush()`)
+		expected := updates + want
+		got := testwait.Until(t, stage+" to appear in the vector-row update count", func() (int64, bool) {
+			var got int64
+			if err := db.Pool.QueryRow(t.Context(), `select n_tup_upd from pg_stat_user_tables where relname='embeddings'`).Scan(&got); err != nil {
 				t.Fatal(err)
 			}
-			assertChanges("clearing a foreign vector", 1)
-			if err := Cover(t.Context(), deps); err != nil {
-				t.Fatal(err)
-			}
-			assertChanges("clearing it a second time", 0)
-			queueTestWindow(t, db, id, " \t")
-			assertChanges("writing blank text", 0)
-			storeOne()
-			assertChanges("settling blank text", 1)
-			var blank bool
-			if err := db.Pool.QueryRow(t.Context(), `select embedded_hash=content_hash and embedding is null from embeddings where id=$1`, id).Scan(&blank); err != nil || !blank {
-				t.Fatalf("blank settlement: %t, %v", blank, err)
-			}
-			for _, text := range []string{"After the blank", "Final text"} {
-				queueTestWindow(t, db, id, text)
-				assertChanges("editing to "+text, 0)
-				storeOne()
-				assertChanges("storing "+text, 1)
-			}
+			return got, got >= expected
 		})
+		if got != expected {
+			t.Fatalf("%s: found %d vector updates, want %d", stage, got, expected)
+		}
+		before, updates = after, got
+	}
+	assertChanges("the first store", 0)
+	queueTestWindow(t, db, id, "Another text")
+	assertChanges("changing the current text", 0)
+	storeOne()
+	assertChanges("storing the changed text", 1)
+
+	deps.Embedder = newPlaceEmbedder(configuredIdentity)
+	if err := Cover(t.Context(), deps); err != nil {
+		t.Fatal(err)
+	}
+	assertChanges("clearing a foreign vector", 1)
+	if err := Cover(t.Context(), deps); err != nil {
+		t.Fatal(err)
+	}
+	assertChanges("clearing it a second time", 0)
+	queueTestWindow(t, db, id, " \t")
+	assertChanges("writing blank text", 0)
+	storeOne()
+	assertChanges("settling blank text", 1)
+	var blank bool
+	if err := db.Pool.QueryRow(t.Context(), `select embedded_hash=content_hash and embedding is null from embeddings where id=$1`, id).Scan(&blank); err != nil || !blank {
+		t.Fatalf("blank settlement: %t, %v", blank, err)
+	}
+	for _, text := range []string{"After the blank", "Final text"} {
+		queueTestWindow(t, db, id, text)
+		assertChanges("editing to "+text, 0)
+		storeOne()
+		assertChanges("storing "+text, 1)
 	}
 }
 
@@ -100,7 +91,7 @@ func TestTheRecountRepairsAnAgeRowAWriteWithTriggersOffLeft(t *testing.T) {
 		{"user triggers off control omits pending_since", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db := openHeadCoverage(t)
+			db := storetest.Open(t)
 			ctx := t.Context()
 			written := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 			queueTestWindow(t, db, "replica#1", "Already written text")

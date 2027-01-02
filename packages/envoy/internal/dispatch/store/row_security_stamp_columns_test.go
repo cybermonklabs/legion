@@ -106,7 +106,6 @@ alter table comment_watermarks disable trigger comment_watermarks_guard`)
 		}
 	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
-	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
 }
 
 func cloneStoredRow(t *testing.T, database *Store, table string, patch map[string]any) error {

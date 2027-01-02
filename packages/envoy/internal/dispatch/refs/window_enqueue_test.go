@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,36 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 //go:embed testdata/enqueue_each_window.sql
 var enqueueEachWindow string
 
-var (
-	eachWindowName  = regexp.MustCompile(`(?m)^create function public\.\w+\(`)
-	eachWindowProbe = regexp.MustCompile(`exists \(select from pg_catalog\.pg_trigger where tgrelid = 'public\.issues'::pg_catalog\.regclass\s+and tgname = 'issues_embeddings_enqueue'\)`)
-)
-
-func createEachWindowFunction(t *testing.T, database *store.Store, name string, probed bool) {
-	t.Helper()
-	if n := len(eachWindowName.FindAllStringIndex(enqueueEachWindow, -1)); n != 1 {
-		t.Fatalf("testdata/enqueue_each_window.sql creates %d functions, want one", n)
-	}
-	function := eachWindowName.ReplaceAllLiteralString(enqueueEachWindow, "create function public."+name+"(")
-	if probed {
-		if n := len(eachWindowProbe.FindAllStringIndex(function, -1)); n != 2 {
-			t.Fatalf("testdata/enqueue_each_window.sql probes pg_trigger %d times, want its two probes", n)
-		}
-		function = eachWindowProbe.ReplaceAllLiteralString(function, "public.search_upkeep_kept_triggers_stand()")
-	}
-	if _, err := database.Pool.Exec(context.Background(), function); err != nil {
-		t.Fatalf("create the write of each window as %s: %v", name, err)
-	}
-}
-
-func writeEachWindow(t *testing.T, tx pgx.Tx, function, owner string, windows []itemblocks.Window) error {
+func writeEachWindow(t *testing.T, tx pgx.Tx, owner string, windows []itemblocks.Window) error {
 	t.Helper()
 	rows, ids := windowsToWrite(owner, windows)
 	statement, args, err := windowsStatement(DocumentWindowKind, owner, rows, ids, testBlockState)
@@ -57,7 +33,7 @@ func writeEachWindow(t *testing.T, tx pgx.Tx, function, owner string, windows []
 	if n := strings.Count(statement, setCall); n != 1 {
 		t.Fatalf("the windows statement holds %d calls %q, want the one the oracle replaces:\n%s", n, setCall, statement)
 	}
-	statement = strings.Replace(statement, setCall, `select public.`+function+`($1, $2 || '#' || w.suffix, w.text, w.covers)
+	statement = strings.Replace(statement, setCall, `select public.enqueue_each_window($1, $2 || '#' || w.suffix, w.text, w.covers)
 		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])`, 1)
 	return store.RunWrite(context.Background(), tx, func(b *store.WriteBatch) error {
 		b.Queue("lock the window input tables", `lock table issues, embeddings in access share mode`)
@@ -71,22 +47,6 @@ func writeEachWindow(t *testing.T, tx pgx.Tx, function, owner string, windows []
 }
 
 var testBlockState = blockState{query: `select ''::text as block_state`}
-
-var windowSchemas = []struct {
-	name    string
-	dropped bool
-}{{"with the kept triggers", false}, {"after the drop script", true}}
-
-func openWindowDatabase(t *testing.T, dropped bool) *store.Store {
-	t.Helper()
-	database := storetest.Open(t)
-	if dropped {
-		if _, err := database.Pool.Exec(context.Background(), kepttriggers.DropSQL); err != nil {
-			t.Fatalf("apply kepttriggers/drop.sql: %v", err)
-		}
-	}
-	return database
-}
 
 func createWindowOwners(t *testing.T, tx pgx.Tx, project string, slugs ...string) []string {
 	t.Helper()
@@ -155,7 +115,7 @@ var setWindowFixture = []seededWindow{
 	{suffix: "dropped", stored: "A dropped window", queued: "A dropped window's queued text"},
 }
 
-func seedWindow(t *testing.T, tx pgx.Tx, owner string, dropped bool, w seededWindow) {
+func seedWindow(t *testing.T, tx pgx.Tx, owner string, w seededWindow) {
 	t.Helper()
 	id := owner + "#" + w.suffix
 	if w.queued != "" {
@@ -166,24 +126,13 @@ func seedWindow(t *testing.T, tx pgx.Tx, owner string, dropped bool, w seededWin
 			        2, 1, $5, $6, case when $6 then 'test-model' end, $5)`,
 			DocumentWindowKind, id, w.queued, w.suffix, seededSince, w.dead)
 	}
-	text := w.stored
-	if !dropped && w.queued != "" {
-		text = w.queued
-	}
-	if text == "" {
+	if w.stored == "" {
 		return
 	}
-	columns := `kind, id, text_snapshot, content_hash, covers, project_key, embedded_hash, model, embedding, pending_since`
-	values := `$1, $2, $3::text, ` + windowHash("$3::text") + `, array[$4::text], 'SETW',
-		case when $5::text <> '' then ` + windowHash("$5::text") + ` end, case when $5::text <> '' then 'test-model' end,
-		case when $5::text <> '' then ` + storedVector + ` end, $6`
-	args := []any{DocumentWindowKind, id, text, w.suffix, w.stored, seededSince}
-	if !dropped {
-		columns += `, attempt_count, confirmed_failures, next_attempt_at, dead, dead_model`
-		values += `, 2, 1, $6, $7, case when $7 then 'test-model' end`
-		args = append(args, w.dead)
-	}
-	execFixture(t, tx, "store the window "+w.suffix, `insert into embeddings (`+columns+`) values (`+values+`)`, args...)
+	execFixture(t, tx, "store the window "+w.suffix, `
+		insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key, embedded_hash, model, embedding, pending_since)
+		values ($1, $2, $3::text, `+windowHash("$3::text")+`, array[$4::text], 'SETW', `+windowHash("$3::text")+`, 'test-model', `+storedVector+`, $5)`,
+		DocumentWindowKind, id, w.stored, w.suffix, seededSince)
 }
 
 const windowClasses = `
@@ -200,7 +149,7 @@ const windowClasses = `
 	) w
 	where has_text group by 1, 2, 3, 4`
 
-func setWindowTemplate(t *testing.T, dropped bool) func(databaseURL string) error {
+func setWindowTemplate(t *testing.T) func(databaseURL string) error {
 	return func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
@@ -211,11 +160,6 @@ func setWindowTemplate(t *testing.T, dropped bool) func(databaseURL string) erro
 		if err := database.Migrate(ctx); err != nil {
 			return err
 		}
-		if dropped {
-			if _, err := database.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
-				return fmt.Errorf("apply kepttriggers/drop.sql: %w", err)
-			}
-		}
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			return err
@@ -223,7 +167,7 @@ func setWindowTemplate(t *testing.T, dropped bool) func(databaseURL string) erro
 		defer tx.Rollback(ctx)
 		owner := createWindowOwners(t, tx, "SETW", "set-windows")[0]
 		for _, w := range setWindowFixture {
-			seedWindow(t, tx, owner, dropped, w)
+			seedWindow(t, tx, owner, w)
 		}
 		execFixture(t, tx, "clear the fixture's marks", `delete from search_upkeep_marks`)
 		execFixture(t, tx, "count the fixture's windows", `delete from search_upkeep_counts;
@@ -241,72 +185,66 @@ func TestTheSetWindowWriteMatchesTheWriteOfEachWindow(t *testing.T) {
 			windows = append(windows, itemblocks.Window{IDSuffix: w.suffix, Text: w.written, Covers: []string{w.suffix}})
 		}
 	}
-	for _, schema := range windowSchemas {
-		t.Run(schema.name, func(t *testing.T) {
-			t.Parallel()
-			key := "refs: the owner of every window state, " + schema.name
-			template := setWindowTemplate(t, schema.dropped)
-			set, each := storetest.OpenFrom(t, key, template), storetest.OpenFrom(t, key, template)
-			owner := textRows(t, set, `select id::text from artifacts where slug = 'set-windows'`)[0]
-			inTransaction(t, set, "the set write", func(tx pgx.Tx) error {
-				return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
-			})
-			createEachWindowFunction(t, each, "enqueue_each_window", false)
-			inTransaction(t, each, "the write of each window", func(tx pgx.Tx) error {
-				return writeEachWindow(t, tx, "enqueue_each_window", owner, windows)
-			})
+	const key = "refs: the owner of every window state"
+	template := setWindowTemplate(t)
+	set, each := storetest.OpenFrom(t, key, template), storetest.OpenFrom(t, key, template)
+	owner := textRows(t, set, `select id::text from artifacts where slug = 'set-windows'`)[0]
+	inTransaction(t, set, "the set write", func(tx pgx.Tx) error {
+		return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
+	})
+	if _, err := each.Pool.Exec(ctx, enqueueEachWindow); err != nil {
+		t.Fatalf("create the write of each window: %v", err)
+	}
+	inTransaction(t, each, "the write of each window", func(tx pgx.Tx) error {
+		return writeEachWindow(t, tx, owner, windows)
+	})
 
-			want := []string{"dead-same", "new-a", "new-b", "queued-other", "queued-same"}
-			if got := textRows(t, each, `select split_part(id, '#', 2) from embedding_queue where kind = $1 order by id collate "C"`,
-				DocumentWindowKind); !slices.Equal(got, want) {
-				t.Fatalf("the write of each window left queue rows %v, want %v: the fixture does not reach the states it names", got, want)
-			}
-			stored := `id, text_snapshot, content_hash, covers, project_key, embedded_hash, model,
-				embedding is not null as has_vector, pending_since > $2 as pending_moved`
-			if !schema.dropped {
-				stored += `, attempt_count, confirmed_failures, dead, dead_model, next_attempt_at > $2 as due_moved`
-			}
-			counts := `
-				select kind || ' ' || model || ' matched=' || matched || ' dead=' || dead || ': ' || sum(items)
-				from (
-					select kind, model, matched, dead, items from search_upkeep_counts
-					union all
-					select kind, key::jsonb ->> 0, (key::jsonb ->> 1)::boolean, (key::jsonb ->> 2)::boolean, items
-					from search_upkeep_marks where source = 'window'
-				) c group by kind, model, matched, dead having sum(items) <> 0 order by 1`
-			for _, read := range []struct {
-				what, query string
-				args        []any
-			}{
-				{"the queue rows", `select to_jsonb(q)::text from (
-					select id, text_snapshot, content_hash, covers, project_key, attempt_count, confirmed_failures,
-					       dead, dead_model, pending_since > $2 as pending_moved, next_attempt_at > $2 as due_moved
-					from embedding_queue where kind = $1) q order by q.id`, []any{DocumentWindowKind, seededSince}},
-				{"the rows of embeddings", `select to_jsonb(e)::text from (select ` + stored + `
-					from embeddings where kind = $1) e order by e.id`, []any{DocumentWindowKind, seededSince}},
-				{"each class's sum of the window marks", `
-					select kind || ' ' || key || ': ' || sum(items) from search_upkeep_marks
-					where source = 'window' group by kind, key having sum(items) <> 0 order by 1`, nil},
-				{"the head's counts", counts, nil},
-			} {
-				got, want := textRows(t, set, read.query, read.args...), textRows(t, each, read.query, read.args...)
-				if !slices.Equal(got, want) {
-					t.Errorf("%s after the set write:\n\t%s\nafter the write of each window:\n\t%s",
-						read.what, strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
-				}
-			}
-			source := `select kind || ' ' || model || ' matched=' || matched || ' dead=' || dead || ': ' || items
-				from (` + windowClasses + `) c order by 1`
-			for _, write := range []struct {
-				what     string
-				database *store.Store
-			}{{"the set write", set}, {"the write of each window", each}} {
-				if got, want := textRows(t, write.database, counts), textRows(t, write.database, source); !slices.Equal(got, want) {
-					t.Errorf("after %s the head's counts are\n\t%s\nand the source's\n\t%s",
-						write.what, strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
-				}
-			}
-		})
+	want := []string{"dead-same", "new-a", "new-b", "queued-other", "queued-same"}
+	if got := textRows(t, each, `select split_part(id, '#', 2) from embedding_queue where kind = $1 order by id collate "C"`,
+		DocumentWindowKind); !slices.Equal(got, want) {
+		t.Fatalf("the write of each window left queue rows %v, want %v: the fixture does not reach the states it names", got, want)
+	}
+	const stored = `id, text_snapshot, content_hash, covers, project_key, embedded_hash, model,
+		embedding is not null as has_vector, pending_since > $2 as pending_moved`
+	counts := `
+		select kind || ' ' || model || ' matched=' || matched || ' dead=' || dead || ': ' || sum(items)
+		from (
+			select kind, model, matched, dead, items from search_upkeep_counts
+			union all
+			select kind, key::jsonb ->> 0, (key::jsonb ->> 1)::boolean, (key::jsonb ->> 2)::boolean, items
+			from search_upkeep_marks where source = 'window'
+		) c group by kind, model, matched, dead having sum(items) <> 0 order by 1`
+	for _, read := range []struct {
+		what, query string
+		args        []any
+	}{
+		{"the queue rows", `select to_jsonb(q)::text from (
+			select id, text_snapshot, content_hash, covers, project_key, attempt_count, confirmed_failures,
+			       dead, dead_model, pending_since > $2 as pending_moved, next_attempt_at > $2 as due_moved
+			from embedding_queue where kind = $1) q order by q.id`, []any{DocumentWindowKind, seededSince}},
+		{"the rows of embeddings", `select to_jsonb(e)::text from (select ` + stored + `
+			from embeddings where kind = $1) e order by e.id`, []any{DocumentWindowKind, seededSince}},
+		{"each class's sum of the window marks", `
+			select kind || ' ' || key || ': ' || sum(items) from search_upkeep_marks
+			where source = 'window' group by kind, key having sum(items) <> 0 order by 1`, nil},
+		{"the head's counts", counts, nil},
+	} {
+		got, want := textRows(t, set, read.query, read.args...), textRows(t, each, read.query, read.args...)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s after the set write:\n\t%s\nafter the write of each window:\n\t%s",
+				read.what, strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+		}
+	}
+	source := `select kind || ' ' || model || ' matched=' || matched || ' dead=' || dead || ': ' || items
+		from (` + windowClasses + `) c order by 1`
+	for _, write := range []struct {
+		what     string
+		database *store.Store
+	}{{"the set write", set}, {"the write of each window", each}} {
+		if got, want := textRows(t, write.database, counts), textRows(t, write.database, source); !slices.Equal(got, want) {
+			t.Errorf("after %s the head's counts are\n\t%s\nand the source's\n\t%s",
+				write.what, strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+		}
 	}
 }
 
@@ -322,78 +260,69 @@ func twentyWindows(text string) []itemblocks.Window {
 func TestTheWindowWriteWritesOnlyTheChangedWindows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, schema := range windowSchemas {
-		t.Run(schema.name, func(t *testing.T) {
-			t.Parallel()
-			database := openWindowDatabase(t, schema.dropped)
-			windows := twentyWindows("The window")
-			suffixes := make([]string, len(windows))
-			for i, window := range windows {
-				suffixes[i] = window.IDSuffix
-			}
-			var owner string
-			inTransaction(t, database, "store an older vector of each window", func(tx pgx.Tx) error {
-				owner = createWindowOwners(t, tx, "ONLY", "twenty-windows")[0]
-				_, err := tx.Exec(ctx, `
-					insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding)
-					select $1::text, $2::text || '#' || s, 'An older text of ' || s, `+windowHash("'An older text of ' || s")+`,
-					       array[s], `+windowHash("'An older text of ' || s")+`, 'test-model', `+storedVector+`
-					from unnest($3::text[]) s`, DocumentWindowKind, owner, suffixes)
-				return err
-			})
-			write := func(what string, windows []itemblocks.Window) map[string]string {
-				t.Helper()
-				inTransaction(t, database, what, func(tx pgx.Tx) error {
-					return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
-				})
-				versions := map[string]string{}
-				for _, row := range textRows(t, database, `
-					select 'embedding_queue ' || id || ' ' || ctid::text || ' ' || xmin::text
-					from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2
-					union all
-					select 'embeddings ' || id || ' ' || ctid::text || ' ' || xmin::text
-					from embeddings where kind = $1 and split_part(id, '#', 1) = $2`, DocumentWindowKind, owner) {
-					table, rest, _ := strings.Cut(row, " ")
-					id, version, _ := strings.Cut(rest, " ")
-					versions[table+" "+strings.TrimPrefix(id, owner+"#")] = version
-				}
-				return versions
-			}
-			moved := func(before, after map[string]string) []string {
-				var keys []string
-				for key, version := range before {
-					if after[key] != version {
-						keys = append(keys, key)
-					}
-				}
-				for key := range after {
-					if _, ok := before[key]; !ok {
-						keys = append(keys, key)
-					}
-				}
-				slices.Sort(keys)
-				return keys
-			}
-
-			first := write("the first write", windows)
-			if len(first) != 2*len(windows) {
-				t.Fatalf("the first write left %d rows of the owner's windows, want a queue row and a row of embeddings for each of %d: %v",
-					len(first), len(windows), first)
-			}
-			changed := slices.Clone(windows)
-			changed[7].Text = "The window w07, edited"
-			second := write("the rewrite with one text changed", changed)
-			want := []string{"embedding_queue w07"}
-			if !schema.dropped {
-				want = []string{"embedding_queue w07", "embeddings w07"}
-			}
-			if got := moved(first, second); !slices.Equal(got, want) {
-				t.Errorf("the rewrite with one text changed moved the rows %v, want %v", got, want)
-			}
-			if got := moved(second, write("the rewrite with no text changed", changed)); len(got) != 0 {
-				t.Errorf("the rewrite with no text changed moved the rows %v, want none", got)
-			}
+	database := storetest.Open(t)
+	windows := twentyWindows("The window")
+	suffixes := make([]string, len(windows))
+	for i, window := range windows {
+		suffixes[i] = window.IDSuffix
+	}
+	var owner string
+	inTransaction(t, database, "store an older vector of each window", func(tx pgx.Tx) error {
+		owner = createWindowOwners(t, tx, "ONLY", "twenty-windows")[0]
+		_, err := tx.Exec(ctx, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding)
+			select $1::text, $2::text || '#' || s, 'An older text of ' || s, `+windowHash("'An older text of ' || s")+`,
+			       array[s], `+windowHash("'An older text of ' || s")+`, 'test-model', `+storedVector+`
+			from unnest($3::text[]) s`, DocumentWindowKind, owner, suffixes)
+		return err
+	})
+	write := func(what string, windows []itemblocks.Window) map[string]string {
+		t.Helper()
+		inTransaction(t, database, what, func(tx pgx.Tx) error {
+			return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
 		})
+		versions := map[string]string{}
+		for _, row := range textRows(t, database, `
+			select 'embedding_queue ' || id || ' ' || ctid::text || ' ' || xmin::text
+			from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2
+			union all
+			select 'embeddings ' || id || ' ' || ctid::text || ' ' || xmin::text
+			from embeddings where kind = $1 and split_part(id, '#', 1) = $2`, DocumentWindowKind, owner) {
+			table, rest, _ := strings.Cut(row, " ")
+			id, version, _ := strings.Cut(rest, " ")
+			versions[table+" "+strings.TrimPrefix(id, owner+"#")] = version
+		}
+		return versions
+	}
+	moved := func(before, after map[string]string) []string {
+		var keys []string
+		for key, version := range before {
+			if after[key] != version {
+				keys = append(keys, key)
+			}
+		}
+		for key := range after {
+			if _, ok := before[key]; !ok {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys)
+		return keys
+	}
+
+	first := write("the first write", windows)
+	if len(first) != 2*len(windows) {
+		t.Fatalf("the first write left %d rows of the owner's windows, want a queue row and a row of embeddings for each of %d: %v",
+			len(first), len(windows), first)
+	}
+	changed := slices.Clone(windows)
+	changed[7].Text = "The window w07, edited"
+	second := write("the rewrite with one text changed", changed)
+	if got, want := moved(first, second), []string{"embedding_queue w07"}; !slices.Equal(got, want) {
+		t.Errorf("the rewrite with one text changed moved the rows %v, want %v", got, want)
+	}
+	if got := moved(second, write("the rewrite with no text changed", changed)); len(got) != 0 {
+		t.Errorf("the rewrite with no text changed moved the rows %v, want none", got)
 	}
 }
 
@@ -416,229 +345,121 @@ func TestTheBlockStatesAreOfTheCurrentTextOfEachWindow(t *testing.T) {
 			queued: "Queued text", queuedCovers: []string{"differs", "added"}},
 		{suffix: "first", queued: "A first text", queuedCovers: []string{"first"}},
 	}
-	for _, schema := range windowSchemas {
-		t.Run(schema.name, func(t *testing.T) {
-			t.Parallel()
-			database := openWindowDatabase(t, schema.dropped)
-			var owner string
-			inTransaction(t, database, "write the windows of each state", func(tx pgx.Tx) error {
-				owner = createWindowOwners(t, tx, "STAT", "block-states")[0]
-				for _, w := range windows {
-					id := owner + "#" + w.suffix
-					if w.stored != "" {
-						execFixture(t, tx, "store the window "+w.suffix, `
-							insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding)
-							values ($1, $2, $3::text, `+windowHash("$3::text")+`, $4, `+windowHash("$5::text")+`, 'test-model', `+storedVector+`)`,
-							DocumentWindowKind, id, w.stored, w.covers, w.vector)
-					}
-					if w.queued != "" {
-						covers := w.covers
-						if w.queuedCovers != nil {
-							covers = w.queuedCovers
-						}
-						execFixture(t, tx, "queue the window "+w.suffix, `
-							insert into embedding_queue (kind, id, text_snapshot, content_hash, covers)
-							values ($1, $2, $3::text, `+windowHash("$3::text")+`, $4)`, DocumentWindowKind, id, w.queued, covers)
-					}
+	database := storetest.Open(t)
+	var owner string
+	inTransaction(t, database, "write the windows of each state", func(tx pgx.Tx) error {
+		owner = createWindowOwners(t, tx, "STAT", "block-states")[0]
+		for _, w := range windows {
+			id := owner + "#" + w.suffix
+			if w.stored != "" {
+				execFixture(t, tx, "store the window "+w.suffix, `
+					insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding)
+					values ($1, $2, $3::text, `+windowHash("$3::text")+`, $4, `+windowHash("$5::text")+`, 'test-model', `+storedVector+`)`,
+					DocumentWindowKind, id, w.stored, w.covers, w.vector)
+			}
+			if w.queued != "" {
+				covers := w.covers
+				if w.queuedCovers != nil {
+					covers = w.queuedCovers
 				}
-				return nil
-			})
-			want := map[string]string{"stored": embedded, "unsettled": embedded, "waiting": pending, "shared": pending}
-			if schema.dropped {
-				want["differs"], want["added"], want["first"] = pending, pending, pending
-			} else {
-				want["differs"] = embedded
+				execFixture(t, tx, "queue the window "+w.suffix, `
+					insert into embedding_queue (kind, id, text_snapshot, content_hash, covers)
+					values ($1, $2, $3::text, `+windowHash("$3::text")+`, $4)`, DocumentWindowKind, id, w.queued, covers)
 			}
-			got, err := BlockEmbeddingStates(ctx, database.Pool, DocumentWindowKind, owner)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !maps.Equal(got, want) {
-				t.Errorf("the states of the blocks are %v, want %v", got, want)
-			}
-		})
+		}
+		return nil
+	})
+	want := map[string]string{"stored": embedded, "unsettled": embedded, "waiting": pending, "shared": pending,
+		"differs": pending, "added": pending, "first": pending}
+	got, err := BlockEmbeddingStates(ctx, database.Pool, DocumentWindowKind, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the states of the blocks are %v, want %v", got, want)
 	}
 }
 
-func TestTheWindowWriteProbesTheKeptTriggersOncePerOwner(t *testing.T) {
+func TestARestoredWindowTakesTheIncomingCoversAndKeepsItsVector(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, schema := range windowSchemas {
-		t.Run(schema.name, func(t *testing.T) {
-			t.Parallel()
-			database := openWindowDatabase(t, schema.dropped)
-			var owners []string
-			inTransaction(t, database, "create the owners and record each probe", func(tx pgx.Tx) error {
-				owners = createWindowOwners(t, tx, "PROB", "one-owner", "two-owners-a", "two-owners-b", "each-window")
-				_, err := tx.Exec(ctx, `
-					create table window_probes (id bigint generated always as identity);
-					alter function public.search_upkeep_kept_triggers_stand() rename to search_upkeep_kept_triggers_stood;
-					create function public.search_upkeep_kept_triggers_stand() returns boolean language plpgsql as $$
-					begin
-					  insert into public.window_probes default values;
-					  return public.search_upkeep_kept_triggers_stood();
-					end $$`)
-				return err
-			})
-			createEachWindowFunction(t, database, "enqueue_each_window_probed", true)
-			windows := twentyWindows("A probed window")
-			probes := func(what string, write func(tx pgx.Tx) error) int {
-				t.Helper()
-				count := func() int {
-					var n int
-					if err := database.Pool.QueryRow(ctx, `select count(*) from window_probes`).Scan(&n); err != nil {
-						t.Fatalf("count the probes: %v", err)
-					}
-					return n
-				}
-				before := count()
-				inTransaction(t, database, what, write)
-				return count() - before
-			}
-
-			if n := probes("the write of one owner's 20 windows", func(tx pgx.Tx) error {
-				return writeWindows(ctx, tx, DocumentWindowKind, owners[0], windows, testBlockState)
-			}); n != 1 {
-				t.Errorf("the write of one owner's 20 windows probed the kept triggers %d times, want once", n)
-			}
-			if n := probes("the writes of two owners' windows", func(tx pgx.Tx) error {
-				for _, owner := range owners[1:3] {
-					if err := writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState); err != nil {
-						return err
-					}
-				}
-				return nil
-			}); n != 2 {
-				t.Errorf("the writes of two owners' windows in one transaction probed the kept triggers %d times, want twice", n)
-			}
-			want := 2 * len(windows)
-			if schema.dropped {
-				want = len(windows)
-			}
-			if n := probes("the write of each window", func(tx pgx.Tx) error {
-				return writeEachWindow(t, tx, "enqueue_each_window_probed", owners[3], windows)
-			}); n != want {
-				t.Errorf("the control, the write of each window, probed the kept triggers %d times, want %d", n, want)
-			}
+	const currentText = "The stored current text"
+	currentHash := fmt.Sprintf("%x", sha256.Sum256([]byte(currentText)))
+	database := storetest.Open(t)
+	windows := []itemblocks.Window{
+		{IDSuffix: "returned", Text: currentText, Covers: []string{"returned", "old"}},
+		{IDSuffix: "stored-blocks", Text: currentText, Covers: []string{"stored-blocks", "old"}},
+		{IDSuffix: "unchanged", Text: currentText, Covers: []string{"unchanged", "old"}},
+		{IDSuffix: "other-text", Text: currentText, Covers: []string{"other-text", "old"}},
+		{IDSuffix: "waiting-blocks", Text: currentText, Covers: []string{"waiting-blocks", "old"}},
+	}
+	var owner string
+	inTransaction(t, database, "store four of the owner's windows", func(tx pgx.Tx) error {
+		owner = createWindowOwners(t, tx, "PREP", "restored-windows")[0]
+		for _, w := range windows[:4] {
+			execFixture(t, tx, "store the window "+w.IDSuffix, `
+				insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key, embedded_hash, model, embedding)
+				values ($1, $2, $3::text, `+windowHash("$3::text")+`, $4, 'PREP', `+windowHash("$3::text")+`, 'test-model', `+storedVector+`)`,
+				DocumentWindowKind, owner+"#"+w.IDSuffix, w.Text, w.Covers)
+		}
+		execFixture(t, tx, "name another text beside a vector of the current one", `
+			update embeddings set text_snapshot = $3::text, content_hash = `+windowHash("$3::text")+` where kind = $1 and id = $2`,
+			DocumentWindowKind, owner+"#other-text", "The text between")
+		return nil
+	})
+	write := func(what string) {
+		t.Helper()
+		inTransaction(t, database, what, func(tx pgx.Tx) error {
+			return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
 		})
 	}
-}
+	queue := func() []string {
+		t.Helper()
+		return textRows(t, database, `select split_part(id, '#', 2) || ' ' || content_hash || ' ' || covers::text || ' ' || project_key
+			from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 order by id collate "C"`, DocumentWindowKind, owner)
+	}
+	versions := func(suffixes ...string) []string {
+		t.Helper()
+		return textRows(t, database, `select split_part(id, '#', 2) || ' ' || ctid::text || ' ' || xmin::text from (
+				select id, ctid, xmin from embeddings where kind = $1 union all select id, ctid, xmin from embedding_queue where kind = $1) r
+			where split_part(id, '#', 1) = $2 and split_part(id, '#', 2) = any($3) order by 1`, DocumentWindowKind, owner, suffixes)
+	}
+	unchanged := versions("unchanged")
 
-func TestPreparedRefsWindowWriteRestoresCurrentTextAndIncomingCovers(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const currentText, staleText = "The stored current text", "The text between"
-	wantHash := fmt.Sprintf("%x", sha256.Sum256([]byte(currentText)))
-	for _, legacy := range []bool{true, false} {
-		t.Run(fmt.Sprintf("legacy_probe=%t", legacy), func(t *testing.T) {
-			t.Parallel()
-			database := storetest.OpenThrough(t, 20261230225300)
-			windows := []itemblocks.Window{
-				{IDSuffix: "returned", Text: currentText, Covers: []string{"returned", "old"}},
-				{IDSuffix: "stored-blocks", Text: currentText, Covers: []string{"stored-blocks", "old"}},
-				{IDSuffix: "waiting-blocks", Text: currentText, Covers: []string{"waiting-blocks", "old"}},
-				{IDSuffix: "unchanged", Text: currentText, Covers: []string{"unchanged", "old"}},
-			}
-			var owner string
-			inTransaction(t, database, "create the prepared window owner", func(tx pgx.Tx) error {
-				owner = createWindowOwners(t, tx, "PREP", "prepared-windows")[0]
-				return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
-			})
-			inTransaction(t, database, "store three current vectors", func(tx pgx.Tx) error {
-				execFixture(t, tx, "store the vectors", `update embeddings e set embedding = `+storedVector+`,
-					embedded_hash = content_hash, model = 'test-model', pending_since = $3
-					where kind = $1 and split_part(id, '#', 1) = $2 and id <> $2 || '#waiting-blocks'`,
-					DocumentWindowKind, owner, seededSince)
-				_, err := tx.Exec(ctx, `delete from embedding_queue
-					where kind = $1 and split_part(id, '#', 1) = $2 and id <> $2 || '#waiting-blocks'`,
-					DocumentWindowKind, owner)
-				return err
-			})
-			write := func(what string) {
-				t.Helper()
-				inTransaction(t, database, what, func(tx pgx.Tx) error {
-					return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
-				})
-			}
-			windows[0].Text = staleText
-			write("write the intervening text through refs")
-			if got := textRows(t, database, `select text_snapshot from embeddings
-				where kind = $1 and id = $2 || '#returned' and embedded_hash = `+windowHash("$3::text")+`
-				and embedding is not null`, DocumentWindowKind, owner, currentText); !slices.Equal(got, []string{staleText}) {
-				t.Fatalf("the fixture's stored vector does not hold the current text under stale metadata: %v", got)
-			}
-			if !legacy {
-				if _, err := database.Pool.Exec(ctx, `drop trigger issues_embeddings_enqueue on public.issues`); err != nil {
-					t.Fatalf("remove the legacy trigger for the false-probe fixture: %v", err)
-				}
-			}
-			if got := textRows(t, database, `select public.search_upkeep_kept_triggers_stand()::text`); !slices.Equal(got, []string{fmt.Sprint(legacy)}) {
-				t.Fatalf("the preparation compatibility probe is %v, want %t", got, legacy)
-			}
-			versions := func() []string {
-				t.Helper()
-				return textRows(t, database, `select 'embeddings ' || id || ' ' || ctid::text || ' ' || xmin::text
-					from embeddings where kind = $1 and split_part(id, '#', 1) = $2
-					union all
-					select 'embedding_queue ' || id || ' ' || ctid::text || ' ' || xmin::text
-					from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2
-					order by 1`, DocumentWindowKind, owner)
-			}
-			unchanged := textRows(t, database, `select ctid::text || ' ' || xmin::text from embeddings
-				where kind = $1 and id = $2 || '#unchanged'`, DocumentWindowKind, owner)
-			if len(unchanged) != 1 {
-				t.Fatalf("the unchanged window has %d vector rows, want one", len(unchanged))
-			}
-			windows[0].Text = currentText
-			for i := range windows[:3] {
-				windows[i].Covers = []string{windows[i].IDSuffix, "incoming"}
-			}
-			write("restore the current text and replace the covered blocks through refs")
+	windows[0].Text = "The text between"
+	write("write another text over the first window")
+	if got := queue(); len(got) != 2 || !strings.HasPrefix(got[0], "returned ") || strings.Contains(got[0], currentHash) {
+		t.Fatalf("the queue holds %q, want the first window's other text and the window with no vector", got)
+	}
+	windows[0].Text = currentText
+	for _, i := range []int{0, 1, 3, 4} {
+		windows[i].Covers = []string{windows[i].IDSuffix, "incoming"}
+	}
+	write("restore the text and replace the covered blocks")
 
-			for _, window := range windows {
-				if window.IDSuffix == "waiting-blocks" {
-					continue
-				}
-				var text, hash, embeddedHash, model, project string
-				var covers []string
-				var vector bool
-				if err := database.Pool.QueryRow(ctx, `select text_snapshot, content_hash, embedded_hash, covers,
-					model, project_key, embedding is not null from embeddings where kind = $1 and id = $2`,
-					DocumentWindowKind, owner+"#"+window.IDSuffix).
-					Scan(&text, &hash, &embeddedHash, &covers, &model, &project, &vector); err != nil {
-					t.Fatalf("read the restored window %s: %v", window.IDSuffix, err)
-				}
-				if text != currentText || hash != wantHash || embeddedHash != wantHash ||
-					!slices.Equal(covers, window.Covers) || model != "test-model" || project != "PREP" || !vector {
-					t.Errorf("%s: text %q hash %q embedded hash %q covers %v model %q project %q vector %t; want current text/hash, covers %v and the stored vector",
-						window.IDSuffix, text, hash, embeddedHash, covers, model, project, vector, window.Covers)
-				}
-			}
-			if got := textRows(t, database, `select split_part(id, '#', 2) from embedding_queue
-				where kind = $1 and split_part(id, '#', 1) = $2 order by id`, DocumentWindowKind, owner); !slices.Equal(got, []string{"waiting-blocks"}) {
-				t.Errorf("the refs transaction left queue rows %v, want only the unembedded window", got)
-			}
-			var queuedText, queuedHash, queuedProject string
-			var queuedCovers []string
-			if err := database.Pool.QueryRow(ctx, `select text_snapshot, content_hash, covers, project_key
-				from embedding_queue where kind = $1 and id = $2 || '#waiting-blocks'`, DocumentWindowKind, owner).
-				Scan(&queuedText, &queuedHash, &queuedCovers, &queuedProject); err != nil {
-				t.Fatalf("read the waiting window's incoming metadata: %v", err)
-			}
-			if queuedText != currentText || queuedHash != wantHash || !slices.Equal(queuedCovers, windows[2].Covers) || queuedProject != "PREP" {
-				t.Errorf("the waiting window has text %q hash %q covers %v project %q, want current text/hash, covers %v and project PREP",
-					queuedText, queuedHash, queuedCovers, queuedProject, windows[2].Covers)
-			}
-			if got := textRows(t, database, `select ctid::text || ' ' || xmin::text from embeddings
-				where kind = $1 and id = $2 || '#unchanged'`, DocumentWindowKind, owner); !slices.Equal(got, unchanged) {
-				t.Errorf("the unchanged window's ctid/xmin moved from %v to %v", unchanged, got)
-			}
-			before := versions()
-			write("repeat the identical prepared refs window transaction")
-			if after := versions(); !slices.Equal(before, after) {
-				t.Errorf("an identical refs write changed window ctid/xmin:\nbefore %v\nafter %v", before, after)
-			}
-		})
+	for _, w := range windows[:4] {
+		var text, hash, embedded, embeddedBy string
+		var covers []string
+		if err := database.Pool.QueryRow(ctx, `select text_snapshot, content_hash, embedded_hash, model, covers from embeddings
+			where kind = $1 and id = $2 and embedding is not null`, DocumentWindowKind, owner+"#"+w.IDSuffix).Scan(&text, &hash, &embedded, &embeddedBy, &covers); err != nil {
+			t.Fatalf("read the vector of the window %s: %v", w.IDSuffix, err)
+		}
+		if text != currentText || hash != currentHash || embedded != currentHash || embeddedBy != "test-model" || !slices.Equal(covers, w.Covers) {
+			t.Errorf("%s: the text %q with hash %q, the vector's text %q, model %q and covers %v; want the current text, its vector and covers %v",
+				w.IDSuffix, text, hash, embedded, embeddedBy, covers, w.Covers)
+		}
+	}
+	if got, want := queue(), []string{"waiting-blocks " + currentHash + " {waiting-blocks,incoming} PREP"}; !slices.Equal(got, want) {
+		t.Errorf("the queue holds %q, want the window with no vector alone, with its incoming covers: %q", got, want)
+	}
+	if got := versions("unchanged"); len(unchanged) != 1 || !slices.Equal(got, unchanged) {
+		t.Errorf("the unchanged window's row moved from %v to %v", unchanged, got)
+	}
+	every := []string{"other-text", "returned", "stored-blocks", "unchanged", "waiting-blocks"}
+	before := versions(every...)
+	write("repeat the write")
+	if after := versions(every...); !slices.Equal(before, after) {
+		t.Errorf("a repeated write moved the windows' rows:\nbefore %v\nafter %v", before, after)
 	}
 }
 
@@ -647,7 +468,7 @@ func TestPreparedRefsWindowWriteRestoresCurrentTextAndIncomingCovers(t *testing.
 func TestAnOwnersQueuedWindowsAreReachedByKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openWindowDatabase(t, true)
+	database := storetest.Open(t)
 	var owner string
 	inTransaction(t, database, "create the owner", func(tx pgx.Tx) error {
 		owner = createWindowOwners(t, tx, "KEYS", "reached-by-key")[0]
@@ -712,21 +533,16 @@ func TestTheWindowWriteWritesAWindowNamedTwiceOnce(t *testing.T) {
 		{IDSuffix: "other", Covers: []string{"other"}, Text: "Another block."},
 		{IDSuffix: "long/p1", Covers: []string{"long/p1"}, Text: "The block named as the piece."},
 	}
-	for _, schema := range windowSchemas {
-		t.Run(schema.name, func(t *testing.T) {
-			t.Parallel()
-			database := openWindowDatabase(t, schema.dropped)
-			var owner string
-			inTransaction(t, database, "write a window named twice", func(tx pgx.Tx) error {
-				owner = createWindowOwners(t, tx, "TWIC", "named-twice")[0]
-				return writeWindows(context.Background(), tx, DocumentWindowKind, owner, windows, testBlockState)
-			})
-			got := textRows(t, database, `
-				select split_part(id, '#', 2) || ': ' || text_snapshot from embedding_queue
-				where kind = $1 and split_part(id, '#', 1) = $2 order by id collate "C"`, DocumentWindowKind, owner)
-			if want := []string{"long/p1: The block named as the piece.", "other: Another block."}; !slices.Equal(got, want) {
-				t.Errorf("the queue holds %q, want each window once, with its last text: %q", got, want)
-			}
-		})
+	database := storetest.Open(t)
+	var owner string
+	inTransaction(t, database, "write a window named twice", func(tx pgx.Tx) error {
+		owner = createWindowOwners(t, tx, "TWIC", "named-twice")[0]
+		return writeWindows(context.Background(), tx, DocumentWindowKind, owner, windows, testBlockState)
+	})
+	got := textRows(t, database, `
+		select split_part(id, '#', 2) || ': ' || text_snapshot from embedding_queue
+		where kind = $1 and split_part(id, '#', 1) = $2 order by id collate "C"`, DocumentWindowKind, owner)
+	if want := []string{"long/p1: The block named as the piece.", "other: Another block."}; !slices.Equal(got, want) {
+		t.Errorf("the queue holds %q, want each window once, with its last text: %q", got, want)
 	}
 }

@@ -17,6 +17,7 @@ Cross a stop-first migration, which the store's rules call stop-the-world, only 
 
 Before deploying this version, deploy `legion-envoy-v102.0.0` or a later release to every serving Dispatch process, and check each process's commit through `/healthz`.
 A process of an older release can write no event beside this version.
+This version's migrations refuse a database with content that still holds the older search upkeep, which a `worker` process of that release removes ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the deployment's rollback floor; fix forward instead.

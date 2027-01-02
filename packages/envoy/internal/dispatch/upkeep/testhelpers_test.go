@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -49,14 +48,16 @@ type fixture struct {
 	reading   context.Context
 }
 
-func openFixture(t *testing.T, dropped bool) *fixture {
+func openFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{Store: storetest.Open(t), reading: testwait.ReadingContext(t)}
 	exec(t, f.Pool, enqueuesTable)
-	if dropped {
-		exec(t, f.Pool, kepttriggers.DropSQL)
-	}
 	return f
+}
+
+func (f *fixture) clearActivation(t *testing.T) {
+	t.Helper()
+	exec(t, f.Pool, `update search_upkeep_state set activated_at = null, ages_filled_at = null, ages_cursor = null where id`)
 }
 
 const enqueuesTable = `create table enqueues (n bigint generated always as identity, write_xid xid8, written_at timestamptz,
@@ -71,15 +72,6 @@ func recordEnqueue(ctx context.Context, tx pgx.Tx, key string, action upkeep.Que
 		select m.xid, coalesce(m.written_at, now()), $1, $2, $3 from (select) one left join search_upkeep_marks m on m.id = $4`,
 		key, *action.Hash, action.Outcome, mark)
 	return err
-}
-
-const upkeepSwitch = 20261230232000
-
-func openBeforeUpkeepSwitch(t *testing.T) *fixture {
-	t.Helper()
-	f := &fixture{Store: storetest.OpenWithout(t, upkeepSwitch), reading: testwait.ReadingContext(t)}
-	exec(t, f.Pool, enqueuesTable)
-	return f
 }
 
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {

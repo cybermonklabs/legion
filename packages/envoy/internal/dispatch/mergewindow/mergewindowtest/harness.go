@@ -974,14 +974,10 @@ func (h *Harness) Done(key string) {
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
 // deliveryrank.MaxClosure the window reads no rank of issue. Production writes one issue in a
-// statement, so these writes run without its statement_timeout, and with the triggers
-// issues_embeddings_enqueue and search_coverage_issues_rows switched off. PostgreSQL refuses to
-// switch a trigger while the transaction's inserts still owe task_progress_owe_issues, so the
-// switches stand outside it.
+// statement, so these writes run without its statement_timeout.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
-	h.Exec(`alter table issues disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
 	ctx := h.t.Context()
 	if err := pgx.BeginFunc(ctx, h.Store.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
@@ -1000,7 +996,6 @@ func (h *Harness) Dependents(issue, project string, n int) {
 	}); err != nil {
 		h.t.Fatalf("write %d dependents of %s: %v", n, issue, err)
 	}
-	h.Exec(`alter table issues enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
 }
 
 // SettleRulesetWake moves each ruleset wake of Repo an hour back, past its settle margin

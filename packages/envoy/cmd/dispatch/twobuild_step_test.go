@@ -36,10 +36,13 @@ func forEachEarlierBuild(t *testing.T, check func(*testing.T, previousBuild)) {
 
 func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 	t.Helper()
-	return &twoBuilds{
+	b := &twoBuilds{
 		dispatchPair: newPairOn(t, openReleaseDB(t, storetest.Empty(t))),
 		build:        earlier, executable: twoBuildCurrentBeside(t, earlier),
 	}
+	finishLaneMigrate(t, startLaneMigrate(t, earlier.executable(), b.databaseURL(t), earlier.path("web"), nil), 0)
+	storetest.FinishOlderUpkeepRemoval(t, b.databaseURL(t))
+	return b
 }
 
 const laneReadProjects = "/api/v1/projects"

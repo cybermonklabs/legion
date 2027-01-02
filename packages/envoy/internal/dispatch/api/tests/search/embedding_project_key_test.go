@@ -35,6 +35,7 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	}
 	documentComment := apitest.DecodeBody[model.Comment](t, onDocument)
 	testserver.WindowOwedOwners(t, deps)
+	apitest.ProcessAllPending(t, database, embedder)
 
 	ctx := context.Background()
 	for _, kind := range embeddingProjectKinds {

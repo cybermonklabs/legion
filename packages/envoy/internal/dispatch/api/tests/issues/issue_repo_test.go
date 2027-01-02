@@ -288,7 +288,7 @@ func seedIssuesWithBatchedProjections(t *testing.T, database *store.Store, proje
 	t.Helper()
 	ctx := t.Context()
 	apitest.AccessWrite(t, database, "seed issues of "+project, func(tx pgx.Tx) error {
-		return issuestest.WithIssueFixtureTriggers(ctx, tx, nil, func(exec func(string, ...any)) {
+		return issuestest.WithIssueFixtureTriggers(ctx, tx, func(exec func(string, ...any)) {
 			exec(statement, args...)
 			exec(`
 				select priority_members_recompute(keys, null, false), issue_resolved_recompute(keys, false)

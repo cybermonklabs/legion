@@ -122,6 +122,7 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 
 func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
 	t.Helper()
+	dispatchSlots.refuseHeld(t)
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
 		t.Fatalf("measure solo migration executable: %v", err)
@@ -227,6 +228,9 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 			} else {
 				p = step.binary.start(t, dsn, options)
 				waitTwoBuildHealthy(t, p)
+			}
+			if i == 0 {
+				storetest.FinishOlderUpkeepRemoval(t, dsn)
 			}
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)

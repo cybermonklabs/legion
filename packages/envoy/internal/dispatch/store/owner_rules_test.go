@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -23,9 +22,6 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "POST /probe", []ownerrule.Rule{probeRule})
 	for name, open := range map[string]func(*testing.T) (pgx.Tx, error){
 		"begin": func(*testing.T) (pgx.Tx, error) { return request.Begin(ctx) },
-		"begin locked, whose lock the owner takes before the reader's statement": func(*testing.T) (pgx.Tx, error) {
-			return request.BeginLocked(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, StatementTimeoutSetting(time.Minute), probeRule, probeLock)
-		},
 		"begin in turn": func(*testing.T) (pgx.Tx, error) {
 			return request.BeginInTurn(ctx, lockEach(IssueOwner("TRN-1")))
 		},
@@ -111,17 +107,6 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 		undeclared := WithOwnerRules(ctx, "GET /probe", nil)
 		if err := AsOwnerIn(undeclared, request, probeRule, func(Queryer) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) {
 			t.Errorf("AsOwnerIn answered %v, want ErrOwnerRuleNotDeclared", err)
-		}
-		if _, err := request.BeginLocked(undeclared, pgx.TxOptions{}, "", probeRule, probeLock); !errors.Is(err, ErrOwnerRuleNotDeclared) {
-			t.Errorf("BeginLocked answered %v, want ErrOwnerRuleNotDeclared", err)
-		}
-	})
-	t.Run("a begin locked by a text that is not one lock", func(t *testing.T) {
-		for _, text := range []string{probeRows, probeLock + "; " + probeRows} {
-			if tx, err := request.BeginLocked(ctx, pgx.TxOptions{}, "", probeRule, text); err == nil {
-				_ = tx.Rollback(background)
-				t.Errorf("BeginLocked began with %q, want it refused", text)
-			}
 		}
 	})
 	t.Run("system write phase keeps system role", func(t *testing.T) {

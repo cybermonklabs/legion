@@ -4,7 +4,7 @@ This driver exercises composed workflows through real Dispatch, the full daemon,
 The default selects the available `readers` case.
 The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
 
-`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case, then the `upgrade` case.
+`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case beside the `upgrade` case.
 Each driver run writes its Go report to a file of its own, and at the end the script joins those reports into the test's one JUnit report.
 So `bazel/slow_tests.py` times each top-level test against its limit of 60 seconds ([which tests a CI job ran](../../../docs/testing/which-tests-a-ci-job-ran.md)).
 If the runs pass but a run wrote no report of its own, or a report is missing or holds another test, the test fails.
@@ -180,7 +180,7 @@ bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence
 ```
 
 Each release's writer populates its own databases and runs an implementer in Oh My Pi.
-The last Dispatch release that holds the covered migrations then serves on the writer's Dispatch database until it has copied the delivery state of the older events.
+The last Dispatch release that holds the covered migrations then serves on the writer's Dispatch database until it has copied the delivery state of the older events and removed the older search upkeep.
 The candidate imports that work in three top-level tests, each in a driver run of its own, with its own broker, databases and daemons:
 
 - `TestTaskWorkflowImportContinuesAReleasedWriterLive` imports the `legion-v34.1.0` writer's work.
