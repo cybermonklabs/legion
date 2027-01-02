@@ -154,6 +154,7 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	s := &Store{Pool: &Pool{}, system: &Store{}, storeSettings: storeSettings{
 		TextVersionsReachMargin:        time.Millisecond,
 		SearchItemsWorkerIdle:          4 * time.Second,
+		SearchItemsWriters:             7,
 		FileSearch:                     FileSearchAll,
 		searchIndexStepTimeout:         5 * time.Second,
 		searchIndexStepLockTimeout:     6 * time.Second,
