@@ -491,6 +491,52 @@ func TestEachPassGivesTheOrderItsOwnTime(t *testing.T) {
 	}
 }
 
+func TestThePassesBesideTheOwedPassGoByTheOrderThatDispatchHas(t *testing.T) {
+	t.Parallel()
+	const first = "CAPTURE-972"
+	for _, tc := range []struct {
+		name   string
+		atMost time.Duration
+		pass   func(context.Context, *backlogStopRig) error
+	}{
+		{"the controller's tick", 4 * time.Second, func(ctx context.Context, rig *backlogStopRig) error {
+			rig.w.applyControllerTick(ctx, time.Now())
+			return nil
+		}},
+		{"the boot", 4 * time.Second, func(ctx context.Context, rig *backlogStopRig) error {
+			return rig.w.applyBoot(ctx, intake.DaemonBooted{Boot: 2})
+		}},
+		{"the recovery of a listing", time.Second, func(ctx context.Context, rig *backlogStopRig) error {
+			_, _, err := rig.w.reconcileListing(ctx, nil, nil, false, nil)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, true)
+			rig.addWaiting(t, first, "C")
+			rig.haveOrder(t, backlogStopRoot, backlogStopWaiting, first)
+			rig.move(t, backlogStopRoot, "backlog")
+			if got := rig.slotHolder(t); got != backlogStopRoot {
+				t.Fatalf("the slot is at %q before %s, want it at the stopped %s, for that pass to hand on", got, tc.name, backlogStopRoot)
+			}
+			rig.readOrder(0, func(ctx context.Context, _ string) (dispatch.RankOrder, error) {
+				end, limited := ctx.Deadline()
+				if left := time.Until(end); !limited || left > tc.atMost {
+					t.Errorf("%s gives its read of the order %s (limited %t), want at most %s", tc.name, left, limited, tc.atMost)
+				}
+				return dispatch.RankOrder{Project: "CAPTURE", Revision: 2, Keys: []string{backlogStopRoot, first, backlogStopWaiting}}, nil
+			})
+			if err := tc.pass(t.Context(), rig); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if got := rig.slotHolder(t); got != first {
+				t.Errorf("after %s the only slot is at %q, want %s, which is first in the order that Dispatch has:\n%s", tc.name, got, first, rig.logs.String())
+			}
+		})
+	}
+}
+
 func TestATodoIsInTheLineOnceTheReadBeforeItHasHadItsTime(t *testing.T) {
 	t.Parallel()
 	const first = "CAPTURE-972"

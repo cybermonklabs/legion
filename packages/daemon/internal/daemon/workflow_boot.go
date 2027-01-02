@@ -308,6 +308,10 @@ func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 
 func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {
 	source, eventID := w.bootFact(fact.Boot)
+	ctx, err := w.readWaitingForPass(ctx)
+	if err != nil {
+		return fmt.Errorf("read Dispatch's workflow answers for the boot of %s: %w", w.dispatchProject, err)
+	}
 	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
 	}

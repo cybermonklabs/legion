@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,7 +58,7 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	})
 	t.Run("the turn's re-read of one issue", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{key: boardIssue(key, "in_progress", 7, labels, rank)}}, 1)
+		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, issues: map[string]map[string]any{key: boardIssue(key, "in_progress", 7, labels, rank)}}, 1)
 		seedWaitingRoot(t, pool, "CAPTURE-1", "A")
 		seedTickMirror(t, pool, "CAPTURE-1", "todo", 1, key)
 		seedTickMirror(t, pool, key, "todo", 1)
@@ -153,7 +154,7 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	})
 	t.Run("the turn's re-read", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{
+		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, issues: map[string]map[string]any{
 			blocker: boardIssue(blocker, "in_progress", 7, []string{"legion"}, "B", other),
 		}}, 1)
 		seedWaitingRoot(t, pool, waiter, "A")
@@ -313,6 +314,9 @@ type copyBoard struct {
 	issues          map[string]map[string]any
 	workflows       map[string]map[string]any
 	noWorkflowRoute bool
+	// workflowDelay holds each workflow read that long before it answers; workflowReads counts them.
+	workflowDelay time.Duration
+	workflowReads atomic.Int64
 }
 
 func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
@@ -321,6 +325,13 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			return
 		}
 		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		if r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") {
+			b.workflowReads.Add(1)
+			select {
+			case <-time.After(b.workflowDelay):
+			case <-r.Context().Done():
+			}
+		}
 		var body any
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":

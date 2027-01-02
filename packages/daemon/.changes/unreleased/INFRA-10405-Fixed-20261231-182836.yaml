@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The delivery-rank pass, the boot, the controller's wake tick and the listing recovery read
+  Dispatch's workflow answers before they judge the admission line, as the owed pass does. Before
+  this, these passes read none, so a started issue that waits on an open blocker, on a positional
+  plan or with an older Dispatch, lost its wait in each such pass and took it back in the next owed
+  pass. A wait on an open child was lost in the same way until the daemon had read the issue once
+  since its start. Each change asked for the rank again, so admission could pass without end and
+  no child took a slot. The delivery-rank pass reads them before it asks Dispatch for the rank, and
+  a repository recovery's publication deadline starts after them, so the reads use none of the time
+  that a rank answer with hidden inputs or the recovery's publication has. A rank pass gives its
+  reads at most 10 seconds, so a slow Dispatch holds the rank request no longer than that; an issue
+  left unread is judged unread and its read is owed. A listing recovery also reads the issues its
+  listing shows that the mirror does not yet hold.
+time: 2026-12-31T18:28:36Z
+custom:
+  Issue: INFRA-10405

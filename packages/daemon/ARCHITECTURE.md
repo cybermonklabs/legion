@@ -298,14 +298,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
 - A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
-  Two passes read the waiting issues, the owed pass and the pass over a listing.
-  Each also reads the project's order there, last and right before its transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
+  Five passes read the waiting issues and then the order: the owed pass, the pass over a listing, the recovery of a listing, the boot and the controller's tick.
+  Each reads the project's order there last, right before its transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
   So the order is never older than what the pass knows of the issues, and no transaction waits for Dispatch.
   The pass over the listing at the daemon's start reads the order after its transaction, because that transaction marks the stored order as unread.
+  A delivery-rank pass reads the waiting issues too, but it does nothing while an order that the daemon read stands, so it reads no order.
   For a session's `todo` of a child, a pass reads the child's parent alone, and it can give the parent a slot by the order the daemon has.
 
 - A read of the order that fails or takes too long holds no slot back: the daemon writes a warning, and the pass goes by the order it has.
-  The owed pass waits for the order at most `owedPassOrderLimit`, and a listing at most `listingOrderLimit`.
+  The owed pass, the boot and the controller's tick wait for the order at most `owedPassOrderLimit`, and a listing and its recovery at most `listingOrderLimit`.
   The listing's limit is shorter, because an issue is in the line only after its listing and the listings run one after another.
   No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
   A Dispatch without the route has no order to give, so there the daemon writes no warning.

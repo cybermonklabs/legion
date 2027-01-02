@@ -782,15 +782,15 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID})
 			return
 		case r.Method == http.MethodGet && r.URL.Path == path+"/workflow":
-			select {
-			case b.snapshots <- struct{}{}:
-			default:
-			}
 			mu.Lock()
 			defer mu.Unlock()
 			if accepted == nil {
 				http.Error(w, "task import is still owed", http.StatusServiceUnavailable)
 				return
+			}
+			select {
+			case b.snapshots <- struct{}{}:
+			default:
 			}
 			writeOutsideTaskTestJSON(t, w, b.workflow(project, issue, *accepted, team, c))
 			return

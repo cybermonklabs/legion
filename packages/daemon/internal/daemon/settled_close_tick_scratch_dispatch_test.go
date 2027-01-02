@@ -8,12 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type settledCloseWorkflow struct{ *dispatch.HTTPClient }
@@ -45,8 +48,10 @@ func TestAControllerTickRetriesASettledCloseWithoutAnIssueEvent(t *testing.T) {
 	closes := scratchCloses(t, board.base)
 	var requests []dispatch.CloseRequest
 	st := openOutboxStore(t, isolatedOutboxPool(t))
-	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: project,
-		log: quietLogger(), requestClose: func(ctx context.Context, key string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+	records := record.NewStore()
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, dispatch: client, dispatchProject: project,
+		admission: admit.New(records, workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core), 1, project, quietLogger()),
+		log:       quietLogger(), requestClose: func(ctx context.Context, key string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 			requests = append(requests, request)
 			return closes.request(ctx, key, request)
 		}}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
@@ -57,7 +58,7 @@ func TestAControllerTickCannotStartARootFromAnIncompleteRecoveryMirror(t *testin
 	t.Parallel()
 	const root, first, second = "CAPTURE-100", "CAPTURE-101", "CAPTURE-102"
 	pool := isolatedOutboxPool(t)
-	w := copyRuntime(t, pool, &copyBoard{}, 1)
+	w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true}, 1)
 	w.consumers = bootClaimConsumers(t, pool)
 	seedWaitingRoot(t, pool, root, "A")
 	seedTickMirror(t, pool, root, "todo", 1, first, second)
@@ -108,6 +109,32 @@ func (m *recoveryThenTick) StageDispatchRecovery(ctx context.Context, tx pgx.Tx,
 		pg.OnCommit(ctx, m.tick)
 	}
 	return err
+}
+
+func TestARecoveryPublishesAfterWorkflowReadsLongerThanItsPublicationBound(t *testing.T) {
+	t.Parallel()
+	const first, second, listed = "CAPTURE-110", "CAPTURE-111", "CAPTURE-112"
+	const bound, delay = 5 * time.Second, 3 * time.Second
+	pool := isolatedOutboxPool(t)
+	board := &copyBoard{noWorkflowRoute: true, workflowDelay: delay}
+	w := copyRuntime(t, pool, board, 1)
+	w.consumers = bootClaimConsumers(t, pool)
+	calls := productionAppCalls()
+	calls.attempt = bound
+	w.appCalls = &calls
+	seedWaitingRoot(t, pool, first, "A")
+	seedWaitingRoot(t, pool, second, "B")
+	listing := []dispatch.IssueSummary{{Key: listed, Status: "done", LastSeq: 1}}
+	if _, _, err := w.reconcileListingWithOptions(t.Context(), listing, nil, listingOptions{repositoryRecovery: true}); err != nil {
+		t.Fatalf("a recovery whose workflow reads took %s each, against a publication bound of %s, failed: %v", delay, bound, err)
+	}
+	if reads := board.workflowReads.Load(); reads < 2 {
+		t.Fatalf("the recovery read %d workflows, want both waiting roots read so the reads outlast the bound", reads)
+	}
+	if published := rowCount(t, w, `select count(*) from dispatch_recovery_generations
+		where project = 'CAPTURE' and state = 'published'`); published != 1 {
+		t.Errorf("the recovery left %d published generations, want its listing published once", published)
+	}
 }
 
 func TestARecoveryResumesAfterItsLaterMirrorTransactionTimesOut(t *testing.T) {

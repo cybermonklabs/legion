@@ -19,7 +19,9 @@ import (
 func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time) {
 	eventID := fmt.Sprintf("controller-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
 	fact := w.observeWaitedOn(ctx)
-	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
+	if read, err := w.readWaitingForPass(ctx); err != nil {
+		w.log.Warn("the controller wake tick could not read Dispatch's workflow answers", "error", err)
+	} else if _, err := intake.ApplyFact(read, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
 		w.log.Warn("apply the controller wake tick failed", "error", err)
 	}
 	if w.logCapabilities != nil {
