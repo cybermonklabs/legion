@@ -20,6 +20,7 @@ key='"dev.theorem.legion/messageId"'
 id="params._meta?.[$key]"
 claude=$1/node_modules/@agentclientprotocol/claude-agent-acp/dist/v1/acp-agent.js
 codex=$1/node_modules/@agentclientprotocol/codex-acp/dist/index.js
+effort=$1/node_modules/@agentclientprotocol/claude-agent-acp/dist/session-effort.js
 if [ -f "$claude" ]; then
     change "$claude" 'const promptUuid = randomUUID()' "const promptUuid = $id ?? randomUUID()"
     change "$claude" 'const steeredUuid = randomUUID()' "const steeredUuid = $id ?? randomUUID()"
@@ -30,6 +31,11 @@ if [ -f "$claude" ]; then
     # and Claude Code would carry them out after the stop.
     change "$claude" 'abandoned.push(turn.promptUuid);' 'abandoned.push(turn.promptUuid); for (const uuid of turn.steeredEchoes ?? []) { this.trackOrphanCommand(session, uuid, "pending"); abandoned.push(uuid); }'
     notice "$claude"
+    # The choice "default" of the effort says in its description which level Claude Code applies, as the choice
+    # "default" of the model says which model. The value stays "default".
+    change "$effort" '    if (option?.type !== "select" || option.currentValue === "default")' '    if (option?.type !== "select")'
+    change "$effort" '    return configOptions.map((candidate) => candidate === option ? { ...option, currentValue: inEffect } : candidate);' '    if (option.currentValue === "default") return configOptions.map((candidate) => candidate === option ? { ...option, options: option.options.map((entry) => "value" in entry && entry.value === "default" ? { ...entry, description: effortLevelName(inEffect) } : entry) } : candidate); return configOptions.map((candidate) => candidate === option ? { ...option, currentValue: inEffect } : candidate);'
+    notice "$effort"
 elif [ -f "$codex" ]; then
     change "$codex" 'insertion?.clientUserMessageId,' "insertion?.clientUserMessageId ?? $id,"
     change "$codex" 'insertion?.messageId ?? randomUUID' "insertion?.messageId ?? $id ?? randomUUID"
