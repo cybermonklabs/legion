@@ -151,10 +151,7 @@ function placesOf(read: ClaudeTranscriptRead | undefined) {
 function liveView(
   configDir: string,
   claims: Partial<
-    Pick<
-      ClaudeAgentStreamDeps,
-      "appendedRow" | "runsCommandRow" | "runsUnreadPrompt" | "tagFor"
-    >
+    Pick<ClaudeAgentStreamDeps, "appendedRow" | "runsCommandRow" | "runsUnreadPrompt" | "tagFor">
   > = {},
 ) {
   const published: AgentStreamFrame[] = []
@@ -2318,7 +2315,10 @@ test("a read draws a row from the sender its identity records", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
-  await writeFile(join(project, `${SESSION}.jsonl`), promptLine("card", null, 1, WRITTEN_CARD, WRITTEN_BY_PLUGIN))
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    promptLine("card", null, 1, WRITTEN_CARD, WRITTEN_BY_PLUGIN),
+  )
   await writeIdentities(configDir, [
     {
       at: AT + 1,

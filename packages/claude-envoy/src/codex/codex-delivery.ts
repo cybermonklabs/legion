@@ -1,5 +1,5 @@
 import { messageFor } from "@legion/envoy-client/errors"
-import { type HandledIdentity } from "@legion/envoy-client/host/identity"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { StartupDeferral } from "../startup-deferral"
 import {
   asPossibleRepeat,

@@ -495,9 +495,7 @@ export function createRecordedUserTurns<Effort>(
       const hasRow = words !== undefined && view.personAttributions.has(words)
       const sinceTakenMs = takenAt === undefined ? 0 : runtime.now() - takenAt
       const waitsOnlyForTurn =
-        sinceTakenMs >= COMMAND_START_LIMIT_MS &&
-        !hasRow &&
-        (await mod.isUnread(delivery.id))
+        sinceTakenMs >= COMMAND_START_LIMIT_MS && !hasRow && (await mod.isUnread(delivery.id))
       const startWait = { since: runtime.now(), waitedMs: waitsOnlyForTurn ? 0 : sinceTakenMs }
       const isLate = (): boolean => isStartLate(runtime.hold, startWait)
       const recoverCommand = (): PreparedRecordedTurn | undefined => {

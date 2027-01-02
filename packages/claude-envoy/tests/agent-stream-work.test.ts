@@ -17,13 +17,13 @@ import {
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, span, until } from "@legion/test-fixtures/wait"
+import { waitForTranscript } from "../src/claude-session"
 import { ClaudeWork } from "../src/claude-work"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
 import { processStartedAt } from "../src/codex/codex-process-reads"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
-import { waitForTranscript } from "../src/claude-session"
 import {
   CLEARED,
   conversationFrames,

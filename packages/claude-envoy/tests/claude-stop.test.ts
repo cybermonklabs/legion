@@ -1314,9 +1314,7 @@ test("a Stop withdraws a person's message that still waits for Dispatch's accept
 })
 
 test("a Stop holds an accepted slash command until its handoff, then withdraws it", async () => {
-  const rig = heldFirstWrite((id) =>
-    id === messageId(2) ? "/compact" : `Dispatch stored ${id}`,
-  )
+  const rig = heldFirstWrite((id) => (id === messageId(2) ? "/compact" : `Dispatch stored ${id}`))
   try {
     const first = rig.delivery.enqueue(send(1), openDelivery)
     await rig.atTheMod()
@@ -1361,7 +1359,12 @@ test("the person's messages that wait in claude-envoy's own queue at a Stop are 
       outcome: "stopped",
       withdrawn: [1, 2, 3, 4].map(messageId),
     })
-    expect(await Promise.all([first, ...waiting])).toEqual(["withdrawn", "withdrawn", "withdrawn", "withdrawn"])
+    expect(await Promise.all([first, ...waiting])).toEqual([
+      "withdrawn",
+      "withdrawn",
+      "withdrawn",
+      "withdrawn",
+    ])
     expect(await Promise.all([issue, agent, notice])).toEqual([true, true, undefined])
     expect(rig.notices).toEqual([
       expect.stringContaining("envelope text 5"),

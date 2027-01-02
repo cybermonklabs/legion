@@ -2284,11 +2284,7 @@ interface HeldSendsOptions {
 
 async function heldSends(
   sends: number,
-  {
-    answer = async () => undefined,
-    answeredReads = 0,
-    refusing = "read",
-  }: HeldSendsOptions = {},
+  { answer = async () => undefined, answeredReads = 0, refusing = "read" }: HeldSendsOptions = {},
 ) {
   const f = await fixture("held words")
   let isRefusing = true

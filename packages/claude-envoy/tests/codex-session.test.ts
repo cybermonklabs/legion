@@ -1138,7 +1138,6 @@ describe("codex queue", () => {
       "--message=- item\n- two",
     ])
   })
-
 })
 
 test("a side question keeps its read-only profile and has no question tool", async () => {

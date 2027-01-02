@@ -455,9 +455,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
           run =
             identity?.person === undefined
               ? undefined
-              : await untilSaved(sessionId, () =>
-                  store().recordRun(identity, argument, runId),
-                )
+              : await untilSaved(sessionId, () => store().recordRun(identity, argument, runId))
           recordQueued(
             codexInboxDirectory(stateDirectory, thread),
             argument,

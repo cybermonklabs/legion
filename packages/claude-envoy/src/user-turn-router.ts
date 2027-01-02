@@ -236,11 +236,7 @@ export interface UserTurnMod<Effort> {
   readonly errorOutcome: (error: unknown) => DeliveryReplyArgs["command_outcome"]
 }
 
-type PersonWriteOutcome =
-  | ChannelNotificationOutcome
-  | ChannelWithdrawal
-  | "withdrawn"
-  | "refused"
+type PersonWriteOutcome = ChannelNotificationOutcome | ChannelWithdrawal | "withdrawn" | "refused"
 
 type GuardPersonWrite = (write: () => Promise<PersonWriteOutcome>) => Promise<PersonWriteOutcome>
 

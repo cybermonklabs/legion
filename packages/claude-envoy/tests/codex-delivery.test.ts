@@ -25,7 +25,7 @@ import {
 import type { StatusLine } from "@legion/envoy-client/host/records-outage"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
-import { type CodexDelivery, type CodexDeliveryOptions } from "../src/codex/codex-delivery"
+import type { CodexDelivery, CodexDeliveryOptions } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {

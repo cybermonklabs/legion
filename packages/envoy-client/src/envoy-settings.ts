@@ -406,20 +406,19 @@ export async function envoySettings(
   let credential: RequestCredential | undefined;
   let noBrokerRoute = "";
   try {
-    const source =
-      usesTokenFile(env)
-        ? ({ kind: "none" } as const)
-        : await bearerSource(env, "ENVOY", () =>
-            section.token === undefined
-              ? undefined
-              : {
-                  token: section.token,
-                  field: "envoy.token",
-                  path: config.path,
-                  server: listener,
-                  checkout: false,
-                }
-          );
+    const source = usesTokenFile(env)
+      ? ({ kind: "none" } as const)
+      : await bearerSource(env, "ENVOY", () =>
+          section.token === undefined
+            ? undefined
+            : {
+                token: section.token,
+                field: "envoy.token",
+                path: config.path,
+                server: listener,
+                checkout: false,
+              }
+        );
     if (source.kind === "none") {
       const route = brokerRouteConfigured(env);
       if (!route.traded) {
@@ -441,9 +440,7 @@ export async function envoySettings(
     if (relayServers === undefined) return { off: NO_NATS_SERVER };
     try {
       const nativeServersLeftOut =
-        nativeServers === undefined
-          ? undefined
-          : nativeListLeftOut(env, section, config.path);
+        nativeServers === undefined ? undefined : nativeListLeftOut(env, section, config.path);
       const tokens =
         path &&
         asksPath?.({
@@ -455,13 +452,7 @@ export async function envoySettings(
       return {
         natsUrls: relayServers.urls,
         natsServersSetting: relayServers.setting,
-        natsCredential: await natsCredential(
-          env,
-          section,
-          config.path,
-          session,
-          tokens
-        ),
+        natsCredential: await natsCredential(env, section, config.path, session, tokens),
         nativeServers: nativeServersLeftOut === undefined ? nativeServers : undefined,
         nativeServersLeftOut,
       };
