@@ -2672,12 +2672,17 @@ The six share one module, which pins their dependency versions, and one image; t
 - A conversation with an agent has a row in `user_threads` only from the first mark of its person on.
   So a list that can hold a conversation without a mark starts from the first posts, and reads the marks as one set (`inboxsql.ConversationMarks`).
   The list of the dismissed ones starts from the person's rows.
-  The row holds the dismissal, in `uncovered` the replies that it leaves out, and in `read_through` the time up to which the person read the replies.
-  A reply is unread while it is later than that time and than the person's time on the agent, no dismissal covers it, and `user_agent_reply_read` does not name it (`inboxsql.UnreadReply`).
+  The row holds the dismissal, in `uncovered` the replies that it leaves out, in `read_through` the time up to which the person read the replies, and in `passed_unread_replies` the earlier ones that they have not read.
+  A reply is unread while it is later than the person's time on the agent, the row does not cover it (`inboxsql.ReplyCovered`), and `user_agent_reply_read` does not name it (`inboxsql.UnreadReply`).
+  The row covers a reply up to `read_through` and one that the dismissal covers, and no reply that `passed_unread_replies` names.
   A dismissal covers each reply that `uncovered` does not name, because a trigger adds every later reply there or ends the dismissal.
   A read moves the time forward, to the last reply that the person saw before the first one that they missed (`inboxsql.ConversationReads`).
   They missed an unread reply of the conversation's own agent that the request did not show, and a reply of any agent that they may read and the credential of the request may not.
   So a credential that sees less than its person marks no reply as read that it hid.
+  A read that shows a reply of `passed_unread_replies` takes it off, and so does a dismissal by a credential that may read it.
+  `uncovered` keeps the reply, because it decides for whom the dismissal has ended, also after the person read it.
+  A reply that the person cleared leaves `passed_unread_replies` once they read a later one.
+  Nothing puts a reply on `passed_unread_replies`: a build that does not know the column would count it as read.
   A reply that is stored with an earlier time moves the time back to just before it, by a trigger, and is unread.
   Each later reply that the person had read stays read, because `user_agent_reply_read` names it.
 

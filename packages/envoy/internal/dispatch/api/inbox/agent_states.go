@@ -50,8 +50,7 @@ func repliesUnreadInTheirConversation(replies string) string {
 				select held.read_through, held.dismissed_at from user_threads held
 				where held.login = $1 and held.thread_id = asked.root_id and held.agent_session_id is not null offset 0) mark
 		) held on held.root_id = reply.root_id
-		where (held.read_through >= reply.created_at) is not true
-		  and (held.dismissed_at is null or ` + inboxsql.ReplyLeftOut("reply") + `)`
+		where (` + inboxsql.ReplyCovered("reply", "held.read_through", "held.dismissed_at") + `) is not true`
 }
 
 func answersToOwnPosts(agents string) string {

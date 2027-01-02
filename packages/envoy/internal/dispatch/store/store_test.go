@@ -413,6 +413,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"user_agent_comment_thread_dismissed_uncovered_login",
 		"user_threads_conversations",
 		"user_threads_uncovered",
+		"user_threads_passed_unread_replies",
 		"user_threads_login_thread_in_project",
 		"artifact_versions_without_words",
 		"artifact_versions_session_lists",

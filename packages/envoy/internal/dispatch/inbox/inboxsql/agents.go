@@ -19,17 +19,18 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // direct message's root is the comment with its id. Each read is one pass over its own roots with
 // index probes per root: the person's roots (comments_direct_roots), the replies of one root's
 // thread, every one stored against the root (comments_reply_to), the person's marks on their
-// conversations (user_threads_conversations, and user_threads_uncovered for the few dismissals that
-// leave a reply out), the session's marks and the replies read by id.
+// conversations (user_threads_conversations, user_threads_uncovered for the few dismissals that
+// leave a reply out, and user_threads_passed_unread_replies for the few conversations that were read past an
+// unread reply), the session's marks and the replies read by id.
 //
 // The definition of "a reply this login has not read in this session" is the one that the Agents
 // page's New replies badge (agentStatesQuery, api/inbox/agent_states.go) and the conversation window
 // read: a session's own reply under a root this person wrote to that session, newer than the
-// latest of their read mark and their Clear (user_agents) and the time up to which they read the
-// conversation (user_threads), and not one they have read by its id (user_agent_reply_read). The
+// latest of their read mark and their Clear (user_agents), one that their mark on the conversation
+// (user_threads) does not cover, and not one they have read by its id (user_agent_reply_read). The
 // reads here ask that question of one root at a time, and the badge asks it of every agent at once,
 // so the two can differ in what they cost and not in what they mean. UnreadReply spells it for the
-// reads here and for the window.
+// reads here and for the window, and ReplyCovered what a mark on the conversation covers for all.
 //
 // Parameters are unreadDirectRepliesArgs (api/inbox/replies.go): $1 and $2 both hold the person's
 // canonical login. The first free one is
@@ -154,14 +155,15 @@ func endedAgentDismissals(viewer string) string {
 					offset 0)`
 }
 
-// UncoveredReplies is the ids of the unread replies under the root r that viewer may not read, which a dismissal by viewer
-// leaves out. The statement has the marks of MyAgentMarks, and r gives the time up to which the person read the conversation
-// as read_through, and that of their dismissal as dismissal.
+// UncoveredReplies is the ids of the replies under the root r that viewer may not read and that are unread, or that stay so
+// once a Clear moves back (ReplyPassedUnread). A dismissal by viewer leaves them out. The statement has the marks of
+// MyAgentMarks, and r gives the time up to which the person read the conversation as read_through, and that of their dismissal
+// as dismissal.
 func UncoveredReplies(viewer string) string {
 	return `case when ` + access.EveryRowSeen(viewer) + ` then '{}'::text[] else array(` + agentThreadCTE("r.root_id") + `
 			select t.id::text from thread t join comments root on root.id = r.root_id
 			where t.author->>'kind' = 'session'
-			  and ` + UnreadReply("t", agentMarkOf("root.direct_session_id"), "r.read_through", "r.dismissal") + `
+			  and (` + UnreadReply("t", agentMarkOf("root.direct_session_id"), "r.read_through", "r.dismissal") + ` or ` + ReplyPassedUnread("t") + `)
 			  and (` + ReplyRead("t", "root.direct_session_id", viewer) + `) is not true
 		) end`
 }

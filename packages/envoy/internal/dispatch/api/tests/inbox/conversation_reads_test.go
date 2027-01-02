@@ -84,7 +84,8 @@ func (rig seenRig) conversationsListed(t *testing.T) (listed map[string][]string
 }
 
 // TestEachListAgreesOnWhatIsUnread: a reply is read by the time up to which the person read its agent, by the one up to which
-// they read its conversation, or by its id, and each list that names a conversation says the same of it.
+// they read its conversation, or by its id, and each list that names a conversation says the same of it. A reply in
+// passed_unread_replies is read by the time of its agent, and not by that of its conversation.
 func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
@@ -113,7 +114,15 @@ func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 	}
 	want := map[string][]string{}
 
-	byAgent, _ := begin()
+	readPast := func(reply string) {
+		t.Helper()
+		exec("read a conversation past a reply", `insert into user_threads (login, thread_id, kind, agent_session_id, read_through, passed_unread_replies)
+			select $1, later.reply_to, 'comment', $2, max(later.created_at), array[$3::uuid] from comments later
+			where later.reply_to = (select reply_to from comments where id = $3) group by later.reply_to`, session, reply)
+	}
+
+	byAgent, cleared := begin()
+	readPast(cleared)
 	exec("read the agent", `insert into user_agents (login, session_id, read_through) values ($1, $2, now())`, session)
 	want[byAgent] = lines(false)
 
@@ -126,6 +135,10 @@ func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 	exec("read two conversations", `insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
 		select $1, reply.reply_to, 'comment', $2, min(reply.created_at) from comments reply where reply.reply_to = any($3::uuid[]) group by reply.reply_to`,
 		session, []string{byConversation, readOn})
+	passedBy, passed := begin()
+	rig.replyAgain(t, project, passedBy)
+	readPast(passed)
+	want[passedBy] = lines(true, passed)
 	exec("leave the time of the conversations alone", `delete from user_agent_reply_read where login = $1`)
 	want[byConversation], want[readOn] = lines(false), lines(true, later)
 
@@ -154,8 +167,8 @@ func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 	if len(answered) != 0 {
 		t.Errorf("the lists name %q too", answered)
 	}
-	if count != 2 {
-		t.Errorf("the agent has %d unread replies, want 2, of %s and %s", count, byNothing, readOn)
+	if count != 3 {
+		t.Errorf("the agent has %d unread replies, want 3, of %s, %s and %s", count, byNothing, readOn, passedBy)
 	}
 
 	pages := "/api/v2/me/threads?kind=reply,agent&state=dismissed&limit=1"
@@ -348,6 +361,95 @@ func TestAReadThroughANarrowCredentialLeavesWhatItHid(t *testing.T) {
 			}
 			mark.write(t, root, replies)
 			rig.wantUnread(t, "after "+name+" through the token", root, replies[mark.reads:]...)
+		})
+	}
+}
+
+// passUnread leaves replies of a conversation unread, and moves the time up to which the person read it past them.
+func (rig seenRig) passUnread(t *testing.T, root string, replies ...string) {
+	t.Helper()
+	apitest.SeedChange(t, rig.database, "read the conversation past the replies", `update user_threads set read_through = now(), passed_unread_replies = $3::uuid[]
+		where login = $1 and thread_id = $2`, seenReader, root, replies)
+	apitest.SeedExec(t, rig.database, "leave the replies out of the older list", `delete from user_agent_reply_read where login = $1 and reply_id = any($2::uuid[])`, seenReader, replies)
+}
+
+// TestAReplyThatIsKeptUnreadIsReadByWhoeverMayReadIt: each mark of a person that covers a reply in passed_unread_replies takes it off,
+// and a mark through a token that may not read the reply leaves it there.
+func TestAReplyThatIsKeptUnreadIsReadByWhoeverMayReadIt(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	agent, hidden := seenSessions[countsPublicProject], seenSessions[countsPrivateProject]
+	rig.makePrivate(t)
+	narrow := rig.narrowToken(t)
+	markAll := func(by seenRig) func(t *testing.T, _ string, _ []string) {
+		return func(t *testing.T, _ string, _ []string) {
+			by.writeMark(t, http.MethodPost, "/api/v1/me/inbox/read", map[string]any{
+				"read_through": testserver.DatabaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano), "kind": []string{"agent"}})
+		}
+	}
+	dismissAndRestore := func(by seenRig) func(t *testing.T, root string, _ []string) {
+		return func(t *testing.T, root string, replies []string) {
+			unread := by.unreadIn(t, root)
+			by.writeMark(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []any{map[string]any{
+				"kind": "message", "id": root, "dismissed": true, "newest_reply": replies[2], "unread_replies": unread}}})
+			by.writeMark(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []any{map[string]any{"kind": "message", "id": root, "dismissed": false}}})
+		}
+	}
+	whileCleared := func(write func(t *testing.T, root string, replies []string)) func(t *testing.T, root string, replies []string) {
+		clearUpTo := func(t *testing.T, at time.Time) {
+			t.Helper()
+			rig.writeMark(t, http.MethodPut, "/api/v1/me/agents/"+agent+"/state", map[string]any{"cleared_before": at.UTC().Format(time.RFC3339Nano)})
+		}
+		return func(t *testing.T, root string, replies []string) {
+			now := testserver.DatabaseNow(t, rig.database.Pool)
+			clearUpTo(t, now)
+			write(t, root, replies)
+			clearUpTo(t, now.Add(-24*time.Hour))
+		}
+	}
+	for name, mark := range map[string]struct {
+		write func(t *testing.T, root string, replies []string)
+		left  []int
+	}{
+		"no mark":                           {func(*testing.T, string, []string) {}, []int{0, 1}},
+		"a read of the first":               {func(t *testing.T, _ string, replies []string) { rig.readReplies(t, replies[0]) }, []int{1}},
+		"a read of the first by the token":  {func(t *testing.T, _ string, replies []string) { narrow.readReplies(t, replies[0]) }, []int{1}},
+		"a read of the third once more":     {func(t *testing.T, _ string, replies []string) { rig.readReplies(t, replies[2]) }, []int{0, 1}},
+		"a mark-all":                        {markAll(rig), nil},
+		"a mark-all by the token":           {markAll(narrow), []int{1}},
+		"a dismissal and its end":           {dismissAndRestore(rig), nil},
+		"a dismissal by the token, its end": {dismissAndRestore(narrow), []int{1}},
+		"a reply of the person": {func(t *testing.T, root string, _ []string) {
+			apitest.WantStatus(t, "the reply", rig.send(t, http.MethodPost, "/api/v1/agents/"+agent+"/messages",
+				map[string]any{"body": "Thank you.", "delivery": "btw", "in_reply_to": root}), http.StatusCreated)
+		}, nil},
+		"a Clear that moves back": {whileCleared(func(*testing.T, string, []string) {}), []int{0, 1}},
+		"a read of the first under a Clear that moves back": {whileCleared(func(t *testing.T, _ string, replies []string) {
+			rig.readReplies(t, replies[0])
+		}), []int{1}},
+		"a read of a newer reply under a Clear that moves back": {whileCleared(func(t *testing.T, root string, _ []string) {
+			rig.readReplies(t, testserver.WriteAgentReply(t, rig.database.Pool, root, "session", agent, testserver.DatabaseNow(t, rig.database.Pool)))
+		}), nil},
+		"a dismissal by the token, its end, under a Clear that moves back": {whileCleared(dismissAndRestore(narrow)), []int{1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, replies := rig.conversation(t, agent, hidden, agent)
+			rig.readReplies(t, replies[0])
+			rig.passUnread(t, root, replies[0], replies[1])
+			mark.write(t, root, replies)
+			var left, seen []string
+			for _, index := range mark.left {
+				left = append(left, replies[index])
+				if index != 1 {
+					seen = append(seen, replies[index])
+				}
+			}
+			if unread := rig.unreadIn(t, root); !slices.Equal(unread, left) {
+				t.Errorf("after %s the person finds %q unread, want %q", name, unread, left)
+			}
+			if unread := narrow.unreadIn(t, root); !slices.Equal(unread, seen) {
+				t.Errorf("after %s the token finds %q unread, want %q", name, unread, seen)
+			}
 		})
 	}
 }
