@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `GET /api/v2/long-file-search-results` finds uploaded text files by what stands behind their first
+  64 KiB, up to 1 MiB: each file once, with the passage that matches best. The search on the page shows
+  them under its results, headed "Further back in long files", and shows its results without waiting for
+  them. Where `DISPATCH_FILE_SEARCH` is `off`, nothing of this is read or shown.
+  Migration `20270102041116` adds the table `file_text_pieces`, which takes about half the size
+  of the text of the files longer than 64 KiB, its index included. Dispatch fills it for the files stored
+  before, the newest first, and the fill keeps to a pace that `file_text_pieces_fill` sets; the guide on
+  backfills says how to pause it.
+time: 2027-01-02T05:00:00Z
+custom:
+    Issue: INFRA-9261

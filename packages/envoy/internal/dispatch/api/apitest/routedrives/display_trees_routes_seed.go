@@ -162,6 +162,15 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 	apitest.ReviewDocument(t, f.Tour.Handler, document.ID, apitest.DrivePerson, "approved", "The **reviewed** branch is ready.")
 }
 
+func (w *DriveWorld) SeedLongFile(t *testing.T) {
+	t.Helper()
+	testserver.UploadFileVersion(t, w.Rig.Handler, w.Values["issue"], "ledger.log", "text/plain",
+		[]byte(strings.Repeat("a row of the ledger\n", 5000)+"the **drive** stopped\n"))
+	if wrote, err := w.Raw.WriteFreshFilePieces(t.Context()); err != nil || !wrote {
+		t.Fatalf("write the pieces of a long file, which the search finds by its later text: wrote %t, %v", wrote, err)
+	}
+}
+
 func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	t.Helper()
 	issue, notes := w.Values["issue"], w.Values["notes"]

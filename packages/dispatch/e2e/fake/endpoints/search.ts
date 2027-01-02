@@ -1,6 +1,6 @@
 import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 
-import { searchResponse } from "../../../web/src/__tests__/search-fixture";
+import { longFilesResponse, searchResponse } from "../../../web/src/__tests__/search-fixture";
 import { getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import type { Issue, World } from "../world";
 
@@ -77,4 +77,10 @@ export const searchResults = getEndpoint(
     );
   },
   ["keywords_only", "number_project", "q"]
+);
+
+export const longFileSearchResults = getEndpoint(
+  "/api/v2/long-file-search-results",
+  () => longFilesResponse(),
+  ["author", "from", "offset", "project", "q", "status"]
 );

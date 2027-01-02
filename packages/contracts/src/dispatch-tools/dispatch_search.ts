@@ -1,4 +1,4 @@
-import { SEARCH_BROADENED_NOTICE } from "../dispatch-api-constants";
+import { LONG_FILES_HEADING, SEARCH_BROADENED_NOTICE } from "../dispatch-api-constants";
 import { SEARCH_KINDS, SEARCH_QUERY_MAX } from "../dispatch-tools-constants";
 import {
   asOfArgument,
@@ -37,7 +37,9 @@ export function dispatch_search() {
       "Ask matches show their state and any answer, with its author, time, options and text. A closed ask can show its last answer.\n\n" +
       `Dispatch caps the live keyword count at ${SEARCH_TOTAL_CAP} and adds results the keyword count misses. A + marks a count that stopped there or ran out of time. ` +
       "Continue with the offset in `Next page:` until that line is absent. Narrow the query or name a project to reach other matches. " +
-      "Changes between pages can repeat or skip a match. " +
+      "Changes between pages can repeat or skip a match.\n\n" +
+      `Below the results, "${LONG_FILES_HEADING}" lists the first 5 uploaded text files that match by what comes after their first 64 KiB, and says how many more match. ` +
+      "A search with an offset above 0, at a past time, or of kinds without document leaves this list out.\n\n" +
       "On SEARCH_BUSY or SEARCH_TIMEOUT, continue without a search result. Do not retry or reword that search. " +
       "dispatch issue and dispatch ask run their own related-item checks.",
     arguments: (z) => ({

@@ -52,11 +52,11 @@ func deleteSearchFile(id string) []searchItemsStatement {
 
 // TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency: writes of each of seven kinds reach
 // search_items within 2 s at that kind's own 95th percentile, over at least 40 writes of it: an
-// issue, a document, a comment, an ask, a message, a file through this build's upload route, and a
-// file version of the release before, whose text the extractor writes. A file's deletions are
-// counted apart. An upload's time starts at its request, and every other write's at its commit. It is
-// a service level read on a quiet machine, so it runs only where
-// DISPATCH_BENCH_TIMING is set (benchtime.Timing).
+// issue, a document, a comment, an ask, a message of the release before, which the table holds as
+// its comment, a file through this build's upload route, and a file version of the release before,
+// whose text the extractor writes. A file's deletions are counted apart. An upload's time starts at
+// its request, and every other write's at its commit. It is a service level read on a quiet machine,
+// so it runs only where DISPATCH_BENCH_TIMING is set (benchtime.Timing).
 //
 // Negative control: an extractor that takes its rows every 5 s (fileTextFreshGap) fails the versions
 // of the release before.
@@ -195,10 +195,10 @@ func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 			item.change = []searchItemsStatement{settleSearchAsk(item.key.id, "An answer, "+item.changed+".")}
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from asks where id = $1`, item.key.id)}
 		case 4:
-			item.kind, item.key = "a message", searchItemKey{"message", uuid.NewString()}
+			item.kind, item.key = "a message of the release before", searchItemKey{"comment", uuid.NewString()}
 			item.insert = []searchItemsStatement{insertSearchMessage(item.key.id, "A message, "+item.inserted+".")}
 			item.change = []searchItemsStatement{searchItemsSQL(`update messages set body = $2, edited_at = now() where id = $1`, item.key.id, "A message, "+item.changed+".")}
-			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from messages where id = $1`, item.key.id)}
+			item.deletion = []searchItemsStatement{searchItemsSQL(`update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`, item.key.id)}
 		case 5:
 			item.kind, item.key = "an upload", searchItemKey{kind: "document"}
 			item.upload = fmt.Sprintf("latency-upload-%03d.log", i)
@@ -245,7 +245,9 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 				return deleteSearchFile(item.key.id)
 			}
 			return item.deletion
-		}, nil, func(_ searchItemsLatencyItem, _ searchItemState, held bool) bool { return !held }},
+		}, nil, func(_ searchItemsLatencyItem, state searchItemState, held bool) bool {
+			return !held || strings.TrimSpace(state.text) == ""
+		}},
 	} {
 		var waiting []pending
 		began := time.Now()

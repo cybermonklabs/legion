@@ -19,6 +19,7 @@ func newDriveWorld(t *testing.T) *routedrives.DriveWorld {
 	world.SeedReportReads(t)
 	world.SeedWorkflowReads(t)
 	world.SeedOutsideGrantRead(t)
+	world.SeedLongFile(t)
 	testserver.AwaitSettledDocuments(t, world.Raw)
 	world.As(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	testserver.AwaitSettledDocuments(t, world.Raw)

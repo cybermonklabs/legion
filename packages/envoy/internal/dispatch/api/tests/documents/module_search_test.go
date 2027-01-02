@@ -6,16 +6,19 @@ import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[string]deletedDocumentAnswer{
 	"GET /api/v2/search-results":                   answerListed,
+	"GET /api/v2/long-file-search-results":         answerListed,
 	"POST /api/v2/projects/{key}/related-searches": answerListed,
 })
 
 var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"GET /api/v2/search-results":                   sentAt(bothDocuments, nil, nil),
+	"GET /api/v2/long-file-search-results":         sentAt(bothDocuments, nil, nil),
 	"POST /api/v2/projects/{key}/related-searches": sentAt(bothDocuments, projectTarget("v2", "/related-searches"), fixed(relatedText)),
 })
 
 var _ = apitest.AddRows(deletedListings, "deletedListings", map[string]deletedListing{
 	"GET /api/v2/search-results":                   {documentHit, true},
+	"GET /api/v2/long-file-search-results":         {documentHit, false},
 	"POST /api/v2/projects/{key}/related-searches": {documentHit, true},
 })
 

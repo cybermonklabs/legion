@@ -29,13 +29,8 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bo
 	response := searchPage{SearchResponse: displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}}
 	for rows.Next() {
 		var result displaymodel.SearchResult
-		var kind, ownerKind, id, indexed, passageID, headline, source *string
-		var start, stop string
-		var pairFree bool
-		var windowStart int
-		var originText *string
-		var originPieces []string
-		var headlineParts, textParts *string
+		var kind, ownerKind, id, indexed, passageID *string
+		var snippet searchSnippetRow
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
@@ -61,16 +56,16 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bo
 			&blockID,
 			&matchBlockID,
 			&rank,
-			&headline,
-			&source,
-			&start,
-			&stop,
-			&pairFree,
-			&windowStart,
-			&originText,
-			&originPieces,
-			&headlineParts,
-			&textParts,
+			&snippet.headline,
+			&snippet.source,
+			&snippet.start,
+			&snippet.stop,
+			&snippet.pairFree,
+			&snippet.windowStart,
+			&snippet.originText,
+			&snippet.originPieces,
+			&snippet.headlineParts,
+			&snippet.textParts,
 			&response.TotalCapped,
 			&indexed,
 			&passageID,
@@ -116,36 +111,7 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bo
 		if slug != nil {
 			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: *name}
 		}
-		headlineText := core.Deref(headline)
-		mode := texttrees.ModeOfKind(result.Kind)
-		setBackInto := core.Deref(source)
-		if !pairFree {
-			setBackInto = ""
-		}
-		if headlineParts != nil && textParts != nil && pairFree && strings.Contains(*headlineParts, start) {
-			if parts, ok := pmdoc.PartsHeadline(*headlineParts, *textParts, setBackInto, start, stop); ok {
-				headlineText = parts
-			}
-		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
-		result.Snippet = markSnippet(snippet.Markdown, start, stop)
-		if trees {
-			var tree json.RawMessage
-			var eligible []int
-			var err error
-			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				err = errors.New("search snippet origin: ask source has no authored pieces")
-			} else {
-				tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, core.Deref(source), start, stop, mode,
-					pmdoc.SearchSource{Text: core.Deref(originText), WindowStart: windowStart, Pieces: originPieces})
-			}
-			if err != nil {
-				slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
-				tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
-			}
-			result.SnippetTree = displaymodel.DisplayTree(tree)
-			result.SnippetTreeTaskComments = eligible
-		}
+		snippet.writeOn(&result, trees)
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)
 	}
@@ -153,6 +119,49 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bo
 		return searchPage{}, err
 	}
 	return response, nil
+}
+
+type searchSnippetRow struct {
+	headline, source         *string
+	start, stop              string
+	pairFree                 bool
+	windowStart              int
+	originText               *string
+	originPieces             []string
+	headlineParts, textParts *string
+}
+
+func (row searchSnippetRow) writeOn(result *displaymodel.SearchResult, trees bool) {
+	headlineText := core.Deref(row.headline)
+	mode := texttrees.ModeOfKind(result.Kind)
+	setBackInto := core.Deref(row.source)
+	if !row.pairFree {
+		setBackInto = ""
+	}
+	if row.headlineParts != nil && row.textParts != nil && row.pairFree && strings.Contains(*row.headlineParts, row.start) {
+		if parts, ok := pmdoc.PartsHeadline(*row.headlineParts, *row.textParts, setBackInto, row.start, row.stop); ok {
+			headlineText = parts
+		}
+	}
+	cut := pmdoc.SearchSnippet(headlineText, setBackInto, row.start, row.stop, mode)
+	result.Snippet = markSnippet(cut.Markdown, row.start, row.stop)
+	if trees {
+		var tree json.RawMessage
+		var eligible []int
+		var err error
+		if result.Kind == "ask" && row.originText != nil && row.originPieces == nil {
+			err = errors.New("search snippet origin: ask source has no authored pieces")
+		} else {
+			tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(cut, core.Deref(row.source), row.start, row.stop, mode,
+				pmdoc.SearchSource{Text: core.Deref(row.originText), WindowStart: row.windowStart, Pieces: row.originPieces})
+		}
+		if err != nil {
+			slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
+			tree, eligible = pmdoc.DisplaySnippetJSON(cut.Markdown, row.start, row.stop, mode), nil
+		}
+		result.SnippetTree = displaymodel.DisplayTree(tree)
+		result.SnippetTreeTaskComments = eligible
+	}
 }
 
 func markSnippet(headline, start, stop string) string {

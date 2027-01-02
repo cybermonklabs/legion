@@ -53,13 +53,18 @@ export interface ResultGroup {
   readonly results: SearchResult[];
 }
 
+export function ownerId(owner: SearchOwner): string {
+  return owner.kind === "issue"
+    ? `issue:${owner.key ?? ""}`
+    : `document:${owner.artifact_id ?? ""}`;
+}
+
 export function groupResults(results: readonly SearchResult[]): ResultGroup[] {
   const groups = new Map<string, ResultGroup>();
 
   for (const result of results) {
     const { owner } = result;
-    const ownerKey =
-      owner.kind === "issue" ? `issue:${owner.key ?? ""}` : `document:${owner.artifact_id ?? ""}`;
+    const ownerKey = ownerId(owner);
     const group = groups.get(ownerKey);
     if (group === undefined) {
       groups.set(ownerKey, { owner, results: [result] });
@@ -90,4 +95,8 @@ export function kindLabel(kind: string): string {
 
 export function optionId(result: SearchResult): string {
   return `search-option-${result.kind}-${result.id}`;
+}
+
+export function longFileOptionId(result: SearchResult): string {
+  return `search-option-long-file-${result.id}`;
 }

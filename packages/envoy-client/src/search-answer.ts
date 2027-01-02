@@ -2,6 +2,11 @@ import {
   type AskAnswer,
   type AskResolution,
   actorActText,
+  LONG_FILES_FAILED_NOTICE,
+  LONG_FILES_FILLING_NOTICE,
+  LONG_FILES_HEADING,
+  longFilesOnlyNotice,
+  longFilesTimedOutNotice,
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -15,6 +20,7 @@ import {
   searchWordsLeftOutNotice,
   snippetText,
 } from "@legion/contracts";
+import type { LongFileSearchResults } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, withEditedMark } from "./actor-text";
 import { dispatchWordsText } from "./ask-answer";
 import { leftOutWords } from "./dispatch-commands/as-of";
@@ -132,18 +138,78 @@ const searchDegradationNotice = new Map<string, string>([
   ],
 ]);
 
+export type LongFilesRead = LongFileSearchResults | "failed";
+
+interface SearchAnswerText {
+  readonly text: string;
+  readonly details: Record<string, unknown>;
+}
+
+function longFilesLeftLines(
+  { state, total, total_capped }: LongFileSearchResults,
+  shown: number
+): string[] {
+  const left = total - shown;
+  const reach = "narrow the query or name a project to reach them.";
+  if (left > 0) {
+    const counted = `${total_capped === true ? "At least " : ""}${left} more long`;
+    return [`${counted} ${left === 1 ? "file matches" : "files match"}; ${reach}`];
+  }
+  return total_capped === true && state === "read" ? [`More long files can match; ${reach}`] : [];
+}
+
+function longFilesLines(longFiles: LongFilesRead, linkBase: string | undefined): string[] {
+  if (longFiles === "failed") return [LONG_FILES_FAILED_NOTICE];
+  const { filling, state } = longFiles;
+  const items = longFiles.items ?? [];
+  const notes = [
+    ...(state === "timed_out" ? [longFilesTimedOutNotice(items.length)] : []),
+    ...(filling ? [LONG_FILES_FILLING_NOTICE] : []),
+  ];
+  if (items.length === 0) return notes.length === 0 ? [] : [LONG_FILES_HEADING, ...notes];
+  return [
+    LONG_FILES_HEADING,
+    ...notes,
+    ...items.map((item) => searchResultLine(item, linkBase, undefined)),
+    ...longFilesLeftLines(longFiles, items.length),
+  ];
+}
+
 export function searchAnswer(
   search: SearchAnswerRead,
   query: string,
   offset: number | undefined,
   linkBase: string | undefined,
-  asOf?: string
-): { readonly text: string; readonly details: Record<string, unknown> } {
+  asOf?: string,
+  longFiles?: LongFilesRead
+): SearchAnswerText {
+  const noResults =
+    typeof longFiles === "object" && (longFiles.items ?? []).length > 0
+      ? longFilesOnlyNotice(query)
+      : `No results for "${query}".`;
+  const answer = resultsAnswer(search, query, offset, linkBase, asOf, noResults);
+  if (longFiles === undefined) return answer;
+  return {
+    text: [answer.text, ...longFilesLines(longFiles, linkBase)].join("\n"),
+    details: {
+      ...answer.details,
+      long_files: longFiles === "failed" ? { state: longFiles } : longFiles,
+    },
+  };
+}
+
+function resultsAnswer(
+  search: SearchAnswerRead,
+  query: string,
+  offset: number | undefined,
+  linkBase: string | undefined,
+  asOf: string | undefined,
+  noResults: string
+): SearchAnswerText {
   const results = search.results ?? [];
   const count = results.length;
   const lines = results.map((result) => searchResultLine(result, linkBase, asOf));
   const noun = count === 1 ? "result" : "results";
-  const noResults = `No results for "${query}".`;
   const degraded = searchDegradationNotice.get(search.degraded ?? "");
   const rerankFallback = search.rerank_fallback;
   const rerankNotice =
