@@ -17,25 +17,18 @@ const ReportCommand = "dispatch report"
 
 // Task is a task of a plan, as far as its report depends on it.
 type Task struct {
-	Role string
-	// Type is the type of the task as Dispatch has it, and Dispatch decides by it. A task of a role that the
-	// repository defines can have none there. RoleType is then the type of its role.
-	Type     string
-	RoleType string
-	// Production is a check of a merge in production.
-	Production bool
-	// Revision, Repository and PullRequest are where the task's launch is placed.
-	Revision    string
-	Repository  string
-	PullRequest int
-	// Judges are the IDs of the tasks whose work this task passes or fails.
-	Judges []string
-	// Delivers says that Dispatch made this task to merge the work of another one.
+	Role          string
+	Type          string
+	RoleType      string
+	Production    bool
+	Revision      string
+	Repository    string
+	PullRequest   int
+	Judges        []string
 	Delivers      bool
 	ReportOwnPull bool
 }
 
-// reportField is one field of a report: its name, a value to show and what the agent puts there.
 type reportField struct {
 	name  string
 	value any
@@ -72,7 +65,6 @@ func (t Task) ReportSection() string {
 	return text.String() + form.after + "\nIf the command refuses the report, correct what it names and run it again. After the report, end your turn."
 }
 
-// form follows the order of Dispatch's own rules: what the task is for decides before the role does.
 func (t Task) form() reportForm {
 	kind := cmp.Or(t.Type, t.RoleType)
 	switch {
@@ -87,7 +79,6 @@ func (t Task) form() reportForm {
 	case t.Role == "tester" || t.Type == "testing":
 		return t.testForm()
 	case report.IsReviewTaskRole(t.Role, kind), kind == "testing":
-		// Dispatch tests no task without that type of its own: the verdict decides it, as for a review.
 		return t.reviewForm()
 	case t.Role == "merger":
 		return t.judgedForm(t.otherMergerForm())
@@ -100,13 +91,10 @@ func (t Task) form() reportForm {
 	return t.judgedForm(t.withoutHandoff(workForm()))
 }
 
-// producesWork is Dispatch's own rule. A check by any other task names the commit of its launch.
 func (t Task) producesWork() bool {
 	return t.Role == "implementer" || t.Role == "joiner" || t.Type == "implementation" || t.Type == "joining"
 }
 
-// withoutHandoff takes the handoff out of the report of a role that the plan or the repository defines.
-// Dispatch refuses one from such a role.
 func (t Task) withoutHandoff(form reportForm) reportForm {
 	if report.HandoffPhase(t.Role) == "" {
 		form.fields = slices.DeleteFunc(form.fields, func(f reportField) bool { return f.name == "body" })
@@ -114,8 +102,6 @@ func (t Task) withoutHandoff(form reportForm) reportForm {
 	return form
 }
 
-// judgedForm adds the verdict to the report of other work whose task also checks a task of the plan.
-// Dispatch takes no report without one from any task that checks another.
 func (t Task) judgedForm(form reportForm) reportForm {
 	if len(t.Judges) == 0 {
 		return form
@@ -151,9 +137,6 @@ func plannerForm() reportForm {
 	}}
 }
 
-// retroForm adds the rating of the plan to what the task itself needs. Dispatch takes both fields of the
-// rating together or neither. The retro that Dispatch makes has no type of its own and checks no task, so
-// it needs no verdict and no commit, although its role has the type of a review.
 func (t Task) retroForm() reportForm {
 	form := reportForm{fields: []reportField{
 		{"summary", "Three lessons are in a comment on the issue. No defect is open.", "what you recorded, and where."},
@@ -181,8 +164,9 @@ func (t Task) testForm() reportForm {
 	}}
 	if report.HandoffPhase(t.Role) != "" {
 		form.fields = append(form.fields, reportField{"body",
-			`{"implementerProof": {"verdict": "verified", "how": "Each recorded result names this commit and the command that it ran."}, "failures": [], "failed": 0}`,
-			"one JSON object, written as text. `implementerProof` is your judgment of the implementer's recorded results: `verified` or `rejected`, and in `how` the reason. " +
+			`{"implementerProof": {"verdict": "verified", "how": "The handoff identifies the submitted commit and gives a command that exercises the retry limit."}, "failures": [], "failed": 0}`,
+			"one JSON object, written as text. In `implementerProof`, judge the implementer's handoff evidence separately from your own check results. " +
+				"Give `verified` or `rejected` in `verdict` and explain why in `how`. Use `rejected` if the handoff evidence is missing or insufficient. " +
 				"`failures` has one `{check, evidence}` for each failure, and `failed` is their number."})
 	}
 	form.after = t.failedTasks()
@@ -236,8 +220,6 @@ func (t Task) productionForm() reportForm {
 	return form
 }
 
-// mergerForm is the report of a merger that Dispatch made for the pull request of a delivered task. Dispatch
-// takes a merge commit from no other.
 func (t Task) mergerForm() reportForm {
 	return reportForm{
 		before: "Report when GitHub shows that the pull request is merged. A place in a merge queue is no merge.\n\n",
@@ -253,7 +235,6 @@ func (t Task) mergerForm() reportForm {
 	}
 }
 
-// otherMergerForm is the report of a merger that the plan itself names, or whose work has no pull request.
 func (t Task) otherMergerForm() reportForm {
 	commit := reportField{"commit", cmp.Or(t.Revision, shownCommit),
 		"the full ID of the head that was merged. If there was nothing to merge, give the commit that you worked on."}
@@ -270,7 +251,6 @@ func (t Task) otherMergerForm() reportForm {
 	}
 }
 
-// checkedCommit is the commit of a check. Dispatch takes no other than the one that the launch is bound to.
 func (t Task) checkedCommit(checked string) reportField {
 	return reportField{"commit", cmp.Or(t.Revision, shownCommit), "the full ID of the commit that you " + checked + ". " + onlyThisCommit(t.Revision)}
 }
@@ -282,7 +262,6 @@ func onlyThisCommit(revision string) string {
 	return "This task is bound to the commit in the form, and Dispatch takes no other."
 }
 
-// failedTasks asks a check of several tasks for the ones that failed. With one, Dispatch knows it.
 func (t Task) failedTasks() string {
 	if len(t.Judges) < 2 {
 		return ""

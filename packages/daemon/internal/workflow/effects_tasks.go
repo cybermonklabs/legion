@@ -357,7 +357,7 @@ const ownerAcceptanceGuidance = "\n\nRead the current issue record and decision 
 	"For a stack, wait until the prerequisite merges and the pull request targets the default branch. " +
 	"Read the `base-merged` notice if Legion tracks the prerequisite. Otherwise confirm the merge on GitHub. Read the diff from that merge. " +
 	"On a repeated notice, check the current phase and approved version. For a parent, confirm that the tested base contains each needed child merge. " +
-	"Check that a role independent of any neutral cleanup judged the carried results. Record each passing check that you decide before `sign_off`. " +
+	"At a cleanup commit, confirm that the assigned checker ran every applicable manual check and its negative control again and recorded each result there. Record each passing check that you decide before `sign_off`. " +
 	"If a requirement is unmet, use `request_backward_move`. Give the approved version and requirement."
 
 func WithOwnerAcceptanceGuidance(task string) string {
