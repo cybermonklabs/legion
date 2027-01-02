@@ -19,8 +19,8 @@ body: |-
   The daemon now ends the pod through the Kubernetes Eviction API, with the pod's UID as a
   precondition, and suspends the Sandbox only after the eviction is accepted. A disruption
   budget that refuses the eviction keeps the pod until a later sweep. The daemon's role needs
-  `create` on `pods/eviction`; an admission policy that keeps the daemon's evictions in its own
-  project is in docs/site/src/content/docs/legion/running-legion.md, under the daemon's identity.
+  `create` on `pods/eviction`. Before granting it, install the admission controls described
+  under the daemon's identity in docs/site/src/content/docs/legion/running-legion.md.
 time: 2026-12-31T06:45:03Z
 custom:
   Issue: INFRA-3570

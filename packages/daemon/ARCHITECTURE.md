@@ -1167,7 +1167,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
   A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
-  An admission policy keeps the daemon's evictions in its own project (`docs/site/src/content/docs/legion/running-legion.md`, "An identity for the daemon", gives it).
+  Admission keeps the daemon's evictions in its own project (`docs/site/src/content/docs/legion/running-legion.md` describes the validating webhook and the operator's requirement).
   The replacement asks once more, under the pod's own launch turn and immediately before it acts, whether it is still due.
   A hold found then, or a turn that a role of the issue started after the replacement began, aborts it: nothing is evicted, the round stays open, and the next sweep decides again.
   A 404 or a 409 means the pod of that name is not the pod the round named, and the daemon does nothing to it.
