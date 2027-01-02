@@ -164,7 +164,7 @@ func (p *Program) hold(l *linked, own func(pkg string) bool, whole bool) (err er
 	return nil
 }
 
-// left reads the packages in the list that the go command made for the linker.
+// left finds the list of packages that the go command made for the linker, and read reads the files of all of them.
 func left(dir string, own func(pkg string) bool) (*Program, error) {
 	lists, err := filepath.Glob(filepath.Join(dir, "go-build*", "b*", "importcfg.link"))
 	if err != nil || len(lists) == 0 {
@@ -173,7 +173,11 @@ func left(dir string, own func(pkg string) bool) (*Program, error) {
 	if len(lists) > 1 {
 		return nil, fmt.Errorf("the go command linked %d programs, not one", len(lists))
 	}
-	text, err := os.ReadFile(lists[0])
+	return read(lists[0], own)
+}
+
+func read(list string, own func(pkg string) bool) (*Program, error) {
+	text, err := os.ReadFile(list)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +190,7 @@ func left(dir string, own func(pkg string) bool) (*Program, error) {
 			continue
 		}
 		if !filepath.IsAbs(file) {
-			file = filepath.Join(filepath.Dir(lists[0]), file)
+			file = filepath.Join(filepath.Dir(list), file)
 		}
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -200,7 +204,7 @@ func left(dir string, own func(pkg string) bool) (*Program, error) {
 		}
 	}
 	if ours == 0 {
-		return nil, fmt.Errorf("%s names no package of this project", lists[0])
+		return nil, fmt.Errorf("%s names no package of this project", list)
 	}
 	return p, p.link()
 }

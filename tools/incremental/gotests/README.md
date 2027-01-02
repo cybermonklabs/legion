@@ -50,6 +50,8 @@ It runs again when one of these is another one than in its last run:
   Another name for a function or a type does count, for the functions that name it.
   The compiler can make something else of a function after an edit elsewhere: it builds small functions into those that call them, and by that it also
   decides what goes on the heap. Then the function counts as changed. A test sees it when it counts allocations with `testing.AllocsPerRun`.
+  `gotests` reads this out of the files that the compiler left, and looks for each part that it takes in the built program. A part that the program does not
+  have in the same way counts as changed in each new program, and `gotests` names it with the reason. A variable that `-ldflags=-X` sets is such a part.
 - A file, directory or variable that it asked for. This holds from the start of the process to its end.
 - A line number or the name of a function without a name, where the process was told of one, such as in a stack.
 

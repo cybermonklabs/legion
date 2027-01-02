@@ -119,12 +119,14 @@ func (v *proof) find(o *object, i int) error {
 	if name := o.entry(i); name != nil {
 		return v.copyAt(name, first.at, false)
 	}
+	// Functions that the compiler names by their content can differ and have one name, such as those that it makes for a defer in a generic function.
+	several := len(more) > 0 || i >= o.starts[1] && i < o.starts[3]
 	for _, one := range append([]stand{first}, more...) {
-		if len(more) == 0 || v.fits(n, one.at) {
+		if !several || v.fits(n, one.at) {
 			return v.stands(n, one.at, false)
 		}
 	}
-	// The program has other functions by that name and not this one. Where it does have it, it is a stranger (strangers).
+	// The program has others by that name and not this one. Where it does have it, it is a stranger (strangers).
 	return nil
 }
 
@@ -420,7 +422,7 @@ func (v *proof) leads(o *object, what []byte, r ref, at uint64) (to uint64, know
 		}
 		return here&^0xfff + uint64(far<<12) + low - add, false, nil
 	}
-	return 0, false, errUnknown
+	return 0, false, fmt.Errorf("%w: kind %d, %d bytes", errUnknown, kind, size)
 }
 
 // fixedARM gives the bits of an instruction that the linker leaves as they are. A place is one instruction, or two that make an address together.
