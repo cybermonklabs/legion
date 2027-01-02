@@ -389,14 +389,22 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		b.retireBuild(s, ended, endErr)
 		return stagingCAS(ended, endErr)
 	}
-	if err != nil {
-		if reason := buildStallReason(s, dbNow); reason != "" {
-			if ended, endErr := b.endStalledBuild(ctx, s, reason, err); ended || endErr != nil {
-				if ended {
-					b.buildPassFailed.Delete(s.Repo)
-				}
-				return ended, endErr
-			}
+	if err == nil {
+		return false, nil
+	}
+	if reason := buildStallReason(s, dbNow); reason != "" {
+		ended, endErr := b.endStalledBuild(ctx, s, reason, err)
+		if ended {
+			b.buildPassFailed.Delete(s.Repo)
+			return true, nil
+		}
+		if endErr != nil {
+			err = endErr
+		}
+	}
+	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) {
+		if lost, lossErr := b.loseUnendedTest(ctx, s, dbNow); lost || lossErr != nil {
+			return lost, lossErr
 		}
 	}
 	return false, err
@@ -499,10 +507,12 @@ func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow
 // or how it ended. The bot binds the push's run where GitHub lists it, and the run feeds only
 // recovery, a failure's evidence and the clock of the wait for a listed check that is missing or
 // still runs: from the run's completion (checkWaits), from the start grace where the bot cannot see
-// the push's run, bound or not, and up to the run limit (StagingRunLimit) while the run runs. A
-// check that has not ended then, or a verdict the bot still cannot read, has no result (spec, what
-// must pass on a test branch), and the bot tests the same commit again. A failed listed check fails
-// the group once the run's jobs and end show no lost or cancelled work that explains it (spec R3);
+// the push's run, and up to the push's test limit (githubRunLimit) while the run runs. A check that
+// has not ended then, or a verdict the bot still cannot read, has no result (spec, what must pass on
+// a test branch), and the bot tests the same commit again. A run that the bot bound, and whose reads
+// then fail, is a started run whose reads fail: the pass fails, and at the test limit the run is
+// lost (loseUnendedTest). A failed listed check fails the group once the run's jobs and end show no
+// lost or cancelled work that explains it (spec R3);
 // a failed status, a failed check run of another App, or a failed check of another Actions run, is
 // no job of the run: no lost or cancelled job of the run explains it, nor the run's own end. A
 // later push tests the same commit again, which still holds the earlier push's checks: it judges
@@ -566,32 +576,37 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return b.cancelStaging(ctx, s, push, works, []int{}, PushOutsideCancel)
 	}
 	// ended is whether the push's wait has ended: both waits (checkWaits) after its run's
-	// completion (completedAt), or the run limit after the send while the run has not completed.
+	// completion (completedAt), or the test limit (githubRunLimit) while the run has not completed.
 	ended := func() bool {
 		if push.CompletedAt.IsZero() {
-			return dbNow.Sub(push.SentAt) >= StagingRunLimit
+			return !dbNow.Before(githubRunLimit(push))
 		}
 		return dbNow.Sub(completedAt) >= b.checkWaits()
 	}
+	// readLost is whether a read that still fails where the push's wait ended gives the push no
+	// result here: both waits after the run's completion. Before the run's completion, the read
+	// fails the pass, and at the test limit the run is lost (loseUnendedTest).
+	readLost := func() bool { return !push.CompletedAt.IsZero() && ended() }
 	// judge judges the checks with what the bot read of the run, and gives the push no result
-	// where its wait ended on a read of the failure's evidence that still fails. Any other end with
-	// no verdict keeps the push and its run: a judgment of the window that has not come, a peer
-	// read that is pending, or a store write that failed waits for the next step, and the stall
-	// bounds still apply.
+	// where its wait ended after the run's completion on a read of the failure's evidence that still
+	// fails. Any other end with no verdict keeps the push and its run: a judgment of the window that
+	// has not come, a peer read that is pending, or a store write that failed waits for the next
+	// step, and the stall bounds and the test limit still apply.
 	judge := func(jobs []RunJob, failedJobs []FailedJob) (bool, error) {
-		waitEnded := ended()
-		moved, err := b.judgeStagingChecksRun(ctx, s, push, checks, jobs, failedJobs, storedTimeout, waitEnded, dbNow, cache)
-		if moved || !waitEnded || !unreadEvidence(err) {
+		moved, err := b.judgeStagingChecksRun(ctx, s, push, checks, jobs, failedJobs, storedTimeout, ended(), dbNow, cache)
+		if moved || !readLost() || !unreadEvidence(err) {
 			return moved, err
 		}
 		return lostWork(lostChecks()...)
 	}
-	// unseenEnded is where the bot cannot see the push's run, bound or not, after the start grace
-	// and both waits for a check (CheckWait) from the send: the run has no result, as a check that
-	// never ended. lostStart is where a listing names no run of the push past the start grace while
-	// no listed check runs: the run never started.
+	// unseenEnded is where the bot cannot see the push's run after the start grace and both waits
+	// for a check (CheckWait) from the send: the run has no result, as a check that never ended. A
+	// bound run whose listing fails is not unseen so: its reads fail, and it waits for its test
+	// limit. lostStart is where a listing names no run of the push past the start grace while no
+	// listed check runs: the run never started.
 	unseen := completionErr != nil || pushRun.ID == 0
-	unseenEnded := unseen && push.CompletedAt.IsZero() && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace+b.checkWaits()
+	unseenEnded := unseen && !(push.Run != 0 && completionErr != nil) && push.CompletedAt.IsZero() &&
+		dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace+b.checkWaits()
 	lostStart := completionErr == nil && pushRun.ID == 0 && push.CompletedAt.IsZero() && !storedTimeout &&
 		dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace && !(readable && checks.Running)
 	var judgeErr error
@@ -640,9 +655,11 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if state == RunGreen {
 		return judge(nil, nil)
 	}
-	// runLimit is where the push's run still runs at its limit: a listed check that has not ended
-	// then has no result. A failed check is judged with the run's jobs first.
-	runLimit := push.CompletedAt.IsZero() && !noResult && !storedTimeout && dbNow.Sub(push.SentAt) >= StagingRunLimit
+	// runLimit is where the push's run still runs at its test limit while the bot reads the run and
+	// the checks of the list: a listed check that has not ended then has no result. A failed check is
+	// judged with the run's jobs first. A read that fails there fails the pass instead, and the run
+	// is lost (loseUnendedTest).
+	runLimit := push.CompletedAt.IsZero() && !noResult && !storedTimeout && completionErr == nil && checksErr == nil && ended()
 	if runLimit && state != RunRed {
 		return lostWork(lostChecks()...)
 	}
@@ -680,7 +697,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			return lost(nil)
 		case unseenEnded:
 			return lostWork(lostChecks()...)
-		case ended():
+		case readLost():
 			return lostWork(unreadJobsWork)
 		}
 		return false, errors.Join(completionErr, checksErr, judgeErr, err)
@@ -732,7 +749,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			switch {
 			case noResult:
 				return lost(jobs)
-			case unseenEnded || ended():
+			case unseenEnded || readLost():
 				return lostWork(unreadEvidenceWork)
 			}
 			return false, err
@@ -759,8 +776,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	}
 	if push.CompletedAt.IsZero() || !readable {
 		// The run runs, or the bot cannot read the checks of the list: it waits, for the run up to
-		// its limit, and after the run's completion for both waits.
-		if ended() {
+		// its test limit, and after the run's completion for both waits. A read that fails before the
+		// run's completion fails the pass, and the test limit loses the run (loseUnendedTest).
+		if ended() && (checksErr == nil || readLost()) {
 			return lostWork(lostChecks()...)
 		}
 		return false, checksErr
@@ -1064,6 +1082,10 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	if !ok {
 		return true, nil
 	}
+	return b.runAgainAfterLoss(ctx, s, push, works, named, reason)
+}
+
+func (b *Bot) runAgainAfterLoss(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
 	if noResultRuns(s, push.N) >= CancelLimit {
 		numbers := make([]int, len(s.Members))
 		for i, m := range s.Members {

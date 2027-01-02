@@ -218,10 +218,10 @@ func TestStagingAnUnlistedRunHasNoResultAfterBothWaits(t *testing.T) {
 	}
 }
 
-// A sent push whose listed checks have not ended six hours after its push (StagingRunLimit), while
-// its run still runs, has no result (spec, what must pass on a test branch): the bot tests the same
-// commit again, at most twice, and not before the limit. After the third run the group ends as
-// cancelled three times, and no staging ends as stalled.
+// A sent push whose listed checks have not ended at its test limit, 6 hours 30 minutes after its
+// send, while its run still runs and the bot's reads answer, has no result (spec, what must pass on
+// a test branch): the bot tests the same commit again, at most twice, and not before the limit.
+// After the third run the group ends as cancelled three times, and no staging ends as stalled.
 func TestStagingASentPushWithNoCompletionHasNoResultAtItsLimit(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -236,11 +236,11 @@ func TestStagingASentPushWithNoCompletionHasNoResultAtItsLimit(t *testing.T) {
 		if len(s.Pushes) != n || s.Pushes[n-1].Run != int64(n*100) || !s.Pushes[n-1].CompletedAt.IsZero() || s.Verdict != "" {
 			t.Fatalf("staging = %+v; want push %d with its bound run that runs", s, n)
 		}
-		age(s, n, "5 hours 59 minutes")
+		age(s, n, "6 hours 29 minutes")
 		if got := r.steps(t, 1); got.Verdict != "" || len(got.Pushes) != n {
 			t.Fatalf("staging = %+v; want push %d still waited for before its limit", got, n)
 		}
-		age(s, n, "6 hours 1 minute")
+		age(s, n, "6 hours 31 minutes")
 		got := r.steps(t, 1)
 		if got.Cancels[mergebot.CIOKCheck] != n || got.Verdict == mergebot.StagingStalled {
 			t.Fatalf("staging = %+v; want push %d with no result at its limit, naming %s", got, n, mergebot.CIOKCheck)
