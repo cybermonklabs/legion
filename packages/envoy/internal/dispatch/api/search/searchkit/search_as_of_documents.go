@@ -23,7 +23,7 @@ func searchAsOfWordsOf(query string) string {
             from q cross join lateral regexp_matches(` + query + `, '''((?:[^'']|'''')*)''', 'g') found)`
 }
 
-var searchAsOfReadableProjects = `array(select p.key from projects p where ` + searchOneProject.ofReadable("p.key") + `)`
+var searchAsOfReadableProjects = `array(select p.key from projects p where ` + searchOneProject.of("p.key") + `)`
 
 func searchAsOfDocumentsWithTheWords(cut string) string {
 	const columns = `select v.artifact_id, v.number, v.created_at, v.words_no, v.words_version, v.search from document_search v, q`
