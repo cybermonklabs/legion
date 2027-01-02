@@ -74,6 +74,7 @@ func TestADocumentTypedInWithoutAPauseGetsAVersionEachMinute(t *testing.T) {
 		words = append(words, word)
 		fake.Advance(between)
 	}
+	typing.Store(false)
 	during, markdown, _ := latestDocumentVersion(t, database, artifactID)
 	if during == before {
 		t.Fatalf("the document's latest version is still %d after %v of typing with no pause", before, typedFor)
@@ -82,7 +83,6 @@ func TestADocumentTypedInWithoutAPauseGetsAVersionEachMinute(t *testing.T) {
 		t.Fatalf("the version stored during the typing reads %q, want the text its settlement read: %s and not midway01", markdown, words[0])
 	}
 
-	typing.Store(false)
 	waitForLandedAppends(t, service, artifactID)
 	fake.Advance(DefaultSettle)
 	_, markdown, _ = latestDocumentVersion(t, database, artifactID)
