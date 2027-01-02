@@ -523,9 +523,12 @@ const SIDECARS = ["-wal", "-shm", "-journal"];
 
 // Puts the staged index into the index directory and leaves the directory's other files as they are (the .gitignore,
 // the write holder, a daemon's files, a user's files): it folds any write-ahead log of the staged database into it,
-// deletes the old database's sidecars, renames the database into place (one atomic rename over the old one), then the
-// receipt. The index directory and the write holder in it stay at their paths throughout.
-function publishIndex(staging, indexDir) {
+// checks that the receipt can take its path (no directory holds it), sets the old database's sidecars aside, renames
+// the database into place (one atomic rename over the old one), then the receipt. When a step after the check fails,
+// the index directory gets back what it held: the old database (which a hard link in the staging directory keeps
+// until then), its sidecars and its receipt, or no database when it had none. So it never holds a database that its
+// receipt does not name. The index directory and the write holder in it stay at their paths throughout.
+async function publishIndex(staging, indexDir, env) {
   const db = path.join(staging, "codegraph.db");
   if (fs.existsSync(`${db}-wal`)) {
     const handle = new DatabaseSync(db);
@@ -538,9 +541,41 @@ function publishIndex(staging, indexDir) {
       throw new Outcome("error", { reason: "the staged database's log did not fold into it" });
   }
   const target = path.join(indexDir, "codegraph.db");
-  for (const suffix of SIDECARS) fs.rmSync(`${target}${suffix}`, { force: true });
-  fs.renameSync(db, target);
-  fs.renameSync(path.join(staging, "base-receipt.json"), path.join(indexDir, "base-receipt.json"));
+  const receipt = path.join(indexDir, "base-receipt.json");
+  let occupied = false;
+  try {
+    occupied = fs.lstatSync(receipt).isDirectory();
+  } catch {}
+  if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
+  await pausePoint("publish", env);
+  const old = path.join(staging, "codegraph.db.old");
+  let kept = false;
+  let replaced = false;
+  const aside = [];
+  try {
+    try {
+      fs.linkSync(target, old);
+      kept = true;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    for (const suffix of SIDECARS) {
+      try {
+        fs.renameSync(`${target}${suffix}`, `${old}${suffix}`);
+        aside.push(suffix);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    fs.renameSync(db, target);
+    replaced = true;
+    fs.renameSync(path.join(staging, "base-receipt.json"), receipt);
+  } catch (error) {
+    if (replaced && kept) fs.renameSync(old, target);
+    else if (replaced) fs.rmSync(target, { force: true });
+    for (const suffix of aside) fs.renameSync(`${old}${suffix}`, `${target}${suffix}`);
+    throw error;
+  }
   fsyncPath(indexDir);
 }
 
@@ -593,7 +628,7 @@ async function install({ commit, where, raw, env, t, root, indexDir, finish }) {
       removed: counts.removed,
     });
     fs.writeFileSync(path.join(staging, "base-receipt.json"), `${JSON.stringify(receipt)}\n`);
-    publishIndex(staging, indexDir);
+    await publishIndex(staging, indexDir, env);
     await pausePoint("published", env);
     return receipt;
   } finally {
