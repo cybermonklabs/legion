@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "caller_holds": {
+      "type": "boolean"
+    },
+    "check": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "source_attempt": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "ref",
+    "issue",
+    "task",
+    "attempt",
+    "check",
+    "source_attempt",
+    "caller_holds"
+  ],
+  "type": "object"
+}

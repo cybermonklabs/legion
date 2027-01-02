@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "locks": {
+      "items": {
+        "$ref": "#/components/schemas/PushLockV2"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "locks"
+  ],
+  "type": "object"
+}

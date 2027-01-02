@@ -198,10 +198,10 @@ func TestLegionGitJudgesAJJPushThroughTheGitWrapper(t *testing.T) {
 		code, _, stderr := trailerRun(t, filepath.Dir(clone), jjEnv(set), "", jj, append([]string{"-R", clone, "--config", "git.executable-path=" + f.podWrapper}, args...)...)
 		return code, stderr
 	}
-	if code, _, stderr := trailerRun(t, filepath.Dir(clone), jjEnv(), "", jj, "--config", "git.auto-local-bookmark=true", "git", "clone", f.remote, clone); code != 0 {
+	if code, _, stderr := trailerRun(t, filepath.Dir(clone), jjEnv(), "", jj, "git", "clone", f.remote, clone); code != 0 {
 		t.Fatalf("jj git clone = %d: %s", code, stderr)
 	}
-	for _, args := range [][]string{{"new", "legion/work", "-m", "the checker's jj change"}, {"bookmark", "set", "legion/work", "-r", "@"}} {
+	for _, args := range [][]string{{"bookmark", "track", "legion/work", "--remote=origin"}, {"new", "legion/work", "-m", "the checker's jj change"}, {"bookmark", "set", "legion/work", "-r", "@"}} {
 		if code, stderr := jjRun("PUSH_LOCK_HOLDS=false", args...); code != 0 {
 			t.Fatalf("jj %q = %d: %s", args, code, stderr)
 		}
