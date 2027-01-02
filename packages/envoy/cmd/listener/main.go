@@ -1299,7 +1299,8 @@ func main() {
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
 	pushesCtx, stopPushes := context.WithCancel(context.Background())
-	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
+	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
+	wakeStorage := wakeStore{sharedOnly: cfg.HostListener, private: private}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(reports, client)
@@ -1310,7 +1311,6 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
-	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
 	copiesRead := &firstReadiness{}
 	var leaseNow func() *lease
 	if edge == nil {

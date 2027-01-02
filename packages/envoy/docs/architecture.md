@@ -5876,9 +5876,17 @@ it creates on the stream itself, `legion-go-<P>-kept`, filtered on
 
 ### Wake subjects
 
-The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
+The listener reports each wake of a released Legion pod of a public project on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
 Except under `ENVOY_LISTENER_ROLE=host`, it stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake`.
 The host listener shares its publishing grant with sessions and stores only the shared copy, so a refusal on the project subject cannot make it redeliver work it already woke.
+
+A wake that names a private project goes on a project's own subject alone, `notifications.legion.<project token>.wake`, also under `ENVOY_LISTENER_ROLE=host` (`wakeStore.subjects`).
+A wake names a project by the entry of its session, by its role and by its topic.
+So where a session of a public project follows an issue of a private one, the wake goes on the own subject of the session's project.
+Where the listener does not know the session's project while a project is private, the wake goes on the shared subject, and it and its dedupe key name the session and no topic (`wakeStore.hidesTopic`).
+While the listener holds no list of private projects that it may act on, it stores a wake that names a project on the project's own subject, counts it as not stored, and tries again until it can tell whether the shared copy is due.
+A listener that connects as a static NATS user reads no project as private, so it stores every wake as one of a public project.
+
 The shared copy goes first, with the report's key as its logical publication id and dedupe key.
 When the listener stores a project copy, it goes second, with logical publication id `<key>:<project subject>` (`bus.ForwardMsgID`).
 The bus derives each stored `Nats-Msg-Id` from that copy's operation kind and logical id when the key is configured, and otherwise uses its clear logical id.
@@ -5898,7 +5906,7 @@ Where neither read the entry, the wake makes one read within `legionRegistryRead
 The send route makes that read off its answer, so the read delays no answer.
 Each listener reads a followed-topic wake's session entry at most once in each five-minute interval (`followedWakeMemo.project`), within the same 2 s bound.
 
-A wake of no project the listener knows goes on `notifications.legion.wake` alone, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
+A wake of no project the listener knows goes on `notifications.legion.wake` alone, except one whose role names a private project, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
 The cause is `not_a_legion_role` for a role wake whose role names no Legion project, `no_entry` for an agent or followed-topic wake of a session the registry holds no entry for, and `unread` for one whose entry the listener could not read: a read that failed or ran past its bound, a registry that is not open, or an entry that does not decode or names no project token.
 Each listener counts each wake it decides, whether or not its publish then succeeds, so one message that the send route and two durables judge counts three times.
 The listener declares at its start, at 0, the five series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry` and with `unread`.
@@ -5915,11 +5923,11 @@ The key is never the message's own stream message id (`bus.ForwardMsgID`): the w
 The event id of every report is made of its key (`id.Keyed`).
 
 Every wake subject that the listener reports on is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
-The stream also takes a private project's wake subject, `private.<KEY>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`), where the role service alone publishes: it stores the wake of a private project's role there, and on no other subject.
+The stream also takes a private project's wake subject, `private.<KEY>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`), where the role service and the fan-out publish, and no listener does: each stores the wake of a private project there, and on no other subject.
 No session follows it, since a registration stores no topic outside `notifications.` (`sessionFilter`), and the durable acknowledges a message on it unread, without a delivery or a wake (`durableEndsUnread`).
 Each Legion daemon reads the shared subject, its project's public subject, `notifications.legion.<project token>.wake`, and its project's private one, `private.<KEY>.notifications.legion.wake`, each through a durable of its own.
 It applies a wake once by its event id, whichever of them it reads the wake on.
-A daemon that reads `notifications.legion.wake` alone gets every wake that a listener reports too.
+A daemon that reads `notifications.legion.wake` alone gets every wake of a public project that a listener reports too, and none of a private one.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
 
 ### Followed-topic wakes
