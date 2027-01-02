@@ -67,6 +67,9 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 		{"the shared token on GET /api/v2/search-results", searchorigin.V2SearchResults, "/api/v2/search-results",
 			accesslog.KindSharedToken, "", "Bun/1.3.0",
 			fields{"/api/v2/search-results", "shared-token", "", "", "Bun/1.3.0"}},
+		{"a session on GET /api/v2/search", searchorigin.V2Search, "/api/v2/search",
+			accesslog.KindSession, "0a1b2c3d-0000-7000-8000-000000000001", "dispatch/1.5.0 (example-plugin)",
+			fields{"/api/v2/search", "session", "0a1b2c3d-0000-7000-8000-000000000001", "0a1b2c3d-0000-7000-8000-000000000001", "dispatch/1.5.0 (example-plugin)"}},
 		{"a caller nothing noted, with no User-Agent", searchorigin.V1Search, "/api/v1/search",
 			"", "", "",
 			fields{"/api/v1/search", "anonymous", "", "", ""}},
@@ -111,7 +114,7 @@ func TestFromRoutePrefersTheAnswererOriginItsContextCarries(t *testing.T) {
 	if want := (fields{"answerer", "token", "ada@example.com", "", "dispatch/1.4.0 (example-plugin)"}); fieldsOf(asked) != want {
 		t.Fatalf("the asking request's origin = %+v, want %+v", fieldsOf(asked), want)
 	}
-	for _, route := range []searchorigin.Route{searchorigin.V1Search, searchorigin.V1SearchResults, searchorigin.V2SearchResults} {
+	for _, route := range []searchorigin.Route{searchorigin.V1Search, searchorigin.V1SearchResults, searchorigin.V2SearchResults, searchorigin.V2Search} {
 		t.Run(route.String(), func(t *testing.T) {
 			inProcess := request(http.MethodGet, route.String(), "").WithContext(searchorigin.WithAnswerer(context.Background(), asked))
 			if got := served(inProcess, accesslog.KindUser, "bob@example.com", fromRoute(route)); got != asked {

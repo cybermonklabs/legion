@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch milestones can group issues across projects and wait for milestones, issues and asks.
+  Reads show visible issue and ask summaries and count unreadable members and waits. List
+  replacements retain unreadable entries. A milestone keeps its first delivery estimate as
+  the writer updates the expected time.
+time: 2027-01-02T00:08:53Z
+custom:
+  Issue: INFRA-10248

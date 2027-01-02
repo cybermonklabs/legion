@@ -39,6 +39,10 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !s.requireCommentReads(w, r) {
 		return
 	}
+	r, ok := documentkit.Of(s.Server).WithDocumentWriter(w, r)
+	if !ok {
+		return
+	}
 	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "delete")
 	if !ok {
 		return

@@ -115,7 +115,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 		apitest.StoreRankOrder(t, rig.Database, own.Key, "board_rank_alone")
 		testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 		testserver.AwaitBackgroundWrites(t, rig.Served)
-		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
+		ordinaryToken, ordinaryCaller := rig.SubjectsOwnToken(t)
 		ordinary := func(t *testing.T, path string, body any) *httptest.ResponseRecorder {
 			t.Helper()
 			return rig.Serve(ordinaryCaller.Presenting(t, http.MethodPost, path, ordinaryToken, body))

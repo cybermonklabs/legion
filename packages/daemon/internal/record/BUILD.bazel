@@ -454,6 +454,11 @@ go_test_part(
 
 # keep
 exports_files(
-    ["store_outbox_leases.go"],
+    [
+        "intake_failures.go",
+        "selected_claims.go",
+        "store_outbox_catchups.go",
+        "store_outbox_leases.go",
+    ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

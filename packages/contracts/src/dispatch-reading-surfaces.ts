@@ -99,6 +99,9 @@ export type DispatchReadingSurface =
   | "issue-page-history-handoff-data"
   | "issue-page-history-block"
   | "plan-task-line"
+  | "timeline-task-name"
+  | "timeline-output-name"
+  | "timeline-child-title"
   | "spec-decision-line"
   | "document-page-title"
   | "agent-artifact-page-title"
@@ -520,7 +523,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: [
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
       "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.tsx",
-      "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.tsx",
       "packages/dispatch/web/src/features/issue-page/verification-filter/VerificationFilterBody.tsx",
     ],
     proof: [
@@ -534,7 +536,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       },
       {
         file: "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx",
-        test: "a step's needs and serves chips name each block by its first worded block, cut to a chip's room",
+        test: "under Tasks a step names the statement it serves and, as Also under, every other one by its projected line",
       },
       {
         file: "packages/dispatch/web/src/features/issue-page/verification-filter/VerificationFilterBody.drawn.test.tsx",
@@ -542,8 +544,8 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       },
     ],
     reach:
-      "/issues/<ISSUE> with the new issue page on, a plan task's needs chip; /issues/<ISSUE>/plan with it on, a step's needs and serves chips in the chart; /issues/<ISSUE>/verification with it on, a check's \"Also under\" line; /issues/<ISSUE>/decisions with it on, a decision's informs line",
-    reason: `A chip is a link to a tie's target, worded with the target's name cut to a chip's room: the chip's address as the projection reads it standing alone, which names its target by the name the page published from its batched read (\`refs/reference-names.tsx\`), itself projected from the target's own words as a title over one record, and a block by the line the store projects beside that name, the first block of its words (\`KnownReferences.lines\`). The Plan chart's chips - the tasks a step needs and the statements it serves - and the Verification view's "Also under" line, which names the other statements a check is drawn under, name each block as a tie's chip does, by that line cut to a chip's room (\`chipName\`), read off the store with no projection of their own: a serves chip as a link to its statement, and a need and an "Also under" name as words alone. The address is no record a \`#id\` could name a question of. ${PLAIN_WORDS_REASON}`,
+      "/issues/<ISSUE> with the new issue page on, a plan task's needs chip; /issues/<ISSUE>/plan with it on, under Tasks, a step's needs and Also under chips; /issues/<ISSUE>/verification with it on, a check's \"Also under\" line; /issues/<ISSUE>/decisions with it on, a decision's informs line",
+    reason: `A chip is a link to a tie's target, worded with the target's name cut to a chip's room: the chip's address as the projection reads it standing alone, which names its target by the name the page published from its batched read (\`refs/reference-names.tsx\`), itself projected from the target's own words as a title over one record, and a block by the line the store projects beside that name, the first block of its words (\`KnownReferences.lines\`). Under Tasks the Plan view draws each step as the outline's own row, so a step's needs and Also under chips are these chips. The Verification view's "Also under" line, which names the other statements a check is drawn under, names each block as a tie's chip does, by that line cut to a chip's room (\`chipName\`), read off the store with no projection of its own, as words alone. The address is no record a \`#id\` could name a question of. ${PLAIN_WORDS_REASON}`,
     record: false,
     rendered: false,
     surface: "node-row-chip",
@@ -622,13 +624,53 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: ["packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.tsx"],
     proof: {
       file: "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx",
-      test: "a step's line reads a reference by its target's name, as the task's folded line does",
+      test: "a cycle names a task by its projected line, not its stored marks",
     },
-    reach: "/issues/<ISSUE>/plan with the new issue page on, a step's line in the chart",
-    reason: `The Plan view names a task on one line - the line a step's row of the chart labels its bar with, and a task's link in the line of tasks that need each other - its first line cut by R1's first-line rule with its ellipsis, and its kind's word where its words hold none, read as the task's folded line in the outline is (\`node-row-first-line\`). ${PLAIN_WORDS_REASON}`,
+    reach:
+      "/issues/<ISSUE>/plan with the new issue page on, under Tasks, a task's link in the line of steps that need each other",
+    reason: `Under Tasks the Plan view names each task of a cycle on one line, as a link in the line of steps that need each other: its first line cut by R1's first-line rule with its ellipsis, and its kind's word where its words hold none, read as the task's folded line in the outline is (\`node-row-first-line\`). ${PLAIN_WORDS_REASON}`,
     record: true,
     rendered: false,
     surface: "plan-task-line",
+  },
+  {
+    cannotCarry: {
+      forms: ["question-id"],
+      why: "The timeline reads no document's questions, so a `#id` in a task's name names nothing and is drawn as written.",
+    },
+    files: [
+      "packages/dispatch/web/src/features/issue-page/timeline/task-names.tsx",
+      "packages/dispatch/web/src/features/issue-page/timeline/TimelineRows.tsx",
+    ],
+    proof: {
+      file: "packages/dispatch/web/src/features/issue-page/timeline/Timeline.test.tsx",
+      test: "a task's name is the first sentence of its line as plain words, in its row and the words of the tasks that wait for it, with the whole line as its title",
+    },
+    reach:
+      '/issues/<ISSUE>/plan, the timeline at the top of Plan, and with the new issue page on, the Timeline: a task\'s name in its row, the task that its "waits for", "Waits for:", "Starts when" and "no date" lines name, and each task in a child issue\'s list of tasks',
+    reason: `The timeline names a task by the first sentence of the label its read sends (\`GET /api/v2/issues/{key}?include=timeline\`), the first line of the task's words, read through this projection for the issue that holds the task, and gives the whole projected line as the name's title; the lines of other tasks that name it, and a child issue's list of tasks, use the same name. ${PLAIN_WORDS_REASON}`,
+    record: true,
+    rendered: false,
+    surface: "timeline-task-name",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/issue-page/timeline/TimelineRows.tsx"],
+    reach:
+      "/issues/<ISSUE>/plan, the timeline at the top of Plan, and with the new issue page on, the Timeline: a pull request's number and title, and a document's name, on its mark and in a row's links",
+    reason:
+      "A pull request is no record of this Dispatch: its title is the one line GitHub holds, which the timeline read sends as it is stored. A document is named by its name, a one-line field its writer fills in. Each is shown as the characters it is, as a title is.",
+    record: false,
+    rendered: false,
+    surface: "timeline-output-name",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/issue-page/timeline/TimelineRows.tsx"],
+    reach:
+      "/issues/<ISSUE>/plan, the timeline at the top of Plan, and with the new issue page on, the Timeline: a child issue's row",
+    reason: `${NO_MARKUP_REASON} A child issue's row in the timeline is named by its title, which is that one line, as the title bar's is (\`issue-page-title\`).`,
+    record: false,
+    rendered: false,
+    surface: "timeline-child-title",
   },
   {
     files: ["packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.tsx"],

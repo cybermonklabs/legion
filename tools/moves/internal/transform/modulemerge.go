@@ -187,7 +187,13 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 		}
 		moduleEdits = append(moduleEdits, gitx.Edit{Path: name, Mode: "100644", OID: oid})
 	}
-	return r.EditTree(ctx, rewritten, moduleEdits)
+	merged, err := r.EditTree(ctx, rewritten, moduleEdits)
+	if err != nil || len(m.Moves) == 0 {
+		return merged, err
+	}
+	folders := m
+	folders.Sources, folders.Destinations = m.Folders()
+	return renameTree(ctx, r, merged, folders)
 }
 
 func mergedModuleArgs(folded []*modfile.File, pairs []renamePair, m manifest.Manifest, overridden map[module.Version]bool) ([]string, error) {

@@ -83,6 +83,22 @@ var retiredIndexes = []retiredIndex{{
 	build:                 `(rank, created_at, key collate "C")`,
 }, {
 	schema:                "public",
+	table:                 "comments",
+	name:                  "comments_artifact_id",
+	replacement:           "comments_artifact_created",
+	replacementDefinition: "CREATE INDEX %I ON public.comments USING btree (artifact_id, created_at, id) WHERE (artifact_id IS NOT NULL)",
+	definition:            "CREATE INDEX %I ON public.comments USING btree (artifact_id) WHERE (artifact_id IS NOT NULL)",
+	build:                 "(artifact_id) where artifact_id is not null",
+}, {
+	schema:                "public",
+	table:                 "user_threads",
+	name:                  "user_threads_login_thread_project",
+	replacement:           "user_threads_login_thread_part",
+	replacementDefinition: "CREATE INDEX %I ON public.user_threads USING btree (login, thread_id) INCLUDE (project_key, read_through)",
+	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, thread_id) INCLUDE (project_key)",
+	build:                 "(login, thread_id) include (project_key)",
+}, {
+	schema:                "public",
 	table:                 "graph_tuples",
 	name:                  "graph_tuples_once",
 	replacement:           "graph_tuples_repeat_key",
@@ -126,6 +142,14 @@ var retiredIndexes = []retiredIndex{{
 	build:       "(dead_model) where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and dead",
 	olderUpkeep: true,
 }}
+
+var indexesOfDroppedTables = []retiredIndex{{
+	schema: "public",
+	table:  "ci_merged_head_runs",
+	name:   "ci_merged_head_runs_pull_request",
+}}
+
+func allRetiredIndexes() []retiredIndex { return slices.Concat(retiredIndexes, indexesOfDroppedTables) }
 
 type retiredPartitionIndex struct {
 	schema, parent, suffix string
@@ -178,8 +202,9 @@ func (r retiredIndex) qualifiedTable() string {
 }
 
 func RetiredIndexes() []string {
-	names := make([]string, len(retiredIndexes))
-	for i, index := range retiredIndexes {
+	all := allRetiredIndexes()
+	names := make([]string, len(all))
+	for i, index := range all {
 		names[i] = index.qualified(index.name)
 	}
 	return names
@@ -222,7 +247,7 @@ const deleteRetiredDeclarationsSQL = `delete from public.index_build_declaration
 	using unnest($1::text[], $2::text[]) r (schema, index_name)
 	where d.schema = r.schema and d.index_name = r.index_name`
 
-func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(slices.Clone(retiredIndexes)) }
+func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(allRetiredIndexes()) }
 
 // RetireIndexes deletes the rows of index_build_declarations of the indexes the store retires
 // (RetiredIndexes), keyed by each one's schema and name, and then drops each of

@@ -13,7 +13,7 @@ import { MemoryRouter } from "react-router-dom";
 import { inABrowser } from "../../__tests__/app-query-client";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
@@ -184,6 +184,39 @@ test("the check reads only its own history when an older server returns all chec
   expect(getIssueResults).toHaveBeenCalledTimes(2);
   expect(getIssueResults).toHaveBeenLastCalledWith("CORE-1", { check: "c1" });
 });
+
+test.each([
+  { offers: false, status: 403 },
+  { offers: true, status: 503 },
+])(
+  "earlier results that Dispatch answers with $status offer Retry: $offers",
+  async ({ offers, status }) => {
+    const newest = result({ observed: "Newest evidence" });
+    const older = result({ id: "older-result", observed: "Older evidence" });
+    const { getIssueResults, view } = renderTab(
+      verification,
+      [{ ...check("c1", [newest]), result_count: 2 }],
+      [check("c1", [newest, older])]
+    );
+    restore = () => {
+      getIssueResults.mockRestore();
+      view.unmount();
+    };
+    const user = userEvent.setup();
+    const disclosure = await screen.findByRole("button", { name: "Show 1 earlier result" });
+    getIssueResults.mockRejectedValueOnce(new ApiError(status, { code: "TEST", error: "no" }));
+    await user.click(disclosure);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load the earlier results."
+    );
+    const retry = screen.queryByRole("button", { name: "Retry earlier results" });
+    expect(retry === null).toBe(!offers);
+    if (retry === null) return;
+    await user.click(retry);
+    expect(await screen.findByText("Older evidence")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+);
 
 test("an opened list of earlier results shows that CI can be read again, without an event", () =>
   inABrowser(() =>

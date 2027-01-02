@@ -735,6 +735,11 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 			apitest.RequireTaskAttribute(t, row.name, saved, "needs", pmdoc.BlockAttributeBlockList, map[string]string{"work": row.need})
 		})
 	}
+	t.Run("a check in the same write", func(t *testing.T) {
+		mixed := task(authored, "needs", whole) + "\n" + apitest.CheckServing("c1", "dispatch://"+private.Key+"/artifact/plan-md#b-rule")
+		apitest.RequireRefused(t, publish(source, "both.md", mixed, "bob"), http.StatusBadRequest, "INVALID_MARKDOWN", `"serves"`, "which no document holds")
+		apitest.RequireRefused(t, publish(source, "both.md", mixed, "alice"), http.StatusBadRequest, "INVALID_MARKDOWN", `"serves"`, "or of an issue above it")
+	})
 	t.Run("private target visible to the author", func(t *testing.T) {
 		privateIssue := "dispatch://" + private.Key
 		privateNeeds := privateIssue + " " + privateIssue + "/tasks/default/change " + privateIssue + "/artifact/plan-md#b-build"

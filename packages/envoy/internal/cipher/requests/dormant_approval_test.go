@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 // endDormant ends enrollment id the way enroll.endEnrollment ends one that may carry: the row is
@@ -429,4 +432,38 @@ func wouldGoDormant(t *testing.T, m *Machine, id string) bool {
 		t.Fatalf("read whether enrollment %s would go dormant: %v", id, err)
 	}
 	return dormant
+}
+
+func TestAnApprovalGrantsAnEndedPodNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, _, _, _ := newFixture(t)
+	const ended = "ended-pod"
+	asked := map[string]string{}
+	for _, pod := range []string{ended, "another-pod"} {
+		id, key := newEnrollment(t, m.Store, "session", pod, new(fixtureOperator), nil)
+		request, err := m.Create(ctx, fixturePrincipal(t, m, id), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+		if err != nil || request.RecordID == nil {
+			t.Fatalf("ask for a secret that a person approves: %+v, %v", request, err)
+		}
+		if _, err := m.Store.Pool.Exec(ctx, `update enrollments set kind = 'pod' where id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		asked[pod] = *request.RecordID
+	}
+	if err := pgx.BeginFunc(ctx, m.Store.Pool, func(tx pgx.Tx) error {
+		_, err := serviceends.StoreEnd(ctx, tx, serviceends.End{Kind: serviceends.KindPod, Record: ended, Reason: "its token leaked", By: "operator@example.com"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for pod, record := range asked {
+		want := "granted"
+		if pod == ended {
+			want = "denied"
+		}
+		if decided, err := m.ApplyDecision(ctx, record, true, fixtureOperator); err != nil || decided.State != want || (decided.GrantID != "") == (pod == ended) {
+			t.Errorf("the approval for %s = %+v, %v; want %s", pod, decided, err, want)
+		}
+	}
 }

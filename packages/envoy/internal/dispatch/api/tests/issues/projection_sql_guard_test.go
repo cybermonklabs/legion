@@ -422,6 +422,8 @@ type migrationReadByHand struct {
 }
 
 var migrationsReadByHand = map[string]migrationReadByHand{
+	"20261229080406_search_items_candidates.up.sql":       {"29884a1e05277a3e7f9368b8abaa653c5d56f042ff0257361507081b6368fd33", 2},
+	"20261229080520_search_builtin_candidates.up.sql":     {"2b8f121b650d136f1f35fbf4435e71f9b5f126c839ef5d3c0ee608c7231ce538", 1},
 	"20270101053000_meaning_vectors_item_vector.down.sql": {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
 	"20270101053000_meaning_vectors_item_vector.up.sql":   {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
 }
@@ -510,11 +512,6 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		}
 	}
 	inspect := inspectEachSQL(t, definitions)
-	bodies := map[string]string{}
-	for _, r := range routines {
-		name, _, _ := strings.Cut(r.label, "(")
-		bodies[name] += r.prosrc
-	}
 	checkRoutine := func(kind string, r catalogRoutine) {
 		switch {
 		case r.language == "sql" || r.language == "plpgsql":
@@ -542,10 +539,6 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 			for _, unresolved := range report.unresolved {
 				if r.label == "dispatch_equal_request_roles()" && changesOnlyRequestRoles(r.defSQL) {
 					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: rights and policies of dispatch_open", kind, r.label))
-					continue
-				}
-				if runsJudgedSearchRead(unresolved, bodies) {
-					dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: a select of keyword search from search_items", kind, r.label))
 					continue
 				}
 				t.Errorf("%s %s holds unresolved dynamic SQL: %s", kind, r.label, unresolved)
@@ -986,104 +979,6 @@ func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
 		if changesOnlyRequestRoles(strings.Replace(definition, control.old, control.replacement, 1)) {
 			t.Errorf("control: %s is taken for a right or a policy", control.name)
 		}
-	}
-}
-
-const (
-	searchCandidatesFile        = "20261229080406_search_items_candidates.up.sql"
-	searchBuiltinCandidatesFile = "20261229080520_search_builtin_candidates.up.sql"
-)
-
-var (
-	searchReadFiles   = []string{searchCandidatesFile, searchBuiltinCandidatesFile}
-	judgedSearchReads = map[string]string{
-		"dispatch_search_items_policy":       "3f3976911aa2100b0059e66e7ecbcc57ea64ae030e699045d9c90a0df4135363",
-		"dispatch_search_items_statement":    "daa33ac191f3b2b8cab9c78ec6482238c834ba587fceef4cb2da5f306c7b3f6d",
-		"dispatch_search_items":              "5cd3a082650a0029717ecbe1bac543a40fac792021bca1185e58d2fe7048996e",
-		"dispatch_search_condition_words":    "daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a",
-		"dispatch_search_builtin_candidates": "276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520",
-	}
-	functionStart = regexp.MustCompile(`(?s)create function public\.(\w+)\(.*?\bas (\$\w*\$)`)
-)
-
-func functionBodies(sql string) map[string]string {
-	bodies := map[string]string{}
-	for _, at := range functionStart.FindAllStringSubmatchIndex(sql, -1) {
-		bodies[sql[at[2]:at[3]]], _, _ = strings.Cut(sql[at[1]:], sql[at[4]:at[5]])
-	}
-	return bodies
-}
-
-func runsJudgedSearchRead(unresolved string, bodies map[string]string) bool {
-	statement, executed := strings.CutPrefix(unresolved, "execute: ")
-	judged := false
-	for function, digest := range judgedSearchReads {
-		body := bodies[function]
-		if fmt.Sprintf("%x", sha256.Sum256([]byte(body))) != digest {
-			return false
-		}
-		judged = judged || strings.Contains(compactSQL(body), "execute "+statement)
-	}
-	return executed && judged
-}
-
-func TestSQLProjectionGuardKnowsTheReadsOfKeywordSearch(t *testing.T) {
-	t.Parallel()
-	files := map[string]string{}
-	for _, name := range searchReadFiles {
-		body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[name] = string(body)
-	}
-	refusals := func(t *testing.T, files map[string]string) []string {
-		t.Helper()
-		bodies := map[string]string{}
-		for _, sql := range files {
-			maps.Copy(bodies, functionBodies(sql))
-		}
-		var refused []string
-		for name, sql := range files {
-			report, err := inspectSQLForProjectionWrites(sql)
-			if err != nil {
-				t.Fatalf("parse %s: %v", name, err)
-			}
-			for _, unresolved := range report.unresolved {
-				if !runsJudgedSearchRead(unresolved, bodies) {
-					refused = append(refused, name+": "+unresolved)
-				}
-			}
-		}
-		return refused
-	}
-	if refused := refusals(t, files); len(refused) != 0 {
-		t.Fatalf("keyword search runs statements that nobody has judged; read the functions of judgedSearchReads again before a new digest:\n  %s", strings.Join(refused, "\n  "))
-	}
-	for _, control := range []struct{ name, file, old, replacement string }{
-		{"a write in the statement that search builds", searchCandidatesFile,
-			"' as score from public.search_items s where '", "' as score from public.search_items s; delete from public.comments s where '"},
-		{"another access rule in that statement", searchCandidatesFile,
-			"immutable parallel safe set search_path = pg_catalog, public, pg_temp as $policy$ select '", "immutable parallel safe set search_path = pg_catalog, public, pg_temp as $policy$ select 'true or "},
-		{"a write around that statement", searchBuiltinCandidatesFile,
-			"with builtin_words as materialized (", "with gone as (delete from public.comments returning 1), builtin_words as materialized ("},
-		{"one more statement in a judged function", searchCandidatesFile,
-			"return query execute public.dispatch_search_items_statement(", "execute 'delete from public.comments';\n  return query execute public.dispatch_search_items_statement("},
-		{"one more function that runs text", searchBuiltinCandidatesFile,
-			"create function public.dispatch_search_builtin_candidates(",
-			"create function public.dispatch_run(statement text) returns void language plpgsql as $$ begin execute statement; end $$;\ncreate function public.dispatch_search_builtin_candidates("},
-	} {
-		t.Run(control.name, func(t *testing.T) {
-			t.Parallel()
-			if strings.Count(files[control.file], control.old) != 1 {
-				t.Fatalf("%s does not hold %q once", control.file, control.old)
-			}
-			changed := maps.Clone(files)
-			changed[control.file] = strings.Replace(files[control.file], control.old, control.replacement, 1)
-			if len(refusals(t, changed)) == 0 {
-				t.Error("the changed text is taken for a judged select")
-			}
-		})
 	}
 }
 

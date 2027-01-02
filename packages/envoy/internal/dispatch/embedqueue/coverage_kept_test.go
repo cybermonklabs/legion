@@ -107,24 +107,43 @@ func finishKeptRetirement(t *testing.T, tx pgx.Tx) {
 	}
 }
 
+// TestCoverageWaitingForRetirementReadsTheCommittedSwitch: a coverage read that waits for a removal of the older upkeep
+// reads what the removal committed, on the system pool and on a request pool, whose transaction gets its reader and its
+// role from a statement of its begin.
 func TestCoverageWaitingForRetirementReadsTheCommittedSwitch(t *testing.T) {
 	t.Parallel()
+	for name, onRequests := range map[string]bool{"the system pool": false, "a request pool": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			coverageWaitingForRetirement(t, onRequests)
+		})
+	}
+}
+
+func coverageWaitingForRetirement(t *testing.T, onRequests bool) {
 	db := storetest.Open(t)
 	seedIssue(t, db, "RACE", "RACE-1", "An issue counted on both sides of retirement")
-	retirement := beginKeptRetirement(t, db)
+	var armed atomic.Bool
 	reader := make(chan uint32, 1)
 	traced := storetest.TracedStore(t, db, keptBeforeStatement(func(conn *pgx.Conn, sql string) {
-		if strings.HasPrefix(sql, "begin") {
+		if strings.HasPrefix(sql, "begin") && armed.CompareAndSwap(true, false) {
 			reader <- conn.PgConn().PID()
 		}
 	}))
+	ctx := t.Context()
+	if onRequests {
+		traced = storetest.Request(t, traced)
+		ctx = store.WithViewer(ctx, store.Viewer{Person: "alice", Open: true})
+	}
+	retirement := beginKeptRetirement(t, db)
 	type answer struct {
 		report model.SearchCoverage
 		err    error
 	}
 	answered := make(chan answer, 1)
+	armed.Store(true)
 	go func() {
-		report, err := Coverage(t.Context(), traced, configuredIdentity)
+		report, err := Coverage(ctx, traced, configuredIdentity)
 		answered <- answer{report, err}
 	}()
 	pid := testwait.Receive(t, "the coverage transaction to start", reader)

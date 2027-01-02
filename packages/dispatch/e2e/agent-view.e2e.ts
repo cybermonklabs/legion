@@ -2245,7 +2245,7 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     await expect(stop).toBeVisible();
     await expectEmptyHintWithKeyboardUp(stop);
 
-    const held = await holdPosts(page, `**/api/v1/agents/${phone.session_id}/interrupts`);
+    const held = await holdPosts(page, `**/api/v2/agents/${phone.session_id}/interrupts`);
     try {
       await stop.tap();
       await expect.poll(held.posts).toBe(1);

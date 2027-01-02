@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `envoy-infra topology apply` turns on `deny_delete` and `deny_purge` on the notification stream,
+  `ENVOY_NOTIFICATIONS`, wherever it makes fan-out's readers of that stream. Fan-out starts only once both
+  are on. nats-server then refuses every delete and purge of a message there, and it never turns either
+  setting off again. Nothing is to be set on the Job. A run that finds both on sends no update and prints
+  a line that says so. `check` prints each of the two that is off and exits 1.
+
+  Before the Job runs, update each auth service that answers the hub, which gives the Job the right to
+  update `ENVOY_NOTIFICATIONS`. An older one refuses the update, and the run fails. On a hub with no auth
+  callout, copy `natsgrant.Topology()` into the topology user's rules again. Make the first run while no
+  listener starts, since a listener that starts can write the stream's configuration too.
+time: 2027-01-02T04:05:00Z
+custom:
+  Issue: INFRA-7052

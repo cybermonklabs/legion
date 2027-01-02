@@ -168,10 +168,13 @@ type LauncherHello struct {
 	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
 	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
 	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
-	DispatchTaskStart bool     `json:"dispatchTaskStart,omitempty"`
-	ActivationUID     string   `json:"activationUid,omitempty"`
-	AdoptedIssue      string   `json:"adoptedIssue,omitempty"`
-	AdoptedRoles      []string `json:"adoptedRoles,omitempty"`
+	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
+	// EnvoyProgram says that this launcher can run Envoy's own program (envoy-agent) beside an agent: its image has
+	// the program, and the agent cannot reach the launcher's socket. The daemon orders the program only then.
+	EnvoyProgram  bool     `json:"envoyProgram,omitempty"`
+	ActivationUID string   `json:"activationUid,omitempty"`
+	AdoptedIssue  string   `json:"adoptedIssue,omitempty"`
+	AdoptedRoles  []string `json:"adoptedRoles,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would

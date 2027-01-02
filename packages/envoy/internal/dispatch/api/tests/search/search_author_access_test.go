@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -57,29 +56,17 @@ func authorAsks(target string) []authorAsk {
 
 func (ask authorAsk) path() string { return ask.target + "&author=" + url.QueryEscape(ask.author) }
 
-const authorAsksServedAtOnce = 8
-
 func serveAuthorAsks(t *testing.T, f testserver.ProjectAccessFixture, asks []authorAsk) []*httptest.ResponseRecorder {
 	t.Helper()
 	responses := make([]*httptest.ResponseRecorder, len(asks))
-	free := make(chan struct{}, authorAsksServedAtOnce)
-	for range authorAsksServedAtOnce {
-		free <- struct{}{}
-	}
-	done := make(chan struct{}, len(asks))
+	run, wait := apitest.SideBySide(t)
 	for at, ask := range asks {
-		testwait.Receive(t, "a place to serve one more of the searches side by side", free)
-		request, response := f.Request(t, http.MethodGet, ask.path(), ask.reader, nil), httptest.NewRecorder()
-		responses[at] = response
-		go func() {
-			f.Handler.ServeHTTP(response, request)
-			done <- struct{}{}
-			free <- struct{}{}
-		}()
+		responses[at] = httptest.NewRecorder()
+		run("serve "+ask.reader+" "+ask.path(), func(t *testing.T) {
+			f.Handler.ServeHTTP(responses[at], f.Request(t, http.MethodGet, ask.path(), ask.reader, nil))
+		})
 	}
-	for range asks {
-		testwait.Receive(t, "the answer to one of the searches served side by side", done)
-	}
+	wait()
 	return responses
 }
 
@@ -173,6 +160,9 @@ func requireAuthorOfOnlyVaultIsNobody(t *testing.T, f testserver.ProjectAccessFi
 			for _, reader := range []string{"bob", "agent", "alice"} {
 				public := readings[authorAsk{read.target, reader, publicAuthor}]
 				projects := public.hitProjects()
+				if reader != "alice" && namesVault(slices.Concat(public.answer.Named, public.answer.Hits)) {
+					t.Errorf("%s's search by alice reads %v at %v, want no id and no address of VAULT's", reader, public.answer.Hits, public.answer.Named)
+				}
 				if !slices.Contains(projects, "OPEN") {
 					t.Errorf("%s's search by alice reads %v, want a hit of OPEN: this search answers %s nothing at all", reader, public.answer.Hits, reader)
 				}
@@ -238,8 +228,7 @@ func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsider(t *testing.T)
 }
 
 // TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsiderWithoutTheAuthorIndex: while no index
-// of authors is built (search_items_author, and search_items_project_kind_author where the server has
-// one), a search by an author counts and reads that author's items with no index of authors, and carol
+// of authors is built (search_items_author and search_items_project_kind_author), a search by an author counts and reads that author's items with no index of authors, and carol
 // is still nobody to bob and to alice's agent in each route, as
 // TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsider holds with the index.
 // If this test fails because it is brittle, delete it.
@@ -247,7 +236,7 @@ func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsiderWithoutTheAuth
 	t.Parallel()
 	f, carols := seedAuthorOfOnlyVault(t)
 	dropSearchIndex(t, f.Database, store.SearchAuthorIndex)
-	apitest.SeedExec(t, f.Database, "drop the index of authors by project and kind", "drop index if exists search_items_project_kind_author")
+	dropSearchIndex(t, f.Database, "search_items_project_kind_author")
 	f.Served.SearchReadSettled.Store(nil)
 	requireAuthorIndexMissing := func(when string) {
 		t.Helper()

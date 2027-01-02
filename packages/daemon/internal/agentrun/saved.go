@@ -36,6 +36,7 @@ type savedRequest struct {
 	savedAt    time.Time
 	wakeAt     time.Time
 	ownJob     bool
+	passed     bool
 	earlier    bool   // Only of a report: a wait is of the launch that its file names.
 	over       string // Why a wait does not count any more, and empty while it counts.
 	unreadable error
@@ -111,6 +112,8 @@ func whyOver(wait savedRequest, later []savedRequest, launch journal.Launch, pro
 		return "its time has passed"
 	case slices.ContainsFunc(later, sameLaunch):
 		return "a later report or wait of its launch is saved"
+	case wait.passed:
+		return "the agent has worked in a later turn"
 	case wait.ownJob && !programRuns:
 		return "the job that it waits for ended with the program of the agent"
 	}
@@ -202,6 +205,7 @@ func (r *runner) savedRequest(key string) (savedRequest, error) {
 	case launcherwire.SavedWait:
 		saved.issue, saved.attempt, saved.launch, saved.savedAt = request.Issue, request.Attempt, request.Launch, request.SavedAt
 		saved.number, saved.ownJob = request.Number, request.OwnJob
+		saved.passed = r.journal != nil && r.journal.WorkedSince(key)
 		var body struct {
 			Wait struct {
 				WakeAt time.Time `json:"wake_at"`

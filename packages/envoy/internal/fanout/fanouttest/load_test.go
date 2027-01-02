@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -74,6 +76,30 @@ func TestDayMessageRoutesTheStoredEnvelopeToItsListedSession(t *testing.T) {
 	}
 }
 
+func TestDayMessageOfDispatchHoldsAnEventOfItsTopicWithinItsStoredSize(t *testing.T) {
+	pad := bytes.Repeat([]byte{'x'}, 2048)
+	for _, c := range []struct{ subject, kind, key, project string }{
+		{"notifications.dispatch.issue.INFRAS3.INFRAS3-12.comment.created", "comment.created", "INFRAS3-12", "INFRAS3"},
+		{"notifications.dispatch.issue.INFRAS3-12.comment.created", "comment.created", "INFRAS3-12", "INFRAS3"},
+		{"notifications.dispatch.issue.INFRAS3.INFRAS3-12.result.recorded", "result.recorded", "INFRAS3-12", "INFRAS3"},
+		{"notifications.dispatch.issue.INFRAS3.INFRAS3-12.child.status", "child.status", "INFRAS3-12", "INFRAS3"},
+		{"notifications.dispatch.record.INFRAS3.INFRAS3-12.step.recorded", "step.recorded", "INFRAS3-12", "INFRAS3"},
+		{"notifications.dispatch.document.INFRAS3.a-slug.artifact.version", "artifact.version", "", "INFRAS3"},
+		{"notifications.dispatch.project.INFRAS3.deploy.written", "deploy.written", "", "INFRAS3"},
+		{"notifications.dispatch.server.started", "", "", ""},
+	} {
+		m := ReplayMessage{Seq: 100, Time: stageDay, Subject: c.subject, Source: "dispatch", DataBytes: 700}
+		msg, _, err := dayMessage(m, "p3-100-abcdef", 0, true, pad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := frameprojects.Read(msg.Data)
+		if len(msg.Data) != m.DataBytes || text.Owner != c.project || roleframe.JSONText(text.Event["type"]) != c.kind || roleframe.JSONText(text.Event["issue_key"]) != c.key {
+			t.Errorf("%s: %d bytes of the project %q (%v) with the event %s; want %d bytes, the project %q, the type %q and the issue %q", c.subject, len(msg.Data), text.Owner, text.EventErr, text.Event, m.DataBytes, c.project, c.kind, c.key)
+		}
+	}
+}
+
 func TestDayMessageRefusesAnEnvelopeThatCannotFitItsStoredSize(t *testing.T) {
 	m := ReplayMessage{Seq: 100, Time: stageDay, Subject: watched, Source: "dispatch", DataBytes: 1}
 	_, _, err := dayMessage(m, "pace-100", 0, false, bytes.Repeat([]byte{'x'}, 1024))
@@ -96,6 +122,7 @@ type takenLog struct {
 	silent bool
 	repeat bool
 	refuse error
+	others uint64
 }
 
 type takenAck struct {
@@ -109,7 +136,7 @@ func (a takenAck) Err() <-chan error            { return a.refused }
 func (a takenAck) Msg() *nats.Msg               { return a.msg }
 
 func (l *takenLog) PublishMsgAsync(msg *nats.Msg, _ ...jetstream.PublishOpt) (jetstream.PubAckFuture, error) {
-	seq := uint64(len(l.took) + 1)
+	seq := uint64(len(l.took)+1) * (1 + l.others)
 	l.took = append(l.took, route.Message{LogID: strings.Repeat("a", 32), Seq: seq, StoredAt: stageDay.UnixNano() + int64(seq), Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
 	ack := takenAck{msg: msg, ok: make(chan *jetstream.PubAck, 1), refused: make(chan error, 1)}
 	switch {
@@ -136,7 +163,7 @@ func TestThePacedLoaderNamesEachSubjectsLastNumberWithoutWaitingForIt(t *testing
 	}{{false, []string{"0", "0", "0", "0", "1", "2"}}, {true, []string{"", "", "", "", "", ""}}} {
 		log := &takenLog{silent: true}
 		w.Arrangement.NoConditions = c.none
-		l := newLoader(t.Context(), log, w, 64, 0)
+		l := newLoader(t.Context(), log, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0)
 		for _, r := range w.Records {
 			if err := l.message(*r.Message); err != nil {
 				t.Fatal(err)
@@ -169,7 +196,7 @@ func TestALoadIsRefusedBeforeItStartsWhereTheLogWouldDropOrRefuseItsMessages(t *
 		for _, r := range c.records {
 			w.Records = append(w.Records, WindowRecord{ReplayRecord: r})
 		}
-		err := newLoader(t.Context(), &takenLog{}, w, 64, 0).checkHeaders()
+		err := newLoader(t.Context(), &takenLog{}, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0).checkHeaders()
 		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 		}
@@ -185,7 +212,7 @@ func TestTheLoaderEndsAtAMessageThatTheLogTakesForAnother(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newLoader(t.Context(), &takenLog{repeat: true}, w, 64, 0)
+	l := newLoader(t.Context(), &takenLog{repeat: true}, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0)
 	if err := l.records(); !errors.Is(err, ErrAnswer) || l.loaded.Repeated != 1 {
 		t.Fatalf("a message that the log took for one it had: %v with %d repeated, want the log's failure with 1", err, l.loaded.Repeated)
 	}
@@ -196,17 +223,86 @@ func TestTheLoaderEndsAtAMessageThatTheLogRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newLoader(t.Context(), &takenLog{refuse: errors.New("wrong last sequence")}, w, 64, 0)
+	l := newLoader(t.Context(), &takenLog{refuse: errors.New("wrong last sequence")}, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0)
 	err = l.records()
 	if err == nil || !strings.Contains(err.Error(), "refused notifications.legion.wake, which would be its number 1") || !errors.Is(err, ErrAnswer) || len(l.loaded.Seqs) != 1 || l.loaded.Refused != 1 {
 		t.Fatalf("a refused message: %v with %d messages recorded, want an error that names it beside the record", err, len(l.loaded.Seqs))
 	}
 }
 
+func TestALoaderBesideOtherWritersTakesTheNumbersThatTheLogGives(t *testing.T) {
+	list := func(at time.Duration) ReplayRecord {
+		return ReplayRecord{List: &ReplayList{Time: stageDay.Add(at), Session: "a", Kind: ListKind, Topics: []string{"notifications.agent.a"}}}
+	}
+	message := func(seq uint64, at time.Duration) ReplayRecord {
+		return ReplayRecord{Message: &ReplayMessage{Seq: seq, Time: stageDay.Add(at), Subject: "notifications.agent.a", DataBytes: 40, HeaderNames: []string{native.HeaderNatsMsgID}, To: []int32{0}}}
+	}
+	w, err := ReadWindow(replayOf(t, []string{"a"}, list(0), message(1, time.Millisecond), list(2*time.Millisecond), message(2, 3*time.Millisecond)), Arrangement{Name: "test", Span: time.Hour, Sets: 2, Paced: true, NoConditions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(log *takenLog, w *Window, shared bool) (*loader, error) {
+		l := newLoader(t.Context(), log, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 40)
+		if shared {
+			l.share()
+		}
+		return l, l.records()
+	}
+	log := &takenLog{others: 2}
+	log.took = make([]route.Message, 20)
+	l, err := load(log, w, true)
+	if want := []uint64{69, 72, 81, 84}; err != nil || !slices.Equal(l.loaded.Seqs, want) || l.loaded.FirstSeq != 63 || l.loaded.LastSeq != 84 {
+		t.Fatalf("beside two other writers: %v, the numbers %v from %d to %d; want %v, from 63 to 84", err, l.loaded.Seqs, l.loaded.FirstSeq, l.loaded.LastSeq, want)
+	}
+	if got := nats.Header(log.took[22].Header).Get(native.HeaderNatsMsgID); got != "p0-1-14" {
+		t.Errorf("the first message is named %s, want the log's last number 40 in it, since the log still knows the names of an earlier load", got)
+	}
+	var placed []uint64
+	w.As(l.loaded).each(func(_ WindowRecord, at []uint64) { placed = append(placed, at...) })
+	if !slices.Equal(placed, l.loaded.Seqs) {
+		t.Errorf("the window places its messages at %v, want %v", placed, l.loaded.Seqs)
+	}
+	log = &takenLog{others: 2}
+	log.took = make([]route.Message, 20)
+	if l, err := load(log, w.withoutLists(), true); err != nil || len(log.took) != 24 || l.loaded.Lists != 0 || len(l.loaded.Seqs) != 4 {
+		t.Errorf("without its lists: %v, %d entries with %d lists and %d messages; want the four messages alone", err, len(log.took)-20, l.loaded.Lists, len(l.loaded.Seqs))
+	}
+	for _, c := range []struct {
+		name   string
+		log    *takenLog
+		shared bool
+		want   string
+	}{
+		{"a log that nobody else writes to, and somebody does", &takenLog{others: 40}, false, "it stored notifications.envoy.list.a-1 at " + bus.Stream + " 82, want " + bus.Stream + " 42"},
+		{"a number that is not above the one before", &takenLog{}, true, "want " + bus.Stream + " 41 or a later one"},
+		{"a message that the log takes for another", &takenLog{others: 99, repeat: true}, true, "which would be its number 41 or a later one, for the message at 100"},
+		{"a message that the log refuses", &takenLog{refuse: errors.New("no room")}, true, "it refused notifications.envoy.list.a-0, which would be its number 41 or a later one: no room"},
+	} {
+		if _, err := load(c.log, w, c.shared); !errors.Is(err, ErrAnswer) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want the log's failure with %q", c.name, err, c.want)
+		}
+	}
+}
+
+func TestALoadBesideOtherWritersIsRefusedWhereTheyCouldSpoilIt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		a    Arrangement
+		cfg  LoadConfig
+		want string
+	}{
+		{"conditions that name the log's last number", Arrangement{Name: "test", Sets: 1}, LoadConfig{Shared: true}, "test names the last number of a subject"},
+	} {
+		if _, err := Load(t.Context(), nil, &Window{Arrangement: c.a}, c.cfg); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want a refusal with %q", c.name, err, c.want)
+		}
+	}
+}
+
 func routed(t *testing.T, w *Window) (got, want map[string][]uint64) {
 	t.Helper()
 	log := &takenLog{}
-	l := newLoader(t.Context(), log, w, 64, 0)
+	l := newLoader(t.Context(), log, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0)
 	if err := l.standing(); err != nil {
 		t.Fatal(err)
 	}
