@@ -87,7 +87,7 @@ func replyBoundCuts(v supervise.ClaimView, pods runtime.PodEndIntent) bool {
 		v.ProcessGone || v.ProcessEnded.Generation == v.Generation {
 		return false
 	}
-	return pods == nil || v.Locator == nil || v.Locator.Sandbox == nil || !pods.MeansToEndPod(v.Locator.Sandbox.PodUID)
+	return true
 }
 
 func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
