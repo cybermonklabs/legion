@@ -853,12 +853,15 @@ export async function onPassClock<T>(body: (clock: PassClock) => Promise<T>): Pr
       const watch = watchSettled(pending);
       stillOn(ownRow, at);
       await settleFor(at);
-      for (let moved = 0; !watch.settled() && moved < withinMs; moved += stepMs) {
+      let moved = 0;
+      while (!watch.settled() && moved < withinMs) {
         await advanceFor(at, stepMs);
+        moved += stepMs;
       }
-      if (!watch.settled()) {
-        throw new Error(`${what} did not settle within ${withinMs} ms of the test's clock`);
-      }
+      await turnsUntil(what, watch.settled, {
+        state: () => `the test's clock stepped ${moved} ms, then stood still`,
+        each: () => stillOn(ownRow, at),
+      });
       return await watch.promise;
     },
     steppingUntil: async (what, done, withinMs, stepMs = 10) => {

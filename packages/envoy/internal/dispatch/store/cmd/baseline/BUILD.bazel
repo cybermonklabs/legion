@@ -88,6 +88,7 @@ go_test(
         "varying_test.go",
     ],
     args = [
+        "-test.parallel=8",
         "-test.skip",
         anchored([
             "TestTheBaselineEqualsItsHistory",

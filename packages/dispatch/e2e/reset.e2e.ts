@@ -139,6 +139,7 @@ function consumerLocksHeld(applicationName: string): string {
 
 const probe = "meaning_vectors_reset_row";
 const builderName = "dispatch-e2e-reset-row-builder";
+const buildGate = "hashtext('dispatch-e2e-reset-row-build')";
 
 const endStaleSweep = "update meaning_vectors_stale_sweep set done = true, done_at = now()";
 
@@ -146,25 +147,41 @@ const probeStatements = [
   `create table ${probe} partition of meaning_vectors for values in ('reset-row')`,
   "create table reset_row_parent (k text) partition by list (k)",
   "create table reset_row_part partition of reset_row_parent for values in ('a')",
-  "create function reset_row_slow(text) returns text language plpgsql immutable as $$ begin perform pg_sleep(0.05); return $1; end $$",
+  `create function reset_row_gated(text) returns text language plpgsql immutable as $$ begin
+    perform pg_advisory_xact_lock_shared(${buildGate}); return $1; end $$`,
 ];
 
 const probeRows = `insert into ${probe} (project_key, kind, id, owner_id, model, embedding)
   select 'reset-row', 'issue', 'RROW-' || g, 'RROW-' || g, 'reset-row', array_fill(0::real, array[1536])::halfvec(1536)
     from generate_series(1, 40) g`;
 
-async function startBuild(builder: ChildProcessWithoutNullStreams, name: string): Promise<void> {
-  builder.stdin.write(`create index concurrently ${name} on ${probe} (reset_row_slow(id));\n`);
+async function startBuild(
+  holder: ChildProcessWithoutNullStreams,
+  builder: ChildProcessWithoutNullStreams,
+  name: string
+): Promise<void> {
+  holder.stdin.write(`select pg_advisory_lock(${buildGate});\n`);
+  await expect
+    .poll(() => sql(`select pg_try_advisory_xact_lock_shared(${buildGate})`), {
+      message: `the holder's psql closed the gate of the build of ${name}`,
+    })
+    .toBe("f");
+  builder.stdin.write(`create index concurrently ${name} on ${probe} (reset_row_gated(id));\n`);
   await expect
     .poll(
       () =>
         sql(
-          `select count(*) from pg_stat_progress_create_index
-            where relid = '${probe}'::regclass and phase like 'building index%'`
+          `select count(*) from pg_stat_progress_create_index b join pg_locks l on l.pid = b.pid
+            where b.relid = '${probe}'::regclass and b.phase like 'building index%'
+              and l.locktype = 'advisory' and not l.granted`
         ),
-      { message: `the build of ${name} scans ${probe}`, timeout: 15_000 }
+      { message: `the build of ${name} waits at its gate in its scan of ${probe}`, timeout: 15_000 }
     )
     .toBe("1");
+}
+
+function openBuildGate(holder: ChildProcessWithoutNullStreams): void {
+  holder.stdin.write(`select pg_advisory_unlock(${buildGate});\n`);
 }
 
 async function builtIndex(name: string): Promise<string> {
@@ -468,15 +485,20 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     ).toEqual(["reset_row_parent", "reset_row_part"]);
     await sql("drop table reset_row_parent");
 
-    await startBuild(builder, "reset_row_control");
-    let controlError = "";
-    try {
-      await sql(
-        "do $$ begin perform 1; lock table meaning_vectors in access exclusive mode; end $$"
-      );
-    } catch (error) {
-      controlError = String(error);
-    }
+    await startBuild(holder, builder, "reset_row_control");
+    const control = sql(
+      "do $$ begin perform 1; lock table meaning_vectors in access exclusive mode; end $$"
+    ).then(() => "", String);
+    await expect
+      .poll(
+        () =>
+          sql(`select count(*) from pg_locks where relation = '${probe}'::regclass
+            and mode = 'AccessExclusiveLock' and not granted`),
+        { message: `the DO block waits for the build's lock on ${probe}` }
+      )
+      .toBe("1");
+    openBuildGate(holder);
+    const controlError = await control;
     await builtIndex("reset_row_control");
     expect(
       `${controlError}\n${builderErrors}`,
@@ -485,11 +507,12 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     await sql("drop index if exists reset_row_control");
     builderErrors = "";
 
-    await startBuild(builder, "reset_row_built");
+    await startBuild(holder, builder, "reset_row_built");
     await resetDatabase();
     const runningAfterReset = await sql(
       `select count(*) from pg_stat_progress_create_index where relid = '${probe}'::regclass`
     );
+    openBuildGate(holder);
     expect(
       await builtIndex("reset_row_built"),
       `whether the build beside the reset made a valid index (the build's psql said: ${builderErrors || "nothing"})`
@@ -515,7 +538,7 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     await sql(
       `drop table if exists ${probe}`,
       "drop table if exists reset_row_parent",
-      "drop function if exists reset_row_slow(text)",
+      "drop function if exists reset_row_gated(text)",
       `delete from qualified_need_legacy_instances where instance = '${legacyInstance}'`,
       `delete from workflow_task_readiness_repositories where repo = '${watchedRepo}'`
     );

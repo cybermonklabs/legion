@@ -1,15 +1,15 @@
 /** @stack real the server stores each spec as its first version and serves that version to a
  *  cold load of its page, which draws its code blocks from it */
+import type { CDPSession } from "@playwright/test";
 import { createIssue, createProject } from "./api";
 import { expect, type Page, test } from "./test";
 
-declare global {
-  interface Window {
-    codeFirstDraw?: Promise<number>;
-  }
-}
+type Metric = { name: string; value: number };
 
 const DRAWN_BLOCKS = 20;
+const COUNTED_DRAWS = 3;
+const DRAWN = "the blocks are drawn";
+const DOCUMENT = "Document version 1";
 const BLOCK_BODY = Array.from(
   { length: 38 },
   (_, line) => `\tvalue${line} := compute(${line}, "text") // ${line}`
@@ -22,18 +22,47 @@ function drawnBlocks(info: string): string {
   ).join("\n\n");
 }
 
-async function firstDraw(page: Page, issueKey: string, blocks: string): Promise<number> {
-  await page.goto(`/issues/${issueKey}/artifact/spec?v=1`);
-  const region = page.getByRole("region", { name: "Document version 1" });
-  await expect(region.locator(blocks)).toHaveCount(DRAWN_BLOCKS);
-  return page.evaluate(() => {
-    if (window.codeFirstDraw === undefined) throw new Error("the page holds no first-draw watch");
-    return window.codeFirstDraw;
-  });
+function meanOfShortest(draws: readonly number[]): number {
+  const shortest = [...draws].sort((a, b) => a - b).slice(0, COUNTED_DRAWS);
+  return shortest.reduce((sum, draw) => sum + draw, 0) / shortest.length;
+}
+
+async function firstDrawMs(
+  page: Page,
+  cdp: CDPSession,
+  issueKey: string,
+  blocks: string
+): Promise<number> {
+  let spent = 0;
+  const read = ({ metrics, title }: { metrics: Metric[]; title: string }) => {
+    if (title !== DRAWN) return;
+    spent = 1000 * (metrics.find(({ name }) => name === "ThreadTime")?.value ?? 0);
+  };
+  cdp.on("Performance.metrics", read);
+  try {
+    await page.goto(`/issues/${issueKey}/artifact/spec?v=1`);
+    await expect(
+      page.getByRole("region", { name: DOCUMENT }).locator(blocks),
+      `${issueKey} draws its blocks with no delayed timer after the document is on the page and no answer to a request of its own`
+    ).toHaveCount(DRAWN_BLOCKS);
+    await expect
+      .poll(() => spent, `Chromium reports ${issueKey}'s ThreadTime at the draw`)
+      .toBeGreaterThan(0);
+    return spent;
+  } finally {
+    cdp.off("Performance.metrics", read);
+  }
+}
+
+function withoutIds(url: string): string {
+  return url
+    .replace(/CORE-\d+/g, "CORE")
+    .replace(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/g, "id");
 }
 
 // SLOW(>=2s): loads a version of 20 highlighted code blocks and one of the same blocks plain, seven times each.
-test("the first draw of 20 highlighted code blocks of 40 lines is at most 10% later than of the same blocks plain, fastest of 7 loads", async ({
+test("the first draw of 20 highlighted code blocks of 40 lines waits for no delayed timer after the document is on the page and no request of its own, and takes the main thread at most 10% longer than of the same blocks plain, by the mean of the 3 shortest of 7 loads", async ({
+  context,
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -48,35 +77,68 @@ test("the first draw of 20 highlighted code blocks of 40 lines is at most 10% la
     spec: drawnBlocks(""),
     title: "Plain",
   });
-  await page.addInitScript((count) => {
-    const { promise, resolve } = Promise.withResolvers<number>();
-    window.codeFirstDraw = promise;
-    const watch = new MutationObserver(() => {
-      if (document.querySelectorAll("pre > code").length < count) return;
-      watch.disconnect();
-      requestAnimationFrame(() => setTimeout(() => resolve(performance.now())));
-    });
-    watch.observe(document, { childList: true, subtree: true });
-  }, DRAWN_BLOCKS);
+  await page.addInitScript(
+    ({ count, document: label, drawn: title }) => {
+      const { setInterval: every, setTimeout: soon } = window;
+      const onPage = () => document.querySelector(`section[aria-label="${label}"]`) !== null;
+      Object.assign(window, {
+        setInterval: (run: TimerHandler, wait?: number, ...given: unknown[]) =>
+          onPage() ? 0 : every(run, wait, ...given),
+        setTimeout: (run: TimerHandler, wait = 0, ...given: unknown[]) =>
+          wait > 0 && onPage() ? 0 : soon(run, wait, ...given),
+      });
+      const watch = new MutationObserver(() => {
+        if (document.querySelectorAll("pre > code").length < count) return;
+        watch.disconnect();
+        requestAnimationFrame(() => soon(() => console.timeStamp(title)));
+      });
+      watch.observe(document, { childList: true, subtree: true });
+    },
+    { count: DRAWN_BLOCKS, document: DOCUMENT, drawn: DRAWN }
+  );
+  let plainAsks = true;
+  const plainRequests = new Set<string>();
+  const held: string[] = [];
+  const drawn = Promise.withResolvers<void>();
+  await context.route("**/*", async (route) => {
+    const request = withoutIds(route.request().url());
+    if (plainAsks) plainRequests.add(request);
+    else if (!plainRequests.has(request)) {
+      held.push(request);
+      await drawn.promise;
+    }
+    await route.continue();
+  });
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Performance.enable");
   const draws: Record<"highlighted" | "plain", number[]> = { highlighted: [], plain: [] };
   for (let load = 0; load < 7; load += 1) {
     draws.plain.push(
-      await firstDraw(
+      await firstDrawMs(
         page,
+        cdp,
         plain.key,
         'pre:not([data-language]) > code, pre[data-language=""] > code'
       )
     );
+    plainAsks = false;
     draws.highlighted.push(
-      await firstDraw(page, highlighted.key, 'pre[data-language="go"] > code')
+      await firstDrawMs(page, cdp, highlighted.key, 'pre[data-language="go"] > code')
     );
   }
-  await expect(
-    page.getByRole("region", { name: "Document version 1" }).locator(".proof-code-token").first()
-  ).toBeAttached();
+  const tokens = page.getByRole("region", { name: DOCUMENT }).locator(".proof-code-token");
+  await expect
+    .poll(() => held, "the highlighter's file is among the requests held")
+    .toContainEqual(expect.stringContaining("/assets/code-highlighting.worker-"));
+  expect(await tokens.count()).toBe(0);
+  drawn.resolve();
+  await expect(tokens.first()).toBeAttached();
   const reading = JSON.stringify(draws);
-  test.info().annotations.push({ description: reading, type: "first draws (ms)" });
-  expect(Math.min(...draws.highlighted), reading).toBeLessThanOrEqual(
-    Math.min(...draws.plain) * 1.1
+  test.info().annotations.push({
+    description: reading,
+    type: "main thread up to the first draw (ms)",
+  });
+  expect(meanOfShortest(draws.highlighted), reading).toBeLessThanOrEqual(
+    meanOfShortest(draws.plain) * 1.1
   );
 });
