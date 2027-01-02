@@ -313,6 +313,7 @@ func TestALimitedMembersPageKeepsTheEventsThatNoRowRuleGives(t *testing.T) {
 	f, roles := sightFixtureBesideRequests(t)
 	const visible = "session-in-seen-0001"
 	apitest.SeedSession(t, f.Rig.Database, visible, f.Seen.Key)
+	apitest.SeedExec(t, f.Rig.Database, "make the visible agent their own", `update agent_sessions set person = $2 where id = $1`, visible, apitest.SightRestricted)
 	mark := func(login, session string) map[string]any {
 		return map[string]any{"session_id": session, "login": login}
 	}
@@ -321,7 +322,7 @@ func TestALimitedMembersPageKeepsTheEventsThatNoRowRuleGives(t *testing.T) {
 			payload: map[string]any{"repository_ids": []int{1}, "every_repository": false}},
 		{name: "their own mark", kind: model.UserAgentStateUpdatedEventType, payload: mark(apitest.SightRestricted, f.HiddenSession)},
 		{name: "another person's mark", kind: model.UserAgentStateUpdatedEventType, payload: mark("alice", f.HiddenSession), closed: true},
-		{name: "another person's mark on a visible agent", kind: model.UserAgentStateUpdatedEventType, payload: mark("alice", visible), closed: true},
+		{name: "another person's mark on their own agent", kind: model.UserAgentStateUpdatedEventType, payload: mark("alice", visible), closed: true},
 		{name: "a priority of the deployment", kind: model.PriorityUpdatedEventType, payload: map[string]any{}, closed: true},
 		{name: "the last event", issue: f.Seen.Issue, kind: "references.published", payload: map[string]any{}},
 	}

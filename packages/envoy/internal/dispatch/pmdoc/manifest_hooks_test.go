@@ -819,6 +819,38 @@ func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatab
 	return stored
 }
 
+//nolint:paralleltest // it installs the process-wide manifest at two versions.
+func TestAnEditUnderAnotherSchemaValidatesTheBlocksItLeaves(t *testing.T) {
+	const before = 10
+	doc, err := Parse(planTaskWithMerges("true") + "\nBeside it.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := ValidateDocument(doc, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside := quoteRange(t, doc, "Beside")
+	if _, err := valid.Splice(beside, inlineReplacement("Under")); err != nil {
+		t.Fatalf("the edit under the schema that the document was validated by: %v", err)
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restore)
+	refusal := doc.Validate()
+	if refusal == nil {
+		t.Fatalf("version %d admits a plan task carrying merges", before)
+	}
+
+	_, err = valid.Splice(beside, inlineReplacement("Under"))
+
+	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "merges") {
+		t.Errorf("the edit beside a block of a later version = %v, want the refusal of the whole document: %v", err, refusal)
+	}
+}
+
 // Version 11 reads plan_task.merges without creating it. Version 10 can read and write plan
 // tasks, but it cannot read or write one that holds merges.
 //
@@ -1346,7 +1378,7 @@ func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T
 		t.Fatal(err)
 	}
 	// An accept splices its replacement over its suggestion's quote: here the copy's whole text.
-	quote, err := FindQuote(live, "Copy.", nil, nil)
+	quote, err := FindQuote(live, "Copy.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

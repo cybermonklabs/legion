@@ -199,7 +199,7 @@ func (l RowSecurityList) sourcesOwedStatement(table string) string {
 
 func (l RowSecurityList) sourceFillStatement(table string) (string, error) {
 	column, kind := sourceID(table)
-	return l.keyStatement(table, "select t.ctid as row_place, t.* from public."+table+" t where ("+l.unfilledRow(table, "t")+") and t."+column+" = $3::"+kind, false)
+	return l.keyStatement(table, "select t.ctid as row_place, t.* from public."+table+" t where ("+l.unfilledRow(table, "t")+") and t."+column+" = $3::"+kind)
 }
 
 func (s *Store) fillSource(ctx context.Context, row sourceRow) error {

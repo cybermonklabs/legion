@@ -364,8 +364,8 @@ func pastReads(permissions, asked map[string]string) string {
 
 // CheckSource proves end to end that the App can read owner/repo: the
 // installation exists with Contents: read, a token mints, and the repository
-// resolves under that token. Failures a human can fix are the typed errors
-// above; anything else is an upstream failure.
+// resolves under that token. Failures a human can fix are the typed errors in
+// client.go; anything else is an upstream failure.
 func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, error) {
 	if c == nil {
 		return Source{}, ErrNoAppKey
@@ -413,6 +413,16 @@ func (c *Client) RegisterInstallationToken(token string, installation int64, exp
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.rememberTokenLocked(token, installation, expires)
+}
+
+// ScopeTokenAs has the calls made with token scoped and counted as those made with newer, a later token of
+// the same installation, also once token itself has expired.
+func (c *Client) ScopeTokenAs(token, newer string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if minted, ok := c.installationOf[newer]; ok && token != newer {
+		c.rememberTokenLocked(token, minted.installation, minted.expires)
+	}
 }
 
 // SeeInstallation tells the client's counter (WithRateCounter) of app's installation on account,

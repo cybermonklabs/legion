@@ -308,10 +308,23 @@ export function picked(value: Json, members: readonly string[]): Json {
 
 export const STAND_INS = {
   adminOfRun: false,
+  conversationNodesOfIssue: false,
   fileBytes: 25 * 2 ** 20,
   fileTooLarge:
     "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue",
   lastEventIdOfIssueRow: null,
+  limits: {
+    approval_summary_units: 1000,
+    ask_options: 8,
+    ask_question_units: 1000,
+    ask_units: 32_000,
+    block_units: 32_000,
+    document_bytes: 2 ** 20,
+    event_body_units: 32_000,
+    handoff_bytes: 2 ** 18,
+    item_blocks: 2 ** 15,
+    request_bytes: 2 ** 20,
+  },
   openedEventIdOfRunAsk: 0,
 } as const;
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -92,11 +93,15 @@ func TestAnswerFromTheGraph(t *testing.T) {
 		}},
 		{"what a change of a question starts from", nil, func() (read []Ask, err error) {
 			for _, id := range ids {
-				held, err := readHeldAnswer(ctx, database.Pool, id, false)
+				held, err := readHeldAnswer(ctx, database.Pool, id)
 				if err != nil {
 					return nil, err
 				}
-				read = append(read, Ask{ID: id, State: held.state, Answer: held.answer, Resolution: held.resolution})
+				state := StateOpen
+				if stated, ended := held.values[graphstore.TupleAnswerState]; ended {
+					state = stated
+				}
+				read = append(read, Ask{ID: id, State: state, Answer: held.answer, Resolution: held.resolution})
 			}
 			return read, nil
 		}},

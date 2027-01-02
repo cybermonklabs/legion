@@ -114,11 +114,6 @@ func (p sightPlanter) askByMeaning() {
 			p.ask(pattern, url.Values{"q": {word}})
 		}
 	}
-	for _, project := range []string{apitest.SightHidden, apitest.SightSeen} {
-		p.f.WalkCalls["GET /api/v1/projects/{key}/related"] = append(p.f.WalkCalls["GET /api/v1/projects/{key}/related"], apitest.SightCall{
-			Target: "/api/v1/projects/" + project + "/related?" + url.Values{"title": {sightMeaning}, "text": {"Which way does it go?"}}.Encode(),
-			Sent:   []string{project, sightMeaning}, Held: project})
-	}
 }
 
 func (w *sightWalk) meaning(writer sightCaller) {
@@ -126,10 +121,12 @@ func (w *sightWalk) meaning(writer sightCaller) {
 	near := map[string]any{"title": sightMeaning, "text": "Which way does it go?"}
 	issue := map[string]any{"project": apitest.SightSeen, "title": "A " + sightMeaning + " step by " + writer.who, "spec": "# Spec\n\nWhich way does it go?\n", "force": true}
 	question := map[string]any{"question": "Which way does the " + sightMeaning + " go for " + writer.who + "?"}
-	seen, visible := "/projects/"+apitest.SightSeen, "/issues/"+w.routed.visible.Key
+	seen, hidden, visible := "/projects/"+apitest.SightSeen, "/projects/"+apitest.SightHidden, "/issues/"+w.routed.visible.Key
 	for _, write := range []sightWrite{
 		{step: "texts near the hidden ones by meaning", pattern: "/api/v1/projects/{key}/related", path: "/api/v1" + seen + "/related", body: near},
 		{step: "texts near the hidden ones by meaning, with the other projects", pattern: "/api/v2/projects/{key}/related-searches", path: "/api/v2" + seen + "/related-searches?include=other_projects", body: near},
+		{step: "texts near the hidden ones by meaning, in the hidden project", pattern: "/api/v1/projects/{key}/related", path: "/api/v1" + hidden + "/related", body: near, sent: []string{apitest.SightHidden}, pair: true},
+		{step: "texts near the hidden ones by meaning, in the hidden project", pattern: "/api/v2/projects/{key}/related-searches", path: "/api/v2" + hidden + "/related-searches", body: near, sent: []string{apitest.SightHidden}, pair: true},
 		{step: "a question near the hidden ones by meaning", pattern: "/api/v1/issues/{key}/asks", path: "/api/v1" + visible + "/asks", body: question},
 		{step: "a question near the hidden ones by meaning", pattern: "/api/v2/issues/{key}/asks", path: "/api/v2" + visible + "/asks", body: question},
 		{step: "a new issue near the hidden ones by meaning", pattern: "/api/v1/issues", path: "/api/v1/issues", body: issue},

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/ghrename"
 )
 
 func tokenFile(t *testing.T, contents string) string {
@@ -15,6 +16,39 @@ func tokenFile(t *testing.T, contents string) string {
 	path := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 	return path
+}
+
+func TestTheRenamedRepositoriesAreRead(t *testing.T) {
+	t.Parallel()
+	read := func(renames ...string) (catchup.Values, error) {
+		return catchup.ReadSettings(append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + tokenFile(t, "a-token")}, renames...))
+	}
+	values, err := read("ENVOY_GITHUB_REPOSITORY_RENAMES=acme/old=acme/new")
+	require.NoError(t, err)
+	want, err := ghrename.Parse("acme/old=acme/new")
+	require.NoError(t, err)
+	require.Equal(t, want, values.RepositoryRenames)
+	_, err = read("ENVOY_GITHUB_REPOSITORY_RENAMES=acme/old")
+	require.ErrorContains(t, err, "ENVOY_GITHUB_REPOSITORY_RENAMES")
+}
+
+func TestTheSourceCheckIsRead(t *testing.T) {
+	t.Parallel()
+	read := func(set ...string) (catchup.Values, error) {
+		return catchup.ReadSettings(append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + tokenFile(t, "a-token")}, set...))
+	}
+	values, err := read("ENVOY_CATCHUP_SOURCE_CHECK=true")
+	require.NoError(t, err)
+	require.True(t, values.SourceCheck)
+	for _, off := range [][]string{nil, {"ENVOY_CATCHUP_SOURCE_CHECK="}, {"ENVOY_CATCHUP_SOURCE_CHECK=false"}} {
+		values, err = read(off...)
+		require.NoError(t, err)
+		require.False(t, values.SourceCheck, off)
+	}
+	for _, wrong := range []string{"TRUE", "1", " true", "yes"} {
+		_, err = read("ENVOY_CATCHUP_SOURCE_CHECK=" + wrong)
+		require.ErrorContains(t, err, "ENVOY_CATCHUP_SOURCE_CHECK", wrong)
+	}
 }
 
 func TestReadSettings(t *testing.T) {

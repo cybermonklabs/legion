@@ -50,11 +50,23 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 		}
 		requests[name] = request
 	}
-	for name, drive := range testserver.ReadRowDrives {
-		add(name, callerGET(drive))
+	named, withCases := map[string][]string{}, map[string]bool{}
+	for _, mount := range mounts {
+		address := mount.Method + " " + mount.Pattern
+		named[address] = append(named[address], mount.Name())
+		if mount.At != nil {
+			withCases[mount.At.Route.Method+" "+mount.At.Route.Pattern] = true
+		}
 	}
-	for name, drive := range apitest.GetWriteDrives {
-		add(name, callerGET(drive))
+	for _, drives := range []map[string]apitest.RowDrive{testserver.ReadRowDrives, apitest.GetWriteDrives} {
+		for name, drive := range drives {
+			if len(named[name]) == 0 {
+				add(name, callerGET(drive))
+			}
+			for _, mount := range named[name] {
+				add(mount, callerGET(drive))
+			}
+		}
 	}
 	written := CallerWrites()
 	for name, request := range written {
@@ -65,7 +77,7 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 		written[name] = nil
 	}
 	for name, step := range CallerTourWrites(testserver.TourSteps()) {
-		if _, ok := written[name]; !ok {
+		if _, ok := written[name]; !ok && !withCases[name] {
 			add(name, CallerTourWrite(step, name))
 		}
 	}
@@ -116,27 +128,39 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 			}
 		}
 	}
+	if missing, stray := DealCallerRequests(requests, mounts); len(missing)+len(stray) > 0 {
+		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names no server mounts:\n\t%s",
+			len(missing), strings.Join(missing, "\n\t"), len(stray), strings.Join(stray, "\n\t"))
+	}
+	return requests
+}
+
+// DealCallerRequests gives each case of mounts its own request, or the one that stands under the name
+// of its entry. It answers the mounts that have none, and the names whose request no mount takes.
+func DealCallerRequests(requests map[string]CallerRequest, mounts []CallerMount) (missing, stray []string) {
 	mounted := map[string]bool{}
-	var missing []string
 	for _, mount := range mounts {
 		mounted[mount.Name()] = true
-		if _, ok := requests[mount.Name()]; !ok {
+		request, ok := requests[mount.Name()]
+		if !ok && mount.At != nil {
+			entry := mount.Method + " " + mount.Pattern
+			request, ok = requests[entry]
+			mounted[entry] = true
+		}
+		if !ok {
 			missing = append(missing, mount.Name())
+		} else if mount.At != nil {
+			requests[mount.Name()] = request.ToItsCase()
 		}
 	}
-	var stray []string
 	for name := range requests {
 		if !mounted[name] {
 			stray = append(stray, name)
 		}
 	}
-	if len(missing)+len(stray) > 0 {
-		slices.Sort(missing)
-		slices.Sort(stray)
-		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names no server mounts:\n\t%s",
-			len(missing), strings.Join(missing, "\n\t"), len(stray), strings.Join(stray, "\n\t"))
-	}
-	return requests
+	slices.Sort(missing)
+	slices.Sort(stray)
+	return missing, stray
 }
 
 func (w *CallerWorld) HoldParentArchitect(t *testing.T, child, session string) {

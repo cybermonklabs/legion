@@ -31,6 +31,7 @@ const (
 	renewLimit    = 10 * time.Second
 	renewAgain    = 5 * time.Second
 	overlap       = time.Second
+	leaveLimit    = readLimit + cleanUpOnly + 2*time.Second
 
 	pingEvery      = 5 * time.Second
 	confirmTimeout = 5 * time.Second
@@ -490,14 +491,14 @@ func (s *Service) renew(ctx context.Context, old *logins) error {
 	}
 	s.beside.Go(func() {
 		s.sleep(ctx, overlap)
-		if err := s.leave(ctx, old); err != nil {
+		if err := s.leave(ctx, old, leaveLimit); err != nil {
 			s.logger.Warn("catch-up closed a login with heartbeats unanswered", "error", err)
 		}
 	})
 	return nil
 }
 
-func (s *Service) leave(ctx context.Context, p *logins) error {
+func (s *Service) leave(ctx context.Context, p *logins, limit time.Duration) error {
 	defer p.close()
 	close(p.leaving)
 	connection := p.answer.Stats().Reconnects
@@ -508,7 +509,7 @@ func (s *Service) leave(ctx context.Context, p *logins) error {
 		s.loseBeside(p)
 	default:
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StopLimit)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	s.leaveQueue(ctx, p, connection)
 	ended := make(chan struct{})

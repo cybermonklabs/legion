@@ -17,6 +17,8 @@ var sightShownAt = map[string]string{
 	"planted04filetext":                             "GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
 	"planted04upload":                               "GET /api/v1/agents/{session_id}/artifacts",
 	"planted05sessiontitle":                         "GET /api/v2/known-sessions",
+	"planted05sessionfolder":                        "GET /api/v2/agents",
+	"planted05sessionmachine":                       "GET /api/v2/agents",
 	"planted06nearspec":                             "GET /api/v2/issues/{key}/artifacts",
 	"planted06neartitle":                            "GET /api/v2/events",
 	"planted06original":                             "GET /api/v2/issues/{key}",
@@ -48,7 +50,10 @@ var sightShownAt = map[string]string{
 	"planted125person":                              "GET /api/v2/agents/{session_id}/messages",
 	"planted125personsigned":                        "GET /api/v2/agents/{session_id}/messages",
 	"planted125title":                               "GET /api/v2/agents",
+	"planted125folder":                              "GET /api/v2/agents",
+	"planted125machine":                             "GET /api/v2/agents",
 	"planted126title":                               "GET /api/v1/comments/{id}",
+	sightPriorityWord:                               "GET /api/v1/priorities",
 	"planted122agentnolistrow":                      "GET /api/v2/going-runs/{id}/plan",
 	"planted122memberrow":                           "GET /api/v2/going-runs/{id}/plan",
 	"planted12blocker":                              "GET /api/v2/issues/{key}",
@@ -61,6 +66,8 @@ var sightShownAt = map[string]string{
 	"planted15block":                                "GET /api/v2/projects/{key}/artifacts",
 	"planted16quoted":                               "GET /api/v2/comments/{id}/body",
 	"planted17sessiontitle":                         "GET /api/v2/events",
+	"planted17sessionfolder":                        "GET /api/v2/events",
+	"planted17sessionmachine":                       "GET /api/v2/events",
 	"planted20title":                                "GET /api/v2/asks",
 	"planted21spec":                                 "GET /api/v2/issues/{key}/artifacts",
 	"planted22document":                             "GET /api/v1/artifacts/{id}/versions/{number}",
@@ -146,6 +153,8 @@ var sightShownAt = map[string]string{
 	"planted68controlagreedanswer":                  "GET /api/v2/events",
 	"planted69controlreview":                        "GET /api/v1/artifacts/{id}/reviews",
 	"planted70commented":                            "GET /api/v2/events",
+	"planted70folder":                               "GET /api/v2/events",
+	"planted70machine":                              "GET /api/v2/events",
 	"planted71corrected":                            "GET /api/v2/events",
 	"planted72replied":                              "GET /api/v2/events",
 	"planted73resolvedcomment":                      "GET /api/v2/events",
@@ -180,6 +189,8 @@ var sightShownAt = map[string]string{
 	"planted90reply":                                "GET /api/v2/comments/{id}/body",
 	"planted90sessionfile":                          "GET /api/v1/agents/{session_id}/artifacts",
 	"planted90sessiontitle":                         "GET /api/v2/known-sessions",
+	"planted90sessionfolder":                        "GET /api/v2/agents",
+	"planted90sessionmachine":                       "GET /api/v2/agents",
 	"planted90upload":                               "GET /api/v2/issues/{key}",
 	"planted91agentsearch":                          "GET /api/v2/search-records",
 	"planted91personsearch":                         "GET /api/v2/search-records",
@@ -194,6 +205,10 @@ var sightShownAt = map[string]string{
 	"the head commit of that pull request":                        "GET /api/v2/issues/{key}/checks",
 	"the head that an attestation of a hidden issue read":         "GET /api/v2/issues/{key}/attestations",
 	"the repository of HIDDEN's architecture and specs":           "GET /api/v1/events/log",
+}
+
+var sightNotWhilePublic = map[string]string{
+	sightDirectAnswer: "the hidden agent answers a direct message by somebody who does not see HIDDEN, and while no project is private only limited members do not, who may not send one",
 }
 
 var sightNeverShown = map[string]string{

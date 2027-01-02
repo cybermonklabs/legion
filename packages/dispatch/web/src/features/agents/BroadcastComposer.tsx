@@ -15,7 +15,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -227,7 +226,7 @@ export function BroadcastComposer({
           );
         })}
       </CappedGroup>
-      <div className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:order-2 narrow-or-short:mt-0">
+      <div className="mt-2 flex flex-wrap items-center gap-2 xl:any-pointer-coarse:mt-4 narrow-or-short:order-2 narrow-or-short:mt-0">
         {}
         <MultiSelect
           ariaDisabled={held}
@@ -244,13 +243,13 @@ export function BroadcastComposer({
           optionLabel={capabilityLabel}
           options={DELIVERY_CAPABILITIES}
           searchLabel="Search delivery modes"
-          size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
           value={delivery}
         />
       </div>
       {issuePicker === undefined ? null : (
-        <div className="mt-2 narrow-or-short:col-span-full narrow-or-short:mt-0">{issuePicker}</div>
+        <div className="mt-2 xl:any-pointer-coarse:mt-4 narrow-or-short:col-span-full narrow-or-short:mt-0">
+          {issuePicker}
+        </div>
       )}
       {}
       <MentionField

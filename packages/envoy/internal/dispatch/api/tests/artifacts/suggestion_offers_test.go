@@ -322,8 +322,8 @@ func seedWriteSuggestionOffers(t *testing.T, database *store.Store, offers []see
 				(created_at, source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
 				 role, rank, suggested_kind, suggested_id)
 			values ($1, $2, $3, $4, $5, 'user', 'alice', $6, $7, 'ask', $8)
-		`, offer.at, offer.sourceKind, searchkit.NullableTextForTest(offer.issueKey), searchkit.NullableTextForTest(offer.artifactID),
-			searchkit.NullableTextForTest(offer.askID), offer.role, offer.rank, offer.suggestedID); err != nil {
+		`, offer.at, offer.sourceKind, searchkit.NullableText(offer.issueKey), searchkit.NullableText(offer.artifactID),
+			searchkit.NullableText(offer.askID), offer.role, offer.rank, offer.suggestedID); err != nil {
 			t.Fatalf("seed write_suggestions %+v: %v", offer, err)
 		}
 	}

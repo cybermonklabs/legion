@@ -59,7 +59,7 @@ test("rule 12: the silence of a new sign-in does not begin with a pause that an 
   const rig = idle();
   rig.event({ kind: "changes", changes: [{ id: "f", topic: "T", kind: "follow" }] }).run();
   const older = rig.last("list").call;
-  rig.advance(rig.now + 5_000);
+  rig.advance(rig.now + 10_000);
   const newer = rig.last("list").call;
   expect(newer).toBeGreaterThan(older);
   const refusal = { code: "unavailable", retry_after_ms: 60_000 } as const;
