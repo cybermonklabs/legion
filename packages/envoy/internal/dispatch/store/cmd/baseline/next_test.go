@@ -313,15 +313,17 @@ func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
 func TestTheStatementThatACutPrintsForAValueOfItsOwnRunLetsTheNextCutPass(t *testing.T) {
 	t.Parallel()
 	const older, newer = "20261202000001_moments.up.sql", "20261202000002_moments.up.sql"
-	_, printed, _ := strings.Cut(inNewDatabase, "<file>:\n")
+	_, printed, _ := strings.Cut(inNewDatabase, "<version>:\n")
 	printed, _, _ = strings.Cut(printed, "\n")
-	_, printedForASequence, _ := strings.Cut(ofASequence, "<file>:\n")
+	_, printedForASequence, _ := strings.Cut(ofASequence, "<version>:\n")
 	values := crafted{older: "create table moments (id integer primary key, due timestamptz, launch timestamptz, day date, note jsonb, here timestamp, there timestamp);\n" +
 		"insert into moments values (1, clock_timestamp() + interval '1 hour', '2027-01-31', current_date, to_jsonb(timestamptz '2027-01-31 09:00:00+00'), now() at time zone 'UTC', timestamptz '2027-01-31 09:00:00+00');\n" +
-		"create sequence numbers;\nselect setval('numbers', to_char(now(), 'YYYYMMDD')::bigint);\n"}
-	corrected := values.with(crafted{newer: strings.NewReplacer("<table>", "moments", "<key>", "id = 1", "<file>", older,
+		"create sequence numbers;\nselect setval('numbers', to_char(now(), 'YYYYMMDD')::bigint);\n" +
+		"create table keyed (id uuid primary key, name text);\ninsert into keyed values (gen_random_uuid(), 'one');\n"}
+	corrected := values.with(crafted{newer: strings.NewReplacer("<table>", "moments", "<key>", "id = 1", "<version>", "20261202000001",
 		"<column> = <value>", `due = clock_timestamp(), launch = '2027-01-31 09:00:00+00', day = '2027-01-31', note = '"2027-01-31T09:00:00+00:00"', here = '2027-01-31 09:00:00', there = '2027-01-31 09:00:00'`).Replace(printed) + "\n" +
-		strings.NewReplacer("<sequence>", "numbers", "<number>", "20270131", "<file>", older).Replace(printedForASequence)})
+		strings.NewReplacer("<table>", "keyed", "<key>", "name = 'one'", "<version>", "20261202000001", "<column> = <value>", "id = '00000000-0000-4000-8000-000000000001'").Replace(printed) + "\n" +
+		strings.NewReplacer("<sequence>", "numbers", "<number>", "20270131", "<version>", "20261202000001").Replace(printedForASequence)})
 	c := newCutCheckout(t, corrected)
 	if code, _, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded); code != exitDone {
 		t.Errorf("the run exited %d; want %d", code, exitDone)
@@ -337,7 +339,7 @@ func TestTheStatementThatACutPrintsForAValueOfItsOwnRunLetsTheNextCutPass(t *tes
 		}
 		defer func() { _ = conn.Close(t.Context()) }()
 		var held string
-		if err := conn.QueryRow(t.Context(), "select moments::text || (select last_value from numbers) from moments").Scan(&held); err != nil {
+		if err := conn.QueryRow(t.Context(), "select moments::text || (select last_value from numbers) || (select id from keyed) from moments").Scan(&held); err != nil {
 			t.Fatal(err)
 		}
 		return held

@@ -862,9 +862,10 @@ func TestAStepThatHangsAfterItsCancelIsNotWaitedForForever(t *testing.T) {
 // The step is one that was cut off, and its clean-up gets to its end.
 //
 // On its way to the limit, the clock stops at the first look, which can still read it there. So the
-// test moves the clock to each later look too.
+// test moves the clock to the next look too, which is the first one after the limit.
 //
-// Negative controls: a step that only its statement_timeout ends is not cut off at the limit; where
+// Negative controls: a step that only its statement_timeout ends is not cut off at the limit, and a
+// step that its process cancels some looks later does not clean up here; where
 // a look takes no lease of the cancels, another process ends the clean-up.
 func TestAStepAtItsLimitGetsOneCancelHoweverLongItCleansUp(t *testing.T) {
 	t.Parallel()
@@ -880,9 +881,10 @@ func TestAStepAtItsLimitGetsOneCancelHoweverLongItCleansUp(t *testing.T) {
 	}()
 	fake.AwaitArmed(t, "the step's first look", 1)
 	pid := awaitStepAsleep(t, s)
-	fake.Set(time.Unix(0, 0).Add(SearchIndexStepTimeout))
+	limit := time.Unix(0, 0).Add(SearchIndexStepTimeout)
+	fake.Set(limit)
 	testwait.Eventually(t, "the step to clean up", func() bool {
-		if looks := fake.Armed(); len(looks) > 0 {
+		if looks := fake.Armed(); len(looks) > 0 && !looks[0].After(limit.Add(searchIndexStepLookInterval)) {
 			fake.Set(looks[0])
 		}
 		return isAtStepGate(t, s, "the step to clean up")

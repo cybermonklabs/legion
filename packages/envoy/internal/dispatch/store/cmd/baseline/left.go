@@ -22,9 +22,10 @@ var isLeft = `select case $1
 			where t.typname = $2 and ` + userSchema("n.nspname") + `)
 		when '` + aSchema + `' then exists (select from pg_namespace where nspname = $2)
 		else exists (select from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-			where p.proname = $2 and ` + userSchema("n.nspname") + ` and ($3 or $4::text[] = array(
-				select coalesce(e.typname || '[]', t.typname)::text from unnest(p.proargtypes::oid[]) with ordinality a (type, place)
-					join pg_type t on t.oid = a.type left join pg_type e on e.typarray = t.oid order by a.place))) end`
+			where p.proname = $2 and ` + userSchema("n.nspname") + ` and ($3 or cardinality($4::text[]) = p.pronargs and not exists (
+				select from unnest(p.proargtypes::oid[], $4::text[]) a (type, named)
+					join pg_type t on t.oid = a.type left join pg_type e on e.typarray = t.oid
+					where right(a.named, length('` + ofAColumn + `')) <> '` + ofAColumn + `' and a.named not in (t.typname, coalesce(e.typname || '[]', t.typname))))) end`
 
 func isRevoke(statement string) bool {
 	return strings.HasPrefix(strings.ToUpper(statement), "REVOKE")
@@ -88,10 +89,14 @@ func leftOf(ctx context.Context, databaseURL, revoke string, later []pgmigrate.M
 			}
 			name, types, ofAnyTypes := objectOf(object)
 			bare := []string{}
-			for _, named := range types {
-				if named != "()" {
-					bare = append(bare, named[strings.LastIndex(named, ".")+1:])
+			if len(types) > 0 {
+				types = types[:len(types)-1]
+				if !ofAnyTypes {
+					name += "(" + strings.Join(types, ", ") + ")"
 				}
+			}
+			for _, named := range types {
+				bare = append(bare, named[strings.LastIndex(named, ".")+1:])
 			}
 			var stands bool
 			if err := conn.QueryRow(ctx, isLeft, kindsWithRights[followed.GetGrantStmt().Objtype], bareName(object), ofAnyTypes, bare).Scan(&stands); err != nil {

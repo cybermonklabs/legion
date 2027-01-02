@@ -267,6 +267,8 @@ func sameObject(a, b *pg_query.Node) bool {
 	return aName == bName && (aAny || bAny || slices.Equal(aTypes, bTypes))
 }
 
+const ofAColumn = "%type"
+
 func objectOf(object *pg_query.Node) (name string, types []string, anyTypes bool) {
 	if table := object.GetRangeVar(); table != nil {
 		return cmp.Or(table.Schemaname, "public") + "." + table.Relname, nil, false
@@ -280,6 +282,9 @@ func objectOf(object *pg_query.Node) (name string, types []string, anyTypes bool
 		for _, argument := range function.Objargs {
 			named := argument.GetTypeName()
 			ofType := strings.TrimPrefix(strings.TrimPrefix(dotted(named.GetNames()), "pg_catalog."), "public.")
+			if named.GetPctType() {
+				ofType += ofAColumn
+			}
 			if len(named.GetArrayBounds()) > 0 {
 				ofType += "[]"
 			}
