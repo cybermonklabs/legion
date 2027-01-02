@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,13 +34,6 @@ func takeVersionWordsOut(t *testing.T, database *Store, artifactID string) {
 	for _, table := range []string{"artifact_versions", "document_search"} {
 		asReplica(t, database, `update `+table+` set search = null where artifact_id = $1::uuid`, artifactID)
 	}
-}
-
-func saveWithoutWords(t *testing.T, database *Store) {
-	t.Helper()
-	execFixture(t, t.Context(), database, "let a save leave the words of its version out", `
-		create or replace function public.artifact_versions_search() returns trigger language plpgsql as
-		$$ begin new.search := null; return new; end $$`)
 }
 
 func storedVersionWords(t *testing.T, database *Store, artifactID string) []string {
@@ -76,6 +70,16 @@ func fillVersionWords(t *testing.T, database *Store, beside ...string) int {
 	return filled.Number
 }
 
+func makeVersionWords(t *testing.T, database *Store) {
+	t.Helper()
+	var known bool
+	if err := database.Pool.QueryRow(t.Context(), `select to_regprocedure('document_version_words(text)') is not null`).Scan(&known); err != nil {
+		t.Fatalf("read whether the schema makes words after the save: %v", err)
+	}
+	for known && fillVersionWords(t, database) != 0 {
+	}
+}
+
 func TestEachVersionWithoutWordsGetsTheWordsOfItsSaveOldestFirst(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -86,6 +90,12 @@ func TestEachVersionWithoutWordsGetsTheWordsOfItsSaveOldestFirst(t *testing.T) {
 		"# Rigging\n\nThe belaying pin lies forward.\n",
 	}
 	document := seedPrimaryDocument(t, database, "DEM-1", texts...)
+	if stored := storedVersionWords(t, database, document); slices.ContainsFunc(stored, func(words string) bool { return !strings.HasSuffix(words, ": none") }) {
+		t.Errorf("the saves store the words %q, want none", stored)
+	}
+	asReplica(t, database, `update artifact_versions set search = document_version_words(markdown) where artifact_id = $1::uuid`, document)
+	asReplica(t, database, `update document_search d set search = v.search from artifact_versions v
+		where d.artifact_id = $1::uuid and v.artifact_id = d.artifact_id and v.number = d.number`, document)
 	saved := storedVersionWords(t, database, document)
 	sum := sha256.Sum256([]byte(texts[1]))
 	execFixture(t, t.Context(), database, "keep version 2 as a difference", versions.DemoteStatement,
@@ -129,7 +139,7 @@ func TestEachSaveWithoutWordsTellsThePresentSearch(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
-	saveWithoutWords(t, database)
+	makeVersionWords(t, database)
 	execFixture(t, t.Context(), database, "empty the queue of the present search", `delete from search_items_queue`)
 	insertDocumentVersion(t, database, document, 2, "The sextant lies aft.")
 	insertDocumentVersion(t, database, document, 3, "The belaying pin lies aft.")
@@ -234,6 +244,7 @@ func TestNoWriteWaitsWhileTheWordsOfAVersionAreMade(t *testing.T) {
 	if err := testwait.Receive(t, "the words of version 1", filled); err != nil {
 		t.Fatal(err)
 	}
+	makeVersionWords(t, database)
 	var version, newest bool
 	if err := database.Pool.QueryRow(ctx, `
 		select v.summary = 'Named meanwhile' and v.search @@ 'marlinspik', d.number = 2 and d.search @@ 'sextant' and not d.search @@ 'marlinspik'
@@ -242,7 +253,7 @@ func TestNoWriteWaitsWhileTheWordsOfAVersionAreMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !version || !newest {
-		t.Errorf("version 1 has its words and its new name: %t; document_search keeps what the next save wrote: %t", version, newest)
+		t.Errorf("version 1 has its words and its new name: %t; document_search has those of the next save alone: %t", version, newest)
 	}
 }
 
@@ -250,17 +261,21 @@ func TestASaveMayLeaveItsWordsOutWhileLittleTextWaitsForAShortTime(t *testing.T)
 	t.Parallel()
 	database := openTestStore(t)
 	document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
+	makeVersionWords(t, database)
 	for _, waits := range []struct {
-		name  string
-		bytes int
-		age   time.Duration
-		want  bool
+		name   string
+		bytes  int
+		age    time.Duration
+		beside int
+		want   bool
 	}{
-		{"no text", 0, 0, true},
-		{"a byte less than 3 MB", 3<<20 - 1, 0, true},
-		{"3 MB", 3 << 20, 0, false},
-		{"a short text for 2 seconds", 10, 2 * time.Second, true},
-		{"a short text for 6 seconds", 10, 6 * time.Second, false},
+		{"no text", 0, 0, 0, true},
+		{"a byte less than 3 MB", 3<<20 - 1, 0, 0, true},
+		{"3 MB", 3 << 20, 0, 0, false},
+		{"a short text for 2 seconds", 10, 2 * time.Second, 0, true},
+		{"a short text for 6 seconds", 10, 6 * time.Second, 0, false},
+		{"a short text beside 198 others", 10, 0, 198, true},
+		{"a short text beside 199 others", 10, 0, 199, false},
 	} {
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
@@ -271,6 +286,10 @@ func TestASaveMayLeaveItsWordsOutWhileLittleTextWaitsForAShortTime(t *testing.T)
 					where artifact_id = $1::uuid`, document, waits.bytes, waits.age); err != nil {
 					return err
 				}
+			}
+			if _, err := tx.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, markdown, authors)
+				select $1::uuid, 1 + n, 'a', '[]' from generate_series(1, $2::int) n on conflict do nothing`, document, waits.beside); err != nil {
+				return err
 			}
 			var may bool
 			if err := tx.QueryRow(t.Context(), `select document_version_words_may_wait()`).Scan(&may); err != nil {
@@ -283,5 +302,39 @@ func TestASaveMayLeaveItsWordsOutWhileLittleTextWaitsForAShortTime(t *testing.T)
 		}); err != nil {
 			t.Fatalf("%s: %v", waits.name, err)
 		}
+	}
+}
+
+func TestASaveMakesItsOwnWordsOnlyWhereTooMuchTextWaits(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	document := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
+	stored := func(number int) (words bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select v.search is not null from artifact_versions v join document_search d using (artifact_id, number)
+			where v.artifact_id = $1::uuid and v.number = $2 and (v.search is null) = (d.search is null)
+			  and coalesce(v.search = document_version_words(v.markdown), true)`, document, number).Scan(&words); err != nil {
+			t.Fatalf("read whether version %d has its words: %v", number, err)
+		}
+		return words
+	}
+	if stored(1) {
+		t.Error("with no text that waits, a save made the words of its version")
+	}
+	asReplica(t, database, `update artifact_versions set created_at = clock_timestamp() - interval '6 seconds' where artifact_id = $1::uuid`, document)
+	insertDocumentVersion(t, database, document, 2, "The sextant lies aft.")
+	if !stored(2) {
+		t.Error("with a version that has waited for 6 seconds, a save left the words of its version out")
+	}
+	if filled := fillVersionWords(t, database); filled != 1 {
+		t.Fatalf("the words of version %d are made, want 1", filled)
+	}
+	insertDocumentVersion(t, database, document, 3, strings.Repeat("The belaying pin lies aft. ", 3<<20/27+1))
+	if stored(3) {
+		t.Error("with no text that waits, a save made the words of its version of 3 MB")
+	}
+	insertDocumentVersion(t, database, document, 4, "The sextant lies forward.")
+	if !stored(4) {
+		t.Error("with 3 MB of text that waits, a save left the words of its version out")
 	}
 }

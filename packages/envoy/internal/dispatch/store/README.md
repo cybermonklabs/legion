@@ -298,7 +298,6 @@ A partitioned table counts as several, and `lock table` on the parent takes its 
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
 Many functions go into a file of their own ahead of the one that installs their triggers, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
-The tables of `contentStampedAlone` get their triggers in a file each, since their writers seldom leave them free at one moment.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
@@ -373,6 +372,10 @@ In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts an o
 It takes the newest published release that is at least a day older than the tested commit, or the one that `PREVIOUS_RELEASE_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` names where that one is newer.
 So a removal whose waiver names a younger release pins that release, and merges once production runs it.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
+
+**A change after which an older release no longer works on the schema raises the rollback floor in the same pull request.**
+`ROLLBACK_FLOOR_COMMIT` in the same file names the oldest release that still works beside this one, and the two-build tests start that release.
+The deployment reads the line at each release's commit, and moves production to the release only while production runs a build that contains the floor.
 
 **A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
 Each line says in one sentence what its table holds, and no two tables hold the same thing.
