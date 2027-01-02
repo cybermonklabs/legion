@@ -58,6 +58,9 @@ func TestAContainersChangedChildrenAnswerForItsDocument(t *testing.T) {
 				held[0].Children = []*Node{{Type: "text"}}
 			}
 		}
+		if index%6 == 2 && len(held) > 0 {
+			held[len(held)/2].Attrs.BlockID = Attr[string]{}
+		}
 		doc := containerBeside(t, editor.mint, kind, held)
 		if err := doc.Validate(); err != nil {
 			t.Logf("source %d stands in no %s: %v", index, kind, err)

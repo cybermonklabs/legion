@@ -107,13 +107,13 @@ func nodesReadByAFurtherOperation(t *testing.T, tree *pmdoc.Node, more int, op f
 
 //nolint:paralleltest // The counts are of the whole process's work.
 func TestALaterChangeOfABatchCostsNoMoreThanItsSecond(t *testing.T) {
-	const tables, rows, most = 4, 1000, 96
+	const tables, rows, most = 4, 600, 96
 	document := func(rows int) *batchTree {
 		var markdown strings.Builder
 		for table := range tables {
 			fmt.Fprintf(&markdown, "## Table %d\n\nWhat it holds.\n\n| Key | What it says | Why |\n| --- | --- | --- |\n", table)
 			for row := range rows {
-				fmt.Fprintf(&markdown, "| key %[2]d of %[1]d | Part %[2]d of table %[1]d says **what** it says. %[3]s | Since %[2]d. |\n", table, row, strings.Repeat("It goes on. ", 16))
+				fmt.Fprintf(&markdown, "| key %[2]d of %[1]d | Part %[2]d of table %[1]d says **what** it says. %[3]s | Since %[2]d. |\n", table, row, strings.Repeat("It goes on. ", 28))
 			}
 			markdown.WriteString("\n")
 		}
