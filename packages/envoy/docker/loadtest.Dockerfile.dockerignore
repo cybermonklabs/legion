@@ -28,3 +28,6 @@ packages/envoy/loadtest/cluster/render-nats.sh
 !packages/envoy/internal/testnats/testdata/host-permissions.json
 !packages/envoy/internal/testnats/testdata/listener-permissions.json
 !packages/envoy/loadtest/testdata/rosterfront/sessions.json
+!packages/envoy/internal/githubtest/testdata/**
+!packages/envoy/internal/dispatch/store/storetest/testdata/**
+!packages/envoy/internal/dispatch/processes/processestest/testdata/**
