@@ -182,13 +182,13 @@ func (a *agent) isHolder(t *testing.T, by *programs) {
 	by.requireHolder(t, a.role, a.session, a.epoch)
 }
 
-func (a *agent) confirmed(t *testing.T) uint64 {
-	t.Helper()
-	consumer, ok := bus.SessionConsumerName(a.identity)
-	require.True(t, ok)
+func (a *agent) confirmed() (uint64, error) {
+	consumer, _ := bus.SessionConsumerName(a.identity)
 	info, err := a.by.stream.ConsumerInfo(bus.Stream, consumer)
-	require.NoError(t, err)
-	return info.AckFloor.Stream
+	if err != nil {
+		return 0, fmt.Errorf("read how far %s has confirmed: %w", a.identity, err)
+	}
+	return info.AckFloor.Stream, nil
 }
 
 func (a *agent) awaitConfirmed(t *testing.T) uint64 {
@@ -200,7 +200,8 @@ func (a *agent) awaitConfirmed(t *testing.T) uint64 {
 			require.NoError(t, err)
 			last = max(last, sequence)
 		}
-		floor := a.confirmed(t)
+		floor, err := a.confirmed()
+		require.NoError(t, err)
 		return floor, floor >= last
 	})
 }

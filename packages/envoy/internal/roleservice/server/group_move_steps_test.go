@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -348,9 +350,17 @@ func (b *moveBench) finishes(t *testing.T, m *rolemove.Mover) {
 func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.Decision) bool) rolemove.Decision {
 	t.Helper()
 	ctx, paced, stoppedAt := testwait.Context(t), uint64(0), time.Time{}
+	var confirmed map[string]uint64
 	for {
-		confirmed := b.confirmedBefore(t, m)
 		d := m.Decide(ctx, time.Now)
+		moving := m.State.Own.Side == roles.GroupMoving
+		if !moving && !stoppedAt.IsZero() {
+			t.Logf("the stop on the way to the %s lasted %s", m.State.Goal, time.Since(stoppedAt).Round(time.Millisecond))
+			stoppedAt = time.Time{}
+			if b.slow != nil && m.State.Own.Side != roles.GroupSide(m.State.Goal) {
+				b.slow.answers()
+			}
+		}
 		b.noticesOpening(t, m, confirmed)
 		require.NoError(t, ctx.Err(), "the mover to the %s has not ended, and is at step %d", m.State.Goal, m.State.Step)
 		if d.End != "" {
@@ -374,6 +384,9 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 					b.helper.awaitNote(t)
 				}
 				b.open = true
+				if b.slow != nil {
+					b.slow.waitsWithItsAnswers(t)
+				}
 			}
 			if len(d.Actions) > 0 {
 				b.passes(t, m, longestCopyAhead)
@@ -382,35 +395,35 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 		if wait = time.Until(d.Until); wait > 0 {
 			b.passes(t, m, wait)
 		}
-		if stop := m.State.Wants; b.slow != nil && stop != nil && stop.Side == roles.GroupMoving {
-			b.slow.waitsWithItsAnswers(t)
-		}
 		if len(d.Actions) > 0 {
 			m.Act(ctx)
+		} else if moving && d.Sides != [2]*rolemove.ReadRequest{} {
+			confirmed = b.confirmedByEach(t)
 		}
-		switch moving := m.State.Own.Side == roles.GroupMoving; {
-		case moving && stoppedAt.IsZero():
+		if moving && stoppedAt.IsZero() {
 			stoppedAt = m.State.StopAt
 			if len(b.away) > 0 {
 				b.helper.note = m.State.Own
 				b.helper.away, b.away = b.away, nil
 				b.helper.bringsBack(t)
 			}
-		case !moving && !stoppedAt.IsZero():
-			t.Logf("the stop on the way to the %s lasted %s", m.State.Goal, time.Since(stoppedAt).Round(time.Millisecond))
-			stoppedAt = time.Time{}
 		}
 	}
 }
 
-func (b *moveBench) confirmedBefore(t *testing.T, m *rolemove.Mover) map[string]uint64 {
+func (b *moveBench) confirmedByEach(t *testing.T) map[string]uint64 {
 	t.Helper()
-	if m.State.Own.Side != roles.GroupMoving {
-		return nil
+	agents := b.helper.agents
+	floors, errs := make([]uint64, len(agents)), make([]error, len(agents))
+	var reads sync.WaitGroup
+	for i, a := range agents {
+		reads.Go(func() { floors[i], errs[i] = a.confirmed() })
 	}
+	reads.Wait()
+	require.NoError(t, errors.Join(errs...))
 	confirmed := map[string]uint64{}
-	for _, a := range b.helper.agents {
-		confirmed[a.identity] = a.confirmed(t)
+	for i, a := range agents {
+		confirmed[a.identity] = floors[i]
 	}
 	return confirmed
 }
