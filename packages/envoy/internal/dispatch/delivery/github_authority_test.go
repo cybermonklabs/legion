@@ -394,7 +394,7 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 // never marks holds no in-flight slot past that bound.
 func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
+	pool, _ := deliveryTestPool(t)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
