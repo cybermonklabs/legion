@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,6 +27,7 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
 				database := openTestStore(t)
+				facts.LetRowsDiffer(t, database.Pool)
 				seedContentProjects(t, database)
 				if atOnce {
 					for _, table := range append([]string{pair.table}, pair.onTheWay...) {

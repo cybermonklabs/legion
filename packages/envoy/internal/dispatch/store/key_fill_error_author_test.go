@@ -228,6 +228,7 @@ func TestTheKeyFillNamesTheAuthorOfAMovedAttemptsError(t *testing.T) {
 		t.Run(crossing.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			for _, statement := range []string{

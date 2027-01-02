@@ -5,7 +5,34 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
+
+// MigrateOverMessages applies every embedded migration to a database that holds messages without a comment.
+// Migration 20270101000000 refuses such a database: the release before it copies the messages and gives each
+// comment its node. A test of that copy runs it after the migrations. So the record of the copy says that it
+// is done while they run, and afterwards a comment can stand without its node.
+func MigrateOverMessages(t testing.TB, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	var done bool
+	if err := MigrateThrough(ctx, database, MigrationBefore(t, 20270101000000)); err != nil {
+		t.Fatalf("apply the migrations up to the guards of a comment: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select done from moved_posts_copy`).Scan(&done); err != nil {
+		t.Fatalf("read whether the copy is done: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update moved_posts_copy set done = true`); err != nil {
+		t.Fatalf("record the copy as done: %v", err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the migrations over the messages: %v", err)
+	}
+	facts.LetRowsDiffer(t, database.Pool)
+	if _, err := database.Pool.Exec(ctx, `update moved_posts_copy set done = $1`, done); err != nil {
+		t.Fatalf("record the copy as it was: %v", err)
+	}
+}
 
 // CopyMovedPosts runs release 1's copy of the moved posts on database to its end
 // (store.CopyMovedPosts), gives the messages' rows of search_items to their comments
