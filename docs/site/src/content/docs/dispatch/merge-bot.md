@@ -974,7 +974,8 @@ each unit not merged yet it:
    `Train-Member` trailers for the unit. Other Git trailers, such as `Signed-off-by` or
    `Release-Lane`, may share the footer. The bot journals a direct attempt before it sends the
    request. A refused proxy
-   tunnel or an HTTP 407 marked `Cipher-Proxy-Forwarded: false` clears that attempt. If the
+   tunnel or an answer the airlock proxy wrote before it forwarded the call, marked
+   `Cipher-Proxy-Forwarded: false`, at any status, clears that attempt. If the
    outcome stays unknown on retry, the pending attempt still requires the exact trailers.
    [A merge found done](#a-merge-found-done) can have no Train trailers when the journal holds
    no unresolved direct attempt or recorded direct reply for that tested head in the staging.
@@ -1041,15 +1042,21 @@ test. A merge at another head or on another parent does not count as the bot's.
 ### Stops and the `merge-bot` failure
 
 A changed head, state or base, a member read not ready, a moved default branch, GitHub's refusal
-of a merge (a 4xx answer that is not a rate limit, a 429 or the airlock proxy's 407) and a stack
-merge GitHub failed can each stop the landing.
+of a merge (a 4xx answer of GitHub that is not a rate limit or a 429) and a stack
+merge GitHub failed can each stop the landing. An answer the airlock proxy wrote itself is no
+refusal of GitHub, at any status: marked `Cipher-Proxy-Forwarded: false`, the merge call did not
+reach GitHub; marked `unknown`, its outcome is unknown.
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
 another base, or a member no longer ready), that member leaves with a `not_ready` departure.
 Each failure names why the pull request did not merge, and says that it waits to be tested again
-in a later group, before which no success stands on its head.
+in a later group, before which no success stands on its head. The check run is public, so the
+reason names the member and the fact, such as `member #N issue facts are unreadable`, and not the
+text of an error. GitHub's own message about the pull request can appear, in a refusal of its
+merge or a stack merge GitHub failed. Where an error caused the failure, the server's warning
+`dispatch: merge bot: landing failed; it merges nothing more` holds it in its `error` field.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
@@ -1331,7 +1338,11 @@ recorded before its snapshot with its verdict (`held`, `free` or `unread`, or em
 and the time it decided, and every Dispatch process whose roles include `worker` deletes the rows
 older than 30 days.
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
-oldest first. A change of an issue's design gates appends no Dispatch event, so
+oldest first. Its `repository_reads` member holds three times of the window's reads of that repository, whatever day
+is asked: `read_at`, up to when its facts are current, by a read from GitHub or by the events that
+GitHub sent; `complete_read_at`, when the newest whole read began; and
+`github_readiness_complete_at`, when the newest sweep of the open pull requests' readiness that
+ended its full read began. Either read can have left single pull requests or checks unread. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
 UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
 acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
