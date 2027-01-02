@@ -6,6 +6,7 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 go_library(
     name = "actors",
     srcs = [
+        "callers.go",
         "cleanup.go",
         "github.go",
         "names.go",
@@ -52,6 +53,7 @@ go_test(
     name = "actors_test",
     size = "small",
     srcs = [
+        "callers_test.go",
         "cleanup_test.go",
         "names_test.go",
         "owners_fake_test.go",

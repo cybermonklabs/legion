@@ -1,0 +1,131 @@
+package actors
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
+func callerLines(t *testing.T, r *Runtime) []string {
+	t.Helper()
+	callers, err := r.Callers(context.Background())
+	if err != nil {
+		t.Fatalf("Callers: %v", err)
+	}
+	lines := make([]string, 0, len(callers))
+	for _, c := range callers {
+		lines = append(lines, c.UID+" issue="+c.Issue+" controller="+map[bool]string{true: "yes", false: "no"}[c.Controller])
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+func reserveBound(t *testing.T, owners *fakeOwners, kind OwnerKind, key, name, uid string) Owner {
+	t.Helper()
+	reserved, _, err := owners.Reserve(context.Background(), Owner{Atespace: atespaceOf(testProject), Name: name, RequestID: uuid.NewString(),
+		Kind: kind, Key: key, Template: issueTemplate})
+	if err != nil {
+		t.Fatalf("reserve %s: %v", name, err)
+	}
+	if uid == "" {
+		return reserved
+	}
+	bound, err := owners.Bind(context.Background(), reserved.Atespace, reserved.Name, uid)
+	if err != nil {
+		t.Fatalf("bind %s to %s: %v", name, uid, err)
+	}
+	return bound
+}
+
+// The callers of an actor daemon's caller record are the actors of its live owner records that hold
+// their UID: an issue's actor with its issue, the controller's with none. A record whose create got
+// no UID yet, one whose delete the daemon means, and a closed one name no caller.
+func TestTheActorsWhoseRecordsHoldTheirUIDAreTheCallers(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	for _, issue := range []string{"LEGION-210", "LEGION-211", "LEGION-212"} {
+		g.owners.addIssue(issue, issue)
+	}
+	reserveBound(t, g.owners, OwnerIssue, testIssue, "legion-208-aaaaaaaa", "uid-actor-208")
+	reserveBound(t, g.owners, OwnerIssue, otherIssue, "legion-209-bbbbbbbb", "uid-actor-209")
+	reserveBound(t, g.owners, OwnerController, testProject, "legion-controller-cccccccc", "uid-actor-controller")
+	reserveBound(t, g.owners, OwnerIssue, "LEGION-210", "legion-210-dddddddd", "")
+	deleting := reserveBound(t, g.owners, OwnerIssue, "LEGION-211", "legion-211-eeeeeeee", "uid-actor-211")
+	if _, err := g.owners.MarkDeleting(g.ctx, deleting.UID, deleting.Revision, DeleteCleanup); err != nil {
+		t.Fatal(err)
+	}
+	deleted := reserveBound(t, g.owners, OwnerIssue, "LEGION-212", "legion-212-ffffffff", "uid-actor-212")
+	marked, err := g.owners.MarkDeleting(g.ctx, deleted.UID, deleted.Revision, DeleteCleanup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.owners.MarkDeleted(g.ctx, marked.UID, DeleteCleanup); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		"uid-actor-208 issue=LEGION-208 controller=no",
+		"uid-actor-209 issue=LEGION-209 controller=no",
+		"uid-actor-controller issue= controller=yes",
+	}
+	if got := callerLines(t, g.r); !slices.Equal(got, want) {
+		t.Errorf("Callers =\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// A spawn that binds an issue's actor, and a cleanup that means and then records its delete, each
+// wake the caller record after the owner record holds the change, so the pass that the wake starts
+// lists the actor, and then no longer lists it. After WatchCallers(nil), a new actor wakes nothing.
+func TestAnActorsBindAndItsDeleteWakeTheCallerRecordOnceTheRecordHoldsThem(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	var mu sync.Mutex
+	var seen []string
+	g.r.WatchCallers(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, strings.Join(callerLines(t, g.r), ";"))
+	})
+	snapshots := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	bound := owner.UID + " issue=" + testIssue + " controller=no"
+	if got := snapshots(); !slices.Equal(got, []string{bound}) {
+		t.Fatalf("the wakes of a spawn saw the callers %q, want one wake that already lists the bound actor %q", got, bound)
+	}
+
+	g.stopRole(loc)
+	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
+		t.Fatalf("CleanupTree = %v, want the actor deleted", err)
+	}
+	if got := snapshots(); !slices.Equal(got, []string{bound, "", ""}) {
+		t.Fatalf("the wakes of the spawn and the cleanup saw the callers %q, want %q: the bind, then the delete meant and the delete recorded, each with no caller",
+			got, []string{bound, "", ""})
+	}
+
+	g.r.WatchCallers(nil)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if again := g.owner(testIssue); again.UID == "" || again.UID == owner.UID {
+		t.Fatalf("the second spawn's record holds UID %q, want a new actor's", again.UID)
+	}
+	if got := snapshots(); len(got) != 3 {
+		t.Errorf("after WatchCallers(nil) a spawn still woke the caller record: %q", got)
+	}
+}
