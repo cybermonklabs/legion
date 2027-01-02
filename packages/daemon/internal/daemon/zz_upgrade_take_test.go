@@ -240,6 +240,8 @@ func takeUndefined(k *takeRun) {
 	k.check("no-text-of-the-undefined-role", len(k.texts()) == 0, "%s", k.textsText())
 	k.check("launch-refused-as-undefined", len(refused) > 0, "the log said the role is undefined: %s", entriesText(refused))
 	k.check("architect-told", len(told()) > 0, "%d of %d messages to the architect name the undefined role: %.600q", len(told()), len(k.architect), told())
+	k.note("OUTBOX of %s for the refusal: %.1200q", k.r.key, textRows(k.t, k.r.st.Pool(), `select kind || ' ' || coalesce(payload->>'kind', '') || ' ' || left(payload::text, 300)
+		from outbox where issue = $1 order by 1`, k.r.key))
 	k.identities("at the end of the undefined role")
 }
 
