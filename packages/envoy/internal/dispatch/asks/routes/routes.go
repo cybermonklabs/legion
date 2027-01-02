@@ -32,6 +32,8 @@ type Routes struct {
 
 // Kit is what the routes take from the web server.
 type Kit interface {
+	comparisonKit
+
 	// Decode reads the JSON body of a request into input.
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)

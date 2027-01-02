@@ -35,7 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AgentPodsDelegated, Code: apicode.DelegationOnlyToken},
 			core.ActingSessionMismatchRefusal,
 		)...),
-		RefusalForm: routing.RefusalProblem,
 	}
 })
 
