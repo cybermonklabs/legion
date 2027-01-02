@@ -60,14 +60,14 @@ test.each([
   }
 );
 
-test("Components, with no architecture source, offers Add one in Settings, a link to the sources in Settings", async () => {
+test("Components, with no architecture source, offers Add one in Settings, a link to the settings of its project", async () => {
   const { restore } = stubIssueApi();
   const { unmount } = renderDetails();
 
   try {
     const row = await drawnRow(PROPERTY_LABELS.components);
     const add = await within(row).findByRole("link", { name: "Add one in Settings" });
-    expect(add).toHaveAttribute("href", "/settings#architecture-sources-heading");
+    expect(add).toHaveAttribute("href", "/projects/CORE/settings");
   } finally {
     unmount();
     restore();

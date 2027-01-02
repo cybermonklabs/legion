@@ -190,7 +190,11 @@ export interface ProjectAccessView {
   readonly person: string | undefined;
   readonly problems: (kinds: readonly AccessChange["kind"][]) => readonly string[];
   readonly project: string;
-  readonly reader: { readonly failed: boolean; readonly kind: MeV2["member_kind"] | undefined };
+  readonly reader: {
+    readonly error: unknown;
+    readonly failed: boolean;
+    readonly kind: MeV2["member_kind"] | undefined;
+  };
   readonly record: ProjectAccess | undefined;
   readonly submit: (input: AccessChange) => void;
 }
@@ -279,7 +283,7 @@ export function useProjectAccess(project: string): ProjectAccessView {
       ),
     ],
     project,
-    reader: { failed: me.isError, kind: me.data?.member_kind },
+    reader: { error: me.error, failed: me.isError, kind: me.data?.member_kind },
     record,
     submit,
   };
@@ -494,7 +498,7 @@ export function AccessLists({ view }: { readonly view: ProjectAccessView }): Rea
     <>
       <ListSection
         add={mayEdit ? <AddPeople view={view} /> : undefined}
-        count={people?.length}
+        count={limited ? undefined : people?.length}
         headingRef={heading}
         note={
           limited
@@ -520,7 +524,13 @@ export function AccessLists({ view }: { readonly view: ProjectAccessView }): Rea
                 )
               : undefined
           }
-          empty={people?.length === 0 ? "Nobody is on this list." : "Nobody matches."}
+          empty={
+            people?.length !== 0
+              ? "Nobody matches."
+              : limited
+                ? "You are not on this list."
+                : "Nobody is on this list."
+          }
           kind={limited ? OWN_ENTRY : EVERYONE}
           label="People with access"
           notice={added.length === 0 ? undefined : <SettingProblems problems={added} />}

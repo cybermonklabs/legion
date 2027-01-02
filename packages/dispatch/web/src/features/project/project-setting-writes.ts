@@ -1,10 +1,10 @@
-import type { Project } from "@legion/contracts";
+import type { LegionSetting, Project } from "@legion/contracts";
 import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Mutation, QueryKey } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
-import { projectDefaultAssigneesQuery, projectsQuery } from "../../api/queries";
+import { legionDaemonQuery, projectDefaultAssigneesQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectDefaultAssignee } from "../../api/read-shapes";
 import { stoppedNote } from "../writes/keyed-write";
@@ -157,4 +157,88 @@ export function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<
 function withDefaultRepo(project: Project, repo: string | undefined): Project {
   const { default_repo: _previous, ...rest } = project;
   return repo === undefined ? rest : { ...rest, default_repo: repo };
+}
+
+interface PreviousDaemon {
+  readonly previous: LegionSetting | null | undefined;
+}
+
+export interface LegionDaemonWrite {
+  readonly failures: readonly { readonly message: string; readonly retry: () => void }[];
+  readonly pending: boolean;
+  readonly submit: (address: string) => void;
+}
+
+export function useLegionDaemonWrite(project: string): LegionDaemonWrite {
+  const queryClient = useQueryClient();
+  const { queryKey } = legionDaemonQuery(project);
+  const showAtOnce = (
+    next: (previous: LegionSetting | null | undefined) => LegionSetting | null
+  ): PreviousDaemon => {
+    void queryClient.cancelQueries({ exact: true, queryKey });
+    const previous = queryClient.getQueryData(queryKey);
+    queryClient.setQueryData(queryKey, next(previous));
+    return { previous };
+  };
+  const putBack = (_error: Error, _address: string, context: PreviousDaemon | undefined) =>
+    void queryClient.setQueryData(queryKey, context?.previous);
+  const readAgain = () => queryClient.invalidateQueries({ queryKey });
+  const save = useKeyedWrite<LegionSetting, string, PreviousDaemon>({
+    inline: true,
+    label: () => `${project}'s Legion daemon`,
+    method: "PUT",
+    onError: putBack,
+    onMutate: (address) =>
+      showAtOnce((previous) => ({
+        created_by: previous?.created_by ?? { id: "you", kind: "user" },
+        project,
+        state_url: address,
+        updated_at: new Date().toISOString(),
+      })),
+    onSettled: readAgain,
+    onSuccess: (setting) => {
+      if (setting !== null) replaceQueryData(queryClient, queryKey, setting);
+    },
+    write: (address, bounds) => api.putLegionDaemon(project, address, bounds),
+  });
+  const remove = useKeyedWrite<void, string, PreviousDaemon>({
+    inline: true,
+    label: () => `${project}'s Legion daemon removed`,
+    method: "DELETE",
+    onError: putBack,
+    onMutate: () => showAtOnce(() => null),
+    onSettled: readAgain,
+    write: (_address, bounds) => api.deleteLegionDaemon(project, bounds),
+  });
+  const failures = [
+    save.isError
+      ? {
+          message:
+            stoppedNote({ error: save.error, method: "PUT" }, "the Legion daemon", "saved") ??
+            apiErrorMessage(save.error, "Couldn't save the Legion daemon."),
+          retry: save.retry,
+        }
+      : undefined,
+    remove.isError
+      ? {
+          message:
+            stoppedNote(
+              { error: remove.error, method: "DELETE" },
+              "the removal of the Legion daemon",
+              "made"
+            ) ?? apiErrorMessage(remove.error, "Couldn't remove the Legion daemon."),
+          retry: remove.retry,
+        }
+      : undefined,
+  ];
+  return {
+    failures: failures.filter((failure) => failure !== undefined),
+    pending: save.isPending || remove.isPending,
+    submit: (address) => {
+      save.reset();
+      remove.reset();
+      if (address === "") remove.mutate("");
+      else save.mutate(address);
+    },
+  };
 }

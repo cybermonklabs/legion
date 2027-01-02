@@ -1,10 +1,8 @@
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import { Property, PropertyGroup } from "@legion/design/compositions";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery, projectDefaultAssigneesQuery, projectsQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
 import { PageTitle } from "../../components/PageHeader";
 import { QueryError } from "../../components/QueryError";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -12,8 +10,6 @@ import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { stoppedNote } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ArchitectureRepositories } from "./ArchitectureRepositories";
 import { legionAddressRefusal, trimmedLegionAddress } from "./legion-address";
 import {
@@ -22,7 +18,11 @@ import {
   type ProjectAccessView,
   useProjectAccess,
 } from "./ProjectAccess";
-import { useDefaultAssigneeWrite, useDefaultRepositoryWrite } from "./project-setting-writes";
+import {
+  useDefaultAssigneeWrite,
+  useDefaultRepositoryWrite,
+  useLegionDaemonWrite,
+} from "./project-setting-writes";
 import { PersonSetting, SettingNote, TextSetting, Unread } from "./setting-parts";
 
 export function ProjectSettings({
@@ -67,6 +67,7 @@ function ReaderFailed({ view }: { readonly view: ProjectAccessView }): ReactNode
   return view.reader.failed ? (
     <Property label="Your access" labelShown={false}>
       <QueryError
+        error={view.reader.error}
         message="Could not check what you may change here."
         onRetry={view.people.read.refetch}
         retryName="Retry checking what you may change here"
@@ -129,47 +130,9 @@ function DefaultRepository({ project }: { readonly project: string }): ReactNode
 }
 
 function LegionDaemon({ project }: { readonly project: string }): ReactNode {
-  const queryClient = useQueryClient();
   const human = useIsHuman();
-  const query = legionDaemonQuery(project);
-  const daemon = useQuery(query);
-  const settled = () => void queryClient.invalidateQueries({ queryKey: query.queryKey });
-  const save = useKeyedWrite({
-    inline: true,
-    label: (_address: string) => `${project}'s Legion daemon`,
-    method: "PUT",
-    onSettled: settled,
-    onSuccess: (setting) => {
-      if (setting !== null) replaceQueryData(queryClient, query.queryKey, setting);
-    },
-    write: (address, bounds) => api.putLegionDaemon(project, address, bounds),
-  });
-  const remove = useKeyedWrite({
-    inline: true,
-    label: (_address: "") => `${project}'s Legion daemon removed`,
-    method: "DELETE",
-    onSettled: settled,
-    onSuccess: () => replaceQueryData(queryClient, query.queryKey, null),
-    write: (_address, bounds) => api.deleteLegionDaemon(project, bounds),
-  });
-  const pending = save.isPending || remove.isPending;
-  const failed = [
-    {
-      method: "PUT",
-      what: "the Legion daemon",
-      made: "saved",
-      refused: "Couldn't save the Legion daemon.",
-      write: save,
-    },
-    {
-      method: "DELETE",
-      what: "the removal of the Legion daemon",
-      made: "made",
-      refused: "Couldn't remove the Legion daemon.",
-      write: remove,
-    },
-  ] as const;
-  const stored = daemon.data?.state_url ?? "";
+  const daemon = useQuery(legionDaemonQuery(project));
+  const write = useLegionDaemonWrite(project);
   return (
     <Property label="Legion daemon">
       {daemon.data === undefined ? (
@@ -188,31 +151,16 @@ function LegionDaemon({ project }: { readonly project: string }): ReactNode {
         <TextSetting
           label="Legion daemon"
           mayEdit={human}
-          onSave={(typed) => {
-            save.reset();
-            remove.reset();
-            if (typed === "") remove.mutate("");
-            else save.mutate(trimmedLegionAddress(typed));
-          }}
-          pending={pending}
+          onSave={(typed) => write.submit(typed === "" ? "" : trimmedLegionAddress(typed))}
+          pending={write.pending}
           placeholder="https://host:port"
           refuse={legionAddressRefusal}
-          value={save.isPending ? save.variables : remove.isPending ? "" : stored}
+          value={daemon.data?.state_url ?? ""}
         />
       )}
-      {failed.map(({ made, method, refused, what, write }) =>
-        write.isError ? (
-          <QueryError
-            key={method}
-            message={
-              stoppedNote({ error: write.error, method }, what, made) ??
-              apiErrorMessage(write.error, refused)
-            }
-            onRetry={write.retry}
-            retrying={pending}
-          />
-        ) : null
-      )}
+      {write.failures.map(({ message, retry }) => (
+        <QueryError key={message} message={message} onRetry={retry} retrying={write.pending} />
+      ))}
     </Property>
   );
 }

@@ -1,24 +1,17 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { AuthenticatedUser, Project } from "@legion/contracts";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
-import { listOf, panelOf, pick, rows, textBoxes } from "../../__tests__/list-picks";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { TABLE_SHELL } from "../../__tests__/table-shell";
+import { listOf, rows, textBoxes } from "../../__tests__/list-picks";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { projectDefaultAssigneesQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
-import type { DispatchUser, ProjectDefaultAssignee } from "../../api/read-shapes";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import type { DispatchUser } from "../../api/read-shapes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { ProjectsSection } from "./ProjectsSection";
@@ -35,16 +28,6 @@ const core: Project = {
   gated_steps: [],
   proven_sessions: false,
 };
-
-type ProjectPatch = Parameters<typeof api.patchProject>[1];
-
-function savedProject({ default_repo: repo, ...row }: Project, patch: ProjectPatch): ProjectV2 {
-  return {
-    ...row,
-    ...(repo === undefined ? {} : { default_repository: repo }),
-    ...(patch.default_assignee == null ? {} : { default_assignee: patch.default_assignee }),
-  };
-}
 
 test("a create answered KEY_COMMITTED clears the form, says the project was made, and a second press sends nothing", async () => {
   jest.useFakeTimers();
@@ -149,7 +132,6 @@ function renderSection({
   readUsers?: () => Promise<DispatchUser[]>;
   whoAmI?: () => Promise<AuthenticatedUser>;
 } = {}) {
-  let defaults = [{ assignee: "alice", project: "CORE" }];
   const stubs = {
     createProject: spyOn(api, "createProject").mockImplementation(async (input) => ({
       ...core,
@@ -157,16 +139,11 @@ function renderSection({
       key: input.key,
       name: input.name,
     })),
-    listDefaults: spyOn(api, "listProjectDefaultAssignees").mockImplementation(
-      async () => defaults
-    ),
+    listDefaults: spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
+      { assignee: "alice", project: "CORE" },
+    ]),
     listProjects: spyOn(api, "listProjects").mockResolvedValue([core]),
     listUsers: spyOn(api, "listUsers").mockImplementation(readUsers),
-    patchProject: spyOn(api, "patchProject").mockImplementation(async (project, patch) => {
-      const assignee = patch.default_assignee ?? "";
-      defaults = [...defaults.filter((row) => row.project !== project), { assignee, project }];
-      return savedProject({ ...core, key: project }, patch);
-    }),
     whoAmI: spyOn(api, "whoAmI").mockImplementation(whoAmI),
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -229,62 +206,6 @@ test("the New project form's Default assignee list holds a text box that narrows
   }
 });
 
-test("a project's Default assignee list holds a text box that narrows the people, and a pick saves the default", async () => {
-  const user = userEvent.setup();
-  const view = renderSection();
-  try {
-    const trigger = await screen.findByLabelText("Default assignee of CORE");
-    await waitFor(() => expect(trigger).toHaveTextContent("alice"));
-    const before = new Set(textBoxes());
-    await user.click(trigger);
-    const own = textBoxes().filter((box) => !before.has(box));
-    expect(own, "the Default assignee of CORE list holds no text box of its own").toHaveLength(1);
-    const list = listOf(own[0] as HTMLElement);
-    await within(list).findByRole("option", { name: "carol" });
-    await user.type(own[0] as HTMLElement, "bo");
-    expect(rows(list)).toEqual(["bob"]);
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("listbox", { name: "Default assignee of CORE options" })).toBeNull();
-    expect(trigger).toHaveFocus();
-    expect(trigger).toHaveTextContent("alice");
-
-    await user.click(trigger);
-    await user.type(within(panelOf(trigger)).getByRole("combobox"), "bo");
-    await user.keyboard("{Enter}");
-    expect(trigger).toHaveFocus();
-    await waitFor(() => expect(trigger).toHaveTextContent("bob"));
-    await waitFor(() =>
-      expect(view.patchProject).toHaveBeenCalledWith(
-        "CORE",
-        { default_assignee: "bob" },
-        keyedAttempt
-      )
-    );
-    expect(view.patchProject).toHaveBeenCalledTimes(1);
-  } finally {
-    view.done();
-  }
-});
-
-test("a project's Default assignee list says the people could not be loaded, and a pick of the person it names saves nothing", async () => {
-  const user = userEvent.setup();
-  const view = renderSection({ readUsers: () => Promise.reject(new Error("people unreachable")) });
-  try {
-    const trigger = await screen.findByLabelText("Default assignee of CORE");
-    await waitFor(() => expect(trigger).toHaveTextContent("alice"));
-    await user.click(trigger);
-    const panel = panelOf(trigger);
-    expect(await within(panel).findByText("Could not load the people list.")).toBeTruthy();
-    expect(within(panel).queryByText("Loading people…")).toBeNull();
-    await user.click(within(panel).getByRole("option", { name: "alice" }));
-    expect(trigger).toHaveFocus();
-    await act(async () => {});
-    expect(view.patchProject).not.toHaveBeenCalled();
-  } finally {
-    view.done();
-  }
-});
-
 test("with no default assignee picked, New project files nothing", async () => {
   const user = userEvent.setup();
   const view = renderSection({ whoAmI: () => new Promise(() => {}) });
@@ -300,399 +221,6 @@ test("with no default assignee picked, New project files nothing", async () => {
     expect(view.createProject, "a project was created naming nobody").not.toHaveBeenCalled();
   } finally {
     view.done();
-  }
-});
-
-interface ProjectServer {
-  list: () => Promise<Project[]>;
-  patch: (project: string, input: ProjectPatch) => Promise<ProjectV2>;
-}
-
-function projectServer(initial: Project[]): ProjectServer {
-  let rows = initial.map((row) => ({ ...row }));
-  return {
-    list: async () => rows.map((row) => ({ ...row })),
-    patch: async (project, input) => {
-      const { default_repo: _previous, ...rest } = rows.find(({ key }) => key === project) ?? core;
-      const stored = input.default_repository?.toLowerCase();
-      const row = stored === undefined ? rest : { ...rest, default_repo: stored };
-      rows = rows.map((candidate) => (candidate.key === project ? row : candidate));
-      return savedProject(row, input);
-    },
-  };
-}
-
-function renderOverServer(server: ProjectServer) {
-  const listProjects = spyOn(api, "listProjects").mockImplementation(server.list);
-  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  render(
-    <QueryClientProvider client={queryClient}>
-      {}
-      <main>
-        <ProjectsSection />
-      </main>
-    </QueryClientProvider>
-  );
-  return {
-    done: () => {
-      cleanup();
-      queryClient.clear();
-      listProjects.mockRestore();
-      listDefaults.mockRestore();
-    },
-    listProjects,
-  };
-}
-
-const withDefault: Project[] = [
-  { ...core, default_repo: "acme/widgets" },
-  { ...core, key: "OPS", name: "Operations" },
-];
-
-const repositoryBox = (project: string): Promise<HTMLInputElement> =>
-  screen.findByRole<HTMLInputElement>("textbox", { name: `Default repository of ${project}` });
-
-test("the default repository cell reads the project's default, and None for a project with none", async () => {
-  const { done } = renderOverServer(projectServer(withDefault));
-  try {
-    expect(await screen.findByRole("columnheader", { name: "Default repository" })).toBeDefined();
-    const coreBox = await repositoryBox("CORE");
-    expect(coreBox.value).toBe("acme/widgets");
-    expect(
-      screen.getByRole("button", { name: "Clear the default repository of CORE" })
-    ).toBeDefined();
-    const opsBox = await repositoryBox("OPS");
-    expect(opsBox.value).toBe("");
-    expect(opsBox.placeholder).toBe("None");
-    expect(
-      screen.queryByRole("button", { name: "Clear the default repository of OPS" })
-    ).not.toBeInTheDocument();
-  } finally {
-    done();
-  }
-});
-
-test("the projects' box takes tabindex -1 while a project is listed, and none while there is none", async () => {
-  const listed = renderOverServer(projectServer(withDefault));
-  try {
-    const coreBox = await repositoryBox("CORE");
-    expect(coreBox.closest(TABLE_SHELL)?.getAttribute("tabindex")).toBe("-1");
-  } finally {
-    listed.done();
-  }
-  const none = renderOverServer(projectServer([]));
-  try {
-    const empty = await screen.findByText("No projects yet.");
-    expect(empty.closest(TABLE_SHELL)?.hasAttribute("tabindex")).toBe(false);
-  } finally {
-    none.done();
-  }
-});
-
-test("Save sends the typed owner/name to the project's default repository, and the cell reads what the server stored", async () => {
-  const user = userEvent.setup();
-  const server = projectServer(withDefault);
-  const patch = spyOn(api, "patchProject").mockImplementation(server.patch);
-  const { done, listProjects } = renderOverServer(server);
-  try {
-    const opsBox = await repositoryBox("OPS");
-    await user.click(opsBox);
-    await user.paste("Acme/Gadgets");
-    const reads = listProjects.mock.calls.length;
-    await user.click(screen.getByRole("button", { name: "Save the default repository of OPS" }));
-    await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith(
-        "OPS",
-        { default_repository: "Acme/Gadgets" },
-        keyedAttempt
-      )
-    );
-    await waitFor(() => expect(opsBox.value).toBe("acme/gadgets"));
-    await waitFor(() => expect(listProjects.mock.calls.length).toBeGreaterThan(reads));
-    expect(
-      await screen.findByRole("button", { name: "Clear the default repository of OPS" })
-    ).toBeDefined();
-    expect(patch).toHaveBeenCalledTimes(1);
-  } finally {
-    done();
-    patch.mockRestore();
-  }
-});
-
-test("Clear sends null, and the cell reads None", async () => {
-  const user = userEvent.setup();
-  const server = projectServer(withDefault);
-  const patch = spyOn(api, "patchProject").mockImplementation(server.patch);
-  const { done, listProjects } = renderOverServer(server);
-  try {
-    const coreBox = await repositoryBox("CORE");
-    await waitFor(() => expect(coreBox.value).toBe("acme/widgets"));
-    const reads = listProjects.mock.calls.length;
-    await user.click(screen.getByRole("button", { name: "Clear the default repository of CORE" }));
-    await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith("CORE", { default_repository: null }, keyedAttempt)
-    );
-    await waitFor(() => expect(coreBox.value).toBe(""));
-    expect(coreBox.placeholder).toBe("None");
-    await waitFor(() => expect(listProjects.mock.calls.length).toBeGreaterThan(reads));
-    expect(
-      screen.queryByRole("button", { name: "Clear the default repository of CORE" })
-    ).not.toBeInTheDocument();
-  } finally {
-    done();
-    patch.mockRestore();
-  }
-});
-
-test("Clear the default repository of CORE hands the focus on at its press", async () => {
-  const user = userEvent.setup();
-  const server = projectServer(withDefault);
-  const write = Promise.withResolvers<void>();
-  const patch = spyOn(api, "patchProject").mockImplementation(async (project, input) => {
-    await write.promise;
-    return server.patch(project, input);
-  });
-  const stopFixup = emulateChromiumFocusFixup();
-  const { done } = renderOverServer(server);
-  try {
-    const pressed = await screen.findByRole("button", {
-      name: "Clear the default repository of CORE",
-    });
-    const save = screen.getByRole("button", { name: "Save the default repository of CORE" });
-    act(() => pressed.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith("CORE", { default_repository: null }, keyedAttempt)
-    );
-    await waitFor(() => expect(pressed).not.toBeInTheDocument());
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(save);
-  } finally {
-    await act(async () => write.resolve());
-    done();
-    stopFixup();
-    patch.mockRestore();
-  }
-});
-
-test("Clear the default repository of CORE, held while a save is out, keeps the focus, and a press sends nothing", async () => {
-  const server = projectServer(withDefault);
-  const write = Promise.withResolvers<void>();
-  const patch = spyOn(api, "patchProject").mockImplementation(async (project, input) => {
-    await write.promise;
-    return server.patch(project, input);
-  });
-  const { done } = renderOverServer(server);
-  const user = userEvent.setup();
-  try {
-    const box = await repositoryBox("CORE");
-    await user.clear(box);
-    await user.type(box, "acme/gadgets");
-    const name = "Clear the default repository of CORE";
-    const clear = screen.getByRole("button", { name });
-    await pressHeld(user, clear, { name, sent: () => patch.mock.calls.length, start: box });
-    expect(clear).toHaveAttribute("aria-busy", "true");
-    expect(box.value).toBe("acme/gadgets");
-  } finally {
-    await act(async () => write.resolve());
-    done();
-    patch.mockRestore();
-  }
-});
-
-test("a default repository that is not owner/name is refused at the box and sends nothing", async () => {
-  const user = userEvent.setup();
-  const patch = spyOn(api, "patchProject");
-  const { done } = renderOverServer(projectServer(withDefault));
-  try {
-    const opsBox = await repositoryBox("OPS");
-    for (const typed of ["acme gadgets", "acme", "acme/gadgets/extra"]) {
-      await user.clear(opsBox);
-      await user.click(opsBox);
-      await user.paste(typed);
-      await user.click(screen.getByRole("button", { name: "Save the default repository of OPS" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "Write the repository as owner/name."
-      );
-      expect(opsBox.value).toBe(typed);
-      expect(opsBox).toHaveAttribute("aria-invalid", "true");
-      expect(opsBox).toHaveAccessibleDescription("Write the repository as owner/name.");
-    }
-    expect(patch).not.toHaveBeenCalled();
-    await user.type(opsBox, "x");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(opsBox).not.toHaveAttribute("aria-invalid");
-    expect(opsBox).not.toHaveAttribute("aria-describedby");
-  } finally {
-    done();
-    patch.mockRestore();
-  }
-});
-
-test("a default repository the server refuses shows the server's reason under the cell", async () => {
-  const user = userEvent.setup();
-  const server = projectServer(withDefault);
-  const refusal =
-    "this request's credential does not hold the settings scope, which the member default_repository requires";
-  const patch = spyOn(api, "patchProject")
-    .mockRejectedValueOnce(new ApiError(403, { code: "OAUTH_SCOPE_REQUIRED", error: refusal }))
-    .mockImplementation(server.patch);
-  const { done } = renderOverServer(server);
-  try {
-    const coreBox = await repositoryBox("CORE");
-    await waitFor(() => expect(coreBox.value).toBe("acme/widgets"));
-    const cell = within(coreBox.closest("td") as HTMLElement);
-    await user.clear(coreBox);
-    await user.click(coreBox);
-    await user.paste("acme/gadgets");
-    await user.click(cell.getByRole("button", { name: "Save the default repository of CORE" }));
-    await waitFor(() => expect(cell.getByRole("alert")).toHaveTextContent(refusal));
-    await waitFor(() => expect(coreBox.value).toBe("acme/widgets"));
-
-    await user.click(cell.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(cell.queryByRole("alert")).not.toBeInTheDocument());
-    await waitFor(() => expect(coreBox.value).toBe("acme/gadgets"));
-    expect(patch.mock.calls).toEqual([
-      ["CORE", { default_repository: "acme/gadgets" }, keyedAttempt],
-      ["CORE", { default_repository: "acme/gadgets" }, keyedAttempt],
-    ]);
-  } finally {
-    done();
-    patch.mockRestore();
-  }
-});
-
-test("a defaults read asked while a pick saved does not put back the assignee the pick replaced", async () => {
-  const user = userEvent.setup();
-  const alice: ProjectDefaultAssignee[] = [{ assignee: "alice", project: "CORE" }];
-  const bob: ProjectDefaultAssignee[] = [{ assignee: "bob", project: "CORE" }];
-  const staleRead = Promise.withResolvers<ProjectDefaultAssignee[]>();
-  const freshRead = Promise.withResolvers<ProjectDefaultAssignee[]>();
-  const saved = Promise.withResolvers<ProjectV2>();
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
-  const listDefaults = spyOn(api, "listProjectDefaultAssignees")
-    .mockResolvedValueOnce(alice)
-    .mockReturnValueOnce(staleRead.promise)
-    .mockReturnValueOnce(freshRead.promise)
-    .mockResolvedValueOnce(bob);
-  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
-    { login: "alice" },
-    { login: "bob" },
-  ]);
-  const patchProject = spyOn(api, "patchProject").mockReturnValue(saved.promise);
-  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-
-  try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ProjectsSection />
-      </QueryClientProvider>
-    );
-    const control = await screen.findByLabelText("Default assignee of CORE");
-    await waitFor(() => expect(control).toHaveTextContent("alice"));
-    await user.click(control);
-    await waitFor(() =>
-      expect(within(panelOf(control)).getByRole("option", { name: "bob" })).toBeDefined()
-    );
-    await user.click(within(panelOf(control)).getByRole("option", { name: "bob" }));
-    await waitFor(() =>
-      expect(patchProject).toHaveBeenCalledWith("CORE", { default_assignee: "bob" }, keyedAttempt)
-    );
-
-    await act(async () => {
-      void queryClient.invalidateQueries({ queryKey: projectDefaultAssigneesQuery().queryKey });
-    });
-    expect(listDefaults).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      saved.resolve(savedProject(core, { default_assignee: "bob" }));
-    });
-    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-    expect(control).toHaveTextContent("bob");
-
-    await act(async () => {
-      staleRead.resolve(alice);
-      await settle();
-    });
-    expect(control).toHaveTextContent("bob");
-    expect(listDefaults).toHaveBeenCalledTimes(3);
-
-    await act(async () => {
-      freshRead.resolve(bob);
-    });
-    await waitFor(() => expect(listDefaults).toHaveBeenCalledTimes(4));
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(control).toHaveTextContent("bob");
-    expect(
-      queryClient.getQueryData<ProjectDefaultAssignee[]>(projectDefaultAssigneesQuery().queryKey)
-    ).toEqual(bob);
-  } finally {
-    cleanup();
-    queryClient.clear();
-    listProjects.mockRestore();
-    listDefaults.mockRestore();
-    listUsers.mockRestore();
-    patchProject.mockRestore();
-    whoAmI.mockRestore();
-  }
-});
-
-test("Retry after two stopped saves of the same default assignee makes the newer save again", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
-  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
-    { assignee: "bob@example.com", project: "CORE" },
-  ]);
-  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
-  const patchProject = spyOn(api, "patchProject").mockRejectedValue(
-    new NetworkError("/api/v2/projects/CORE", new TypeError("Failed to fetch"))
-  );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-
-  try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ProjectsSection />
-      </QueryClientProvider>
-    );
-    const control = await screen.findByLabelText("Default assignee of CORE");
-    await waitFor(() => expect(control).not.toBeDisabled());
-
-    await pick(user, "Default assignee of CORE", "alice@example.com");
-    await stopTheLateWrite(queryClient);
-    const firstPress = patchProject.mock.calls[0]?.[2]?.key;
-
-    await pick(user, "Default assignee of CORE", "alice@example.com");
-    await tick(0);
-    const secondPress = patchProject.mock.calls.at(-1)?.[2]?.key;
-    expect(secondPress).not.toBe(firstPress);
-    await stopTheLateWrite(queryClient);
-
-    const sentBeforeRetry = patchProject.mock.calls.length;
-    patchProject.mockResolvedValueOnce(
-      savedProject(core, { default_assignee: "alice@example.com" })
-    );
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await tick(0);
-    expect(patchProject).toHaveBeenCalledTimes(sentBeforeRetry + 1);
-    expect(patchProject.mock.calls.at(-1)?.[2]?.key).toBe(secondPress);
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    listProjects.mockRestore();
-    listDefaults.mockRestore();
-    listUsers.mockRestore();
-    patchProject.mockRestore();
   }
 });
 
@@ -736,51 +264,6 @@ test.each(lateEndings)(
       listProjects.mockRestore();
       listDefaults.mockRestore();
       createProject.mockRestore();
-    }
-  }
-);
-
-test.each(lateEndings)(
-  "a default assignee save %s says Retry makes it again, not that it failed",
-  async (_ending, { end, stopped }) => {
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
-    const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
-    const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
-      { assignee: "bob@example.com", project: "CORE" },
-    ]);
-    const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
-    const patchProject = spyOn(api, "patchProject").mockRejectedValue(
-      new NetworkError("/api/v2/projects/CORE", new TypeError("Failed to fetch"))
-    );
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-
-    try {
-      render(
-        <QueryClientProvider client={queryClient}>
-          <ProjectsSection />
-        </QueryClientProvider>
-      );
-      const control = await screen.findByLabelText("Default assignee of CORE");
-      await waitFor(() => expect(control).not.toBeDisabled());
-      await pick(user, "Default assignee of CORE", "alice@example.com");
-      await end(queryClient, patchProject);
-
-      expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-        stoppedWriteNote("the default assignee", "saved", {
-          method: "PATCH",
-          stopped,
-        })
-      );
-    } finally {
-      realClock();
-      cleanup();
-      queryClient.clear();
-      listProjects.mockRestore();
-      listDefaults.mockRestore();
-      listUsers.mockRestore();
-      patchProject.mockRestore();
     }
   }
 );
