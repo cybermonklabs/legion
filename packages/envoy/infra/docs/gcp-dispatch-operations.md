@@ -37,6 +37,9 @@ While compatible listeners run, keep a compatible Dispatch worker or `envoy-disp
 If Dispatch is rolled back to a release without this custody service while compatible listeners run, such a takeover hands no later copy to the successor until custody answers again.
 Each attempt logs the warnings `listener kept an unclassified historical Dispatch copy owed because takeover custody or its position could not be confirmed` and `listener takeover copy pass failed; the next pass goes on from its record`, with the previous session and the stream sequence. No metric counts these stalls.
 
+When `envoy-dispatch deliver-historical-mail` answers `UNKNOWN: the bound historical mail delivery has no confirmed outcome`, run the same command again.
+The next run settles the permit that the first run bound: if the stream holds the delivered copy, the command answers with its broker sequence; if not, the permit is canceled, and the command binds a new permit and delivers the mail once.
+
 Before applying the new writer, take a read-only backlog sample from the Dispatch database:
 
 ```sql
@@ -61,7 +64,7 @@ Read the kept role lanes separately if the listener reports a deferred role copy
 An absent metric sample or an unreadable queue means the backlog is unknown.
 
 1. Apply the compatible schema and stream configuration before starting new writers.
-   Verify the notification stream supports atomic publication on its leader.
+   Verify that `allow_atomic` stays false on `ENVOY_NOTIFICATIONS`: the stream takes no atomic batches.
 2. Establish the floor with a complete list of writer identities and immutable running image digests.
    List Kubernetes contexts with `kubectl config get-contexts -o name`.
    For each deployment's contexts, use `kubectl --context <context> -n <namespace> get deployment,replicaset,pod,job,cronjob -o json` to read the workload specs, current pod `status.containerStatuses[].imageID` and configured service accounts.
@@ -91,7 +94,7 @@ An absent metric sample or an unreadable queue means the backlog is unknown.
    Unset the hold setting in a later worker rollout once the listener is serving.
    Prove a guarded routine copy reaches an eligible ordinary session and a deliberately addressed message still reaches a controller.
 4. Re-read the pending counts and age while the new worker drains the lanes.
-   If gate errors persist, check worker startup, role-writer authority and atomic stream permissions before retrying.
+   If gate errors persist, check worker startup, role-writer authority and stream permissions before retrying.
    Keep pending rows and parked copies in custody while correcting the failure.
 
 Delivery intents stop retrying at 24 hours and then record failure.

@@ -103,8 +103,8 @@ func IsHistoricalKeptReplacement(stored StoredMessage) bool {
 	}
 	header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
 	return err == nil && header.Get(HistoricalKeptReplacementHeader) == "true" &&
-		strings.HasPrefix(header.Get(batchID), "historical-mail-") &&
-		header.Get(batchSequence) == "2" && header.Get(batchCommit) == "1"
+		strings.HasPrefix(header.Get(expectedLastSubjectSequenceSubject), ControllerDeliveryPermits+"historical-mail-") &&
+		header.Get(nats.ExpectedLastSubjSeqHdr) != ""
 }
 
 // HistoricalKeptMailReplacement preserves the role and starts a fresh default keep window.

@@ -78,7 +78,7 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			admin := envoybustest.Fixture(testnats.Connect(t, url))
 			t.Cleanup(admin.Close)
-			allowAtomicPublish(t, admin)
+			takeNoAtomicBatches(t, admin)
 			seedRoleHolder(t, admin, holder, "form-host", role)
 			database := storetest.Open(t)
 			seedIssues(t, database,

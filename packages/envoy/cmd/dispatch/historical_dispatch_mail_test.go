@@ -75,7 +75,7 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 	require.NoError(t, err)
 	info, err := stream.Info(ctx)
 	require.NoError(t, err)
-	info.Config.AllowAtomicPublish = true
+	info.Config.AllowAtomicPublish = false
 	stream, err = js.UpdateStream(ctx, info.Config)
 	require.NoError(t, err)
 	name, ok := bus.SessionConsumerName(historicalTestSession)
@@ -765,7 +765,8 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		require.True(t, retry.AlreadyDelivered)
 		info, err := rig.stream.Info(ctx)
 		require.NoError(t, err)
-		require.Equal(t, rig.request.Sequence+3, info.State.LastSeq)
+		// The permit's pending record, its seal, the effect and the committed record.
+		require.Equal(t, rig.request.Sequence+4, info.State.LastSeq)
 	})
 	t.Run("recovers the same live permit after the authorization commit", func(t *testing.T) {
 		ctx := t.Context()
@@ -942,7 +943,43 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		require.ErrorIs(t, err, store.ErrHistoricalDispatchMailUnknown)
 		info, err := rig.stream.Info(ctx)
 		require.NoError(t, err)
-		require.Equal(t, result.Sequence, info.State.LastSeq)
+		// The seal's close and the committed record follow the effect whose reply was lost.
+		require.Equal(t, result.Sequence+2, info.State.LastSeq)
+	})
+	t.Run("lost seal reply, then the next command delivers once", func(t *testing.T) {
+		ctx := t.Context()
+		rig := setupHistoricalMailTest(t, true)
+		rig.quarantine(t, nil)
+		// The permit's pending record, then its seal, whose reply is lost: the effect is never sent.
+		lost := rig.proxy.WithholdPublishAck(bus.Stream, rig.request.Sequence+2)
+		_, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.ErrorIs(t, err, store.ErrHistoricalDispatchMailUnknown)
+		select {
+		case <-lost.Held():
+		default:
+			t.Fatal("the seal's reply passed through the fault injection")
+		}
+		lost.Drop()
+		result, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.NoError(t, err, "the next command after the unknown outcome")
+		require.False(t, result.AlreadyDelivered)
+		rig.requireDelivery(t, ctx, result, historicalTestSession)
+		subject := contracts.LegacyAgentSubject(historicalTestSession)
+		var copies []uint64
+		for from := rig.request.Sequence + 1; ; {
+			stored, err := rig.client.NextStoredMessage(ctx, subject, from)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				break
+			}
+			require.NoError(t, err)
+			copies = append(copies, stored.Sequence)
+			from = stored.Sequence + 1
+		}
+		require.Equal(t, []uint64{result.Sequence}, copies, "the mail's copies after the original")
+		retry, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.NoError(t, err)
+		require.True(t, retry.AlreadyDelivered)
+		require.Equal(t, result.Sequence, retry.Sequence)
 	})
 }
 
@@ -1064,5 +1101,21 @@ func TestServeHistoricalMailCustodyOnly(t *testing.T) {
 		require.Zero(t, code, stderr.String())
 	case <-time.After(bus.PublishBound):
 		t.Fatal("custody command did not exit on cancellation")
+	}
+}
+
+func TestAHistoricalMailCommandPrintsWhyTheDatabaseDidNotOpen(t *testing.T) {
+	t.Parallel()
+	env := bootEnvironment(map[string]string{
+		"DATABASE_URL": "postgres://dispatch@127.0.0.1:1/dispatch?pool_max_conns=5",
+		"NATS_URLS":    "nats://127.0.0.1:1",
+	})
+	for _, name := range []string{"deliver-historical-mail", "serve-historical-mail-custody"} {
+		var stderr bytes.Buffer
+		database, client, status := openHistoricalMailServices(t.Context(), env, name, &stderr)
+		require.Equal(t, 1, status, stderr.String())
+		require.Nil(t, database)
+		require.Nil(t, client)
+		require.Contains(t, stderr.String(), name+" could not open the Dispatch database: DATABASE_URL sets pool_max_conns")
 	}
 }

@@ -97,10 +97,9 @@ func (c *Client) ReadHistoricalMailHandover(ctx context.Context, role, previous,
 	return stored.Sequence, nil
 }
 
-// CommitHistoricalMail commits the effect and its witness only while the original permit is pending.
-// The witness is the first batch item, where JetStream accepts the sequence precondition.
-// It uses the last checked stream sequence so a concurrent commit followed by deletion
-// cannot let the old pending record authorize another effect.
+// CommitHistoricalMail commits the effect under the original permit only while the permit is pending.
+// The permit's seal also holds to the stream's last checked sequence, so a concurrent commit
+// followed by deletion cannot let the old pending record authorize another effect.
 func (c *Client) CommitHistoricalMail(ctx context.Context, stream HistoricalMailStream, permit DeliveryPermit, effect nats.Msg) error {
 	subject, err := deliveryPermitSubject(permit)
 	if err != nil {
@@ -117,10 +116,15 @@ func (c *Client) CommitHistoricalMail(ctx context.Context, stream HistoricalMail
 	if err != nil {
 		return err
 	}
+	if result := DeliveryPermitResult(pending.Data); pending.Subject == subject && pending.Sequence > permit.Sequence &&
+		(result == deliveryPermitSealed || result == deliveryPermitClosed) {
+		// An earlier commit ended with an unknown outcome after its seal.
+		c.settleUnknownDeliveryPermit(ctx, permit)
+		return ErrDeliveryPermitLost
+	}
 	header, err := nats.DecodeHeadersMsg(pending.HeaderBlock)
 	if err != nil || pending.Subject != subject || pending.Sequence != permit.Sequence ||
-		string(pending.Data) != string(DeliveryPermitPending) || header.Get(nats.ExpectedLastSubjSeqHdr) != "0" ||
-		header.Get(batchID) != "" {
+		string(pending.Data) != string(DeliveryPermitPending) || header.Get(nats.ExpectedLastSubjSeqHdr) != "0" {
 		return ErrDeliveryPermitLost
 	}
 	generation, after, err := c.readHistoricalMailStream(ctx, before.Last > permit.Sequence)
@@ -131,7 +135,36 @@ func (c *Client) CommitHistoricalMail(ctx context.Context, stream HistoricalMail
 		return ErrDeliveryPermitLost
 	}
 	_, err = c.commitDeliveryPermitAt(ctx, permit, effect, "", nil, time.Time{}, nil, after.Last)
+	if errors.Is(err, ErrUnacknowledged) {
+		c.settleUnknownDeliveryPermit(ctx, permit)
+	}
 	return err
+}
+
+// settleUnknownDeliveryPermit records the verdict of a commit whose outcome is unknown after its
+// seal, so that a read finds the permit committed exactly where its effect is stored. It has a
+// bound of its own, since the commit may have spent the caller's.
+func (c *Client) settleUnknownDeliveryPermit(ctx context.Context, permit DeliveryPermit) {
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*PublishBound)
+	defer cancel()
+	_, _, _ = c.settleDeliveryPermit(record, permit)
+}
+
+// SettledHistoricalPermitCanceled settles permit where an earlier commit left it past its pending
+// record with no verdict, and reports whether its verdict is canceled: then no effect of it is
+// stored, and none can be. A pending permit is not canceled, and the check writes nothing on it.
+func (c *Client) SettledHistoricalPermitCanceled(ctx context.Context, permit DeliveryPermit) (bool, error) {
+	result, last, err := c.deliveryPermitVerdict(ctx, permit)
+	if errors.Is(err, errPermitUnsettled) {
+		if last.Sequence <= permit.Sequence {
+			return false, nil
+		}
+		result, _, err = c.settleDeliveryPermit(ctx, permit)
+	}
+	if err != nil {
+		return false, err
+	}
+	return result == DeliveryPermitCanceled, nil
 }
 
 func (state historicalMailStreamState) retainsHistoricalPermitTail(permit uint64) bool {
@@ -161,21 +194,39 @@ func (c *Client) ReadCommittedHistoricalMail(ctx context.Context, stream Histori
 	if err != nil {
 		return 0, err
 	}
-	header, err := nats.DecodeHeadersMsg(witness.HeaderBlock)
-	if err != nil || witness.Subject != subject || witness.Sequence <= permit.Sequence ||
-		string(witness.Data) != string(DeliveryPermitCommitted) || header.Get(batchID) != permit.ID ||
-		header.Get(batchSequence) != "1" || header.Get(nats.ExpectedLastSubjSeqHdr) != strconv.FormatUint(permit.Sequence, 10) ||
-		header.Get(nats.ExpectedLastSeqHdr) != strconv.FormatUint(witness.Sequence-1, 10) {
+	if witness.Subject != subject || witness.Sequence <= permit.Sequence || string(witness.Data) != string(DeliveryPermitCommitted) {
 		return 0, ErrDeliveryPermitLost
 	}
-	stored, err := c.StoredCopyAt(ctx, witness.Sequence+1)
+	sequence, err := committedEffectSequence(witness)
+	if err != nil {
+		return 0, ErrDeliveryPermitLost
+	}
+	stored, err := c.StoredCopyAt(ctx, sequence)
 	if err != nil {
 		return 0, err
 	}
-	header, err = nats.DecodeHeadersMsg(stored.HeaderBlock)
+	header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+	if err != nil {
+		return 0, ErrDeliveryPermitLost
+	}
+	sealSequence, err := strconv.ParseUint(header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64)
 	if err != nil || stored.Subject != effect.Subject || !bytes.Equal(stored.Data, effect.Data) ||
-		header.Get(batchID) != permit.ID || header.Get(batchSequence) != "2" || header.Get(batchCommit) != "1" ||
-		header.Get(ControllerDeliveryEpochHeader) != "" {
+		header.Get(expectedLastSubjectSequenceSubject) != subject || header.Get(ControllerDeliveryEpochHeader) != "" ||
+		sealSequence <= permit.Sequence || sealSequence >= stored.Sequence {
+		return 0, ErrDeliveryPermitLost
+	}
+	seal, err := c.NextStoredMessage(ctx, subject, sealSequence)
+	if err != nil {
+		return 0, err
+	}
+	sealHeader, err := nats.DecodeHeadersMsg(seal.HeaderBlock)
+	if err != nil || seal.Sequence != sealSequence || string(seal.Data) != string(deliveryPermitSealed) ||
+		sealHeader.Get(nats.ExpectedLastSeqHdr) != strconv.FormatUint(seal.Sequence-1, 10) {
+		return 0, ErrDeliveryPermitLost
+	}
+	// The seal held to the stream's last sequence, so it follows the pending record directly on
+	// the permit's subject where nothing came between them.
+	if first, err := c.NextStoredMessage(ctx, subject, permit.Sequence+1); err != nil || first.Sequence != seal.Sequence {
 		return 0, ErrDeliveryPermitLost
 	}
 	content, err := historicalMailContentHeaders(stored.HeaderBlock)

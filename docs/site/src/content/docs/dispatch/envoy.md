@@ -2087,17 +2087,20 @@ subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
 
-The listener keeps the JetStream fast-batch setting (`allow_batched`) and the atomic batch setting
-(`allow_atomic`) of `ENVOY_NOTIFICATIONS` as it reads them right before each write. A start with
-`DISPATCH_CONTROLLER_DELIVERY_GATE=on` turns `allow_atomic` on and leaves the stream's generation
-and subjects as they are, so an interest stream that a lower generation stamped still waits for the
-session listener's retention durable; on a stream made with `ENVOY_STREAMS_OPERATOR_MADE=1` it writes
-nothing, and its start fails while `allow_atomic` is off. Otherwise a start, a keeper pass and the
-switch to interest retention set no value of their own, so a setting that is turned on while a start
-waits for the stream's leader stays on; one that changes between that read and the write can still
-be undone. A listener of a lower stream generation, whose writes can drop either setting, leaves the
-stream as it is. A server that knows no fast batch reports no such setting, and the listener's writes
-carry none.
+The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
+it reads it right before each write, and keeps atomic batches (`allow_atomic`) off: the stream takes
+no atomic batches. A start, a keeper pass and the switch to interest retention set no value of their
+own, so a setting that is turned on while a start waits for the stream's leader stays on; one that
+changes between that read and the write can still be undone. A listener of a lower stream
+generation, whose writes would drop the setting, leaves the stream as it is. A server that knows no
+fast batch reports no such setting, and the listener's writes carry none.
+
+A controller delivery permit is stored in single writes, each with its expected sequence. Its
+effect, the message it delivers, is stored only while the permit's seal is the last record of the
+permit's subject, so the effect carries the seal's sequence in
+`Nats-Expected-Last-Subject-Sequence` as 20 digits with leading zeros, for example
+`00000000000000000042`. The writer measures an effect against the server's max payload before it
+writes the seal, with a 20-digit sequence, so the stored effect is as large as the measured one.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap

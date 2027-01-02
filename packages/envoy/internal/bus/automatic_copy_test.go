@@ -305,7 +305,8 @@ func TestAStoredDuplicateOnAnotherSubjectNamesThatCopy(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	rig := startAutomaticCopyRig(t)
-	refusal := &nats.APIError{Code: 400, ErrorCode: jsAtomicPublishContainsDuplicateMessage, Description: "atomic publish batch contains duplicate message id"}
+	// The refusal a permit's commit answers when the stream holds the effect's message ID from another write.
+	refusal := errStoredByAnotherWrite
 	names := func(t *testing.T, session string) (string, string, string) {
 		t.Helper()
 		form, topic, err := contracts.DispatchSessionCopyNames("CORE", session)

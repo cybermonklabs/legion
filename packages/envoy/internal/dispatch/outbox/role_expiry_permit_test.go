@@ -56,7 +56,7 @@ func TestAnExpirySendHeldAtBrokerCommitCannotReachANewController(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := stream.CachedInfo().Config
-			cfg.AllowAtomicPublish = true
+			cfg.AllowAtomicPublish = false
 			if trial.streamCap != 0 {
 				cfg.MaxMsgSize = trial.streamCap
 			}
@@ -170,7 +170,7 @@ func (r *roleRig) serveDeliveryAuthority(t *testing.T, holders map[string]string
 		t.Fatal(err)
 	}
 	cfg := stream.CachedInfo().Config
-	cfg.AllowAtomicPublish = true
+	cfg.AllowAtomicPublish = false
 	if _, err := js.UpdateStream(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}

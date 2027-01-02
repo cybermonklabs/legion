@@ -37,7 +37,7 @@ func TestNamedAnswerKeepsRefusedExpiryAfterSourceRetention(t *testing.T) {
 	js, err := jetstream.New(admin)
 	require.NoError(t, err)
 	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
-		Name: bus.Stream, Storage: jetstream.MemoryStorage, AllowAtomicPublish: true,
+		Name: bus.Stream, Storage: jetstream.MemoryStorage,
 		Subjects: bus.StreamCarriedSubjects(),
 		Metadata: map[string]string{bus.StreamIDMetadataKey: "answer-expiry-retention"},
 	})

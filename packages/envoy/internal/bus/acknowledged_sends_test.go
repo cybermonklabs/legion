@@ -153,7 +153,16 @@ func TestAnAcknowledgementIsTimedWhenTheBusReadsIt(t *testing.T) {
 		held := proxy.WithholdPublishAck(bus.Stream, uint64(i+1))
 		t.Cleanup(held.Release)
 		answer := row.send()
-		testwait.Receive(t, "the acknowledgement of "+row.name+" to be held", held.Held())
+		// A send the bus refuses answers before any acknowledgement is held: fail on that answer
+		// at once, not at the give-up.
+		testwait.UntilBeforeAnswer(t, "the acknowledgement of "+row.name+" to be held", row.name, answer, func() (struct{}, bool) {
+			select {
+			case <-held.Held():
+				return struct{}{}, true
+			default:
+				return struct{}{}, false
+			}
+		})
 		if got := w.AcknowledgedAt(answer); !got.IsZero() {
 			t.Fatalf("%s with no answer yet has the time %v, want none", row.name, got)
 		}

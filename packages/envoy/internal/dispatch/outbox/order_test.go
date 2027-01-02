@@ -291,7 +291,7 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	}
 
 	capturing()
-	changeNotificationsStream(t, rig.conn, func(config *jetstream.StreamConfig) { config.AllowAtomicPublish = true })
+	changeNotificationsStream(t, rig.conn, func(config *jetstream.StreamConfig) { config.AllowAtomicPublish = false })
 	retryNow(first.ID, second.ID, third.ID)
 	waitFor(t, "all three events published", func() bool {
 		return publishedAt(t, rig.database, first.ID) != nil && publishedAt(t, rig.database, second.ID) != nil &&

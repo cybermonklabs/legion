@@ -398,7 +398,6 @@ type Client struct {
 	Conn                        *nats.Conn
 	severable                   atomic.Pointer[severableConnection]
 	js                          servedJetStream
-	controllerDeliveryAtomic    bool
 	urls                        []string
 	name                        string
 	logger                      *slog.Logger
@@ -777,7 +776,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
 		operatorMade:                operatorMade,
-		controllerDeliveryAtomic:    controllerDeliveryEnabled(opts.environment),
 		logger:                      opts.logger,
 		messageIDKey:                opts.messageIDKey,
 	}
@@ -949,11 +947,6 @@ func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nat
 	})
 	if err := c.ensureStream(ctx, js, consumerNamesOn(c, conn), defaultsAnUnsetCap, at); err != nil {
 		return err
-	}
-	if c.controllerDeliveryAtomic {
-		if err := c.ensureControllerDeliveryStream(ctx, conn); err != nil {
-			return err
-		}
 	}
 	if at == atStart {
 		c.retentionStepLogged(ctx, "envoy nats stream retention not switched; the keeper tries again", func(ctx context.Context) error {
