@@ -45,9 +45,6 @@ two_builds_setup() {
   head_pid=''
   target_url=''
   agent_token=''
-  declare -gA two_builds_kept=()
-  base_port_keeper_pid=''
-  head_port_keeper_pid=''
 
   trap 'cleanup "$?"' EXIT
   trap 'cleanup 130' INT
@@ -62,8 +59,6 @@ cleanup() {
   stop_pid "$base_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
-  stop_pid "$base_port_keeper_pid"
-  stop_pid "$head_port_keeper_pid"
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"
@@ -74,26 +69,6 @@ cleanup() {
   run_verdict "$rc" \
     "$run_label: PASS in $((SECONDS - started))s" \
     "$run_label: FAIL at $check after $((SECONDS - started))s${work:+ (logs: $work)}"
-}
-
-call() {
-  local method=$1 path=$2 body=${3:-} out status
-  local -a data=()
-  [ -z "$body" ] || data=(-H 'Content-Type: application/json' -d "$body")
-  out=$(mktemp "$work/call.XXXXXX")
-  status=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
-    -H @- "${data[@]}" "$target_url$path") || status=000
-  case "$status" in
-    2??)
-      cat "$out"
-      rm -f "$out"
-      ;;
-    *)
-      echo "$method $path answered $status: $(cat "$out")" >&2
-      rm -f "$out"
-      return 1
-      ;;
-  esac
 }
 
 sign_in() {
@@ -131,7 +106,7 @@ two_builds_prerequisites() {
     fail "--base-commit '$base_commit' names no commit of this repository"
   local port_problem
   port_problem=$(given_ports_problem "$run_label" "$base_port" "$head_port" "$envoy_port") ||
-    fail "$port_problem; leave a port unset so the run holds one"
+    fail "$port_problem"
   [ "$(psql_env database_url -X -tAc "select count(*) from pg_extension where extname = 'vector'" 2>/dev/null)" = 1 ] ||
     fail "DATABASE_URL must name a database that already holds the vector extension, which only the cluster's master role can install"
   [ $# -eq 0 ] || "$@"
@@ -179,25 +154,14 @@ two_builds_nats() {
 
 two_builds_fake_envoy() {
   FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
-  if [ -z "$envoy_port" ]; then
-    await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
-      reported_port "$evidence/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:' envoy_port
-  fi
   await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
     curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
   note "fake Envoy listener on http://127.0.0.1:$envoy_port"
 }
 
-two_builds_hold() {
-  keep_port "${1}_port_keeper" "$2"
-  two_builds_kept[${!2}]=${1}_port_keeper
-}
-
 two_builds_identity() {
   agent_token=$(openssl rand -hex 24)
   signin_key=$(openssl rand -hex 32)
-  [ -n "$base_port" ] || two_builds_hold base base_port
-  [ -n "$head_port" ] || two_builds_hold head head_port
   base_url=http://127.0.0.1:$base_port
   head_url=http://127.0.0.1:$head_port
 }
@@ -227,10 +191,5 @@ start_server() {
     ENVOY_URL="http://127.0.0.1:$envoy_port"
     NATS_URLS="$nats_url"
   )
-  if [ -n "${two_builds_kept[$port]:-}" ]; then
-    setting_flags "${settings[@]}" "$@"
-    start_kept "$name" "${two_builds_kept[$port]}" DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$binary"
-  else
-    start_with_settings "$name" "${settings[@]}" "$@" -- "$binary"
-  fi
+  start_with_settings "$name" "${settings[@]}" "$@" -- "$binary"
 }
