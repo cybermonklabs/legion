@@ -391,11 +391,15 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 }
 
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
-	if r.hold != nil && r.hold(listed) {
+	stageAction, stageClaim := stagedBacklogStart(r.project, listed)
+	if stageAction == "hold" || r.hold != nil && r.hold(listed) {
 		now := r.nowFor(listed.Kind)
 		if err := r.retryAt(ctx, listed, now.Add(outboxHoldRecheck), errOutboxRowHeld); err != nil {
 			r.log.Error("outbox row hold not recorded; it waits for a wake or the sweep", "row", listed.ID, "error", err)
 			return err
+		}
+		if stageAction == "hold" && listed.LastError != errOutboxRowHeld.Error() {
+			r.log.Info("stagefault: backlog start held", "issue", listed.Issue, "outbox_row", listed.ID, "claim", stageClaim, "queued_at", listed.CreatedAt)
 		}
 		return nil
 	}
@@ -418,6 +422,9 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if r.releaseHolds(row) {
 		r.holdForRelease(ctx, row)
 		return nil
+	}
+	if stageAction == "release" {
+		r.log.Info("stagefault: backlog start released", "issue", row.Issue, "outbox_row", row.ID, "claim", stageClaim, "queued_at", row.CreatedAt)
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	r.beginNoticeAttempt(row)

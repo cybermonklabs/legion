@@ -1,8 +1,15 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags legion_stagefault
+
 go_library(
     name = "stagefault",
-    srcs = ["stagefault.go"],
+    srcs = [
+        "active.go",
+        "active_off.go",
+        "backlog.go",
+        "stagefault.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/stagefault",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [

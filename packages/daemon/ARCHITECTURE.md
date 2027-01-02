@@ -1405,6 +1405,10 @@ The same worker stages supply the distribution image's binaries, plugins, and ru
 
 A daemon built with the Go build tag `legion_stagefault` is a staging candidate, and only such a build reads the two fault files; a release build ignores both variables.
 `LEGION_STAGE_FAULTS_FILE` names a JSON file (`internal/stagefault`) whose faults withhold the text of a task's first prompt, lose a send of a task on its way to the session, or pin the plugin pair that a launch installs.
+Its `backlog_freeze` entry scopes a fixture to one issue and can hold a single supervise start by outbox row and claim until the fixture releases it.
+The daemon traces the first authoritative Backlog observation before applying the stop, the original and replayed notification receipts, and the launcher stop frames and replies.
+Each traced stop frame carries the Dispatch event and sequence from the transaction that queued its supervise row.
+The fixture can omit the first reconciliation or one original process's launcher stop, or withhold the selected stop while the held row runs through ordinary start admission.
 `OWNER_FAULTS_FILE` names a file of lines (`internal/intake`): while a line `hold-wake <reader>` names one of the daemon's own wake readers by its durable name, the daemon keeps one wake of that reader unacknowledged.
 The reader's oldest unacknowledged message then ages.
 A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.

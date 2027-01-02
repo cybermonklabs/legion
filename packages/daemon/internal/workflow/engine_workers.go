@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/stagefault"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -24,7 +25,9 @@ func (e *Engine) superviseIssueClaims(ctx context.Context, tx pgx.Tx, issue reco
 	request.Tree, request.Generation = issue.Tree, issue.Generation
 	for _, target := range targets {
 		request.Role, request.Claim = target.role, target.token
-		if !fenceStarts || target.stored == "" {
+		fenced := fenceStarts && target.stored != ""
+		backlog := request.Op == "end_session" && request.Release && stagefault.QueuingBacklogStop(ctx, issue.Key)
+		if !fenced && !backlog {
 			if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
 				return err
 			}
@@ -34,9 +37,19 @@ func (e *Engine) superviseIssueClaims(ctx context.Context, tx pgx.Tx, issue reco
 		if err != nil {
 			return err
 		}
-		if err := store.QueueClaimStop(ctx, tx, target.stored, func() (int64, error) {
-			return e.store.EnqueueID(ctx, tx, row)
-		}); err != nil {
+		enqueue := func() (int64, error) {
+			id, err := e.store.EnqueueID(ctx, tx, row)
+			if err == nil && backlog {
+				stagefault.BindBacklogStop(ctx, issue.Key, id)
+			}
+			return id, err
+		}
+		if fenced {
+			err = store.QueueClaimStop(ctx, tx, target.stored, enqueue)
+		} else {
+			_, err = enqueue()
+		}
+		if err != nil {
 			return err
 		}
 	}

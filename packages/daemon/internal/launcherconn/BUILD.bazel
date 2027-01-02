@@ -1,11 +1,15 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags legion_stagefault
+
 go_library(
     name = "launcherconn",
     srcs = [
         "agentorders.go",
         "agentruns.go",
         "agents.go",
+        "backlog_stagefault_off.go",
+        "backlog_stagefault_on.go",
         "launchers.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/launcherconn",
@@ -14,6 +18,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stagefault",
     ],
 )
 

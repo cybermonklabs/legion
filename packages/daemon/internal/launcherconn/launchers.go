@@ -448,15 +448,23 @@ func (d *Launchers) requestSession(ctx context.Context, session *Session, frame 
 		session.mu.Unlock()
 		return launcherReply{}, nil, RequestNotWritten{errors.New("the launcher has accounted for the start")}
 	}
+	traceStop, err := stagedBacklogShutdown(ctx, d.log, session, frame)
+	if err != nil {
+		session.mu.Unlock()
+		return launcherReply{}, nil, err
+	}
 	session.waiters[id] = waiter
 	deadline := time.Now().Add(writeBound)
 	ctxBound := false
 	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
 		deadline, ctxBound = until, true
 	}
-	err := session.conn.SetWriteDeadline(deadline)
+	err = session.conn.SetWriteDeadline(deadline)
 	if err == nil {
 		err = d.writeFrame(ctx, session, frame)
+		if err == nil && traceStop != nil {
+			traceStop(nil)
+		}
 		_ = session.conn.SetWriteDeadline(time.Time{})
 	} else {
 		err = RequestNotWritten{err}
@@ -485,6 +493,9 @@ func (d *Launchers) requestSession(ctx context.Context, session *Session, frame 
 		d.mu.Unlock()
 		if current != session {
 			return launcherReply{}, nil, errors.New("launcher process changed before its answer was confirmed")
+		}
+		if traceStop != nil {
+			traceStop(answer.frame)
 		}
 		return answer, session, nil
 	case <-ctx.Done():

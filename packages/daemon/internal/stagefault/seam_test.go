@@ -43,6 +43,26 @@ func faultsFile(t *testing.T, text string) string {
 	return path
 }
 
+func TestBacklogFreezeRequiresExactFixtureSelectors(t *testing.T) {
+	t.Parallel()
+	token := implementerToken(t, 0)
+	valid := `{"backlog_freeze":{"issue":"STAGE-41","dispatch_seq":72,"omit_first_stop":true,"hold_start":{"outbox_row":91,"claim":"` + string(token) + `","action":"hold"},"omit_shutdown":{"claim":"` + string(token) + `","generation":7}}}`
+	if _, err := stagefault.Parse([]byte(valid)); err != nil {
+		t.Fatalf("valid issue, committed event sequence, one queued row and one original process: %v", err)
+	}
+	for _, replacement := range [][2]string{
+		{`"dispatch_seq":72`, `"dispatch_seq":0`},
+		{`"outbox_row":91`, `"outbox_row":0`},
+		{`"action":"hold"`, `"action":"any"`},
+		{`"generation":7`, `"generation":0`},
+		{`"issue":"STAGE-41"`, `"issue":"STAGE-42"`},
+	} {
+		if _, err := stagefault.Parse([]byte(strings.Replace(valid, replacement[0], replacement[1], 1))); err == nil {
+			t.Errorf("accepted selector with %s", replacement[1])
+		}
+	}
+}
+
 type logged struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

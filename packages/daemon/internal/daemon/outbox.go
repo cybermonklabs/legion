@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/stagefault"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -4683,6 +4684,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		return r.queueStartWords(row, payload, token)
 	case "end_session", "step_stop":
+		ctx = stagefault.WithBacklogStopRow(ctx, row.Issue, token, row.ID)
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}
