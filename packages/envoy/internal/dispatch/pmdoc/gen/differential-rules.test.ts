@@ -69,7 +69,7 @@ const read = readFileSync(out, "utf8").replaceAll(/"level":[2-6]/g, '"level":1')
 writeFileSync(out, read.replaceAll('"blockId":"ask-1"', '"blockId":"ask-2"'));
 `
   );
-});
+}, limit);
 
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
