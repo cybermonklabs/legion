@@ -1,28 +1,27 @@
 ---
 title: Running Legion
-description: What an operator needs to run the Legion daemon with its agents in Kubernetes, and how to configure, start, upgrade and watch it.
+description: What an operator needs to run the Legion daemon with its agents in Agent Substrate actors, and how to configure, start, upgrade and watch it.
 sidebar:
   order: 4
 ---
 
 This page is for the operator: the person who runs the Legion daemon for a Dispatch project and
-keeps it healthy. The daemon runs on a host (or in a pod) that the agents' pods can reach; each
-issue it starts runs as one [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) pod
-in your cluster, from one published worker image, and every agent of that issue runs in it.
-
-For an Amazon deployment, prepare the cluster and worker nodes with [Running Legion on Amazon EKS](/legion/legion/running-legion-on-amazon/).
+keeps it healthy. The daemon runs in a pod, and each issue it starts runs in one Agent Substrate
+actor (`runtime: actors`), made from the actor template CI wrote for the project; every agent of
+that issue runs in it. The project's controller runs in an actor of its own when `controller:
+daemon` is set.
 
 ## What you need
 
 | Piece | What Legion needs from it |
 | --- | --- |
-| A Kubernetes cluster | Agent Sandbox installed, a gVisor runtime class, a namespace and a storage class ([below](#the-cluster)). |
-| A host for the daemon | Agent Sandbox pods reach the API (`port`, 13370 by default) and the TCP worker stream (`worker_stream_port`, the API port plus one). |
-| Postgres | Two databases: one for the daemon's record (`postgres_dsn`, or `LEGION_POSTGRES_DSN` in its environment), and one for the agents' conversations, which every pod reaches directly (`runtime.kubernetes.session_store`, required, with its key: `postgres` with `session_dsn_secret`, or `cloudsql-iam` with `session_database`; an issue pod's disk is deleted with the pod, so a conversation kept on it would die with it). The second may be another database of the same server; its login needs `USAGE, CREATE ON SCHEMA public`, since Oh My Pi creates its own two tables there. |
+| Agent Substrate | Its control API and a bearer token for it, the actor templates CI wrote for the project, and the actor-token issuers and routes ([below](#agent-substrate)). |
+| A pod for the daemon | The actors' launchers reach its worker stream over WSS, on its TLS API listener. |
+| Postgres | Two databases: one for the daemon's record (`postgres_dsn`, or `LEGION_POSTGRES_DSN` in its environment), and one for the agents' conversations, which every actor reaches through its egress (`runtime.actors.egress.session_store`), with the actor database login the daemon reads from `runtime.actors.daemon_session_dsn_file`. The second may be another database of the same server; its login needs `USAGE, CREATE ON SCHEMA public`, since Oh My Pi creates its own two tables there. |
 | [Dispatch](/legion/dispatch/) | Its URL and a bearer token for Legion's agents, and, for the issues that name no repository, the project's default repository, set in Dispatch ([below](#the-projects-repositories)). |
 | The Envoy listener and NATS | The listener's URL and API token, and the NATS URLs. The daemon reads Dispatch events, Envoy wake reports and notices of unread role messages from Envoy's notification stream on NATS. It reaches agents through the listener. [Envoy](/legion/dispatch/envoy/) covers how a repository's webhooks reach the listener and the NATS subjects the daemon's user needs. |
 | Three GitHub Apps | An **implement** App (the identity of the implementer, the merger and each role of the type implementation that an issue's plan defines), a **review** App (every other role's) and an **Envoy** App (the webhook that feeds Envoy, and Dispatch's GitHub reads), each installed on the owner of every repository Legion works, with its private key ([below](#the-github-apps)). |
-| The worker image | `ghcr.io/cybermonklabs/legion-worker`, pinned by digest. |
+| The worker image | `ghcr.io/cybermonklabs/legion-worker`, pinned by digest in the actor templates. |
 | A model route | An Oh My Pi provider file and settings overlay, and the credential they read ([below](#the-model-route)). |
 
 To serve HTTPS and the secure WebSocket worker stream on the API port, set `tls_cert_file` and
@@ -32,8 +31,9 @@ your API clients. Use HTTPS for the daemon's `/readyz` probe when TLS is enabled
 A launcher connecting to `wss://<host>:<port>/stream` opens one connection for each of its roles
 and verifies the daemon's name and certificate with the PEM certificate bundle at
 `LEGION_WORKER_STREAM_CA_FILE` alone. The worker shim does not dial `wss://`.
-Do not terminate TLS before the daemon on this path. These settings do not change the TCP stream
-used by Agent Sandbox pods or the Unix socket used by tmux.
+Do not terminate TLS before the daemon on this path. Under `runtime: actors` the daemon needs both
+settings, since each actor's launcher dials the worker stream over WSS. These settings do not change
+the Unix socket used by tmux.
 
 ## The project's repositories
 
@@ -51,10 +51,8 @@ The record follows Dispatch: a later change of the issue's repository is applied
 which is a live Dispatch event of the issue, a hand-over, or the pass over every recorded issue
 that runs once the daemon's boot is over. Each such pass reads both role Apps' installations on
 the repository the change names and its name and default branch from GitHub at that moment, and
-applies the change only from what GitHub answers then. Under `runtime: kubernetes` the daemon then
-replaces the issue's pod, so its workspace, its GitHub token and its clone are of the new owner;
-under `runtime: tmux` there is no pod to replace, and each pane works the repository the issue
-left until its next launch, which provisions it a workspace of the new repository on the daemon's
+applies the change only from what GitHub answers then. Under `runtime: tmux` each pane works the
+repository the issue left until its next launch, which provisions it a workspace of the new repository on the daemon's
 host. When GitHub does not answer such a pass's reads (a failure, its rate limit, or no answer in
 time), the pass applies nothing and says nothing on the issue, and the daemon reads that issue
 again from Dispatch's listing and GitHub until GitHub answers, with no event of the issue and no
@@ -105,8 +103,7 @@ Once the API serves, the daemon prepares each repository its records name, besid
 also prepares a repository when the first issue on it is admitted, and when a launch works a
 repository that no live record names. To prepare a
 repository is to read both role Apps' installations on it, its name and default branch as GitHub
-has them, and Dispatch's webhook App on it, and then, under `runtime: kubernetes`, to keep its
-cache.
+has them, and Dispatch's webhook App on it.
 
 A repository that either App is missing from, or that GitHub does not have, changes no record:
 `legion state` prints a `repository <owner/name>: <why>` line for it, `legion state --json` shows
@@ -234,8 +231,7 @@ read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `int
 intake fact's preparation, which reads the repository Dispatch resolves its issue to), `app_logins` and
 `app_key_proof` (the boot's two reads under each App's own credential), `boot_rename` (the boot's
 rename pass, which reads a configured pair's installations), `credential_refresh` (the
-runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the repository cache pass
-after boot and at each orphan sweep tick), `controller_credential`
+runtime's refresh of the roles' credentials), `controller_credential`
 (the API's build of an operator-run controller's GitHub credential),
 `token_identity`, `leak_check`, and `rate_reading`).
 A call without an explicit caller is grouped under `source:<function>` when Legion can identify the initiating function, or `UNKNOWN` otherwise.
@@ -400,7 +396,7 @@ Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the enviro
 cannot bind the address or if it runs without its own workflow GitHub counting transport.
 The daemon reserves the port before booting the workflow and releases it if startup fails.
 Scrape `GET /metrics` on that separate listener.
-It serves the quota metrics and, on a Kubernetes project whose issue Sandboxes keep volumes, the `legion_kept_volume_*` metrics, without authentication, so use an address reachable only from the scraper.
+It serves the quota metrics without authentication, so use an address reachable only from the scraper.
 Do not expose it through the daemon API, the worker stream, or a public service.
 
 The `github_api_rate_limit_*` metrics come from real upstream replies to the daemon's existing
@@ -494,23 +490,15 @@ role of type `implementation` use the implement App. Other roles use the review 
 controller uses a read-only credential.
 Under the tmux runtime a running pane holds the new directory within a minute, at the daemon's
 next refresh.
-Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the
-directories of its bundle as they were at the pod's creation.
-An issue launch names the owners for which its slot can use credentials in the pod it starts
-in. An owner that the pod lacks opens no update round. The next pod mounts the new owner's
-files.
-The controller has no update round. The daemon replaces its pod at the next launch when the
-review App gains an owner that the pod lacks.
-An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
-account, a pane loses its directory at the next refresh, and a running pod keeps one that the
-daemon refreshes no more.
+After an uninstall the next bundle holds no directory for the account, and a pane loses its
+directory at the next refresh.
 The one exception is the account that holds the role's own issue repository: that directory cannot
 be left out, and its token is that owner's cached lease, which stays in use until its expiry is no
 more than `refreshWindow` (20 minutes) away.
 Until then every bundle built for that role succeeds and the refresh keeps writing all of its
 directories, that one holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner; from then every bundle built
-for that role fails, no refresh writes any of its directories, and the pane or pod keeps its last
+for that role fails, no refresh writes any of its directories, and the pane keeps its last
 tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the
 installations before it mints anything.
@@ -537,188 +525,49 @@ own among them, is left out. Other check runs are recorded from every App. Store
 Dispatch read them, delete the files, then install every App from
 `https://github.com/apps/<slug>/installations/new` on the same repositories.
 
-## The cluster
+## Agent Substrate
 
-- **Agent Sandbox.** The daemon refuses to boot unless the CRD `sandboxes.agents.x-k8s.io` serves
-  the version it speaks and the Deployment `agent-sandbox-system/agent-sandbox-controller` has an
-  available replica. The refusal names every missing piece.
-- **gVisor or a microVM.** Every pod runs with `runtimeClassName: gvisor`, except an issue pod or
-  the controller's pod that `runtime.kubernetes.sandbox` puts in a microVM, which runs under the
-  RuntimeClass `runtime.kubernetes.sandbox.microvm.runtime_class` names, `microvm` by default.
-  Before you put pods in microVMs, or upgrade Legion while they run there, stop and ask the Legion
-  owner which node versions may run them.
-- **Placement on the cluster's nodes.** Legion's pods share the cluster's general nodes: a pod
-  selects the node labels and tolerates the taints you set under `runtime.kubernetes.scheduling`,
-  with its priority class, and a microVM pod also its ComputeClass's label and toleration. The
-  selector may not set `legion.dev/pool`, the label of the retired Legion pool.
-- **One reservation per pod, no affinity set by Legion.** An issue pod runs every role of the
-  issue in one container, `roles`, each role's process in Linux namespaces of its own that keep
-  its tokens out of its siblings' reads; the roles share the pod's own disk and network, so code
-  one of them plants there can run in another with that one's credentials. Every container of a
-  Legion pod carries a cpu and memory limit with a
-  request no greater than it, and bounds its ephemeral storage — the node's disk: the image's own
-  content and each role's home and `/tmp`, the issue's temporary directory, cache and data homes
-  and bun install cache being one set its roles share on the pod's own disk instead, each role's
-  state home a separate directory there, and the two Go caches one pair on that disk shared by the
-  issue's roles — with a limit over a smaller request. `runtime.kubernetes.resources` takes two
-  keys: `issue`, the one reservation of every issue pod (its `roles` container and both init
-  containers), and `controller`, the daemon-launched controller's pod's (`controller: daemon`
-  only). Each takes `cpu` and `memory` (the limits), `cpu_request` and `memory_request` (what the
-  scheduler reserves of them), `ephemeral_storage` (the disk limit) and
-  `ephemeral_storage_request` (what the scheduler reserves of it), each optional, each request at
-  most its limit, and the daemon's defaults fill the rest: `issue` 2 CPU and 8Gi, request and
-  limit alike, 80Gi of disk over a 6Gi request; `controller` 1 CPU and 4Gi, 10Gi of disk over 1Gi.
-  A workflow role's key is refused (`runtime.kubernetes.resources.<role> is gone: an issue pod has
-  one reservation, runtime.kubernetes.resources.issue`). Under gVisor every process of a pod already
-  used whatever the pod had free, so the pod's peak must fit its reservation: an issue pod that
-  still ran its own builds, measured at 1-minute resolution, used its whole 19Gi for minutes while
-  its reviewer ran a review (2026-10-21). A cpu or memory request the file leaves out equals the
-  limit, so a deployment that sets none runs only `Guaranteed` pods.
-  A lower request — `issue: {memory: 32Gi, memory_request:
-  8Gi}` for issues whose memory comes in bursts — makes the issue pod `Burstable`: more pods fit a
-  node and a cluster that bills by requests bills less, but under node memory pressure the kubelet
-  evicts a `Burstable` pod using more than its request before any `Guaranteed` one, or the kernel
-  OOM-kills it, which stalls the tree until the pod is relaunched and its roles resume. The
-  `resource-limits` row of `legion state --json` and `legion config check` both name the
-  `Burstable` pods (`resources: Burstable (a request below the limit): the issue pod; every other
-  pod is Guaranteed`). On GKE Autopilot's general-purpose, `Balanced` and `Scale-Out` pods, a
-  request below the limit is honoured only in a cluster that supports bursting
-  (1.30.2-gke.1394000 or later on cgroup v2, with the `efficiency-daemon` DaemonSet running), and
-  otherwise each limit is set to the request; even then such a pod, alone on its node, bursts only
-  to about its own requests (8Gi for the example above, never its 32Gi limit).
-  A `Performance`-class pod bursts into its node's allocatable, but GKE sizes that node from the
-  summed requests of its pods and DaemonSets, rounded up to a machine type, and bills that VM, so
-  every Autopilot class sets the burst ceiling from the requests. To give an issue real headroom on
-  Autopilot, raise its request rather than its limit alone. GKE Autopilot also caps ephemeral
-  storage at 10Gi for a pod's main containers and 10Gi for each init container, and clamps a
-  container's limit to its request, so a GKE deployment sets
-  `issue: {ephemeral_storage: 10Gi, ephemeral_storage_request: 10Gi}`.
-  The image probe pod, which every
-  boot runs before anything is served, carries a fixed reservation of its own:
-  500m and 1Gi over 5Gi of disk and a 1Gi request, since `legion probe-image` starts one Oh My Pi
-  at a time and runs no lane, and a larger probe could keep the daemon from booting on a full
-  pool. Its 500m was set while the probe also ran a TLS check of the image's clients, which it no
-  longer makes. The value is kept: no boot probe without the `pi.agents` probe, the session-storage
-  probe and the Claude lane, which the boot probe no longer makes either, has been measured yet. A
-  pool with no room even for that does not stop the daemon: its probe pod
-  stays Pending Unschedulable, it logs `boot probe is waiting on capacity` with the scheduler's
-  reason and tries again every 5 minutes, serving nothing until the probe passes, and the
-  `pool-capacity` row of `legion state`'s capability report then records how many attempts waited
-  and why, open until `capabilities.decided.pool-capacity` names a reason. An issue pod reserves
-  2 CPU and 8 GiB at the defaults, with a disk limit of 80Gi over a 6Gi request. A container
-  past its disk limit has its own pod evicted, the offending issue's alone, rather than the node
-  reaching `DiskPressure` where another tree's pod can go; the 1Gi request reserves almost no disk,
-  so a node's root volume can be oversubscribed by the pods' limits — an operator who knows the
-  root volume raises `ephemeral_storage_request` toward the issue pod's expected use so the scheduler
-  reserves disk and places no pod a full node could not hold. Legion sets no affinity on a pod (GKE
-  Autopilot adds its own to an issue or controller pod): an issue pod carries a disk of its own and
-  shares none, so the
-  scheduler places it wherever a node has room and Karpenter adds nodes under its NodePool's
-  limits. Concurrent issue pods are bounded by the nodes the NodePool's
-  `limits.cpu` and `limits.memory` let Karpenter make, since Karpenter counts each node's whole
-  capacity against those limits (three pods per 8-vCPU floor node, so about 96 on the 32 floor
-  nodes of `limits.cpu: 256`, or three on each of `limits.memory` / 64 GiB floor nodes when that is
-  smaller) once the probe pod and,
-  under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
-  the daemon has started rather than the pods. An issue can keep its pod with no slot through
-  `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
-  a slot, in `verifying` from its merge on to its own close, or on the two paths that do not yet
-  keep a slot through a wait: outside the task path, a declared wait once no other step of the
-  issue has work, or a wait on another issue; and a parent in `awaiting_children`
-  ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-  An issue pod the pool cannot place stays `Pending` until
-  the daemon reads it dead and, once its launch failures run out, fails the claim.
-- **A namespace and a storage class.** Each issue pod's disk (`issue_volume`, 50Gi by default,
-  raised from 20Gi with the shared scratch) comes from `storage_class`, which is required. That
-  disk is the pod's own: Kubernetes creates its claim with the pod, names it `<pod>-issue`, and
-  deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
-  and no longer. What outlives a pod is what was pushed to the issue's branch and each Oh My Pi or
-  Claude Code agent's conversation, which the session database holds. A Codex role's session home
-  is on the issue's disk, so it outlives the pod only where that disk does.
-  The daemon keeps admitted issues' pods between turns.
-  Ordinary issue teardown deletes the pod without reading its workspace.
-  So does the separate cleanup pass for a pod that still stands after its issue's close, once no role of it works.
-  The daemon saves and restores no workspace.
-  The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
-  A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
-  exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
-  goes when the issue leaves the workflow or when the daemon resets it after a failed init
-  container.
-  An issue admitted under `codex_issues` keeps its volume the same way, whatever `keep_volume` says,
-  but no launch deletes it, and a person's reset deletes it as it deletes any kept volume.
-  At `runtime.kubernetes.sandbox.microvm.keep_volume_limit`, a new Sandbox gets the pod-owned disk instead, and a launch under `codex_issues` creates no Sandbox: it waits, without a charge to its claim, and starts once the count leaves room.
-  The update round's message and the message of a pod that went say that such a Sandbox's disk is not kept.
-  The pass of `repository_renames` at a pod's end does not wait for that disk, but the pass at boot still keeps an issue's stored names while the runtime holds its Sandbox, a limited one included (`bootKeep` and `podEndKeep` in `internal/daemon/rename_pass.go`).
-  The pod's shape record says `keep_volume: false` for a Sandbox with the refusal record (`legion.dev/kept-volume-refused`), as for a virtual pod, so the project's `keep_volume: true` makes no drift, no drain and no replacement of it.
-  Removing the key returns to `keep_volume: true` for every non-virtual microVM issue: each such Sandbox without a kept claim then drifts and is replaced at its issue's next launch that can replace it, as a change of `keep_volume` is.
-  A virtual pod and a gVisor pod still get no kept claim, as under `keep_volume: true` without the limit (`IssueDisks.templatesFor` in `internal/runtime/sandbox/install.go`).
-  A daemon of a release before `keep_volume_limit` refuses that key at load: `unknown key runtime.kubernetes.sandbox.microvm.keep_volume_limit`.
-  Without the key, that daemon reads each Sandbox the limit made without a kept claim as one that `keep_volume: true` replaces, so each such issue's next launch that can replace its Sandbox does, and its new pod gets a kept claim and an empty volume.
-  It does not read the annotations `legion.dev/kept-volume-refused` and `legion.dev/kept-volume-refusal-told`.
-- **Pod Security.** Pods run under the `restricted` profile: user 1000, no privilege escalation, all
-  capabilities dropped, the `RuntimeDefault` seccomp profile, and no automounted API token.
-- **A ServiceAccount for the agents' pods**, named in `runtime.kubernetes.pod.service_account`
-  (the namespace's `default` otherwise). It needs no permissions of its own; the model route can
-  use its projected token as a credential.
-- **An identity for the daemon**, in the kubeconfig and context `legion.yaml` names, with exactly
-  these permissions in the namespace:
-  - `sandboxes`: create, get, list, watch, patch, delete; `sandboxes/status`: get;
-  - `secrets`: create, delete, update, get (never list);
-  - `pods`: get, list, watch; `pods/log`: get;
-  - `pods/eviction`: create, so a due image update evicts a worker pod by its UID;
-  - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
-    own before an issue pod is told its address;
-  - `events`: list, and create for the `KeptVolumeLimitReached` Event that
-    `runtime.kubernetes.sandbox.microvm.keep_volume_limit` writes on a Sandbox it made without a
-    kept claim (without create the daemon logs the missing Event and goes on);
-  - and a cluster-scoped get on the CRD `sandboxes.agents.x-k8s.io` and a get on the Deployment
-    `agent-sandbox-controller` in `agent-sandbox-system`.
+Under `runtime: actors` the daemon runs each issue's roles, and the project's controller, in an
+Agent Substrate actor whose PID 1 is `legion launcher --actor`. The `runtime: actors:` block of
+`legion.yaml` names what it needs; the [example file](/legion/legion/reference/config/) shows each key.
 
-  The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
-  both. An eviction goes through the pod's disruption budgets and admission; an admission policy
-  in the namespace must refuse an eviction of a pod of another project.
-
-  RBAC cannot name a label, so `pods/eviction` create lets the daemon evict every pod in its namespace.
-  The request names the pod's UID, so the API server refuses it for a successor of the same name, and a disruption budget can delay it.
-  This admission policy lets the daemon's user evict only a pod in its own namespace that carries its own project's label, and only with that pod's UID as the precondition.
-  It reads the target pod as its parameter.
-  Put the project name, the namespace and the user name that the API server gives the daemon's identity in place of `<PROJECT>`, `<NAMESPACE>` and `<DAEMON USER>`, and apply one copy for each project.
-  It was tested on Kubernetes 1.37.
-
-  ```yaml
-  apiVersion: admissionregistration.k8s.io/v1
-  kind: ValidatingAdmissionPolicy
-  metadata: {name: legion-daemon-<PROJECT>-eviction}
-  spec:
-    failurePolicy: Fail
-    paramKind: {apiVersion: v1, kind: Pod}
-    matchConstraints: {resourceRules: [{apiGroups: [""], apiVersions: ["v1"], resources: ["pods/eviction"], operations: ["CREATE"]}]}
-    matchConditions: [{name: daemon-identity, expression: "request.userInfo.username == '<DAEMON USER>'"}]
-    variables:
-    - {name: target, expression: "params.metadata.name == request.name"}
-    - {name: hasUID, expression: "has(object.deleteOptions) && has(object.deleteOptions.preconditions) && has(object.deleteOptions.preconditions.uid)"}
-    validations:
-    - {reason: Forbidden, expression: "request.namespace == '<NAMESPACE>'", message: "the <PROJECT> daemon may evict pods only in namespace <NAMESPACE>"}
-    - {reason: Forbidden, expression: "variables.hasUID", message: "eviction must set deleteOptions.preconditions.uid to the pod's UID"}
-    - {reason: Forbidden, expression: "!variables.target || (has(params.metadata.labels) && 'legion.dev/project' in params.metadata.labels && params.metadata.labels['legion.dev/project'] == '<PROJECT>')", message: "the <PROJECT> daemon may evict only pods labelled legion.dev/project=<PROJECT>"}
-    - {reason: Forbidden, expression: "!variables.target || !variables.hasUID || object.deleteOptions.preconditions.uid == params.metadata.uid", message: "deleteOptions.preconditions.uid does not match the pod's UID"}
-  ---
-  apiVersion: admissionregistration.k8s.io/v1
-  kind: ValidatingAdmissionPolicyBinding
-  metadata: {name: legion-daemon-<PROJECT>-eviction}
-  spec: {policyName: legion-daemon-<PROJECT>-eviction, validationActions: [Deny], paramRef: {selector: {}, parameterNotFoundAction: Deny}}
-  ```
-
-  The policy has two limits:
-
-  - The parameter cache: a pod made in the last 10 to 25 ms can be missing from the API server's cache of parameters, so the policy lets its eviction through, and only the API server's own UID precondition then stops an eviction that names another pod's UID.
-  - The empty namespace: in a namespace where the API server caches no pod, the policy finds no parameter and refuses every eviction with a 422 that says "no params found".
+- **The control API.** `api_address` is the HTTPS origin of Agent Substrate's control API. The
+  daemon dials it over gRPC with TLS, at port 443 where the origin names none, to make, suspend,
+  resume and delete its actors. `api_token_file` holds the bearer token the daemon sends with each
+  call. The daemon reads the file at each call, so a token rotated in place is sent from the next
+  call, and it refuses to start while the file is missing or empty. The token goes only to the
+  control API, never to an actor.
+- **The actor templates.** `issue_template` and `controller_template` name the actor templates CI
+  wrote for the project's issue actors and its controller actor. The template sets the image,
+  PID 1's command `legion launcher --actor …`, the resources and the volume. The daemon writes no
+  template.
+- **The worker stream.** `worker_stream_host` is the DNS name of the project's worker stream. An
+  actor's launcher dials it over WSS, and says hello with an actor token whose audience is
+  `https://` and that name. `worker_stream_ca_file` is the path inside an actor, which its template
+  provides, of the PEM bundle each role's worker shim trusts for the stream.
+- **Actor tokens.** `actor_token_issuers` lists the issuers whose actor tokens the daemon takes, one
+  for each Agent Substrate stack; the daemon reads each issuer's keys by OIDC discovery and refuses a
+  token that another issuer signed. `token_routes` names the HTTPS origins of the actor-token routes
+  the egress gateway inspects, one for each audience: `launcher`, `model_gateway` and `cipher`. A
+  process in an actor GETs `<origin>/v1/actor-token` with no credential, and the gateway puts the
+  actor token for that route's audience into the request.
+- **Egress.** `egress` names every host an actor reaches, from which the daemon writes each actor's
+  egress policy. No host is both passed through and inspected.
+- **The session store.** `session_dsn_file` is the path inside an actor where each role reads the
+  session store's `postgres://` URL with the actor database login. `daemon_session_dsn_file` is
+  the file in the daemon's own pod that holds that login: the daemon reads it at each role start and
+  sends it with the start, and the actor's launcher writes it at `session_dsn_file`.
+- **The operator route.** `operators`, optional, serves `POST /v1/requests` beside the worker stream
+  with the actor owner's requests (suspend, resume, reach-resume, rescue, move and return) for the
+  daemon's own actors. Each request is admitted by a TokenReview and two SubjectAccessReviews, in
+  `agent-session-control`, that name the actor's atespace. The block also names a rescue's claim
+  writer and copy pod.
 - **A grant for the caller record**, only where `legion.yaml` sets the top-level `caller_records`
   block: `configmaps` get and update, with `resourceNames: [<project>-callers]`, in the namespace
   `model-gateway-callers`, in the cluster where the model gateway reads it.
   It has no create, no delete, no list and no watch.
   The deployment makes the object (agent-infra cluster-grants), with `callers: []` and no `writtenAt`.
-  Without the object or the grant, the daemon still boots and runs its pods.
+  Without the object or the grant, the daemon still boots and runs its agents.
   It writes nothing, logs one warning, and tries again each minute.
 
 ## The worker image
@@ -736,9 +585,8 @@ one by hand works for some tools and not others, and what rules out a client a r
 its own `PATH` is the withheld `operator-setup` capability, not the unpacking itself.
 The public image contains no Chrome browser.
 The first real `chromium` launch downloads the pinned archive from Google, verifies its SHA-256,
-removes Widevine and installs it atomically in the pod's reusable cache; later calls reuse it.
+removes Widevine and installs it atomically in the reusable cache; later calls reuse it.
 `chromium --version` and the image's browser capability probe download nothing.
-`legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`).
 The body of each `legion-v<version>` GitHub release gives the digest of its worker image.
 The run that publishes a test image gives the digest in its summary, and a production run's summary links to the attestation it makes.
 For any worker-image tag, `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` prints its digest.
@@ -760,19 +608,17 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion-worker@sha256:… --rep
 ```
 
 If your repositories need more than the image carries, build your own image `FROM` it by digest,
-put the extra commands in `/usr/local/bin` or `/usr/bin`, and pin `runtime.kubernetes.image` to your
-image's digest.
+put the extra commands in `/usr/local/bin` or `/usr/bin`, and have CI write the project's actor
+templates with your image's digest.
 
 ## legion.yaml
 
 The daemon reads one file, `legion.yaml`. Relative paths in it resolve against the file's own
 directory. The repository's `deploy/kubernetes/daemon/legion.yaml.example`, rendered in the
-[configuration reference](/legion/legion/reference/config/), is a complete file for a Kubernetes
-deployment: copy it and replace every value that names your deployment (documentation addresses,
-made-up App ids, an all-zero image digest, the example's `advertise_host`). `bind: 0.0.0.0` is
-already real: a daemon whose own pod restarts onto a new IP binds every interface. As written, the
-file passes the [configuration check](#check-and-start-the-daemon) once the three token files and
-the kubeconfig it names exist and `LEGION_POSTGRES_DSN` (or `postgres_dsn`) names a Postgres.
+[configuration reference](/legion/legion/reference/config/), is a complete file for a deployment
+under `runtime: actors`: copy it and replace every value that names your deployment (documentation
+addresses, made-up App ids, the actor templates and hosts). `bind: 0.0.0.0` is already real: a
+daemon whose own pod restarts onto a new IP binds every interface.
 
 What each part is for:
 
@@ -808,8 +654,7 @@ What each part is for:
   [Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) describes these files.
 
   A controller still running legacy is relaunched in its session after its turn ends.
-  Its historical profile comes from the Sandbox's `legion.dev/addresses-controller` annotation
-  or its tmux launch row in `claim_launches`.
+  Its historical profile comes from its tmux launch row in `claim_launches`.
   An older record with no profile counts as legacy.
   Ready confirms only its own generation's record, never a later launch.
   Phase workers are not stopped for this upgrade.
@@ -849,8 +694,7 @@ What each part is for:
   `instructions` is optional and names one markdown file on the daemon's own disk, which the daemon
   reads at boot, and again at each launch, and appends to such a role's system prompt after the
   deployment's own instructions.
-  Both keys take absolute paths, and under `runtime: kubernetes` each overlay must be a file one of
-  the operator's pod mounts carries.
+  Both keys take absolute paths.
   The draw is made once, when the tree's lifecycle row is first created, and is kept on the tree's
   root issue record with the mode it was drawn under and the time of the draw.
   A re-admission, a new generation and the next epoch after a cleanup keep it, and a child its root
@@ -864,9 +708,8 @@ What each part is for:
   its overlays and its instructions while the block still names them, whatever the mode is now, so
   `mode: off` gives every new tree no arm and takes memory from no tree already running with it,
   and taking the files away is removing them from the block.
-  That is why the overlay rules — the Kubernetes mount check, the readability check at boot, and
-  the refusal of a block that names overlays while `worker_backends` puts an issue role on Claude
-  Code — hold whatever the mode is.
+  That is why the refusal of a block that names overlays while `worker_backends` puts an issue role
+  on Claude Code holds whatever the mode is.
   The controller is in no memory group, a tree drawn `none` runs exactly as it ran before the block
   existed, and a block with no `instructions` appends nothing.
   `legion state` prints one line per declared experiment, the `memory` line among them, counting
@@ -952,10 +795,6 @@ What each part is for:
   names one, the mode in force and the instant; the launch then follows that record and not the
   mode, so moving a mode to `off`
   gives every new unit no arm and takes nothing from a unit already running.
-  Under `runtime: kubernetes` each overlay must be a file one of the operator's pod mounts
-  carries. A mount added for it opens no update round and replaces no issue pod: a role's
-  overlays are drift that drains.
-  Until each issue pod is next made, a role started in a kept pod is told only the arm's files that pod holds, and a unit whose pod lacks some of them runs outside the arm, which the launch's one warning names in `notCarried`; the issue's next pod mounts the files.
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
 - **An arm's `plan`** says how the issues drawn into it are done: `owner`, `default` or
   `owner-alone`.
@@ -1000,8 +839,8 @@ What each part is for:
   line says so: compare the list with the repositories `legion state` lists.
   A pane of a repository the key does not name is told no key, and its commits carry the session
   and role lines alone, as does a commit that pane's shell makes in any other jj repository.
-  The variable the pane is told is the runtime's own, so `runtime.kubernetes.pod.env` and
-  `runtime.tmux.pane_env` are refused for setting it.
+  The variable the pane is told is the runtime's own, so `runtime.tmux.pane_env` is refused for
+  setting it.
   The loader refuses a name that is no `owner/name` and a repository the list names twice,
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
@@ -1016,14 +855,7 @@ What each part is for:
   ```
 
   Both names are compared without case, wherever the daemon compares a repository name. The
-  daemon also writes each pair's `to` over its `from` in its stored records, once: at boot, for
-  every issue that has no live pod then (under tmux, no workspace under the old name), and when an
-  issue's pod ends, for that issue.
-  When the issue has a kept checkout volume that a release an earlier daemon made of a pod no claim owns left for the issue's next pod, the Sandbox and its volume stay.
-  That pod mounts the volume, and the workspace on it is under the old name.
-  So such an issue keeps its old name until no kept volume is left.
-  The pass at the issue's close, or a later boot, writes it then.
-  Until it does, the pass's `left` count can stay above 0.
+  daemon also writes each pair's `to` over its `from` in its stored records, in a one-time pass.
   The daemon writes a pair only once GitHub shows the transfer, both role Apps installed on the
   `to` and neither on the `from`, and writes the `to` as GitHub spells it;
   until then it leaves the pair's records as they are and logs one `rename pass: left …` line, so a
@@ -1055,16 +887,15 @@ What each part is for:
   `legion config check` prints one line
   per configured pair, so you can read back what the daemon will treat as one repository before
   the transfer.
-- **`prepush_repositories`** is retired: no push from a pod runs the trusted-list step. A
+- **`prepush_repositories`** is retired: no push from a role runs the trusted-list step. A
   `legion.yaml` that still sets it loads with one warning, whatever its value, and the daemon reads
   nothing from it; remove the key.
-- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** and
-  **`native_nats_urls`** entry and the worker-stream host (**`advertise_host`** when set,
-  **`bind`** otherwise) are handed to pods, so
-  none of them may be a loopback or unspecified address. `advertise_host` (optional, Kubernetes
-  only) is an IP address or an ASCII DNS name, such as the Service that fronts a daemon whose own pod
-  restarts onto a new IP. Beside it, `bind` is only where the daemon listens: it may be `0.0.0.0`,
-  but not loopback, where no pod reaches it.
+- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`** and every **`nats_urls`** and
+  **`native_nats_urls`** entry are handed to the actors' roles, so none of them may be a loopback or
+  unspecified address; under `runtime: actors`, `dispatch_url` and
+  `envoy_url` are required. An actor's launcher dials the worker stream at
+  `runtime.actors.worker_stream_host`, and `advertise_host` is refused. `bind` is only where the
+  daemon listens: it may be `0.0.0.0`.
 - **`github_apps`**: each App takes exactly one of `private_key` (the PEM itself),
   `private_key_command` (a command whose output is the PEM), `private_key_secret` or
   `token_command`. With `token_command` the daemon holds no key and runs the command for each
@@ -1117,7 +948,7 @@ What each part is for:
   It writes its copy to `<state_dir>/plan-guidance.md` under the line
   `# Plan guidance of this deployment (<project>)`. It reads the file again before every launch,
   as it reads `instructions`, so a changed file reaches each owner at its next launch with no
-  restart; a running owner keeps the prompt it started with, and no pod is replaced. An edit that
+  restart; a running owner keeps the prompt it started with. An edit that
   makes the file unusable (missing, unreadable, blank, no regular file, or over 64 KiB) stops no
   launch: owners launch with the text last read, and the daemon logs a warning naming the file.
   `legion state --json` answers the path at `settings.plan_guidance`. It must hold no secret.
@@ -1152,30 +983,15 @@ What each part is for:
   the daemon does not come up while one of them is missing, unreadable or blank. A file that names
   no `hooks:` key runs one shipped hook: `work-back`, over any move, every 5 of them, to the
   implementer, the tester and the reviewer. `hooks: []` runs none.
-- **`provider_keys`** (optional) maps a variable Oh My Pi reads to a key of the providers Secret
-  ([below](#secrets-and-files)); each pod gets those keys alone, in Oh My Pi's environment.
+- **`provider_keys`** (optional, `runtime: tmux` only) maps a variable Oh My Pi reads to a secretsd
+  key or a `file:/abs/path` the daemon reads once at boot; each pane gets those keys alone, in Oh My
+  Pi's environment. `runtime: actors` refuses it: an actor's model calls go to the model gateway
+  with its actor token.
 - **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles.
   Give it a command such as `cat /path/to/key`.
   Claude Code runs the helper when it needs to refresh the credential.
   Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
-  Under Kubernetes, use a daemon and worker image from the same release for `model_key_command`.
-  Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
-  `legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
-  Check the retained pods of issues that can start or resume one of those roles, including issues that have no active Claude claim yet:
-
-  ```sh
-  kubectl -n "$namespace" get pods -l "legion.dev/project=$project,legion.dev/issue" \
-    -o 'custom-columns=POD:.metadata.name,ISSUE:.metadata.labels.legion\.dev/issue,IMAGE:.spec.containers[?(@.name=="roles")].image,IMAGE_ID:.status.containerStatuses[?(@.name=="roles")].imageID'
-  kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version --contracts
-  kubectl -n "$namespace" exec "$pod" -c roles -- jq -er '.legion.daemonApiVersion' /opt/legion/claude-envoy/package.json
-  kubectl -n "$namespace" exec "$pod" -c roles -- cat /opt/legion/claude-envoy/dist/build-commit
-  ```
-
-  Compare each `roles` container's actual image digest to the matching worker release for its platform.
-  In `legion version --contracts`, look for entry `20261229185957` with slug `claude-model-key-command`.
-  The Claude plugin's contract and build commit must match that release.
-  Enable the helper after the affected pods pass these checks.
-- **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
+- **`runtime.actors.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
   Under tmux it is not where a pane's environment begins: a pane inherits the daemon's own
@@ -1186,7 +1002,7 @@ What each part is for:
   daemon's own otherwise; the daemon's own `PATH`, and the `pane_env` `PATH` where you set one,
   must already start with `<state_dir>/bin`, and boot and `legion config check` refuse either when
   it does not.
-  Under Kubernetes it is the second such name beside `PI_CONFIG_FILES`, whose overlays
+  Under `runtime: actors` it is the second such name beside `PI_CONFIG_FILES`, whose overlays
   each role's own are added after; under tmux `PI_CONFIG_FILES` is the runtime's own and refused
   in `pane_env` — the overlays there are `runtime.tmux.pi_config_files` — so the attributes are
   the one composed name. Set the OpenTelemetry resource attributes your deployment's spend is
@@ -1201,14 +1017,12 @@ What each part is for:
   once the rename pass's own reading confirms that GitHub serves the repository under it.
   A launch in an arm of one of the project's experiments carries `legion.arms` after
   those: one `<experiment>:<variant>` for each arm it runs with all the overlays of
-  (`legion.arms=memory:memory` once decoded), and none for an arm the pod it keeps holds only
-  some or none of the overlays of, so each model call says which arm's files it ran with. The agent
+  (`legion.arms=memory:memory` once decoded), so each model call says which arm's files it ran with. The agent
   takes the last value a key is given, which is why Legion's pairs come last. A spend row names an
   issue, a role, a repository or an arm only where your spend collector keeps that key. A deployment's collector
   may keep a fixed list of attributes; include all four in that list to group spend by them.
-  The project controller serves no issue and carries the role alone. The image probe's container
-  runs no role and keeps your value exactly as you wrote it; the tmux boot gate's probe runs no
-  role either and keeps it with its trailing commas and whitespace dropped and nothing added.
+  The project controller serves no issue and carries the role alone. The tmux boot gate's probe runs
+  no role and keeps it with its trailing commas and whitespace dropped and nothing added.
   Legion reads that value for its content as well as its name, and refuses a member the agent's
   OpenTelemetry detector would throw on: one that does not split on `=` into one key and one
   value, one with an empty key, one whose key or value does not percent-decode or runs past 255
@@ -1217,9 +1031,8 @@ What each part is for:
   rest of your value, and `legion config check` gives boot's verdict before a restart.
   One such member would cost a launch every attribute of the variable, your own
   `acme.project` among them, because the detector's caller catches the throw with an empty
-  hand. Like every other variable here, the attributes reach a role with the start command of its
-  next launch and travel in no pod specification, so no pod is replaced and a role already
-  running keeps what it started with.
+  hand. Like every other variable here, the attributes reach a role with the start of its next
+  launch, and a role already running keeps what it started with.
 - **`runtime.tmux.pane_user`** (optional, tmux only) names the Unix user every pane runs as,
   instead of the daemon's own.
   Without it a pane can read every key the daemon reads — the database URL, the database
@@ -1230,31 +1043,6 @@ What each part is for:
   write for the daemon's user; the daemon must be a member of the pane user's own group, the
   state a pane reads is given that group, and boot refuses to start while that user can read one
   of the daemon's keys.
-- **`runtime.kubernetes.session_store`** is required, and must name a store that keeps every
-  pod's Oh My Pi conversation in a database, with that store's key. There are two:
-  `postgres`, whose `session_dsn_secret` names the key of the providers Secret
-  ([below](#secrets-and-files)) holding that database's `postgres://…` URL, which every pod, the
-  controller's and the image probe's included, mounts read-only; and `cloudsql-iam`, whose
-  `session_database` names a Cloud SQL database each pod signs in to over IAM, with no URL held
-  anywhere. Its `instance`, `name` and `user` are required. Its optional member
-  `impersonate_service_account` names a Google service account that each pod's proxy impersonates
-  with the pod's own credentials and signs in as. `user` must then be that account's IAM login:
-  its email without `.gserviceaccount.com`. A pod under Workload Identity Federation for GKE
-  needs this member, because its identity has no email address and so no Cloud SQL login.
-  Its optional member `writer_audience`,
-  which needs `impersonate_service_account`, is a workload identity provider's full resource
-  name. With it, each pod's proxy impersonates the account with a token that only the pod's
-  launcher reads, in place of the pod's own credentials, and the proxy's socket admits only the
-  launcher and the role's Oh My Pi process.
-  Before you set `impersonate_service_account` or
-  `writer_audience`, stop and ask the Legion owner which grants, APIs and pod checks this
-  deployment needs.
-  Each kind refuses the other's key. An omitted `session_store` and `pvc`, the file store of
-  earlier releases, are refused with the same line and its reason: an issue pod's disk is deleted
-  with the pod, so a conversation kept as a file on it dies with the pod, and the next launch
-  finds no session to resume, so the claim starts a fresh agent without that conversation. A kept
-  volume does not change this. A reset or cleanup when the issue leaves the workflow can delete the volume. Name the
-  store and its key, and have the database reachable from the pods, before the daemon boots.
 - **`state_token_file`** (optional) names the file of the read-only bearer Dispatch presents when it
   reads this daemon's state whole. `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record`
   answer only a credential of the daemon: the operator's bearer, a registered session's secret with
@@ -1317,48 +1105,9 @@ What each part is for:
   nonempty space- or comma-separated lists of the hub's project keys and configured listener machine ids.
   Use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
   Render both before deploying a broker that requires them; a missing, malformed, repeated or inconsistent list refuses its start.
-- **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
-  [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
-  projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
-  token at every start and keeps logging in; no person approves it, provided the broker's
-  `BROKER_SERVICE_LOGINS` names the daemon's ServiceAccount.
-- **`runtime.kubernetes.setup`** (optional) is a command, as an argv, that every role, in its own
-  namespaces, runs before each start of its Oh My Pi. It runs in the role's working directory with
-  the role's environment, and its `git` answers `https://github.com` from the role's gh bundle:
-  the role's own App token on each owner that App is installed on, at the role's permissions,
-  and the controller's read-only token. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
-  its output is in the role's log. It may install an Oh My Pi plugin marketplace from GitHub. Such
-  an install renames a directory in the role's home overlay, which stopped the pod's gVisor
-  sandbox until legion-v19.18.1 mounted that overlay with `userxattr` (gVisor could not write its
-  opaque mark on the renamed directory). For example:
-
-  ```yaml
-  runtime:
-    kubernetes:
-      setup:
-        - /bin/sh
-        - -c
-        - |
-          [ -z "${LEGION_CONTROLLER:-}" ] || exit 0
-          cd "$HOME" || { echo "setup: cd $HOME failed" >&2; exit 0; }
-          repo=acme/agent-skills marketplace=acme-skills plugin=agent-skills
-          omp plugin marketplace remove "$marketplace" >/dev/null 2>&1
-          if ! timeout 120 omp plugin marketplace add "$repo"; then
-            echo "setup: omp plugin marketplace add $repo failed" >&2
-          elif ! timeout 60 omp plugin install "$plugin@$marketplace" --force; then
-            echo "setup: omp plugin install $plugin@$marketplace failed" >&2
-          elif ! omp plugin enable "$plugin@$marketplace"; then
-            echo "setup: omp plugin enable $plugin@$marketplace failed" >&2
-          fi
-          omp plugin marketplace remove "$marketplace" >/dev/null 2>&1
-          exit 0
-  ```
-
-  This example skips the controller and exits 0 when a step fails, so a failed install stops no
-  role.
 - **`controller`** (optional) is who runs the project's controller: `operator` (the default), you,
-  with `legion controller start`, or `daemon`, a pod the daemon launches and keeps running
-  ([Start the controller](#start-the-controller)).
+  with `legion controller start`, or `daemon`, an actor the daemon launches and keeps running (a
+  pane of its own window under `runtime: tmux`) ([Start the controller](#start-the-controller)).
 - Workflow limits, all optional: `linger_hours` (72),
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
   `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the root's architect, default 6. An invalid value uses the default and logs a warning),
@@ -1380,10 +1129,10 @@ What each part is for:
   `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
   Remove the unused key.
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
-  waits for the roles of each pod before it cuts the turns that still run; decimals are allowed.
+  waits for the roles of each issue before it cuts the turns that still run; decimals are allowed.
   It does not end the release's wait for a started agent whose task is unfinished, which has no
   time limit.
-  Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its pod.
+  Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its issue.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
@@ -1474,14 +1223,10 @@ What each part is for:
   why, and refuses any other value. The controller always runs on Oh My Pi. A tmux daemon running a
   Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the `bun` its MCP
   server runs on from `LEGION_BUN_PATH` (else `PATH`), and a built `packages/claude-envoy` from
-  `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot without any of them. A Kubernetes daemon
-  resolves none of the three: the worker image carries the plugin and the `bun` it runs on at
-  fixed paths, and Claude Code's pin but no Claude Code, whose licence grants no redistribution.
-  Such a role's pod installs the pinned Claude Code at every launch, verifies it against the pin,
-  and runs `legion claude-bridge -- claude -p …` with it in place of Oh My Pi; a fetch that fails
-  or does not verify fails that launch, and the pod needs to reach the npm registry.
-  Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
-  Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
+  `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot without any of them. Under `runtime: actors`, give
+  the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.actors.env`.
+  Under tmux, use `model_key_command` for a rotating credential or `provider_keys` for
+  `ANTHROPIC_API_KEY`.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 
@@ -1492,10 +1237,10 @@ What each part is for:
     merger: [/etc/legion-operator-roles/fallback.yml]
   ```
 
-  A deployment that wants a model fallback chain only for the roles whose output a machine checks keeps `retry.modelFallback` off in the operator's `overlay.yml` and puts the chain in an overlay of its own, in a ConfigMap of its own (`apply.sh` writes only `legion-operator-route`'s two keys):
+  A deployment that wants a model fallback chain only for the roles whose output a machine checks keeps `retry.modelFallback` off in the operator's `overlay.yml` and puts the chain in an overlay of its own:
 
   ```yaml
-  # fallback.yml: kubectl -n legion create configmap legion-operator-roles --from-file=fallback.yml
+  # fallback.yml
   retry:
     modelFallback: true
     fallbackChains:
@@ -1505,30 +1250,19 @@ What each part is for:
   Each key is a role (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, or
   `controller` under `controller: daemon`), each value a list of absolute paths. The role's
   `PI_CONFIG_FILES` names them after the overlays every role names (`PI_CONFIG_FILES` in
-  `runtime.kubernetes.pod.env`, or `runtime.tmux.pi_config_files`), so each outranks those; a role
+  `runtime.actors.env`, or `runtime.tmux.pi_config_files`), so each outranks those; a role
   you leave out is told exactly what it is told without the key. The loader refuses an unknown
   role, an empty list, a relative path, a path named twice or one every role already names, and a
-  role `worker_backends` puts on `claude`. Under Kubernetes each file must be in a mount of
-  `runtime.kubernetes.pod.volume_mounts` (`legion config check` refuses one that is not),
-  and the image probe reads each named role's overlays in the pod's mounts at boot, so a file the
-  ConfigMap lacks, or one Oh My Pi cannot parse, stops the boot naming the role and the file, never
-  that role's start. Under tmux boot and `legion config check` refuse a file the host does not have,
-  and boot refuses one Oh My Pi cannot parse. The capability report's `model-fallback` row reads
-  only the overlays every role names, so a deployment that turns fallback on for some roles alone
-  records `capabilities.decided.model-fallback`. Only loading is per role: every role of a pod, and every pane
-  under tmux, can read every role's overlay file, so never put a secret in one.
-  Adding the mount to a running deployment replaces no issue pod: that drift drains, so no update round opens, and until an issue pod is next made its roles are told the entries the pod was made with that it holds, and run without the new file; the issue's next pod mounts it.
-  The controller's pod, which
-  no round covers, is still replaced for a moved mount of a file its own `role_config_files`
-  names: at the restart a running controller is reported stale at the boot's re-adoption and
-  relaunched at once, uncharged, so its running turn is lost and it resumes its session in a new
-  pod, and a controller pod with no role running is replaced at the first launch into it. So add a
-  file for the controller when it is not mid-turn; no issue role loses a turn to it.
+  role `worker_backends` puts on `claude`. Under tmux boot and `legion config check` refuse a file
+  the host does not have, and boot refuses one Oh My Pi cannot parse. The capability report's
+  `model-fallback` row reads only the overlays every role names, so a deployment that turns fallback
+  on for some roles alone records `capabilities.decided.model-fallback`. Only loading is per role:
+  every pane under tmux can read every role's overlay file, so never put a secret in one.
 
   The daemon stages a settings file of its own for each launch on Oh My Pi, the controller's included, and lists it before the operator, role, experiment and memory overlays, so each of those wins over it.
   It turns on `tools.intentTracing`, with which Dispatch's live view titles a tool call in the agent's own words.
   It turns off `task.crossInstance`, with which one agent could read another's output and start a turn in it, and `tools.textToolCalls`.
-  It stages the file for a launch in a kept pod too, so the list is never empty: Oh My Pi fills an empty one from an `.env` file, the checkout's first.
+  The list is never empty: Oh My Pi fills an empty one from an `.env` file, the checkout's first.
   A launch on another program receives no such file.
 
   Oh My Pi backgrounds a managed Bash command or Python cell once it has run for 60 seconds, or 1 second before its own time limit if that comes first, in every role and with no setting for it.
@@ -1556,8 +1290,8 @@ What each part is for:
 - **`worker_silence_minutes`** is accepted and ignored: the daemon logs one line naming it.
 - **`worker_background_hours`** is accepted and ignored: the daemon logs one line naming it.
 
-The loader refuses any key it does not know, naming it, and refuses `omp_invocation` and
-`omp_launch_prefix` under Kubernetes, since every pod runs the image's Oh My Pi.
+The loader refuses any key it does not know, naming it. The actor runtime does not read
+`omp_launch_prefix`, since every actor runs the worker image's Oh My Pi.
 
 **Every key in one place: `legion config reference --json`.** The command prints the loader's own
 key table as JSON — one object per top-level key with its `name`, `default`, `required` and
@@ -1625,18 +1359,9 @@ answer. A pre-registration states seven things.
    never counts issues as if each had been drawn on its own, which would read a confidence it has
    not earned. A tree-level experiment is already one row per tree.
 
-7. **The two ways an exposure can be wrong.** An assignment row says which arm a unit was drawn
-   into. It does not promise the unit ran in that arm, and two things break the promise:
+7. **How an exposure can be wrong.** An assignment row says which arm a unit was drawn
+   into. It does not promise the unit ran in that arm:
 
-   - **A kept pod that does not hold the arm's overlay.** A launch into a pod the daemon keeps
-     tells its role only the overlay files that pod can be shown to hold, so a pod built before
-     the arm's mount existed starts its role without that arm's files, and the unit runs in
-     neither arm: not the control, which names no file, and not the arm it was drawn into, whose
-     file it cannot read. A pod that holds only some of the arm's files gives the role those, and
-     the unit runs outside the arm too. Each launch that leaves out any overlay writes one warning
-     (`the pod this launch keeps cannot be shown to hold these settings overlays, …`), and its
-     `notCarried` field names each arm the role does not run in, as `<experiment>/<arm>`. Read
-     `notCarried` in those lines and count the unit out of the exposure for that period.
    - **An arm the project's file no longer names.** The record keeps the arm, but a launch names
      only the files the file still holds, so from the moment the arm leaves the file its units load
      none of its files. Its `plan` is the one part that stays, since Legion reads each issue's
@@ -1659,7 +1384,7 @@ Units needed per arm: <n> (about 400 for ten points, 1,600 for five, at the tree
 Weeks of this project's volume to fill every arm: <n>
 Stops on: <date>     Early looks: <none> | <what one may decide>
 Analysis: grouped by tree (<per-tree mean | random effect per tree>)
-Exposure checks: kept-pod launches' notCarried arms from the launch log; the date any arm left the file
+Exposure checks: the date any arm left the file
 ```
 
 ## Secrets and files
@@ -1673,9 +1398,8 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   ```
 
 - **The Dispatch and Envoy tokens** go in the files `dispatch_token_file` and `envoy_token_file`
-  name. The daemon hands each pod its own copy; no pod reads your files. A daemon that configures
-  `dispatch_url` needs `dispatch_token_broker: true`, under `runtime: tmux` as under
-  `runtime: kubernetes`: Dispatch takes a step's handoff record only from the issue project's own
+  name. A daemon that configures `dispatch_url` needs `dispatch_token_broker: true`: Dispatch takes
+  a step's handoff record only from the issue project's own
   daemon, proven by the token it trades. Without the setting the daemon refuses to boot, and
   `legion config check` and `legion probe-image` refuse the file, with:
 
@@ -1683,43 +1407,25 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
   ```
 
-  Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
-  pod identity at the secrets broker for a Dispatch token of its own, each role trades its pod's
-  identity for one of its own session, and a launch into a pod that carries that identity carries
-  no Dispatch token. A tmux daemon needs the setting too, never `dispatch_token_file` alone, and
+  A tmux daemon needs the setting, never `dispatch_token_file` alone, and
   it needs the file beside the setting unless `worker_backends` names Codex and no Claude Code.
   The daemon's own calls present its traded token. Each Oh My Pi
   pane trades for a token of its own session, with a key the daemon makes for it and registers at
   the secrets broker before the pane opens, so list the box's machine identity in the broker's
   `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
   Claude Code pane presents the file's bearer.
-  Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
-  may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
-  its own, each role trades its pod's identity for one of its own session, and no launch carries an
-  Envoy token.
-  Before you leave `envoy_token_file` out of a running deployment, stop and ask the
-  Legion owner.
-- **The providers Secret**, `legion-<project>-providers` in the namespace (`<project>` lowercased
-  with everything but letters and digits removed, `legion-widgets-providers` here), holds, under
-  `session_store: postgres`, the key `session_dsn_secret` names, with the session database's
-  `postgres://…` URL; the keys `provider_keys` names; and `NATS_NKEY_SEED` (the agents' seed) when
-  you use one. You create it; the daemon never does, and a key the kubelet cannot mount refuses
-  the boot. Under `postgres` every pod mounts the session URL, so every agent can read it: give
-  that login no rights beyond its own database.
 
 ## The model route
 
 You configure how agents reach their model provider.
 A plan block or repository role file may select one of the models listed in `legion.yaml`.
 The repository's
-`deploy/kubernetes/operator-route/` is a working example, rendered in the
-[configuration reference](/legion/legion/reference/config/):
+`deploy/kubernetes/operator-route/` is a working example:
 
-- `models.yml`, an Oh My Pi provider file whose API key is a command reading a mounted credential;
+- `models.yml`, an Oh My Pi provider file whose API key is a command reading a credential file;
 - `overlay.yml`, an Oh My Pi settings overlay that sets the model of each of Oh My Pi's model roles
   (`modelRoles`), holds every session to the route's models, and disables every provider the route
-  does not use;
-- `pod.yml`, the `runtime.kubernetes.pod` block that mounts both, and the credential, into every pod.
+  does not use.
 
 To stand it up:
 
@@ -1728,22 +1434,10 @@ To stand it up:
    (OpenAI-compatible) in `models.yml`. The example runs the roles that write on Claude and the
    cross-check roles, `review` and `oracle`, on GPT. For Anthropic alone, follow its README's
    "One provider" instead.
-2. Write both into the ConfigMap `legion-operator-route` in the `legion` namespace:
-
-   ```sh
-   deploy/kubernetes/operator-route/apply.sh --context <kube context> <directory>
-   ```
-
-   `--context` is required, and the script names the cluster it wrote to. It refuses a
-   `models.yml` that still holds either placeholder. It writes with a server-side apply that forces
-   conflicts, so it takes the two keys over from a tool that wrote the ConfigMap before, and names
-   that tool's field manager on stderr. A tool that still declares the ConfigMap acts at its own
-   next apply: a forced one writes its copy back, and one without force fails on any key whose value
-   differs and leaves yours. Either way, stop that tool declaring the ConfigMap first.
-3. Put `pod.yml`'s contents under `runtime.kubernetes.pod` in `legion.yaml`, with your endpoint's
-   token audience in place of `${MODEL_TOKEN_AUDIENCE}` and the ServiceAccount your pods run as in
-   place of `${POD_SERVICE_ACCOUNT}`. `legion config check` refuses either placeholder
-   unfilled.
+2. Name the overlay in `PI_CONFIG_FILES`. Under `runtime: actors`, `runtime.actors.env` sets it to
+   the overlay's path inside the actor, which the actor's template provides; an actor's model calls
+   go to the model gateway with its actor token. Under `runtime: tmux`,
+   `runtime.tmux.pi_config_files` names it.
 
 Name every role Legion's agents use in `modelRoles` (`default`, `review`, `oracle`, `deep`, `smol`,
 `slow`, and the rest the example names).
@@ -1753,18 +1447,16 @@ The daemon refuses to boot when one of those roles has no model, or its model's 
 `smol` and `slow` left unset take the `default` role's model, which the daemon accepts.
 Nothing refuses a missing `default`. An Oh My Pi session whose role names no model then starts,
 silently, on one of Oh My Pi's built-in models.
-Set every variable your route depends on in `pod.env`, which outranks a repository's own `.env`.
+Set every variable your route depends on in `runtime.actors.env` (or `runtime.tmux.pane_env`).
 
 To change the model of one of Oh My Pi's model roles later, edit its line under `modelRoles` in your
-`overlay.yml` and run `apply.sh` again.
-Pods started after that use it; a running pod keeps its files until it is relaunched.
+`overlay.yml`.
 Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's own roles runs on
 `modelRoles.default`, and `review` is the model of the `@review` subagents, so no line of
 `overlay.yml` moves one Legion role alone. To give one Legion role a model of its own (the reviewer
 on another model family than the implementer, say), name under that role in `role_config_files` an
 overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the
 operator's overlays, so its `default` outranks theirs for that role alone.
-Under Kubernetes the file must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod is next made, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (the `role_config_files` item above).
 A role that names no model runs on the `default` line.
 A role whose plan block or repository file names a `model` uses that model instead of the `default` line.
 
@@ -1790,12 +1482,7 @@ Then start it:
 legion start --config legion.yaml
 ```
 
-The daemon runs in the foreground and logs JSON lines to standard error. At every boot it checks
-that Agent Sandbox is installed and runs the worker image's plugin load probe and capability check
-in a probe Sandbox (`legion-probe-<project>-<digest prefix>`). The image's Legion plugin must speak
-this daemon's contract and load with its Envoy plugin. Each subagent that Legion's role prompts
-dispatch and that names a model must resolve to it, with a key that works. A model only a role's
-settings or an issue's plan names is not resolved at boot. Nothing restarts the daemon on its own,
+The daemon runs in the foreground and logs JSON lines to standard error. Nothing restarts the daemon on its own,
 so run it under a process supervisor you trust. `legion stop --config legion.yaml` stops it, and
 `legion legions` lists the daemons registered on the machine.
 The daemon holds a lock on its state directory until it exits. Stop and restart check its identity
@@ -1824,41 +1511,30 @@ same commit with Go.
 
 The controller runs in one of two ways, as `controller` in `legion.yaml` says.
 By default (`controller: operator`) it runs on your own machine, in your terminal.
-Under `controller: daemon` the daemon launches it and keeps it running: as a pod in the cluster,
-or as a pane under `runtime: tmux`.
+Under `controller: daemon` the daemon launches it and keeps it running: as an actor under
+`runtime: actors`, or as a pane under `runtime: tmux`.
 
-### In the cluster
+### Launched by the daemon
 
 Set `controller: daemon` in `legion.yaml` (it needs `dispatch_url`) and restart the daemon. Under
-`runtime: tmux` the daemon launches the controller as a pane in a window of its own, `controller`,
-and supervises it the same way; the rest of this section is the Kubernetes runtime's.
-It launches the controller at boot as an Agent Sandbox pod, `legion-<project>-controller`, with the
-same model access as the workers and a volume of its own, which its Sandbox owns, relaunches it when it
-dies, and resumes the same session, unless two launches of that session in a row end before it
+`runtime: actors` the daemon launches the controller in an actor made from
+`runtime.actors.controller_template`. Under `runtime: tmux` it launches the controller as a pane in
+a window of its own, `controller`. It relaunches the controller when it dies, and resumes the same
+session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
 default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
 daemon's retry of a controller that failed to start or was stopped also starts a fresh session when a name of the
 recorded session is held for another claim, or for none. The daemon stops no live controller for
 its age. You start nothing, and
-`legion controller start` against this daemon is refused: one controller runs per project. Nobody
-types into the pod: reach the controller through Dispatch (a message to its session on the Agents
-page, a reply to an ask it opened, a mention) and read its session with
-`kubectl logs <pod> -c controller`, its one container's log. A Send from the Agents page is
-answered in the conversation that page shows.
+`legion controller start` against this daemon is refused: one controller runs per project. Reach
+the controller through Dispatch (a message to its session on the Agents page, a reply to an ask it
+opened, a mention). A Send from the Agents page is answered in the conversation that page shows.
 `legion claims list` shows its claim.
-Size its pod under `runtime.kubernetes.resources.controller`: with no requests it is the first pod
-the kubelet evicts under memory pressure.
-The controller's volume outlives its pods, but each of its pods has temporary directories of its own, `/legion/.role-tmp/<pod UID>/controller/tmp` and `/legion/.role-tmp/<pod UID>/controller/var-tmp`, and the next pod's launcher removes those of the pods before it.
-So the controller's `/tmp` and `/var/tmp` last as long as the pod.
-The controller's pod trims no cache: the controller's launcher builds a trimmer too, but the controller's answer from the daemon carries no trimmer settings, so that trimmer reads, deletes and reports nothing (`serveVolumeTrim`, `packages/daemon/internal/launcher/launcher.go`).
-In gVisor, before the daemon's first answer the controller's memory guard runs at the controller pod's own defaults, an act share of 85 and a wait of 1 second (`memoryguard.ControllerStart`), and that answer hands it `runtime.kubernetes.memory_guard.controller_pod`'s settings (`launcherHelloAck`).
-To hand the controller back to a person, set `controller: operator`, drop
-`runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account` (the daemon refuses each of those keys unless `controller: daemon`)
-and restart the daemon: at boot it stops its own controller's claim and releases the pod, deleting
-the volume its Sandbox owned, and leaves the claim queued with the session it recorded; you then start
-the controller on your machine as below.
+To hand the controller back to a person, set `controller: operator` and restart the daemon: at
+boot it stops its own controller's claim and leaves the claim queued with the session it recorded;
+you then start the controller on your machine as below.
 Switching to `controller: daemon` again relaunches that claim after the keeper's first
-one-minute wait, on fresh budgets, in a pod with a new, empty volume: it resumes the session it
+one-minute wait, on fresh budgets: it resumes the session it
 recorded, which the session database keeps, unless that session is older than
 `controller_session_max_age_hours` or a name of it is held for another claim or for none, when it
 starts a fresh one (above).
@@ -1868,8 +1544,8 @@ it lists the controller's claim as an issue keyed `""`, which every agent's plug
 stop using the in-cluster controller, switch to `controller: operator` on this release rather than
 rolling back the image. If you must roll back, do it in this order:
 
-1. Remove `controller`, `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account` from `legion.yaml`: the
-   earlier release refuses each as an unknown key, and without them this release runs
+1. Remove `controller` from `legion.yaml`: the
+   earlier release refuses it as an unknown key, and without it this release runs
    `controller: operator`. Restart this release once with that file. Do not skip this boot: only
    this release ends the stopped controller's registration. With shell tracing off,
    set `DAEMON_URL` to the daemon's reachable URL, `OPERATOR_TOKEN_FILE` to its operator-token
@@ -1893,15 +1569,6 @@ rolling back the image. If you must roll back, do it in this order:
    `DELETE 1`. Never delete by role: other projects' daemons may share the database. If either
    answer is anything else, do not start the earlier release.
 4. Start the earlier release.
-
-Before the release that runs the controller in namespaces of its own (dispatch://INFRA-8609), the daemon started the controller's launcher without `--roles-dir`, unless `runtime.kubernetes.session_database.writer_audience` was set.
-So a rollback across that release goes image first, then daemon, or both together.
-A daemon from before it starts the launcher of a newer image without that flag: in a microVM whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` that launcher exits with `launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir`, and otherwise it runs the controller with no memory guard or guest memory watch, and no line says so.
-
-The release that runs the controller's pod in the project's sandbox, daemon API contract 217, whose entry names `dispatch://INFRA-4567`, refuses one mount path that the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at or under `/var/run/legion/workload-identity`.
-In that release the path is the daemon's own: a microVM controller pod mounts the metadata endpoint's token there.
-The path is free again since the release that runs the controller in namespaces of its own (dispatch://INFRA-8609), whose pod mounts that token in the roles directory.
-A deployment that mounts a volume there since then moves it to another path before it rolls back to a release that reserves the path.
 
 ### On your machine
 
@@ -1940,8 +1607,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    `legion` and `legiond` binaries and both plugins from it. Keep `legiond` in the same directory as
    `legion`: `legion start`, `legion config check` and `legion controller start` run the `legiond`
    beside `legion`.
-2. **Update `legion.yaml`**: set `runtime.kubernetes.image` to the new digest and run
-   `legion config check --config legion.yaml`.
+2. **Update the actor templates and `legion.yaml`**: have CI write the project's actor templates
+   with the new image's digest, and run `legion config check --config legion.yaml`.
 
    **After the first upgrade to a release that takes each issue's repository from Dispatch,** a
    `legion.yaml` that still sets `projects.<KEY>.repo` is refused at load with
@@ -1968,51 +1635,21 @@ Closing the terminal leaves the project without one, and the daemon logs
    Where the bot's threads must be closed before a merge, make that the repository's own rule (a
    ruleset's "Require conversation resolution before merging").
 
-   **After the first upgrade to the release where an issue's disk dies with its pod,** the
-   `runtime.kubernetes` block must name a `session_store` that keeps sessions in a database, with
-   that store's key — `session_store: postgres` with `session_dsn_secret` and the providers Secret
-   holding that key, or `session_store: cloudsql-iam` with `session_database` — before the daemon
-   boots: the loader refuses the file otherwise ([legion.yaml](#legionyaml)). Before rolling that
-   change, read the header of `packages/daemon/internal/store/migrations/0033_tree_lifecycle.up.sql`
-   in the repository, whose step 0 says which branch of its drain applies.
-   If the deployment runs `legion-v10.1.0` through `legion-v10.2.x` and its issue Sandboxes own their volumes, stop and ask the Legion owner before you apply the new image.
-   A later reaping of an older Sandbox-owned volume reads the retiring Sandbox's pod template.
-   The providers volume's `OMP_SESSION_SQL_DSN` item under `postgres`, or the launcher's three
-   Cloud SQL session flags under `cloudsql-iam`, proves that the Sandbox used the session database
-   and permits the reap. Without either marker, it refuses when the matching claim records a
-   session. To keep that session's contents, import it first. When `issue_close` already cleared
-   the resume path, the importer finds the retained session id under the volume's sessions
-   directory. Then run `legion claims retry --claim <token> --fresh-session` on the stopped claim:
-   only that clears the reap guard, since it forgets the recorded session before it starts the
-   claim in a new one, while the imported row remains in the database. An issue whose
-   Sandbox still owns the volume of the earlier shape keeps it until its next launch, which deletes
-   that Sandbox and the volume with it and starts the issue on a pod-owned disk, so stop each issue
-   with its work pushed and start it again rather than letting a relaunch choose the moment.
-
 3. **Restart the daemon** with the new binary. If the running daemon predates the control socket,
    stop it through its supervisor once, then start it again. Otherwise, stop it through the
    supervisor or `legion stop --config legion.yaml` and start it again. `legion restart <PROJECT>`
-   does both in the shell it runs in, from the configuration the stopped daemon recorded. The new
-   daemon probes the new image before it serves.
+   does both in the shell it runs in, from the configuration the stopped daemon recorded.
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more
    than its `pass`, which counts every move back. The counts may be lower for issues already in
    flight when counting started. A hook counts from the first move back after the upgrade.
-4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
-   pod keeps the image it started with until it is replaced.
-   A new image opens no update round and replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps it.
-   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round (for a waiting role, a corrected repository or `replace_pod`), runs the new image, and each agent comes back on it in its own session.
-   A release whose daemon can no longer serve an older pod raises the floor.
-   A pod below it is kept until a role waits for a new pod or the issue has left its repository.
-   Then an update round replaces it once nothing holds it, with no time limit; a project pause holds the replacement until the resume.
-   An unavailable repository cache holds the replacement too if the new pod needs it.
-   Or move the issue to `backlog`, and to `todo` once the release runs and its old pod is gone.
-   Either way, have the roles of those issues push before you take the release.
+4. **Running agents carry on.** The restarted daemon re-adopts every running agent and its session.
+   Have the roles of open issues push before you take the release.
    At a release that moves the
    daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
-   knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
-   and that relaunch replaces the controller's pod when the pod runs another image. `legion config
+   knows a plugin pair to install (`runtime.actors.plugins`, or the pair the release workflow linked
+   into the binary): it relaunches the controller at once onto the release's plugins. `legion config
    check` prints the gap that leaves it relaunching none. To install the release's plugins in a
    long-running agent, stop its claim between its turns and retry it:
 
@@ -2029,8 +1666,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    included. To keep an issue's agents off, move the issue to `backlog`. Every `legion claims`
    subcommand takes a `--wait`, one minute by default, that bounds the whole call: a call that
    reaches it is refused with a line naming the bound, and the daemon goes on with what it began
-   under its own deadlines. The retried agent continues the same conversation. It comes back in
-   the issue's pod where that pod is still there, with the workspace as the issue's roles left it.
+   under its own deadlines. The retried agent continues the same conversation.
    Let the agent push before you stop it.
 
    The daemon keeps every role of an open issue live and idle between phases and while the root
@@ -2046,8 +1682,6 @@ Closing the terminal leaves the project without one, and the daemon logs
    A boot session-name conflict fails the claim.
    A retry of a workflow claim uses the issue's current tree, not the tree of its previous launch.
    A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.
-   If another role still runs in the previous Sandbox, Legion waits without spending a launch attempt.
-   It checks again at `probe_interval_seconds`, which defaults to 30 seconds.
 5. **Restart the controller** with the new binary and plugins.
 
 ## Observe
@@ -2108,7 +1742,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `working`: a claim of the holder is in a turn, a start of one of its roles is on its way, or a claim of it holds a task that no turn has taken yet.
   A claim is in a turn while its last turn is open and its process runs: a compaction of its session is no turn, and neither is the open turn of a process the runtime has reported gone.
   A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, and while the start of a claim of one of its roles has not reached ready.
-  A launch the daemon owes a claim is on its way too once the claim's process has ended: the relaunch after the process died, after the daemon replaced its pod or after something outside the pod ended it, and a replacement the daemon queued before the process ended.
+  A launch the daemon owes a claim is on its way too once the claim's process has ended: the relaunch after the process died or after something outside it ended it, and a replacement the daemon queued before the process ended.
   A launch queued to replace a process that still runs does not count while that process runs: the claim reads by that process's turn, or as idle.
   A launch that the tree's lifecycle refuses, or that ends with nothing started, is no longer on its way.
   A task successfully taken back from an ended process remains on its way from its original queue time, even if no restart queues.
@@ -2177,7 +1811,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   - `provider`: the share of the project's limit that its uncached input tokens used in the last whole minute before the moment, over the limit in force in that minute.
     The provider's refusals hold no start.
 
-  - `kills`: the number of the memory guard's kills of the project's issue pods in the hour before the moment.
+  - `kills`: the number of the memory guard's kills of the project's roles in the hour before the moment.
 
   - `approvals`: the number of open asks, approval requests among them, that wait on the project's default assignee at the moment.
     An ask waits on the person it is asked of, else on its issue's assignee, else on the project's default assignee.
@@ -2391,7 +2025,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   ancestor's document, and its `approvedVersion` is the root's version that the step was recorded
   at, which no person approved;
   `pending_on_basis` is a step closed until a person approves the ancestor's version that the open
-  request names; a pod whose plugin is older than these fields gets no `treeRuns`, and no
+  request names; an agent whose plugin is older than these fields gets no `treeRuns`, and no
   `gatedSteps` on an issue with a step on a basis), for a root in `awaiting_person`
   `waitingOn` (`kind` `ask` with its `ask`, or `gate` with `gateVersion` and `artifactId`; `since`; and
   `answeredAt` with `answeredBy` once it was answered), for an issue `admission.waiting` names
@@ -2433,8 +2067,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   its `repo`, as the records keep it; `servedAs`, the other name of its `repository_renames` pair
   where the daemon calls GitHub under that one; `apps` — `{"implement": bool, "review": bool}`,
   each role App's installation on it, once GitHub answered both reads; `readError`, why GitHub's
-  last read did not name it; and `cache`, its repository cache under the Kubernetes runtime, each
-  left out while it holds nothing — `withoutWebhookApp`, `{repo, reason}` for each of those
+  last read did not name it, each left out while it holds nothing — `withoutWebhookApp`, `{repo, reason}` for each of those
   repositories Dispatch's GitHub App is not known to be installed on, in `live`'s order and in
   contract 152's shape, the block's one report of the webhook App, which `legion state` reads its
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
@@ -2473,7 +2106,7 @@ Closing the terminal leaves the project without one, and the daemon logs
     failed launches within an hour also hold its next launch (`launch-held`).
 
   The three keys are absent when no deadline is armed: a launch that waits in the pacing or for
-  its pod's start has none, and neither has an agent that said it is ready. A plugin of an earlier
+  its start has none, and neither has an agent that said it is ready. A plugin of an earlier
   contract is served none of them.
 
 - **The daemon's log** (standard error) names every launch, death, refusal and relaunch; the lines
@@ -2483,16 +2116,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   controller's daily report on the project's `Legion daily report` issue.
 - **The controller's terminal** is where the controller says what it did each turn. You can type to
   it at any time; a message from you is always handled first.
-- **The cluster** shows each issue as a Sandbox and a pod labelled with its tree and issue, with one
-  container, `roles`, whose log prefixes every line with its role. When an issue's Sandbox moves to
-  another tree and its pod stays, the pod keeps the old `legion.dev/tree`: list that pod by
-  `legion.dev/issue`.
-
-  ```sh
-  kubectl -n legion get sandboxes,pods -l legion.dev/tree=WIDGETS-12
-  kubectl -n legion logs <pod> -c roles | grep '^implementer: '   # that role's launcher, its shim and Oh My Pi
-  kubectl -n legion logs <pod> -c workspace-init    # the workspace provisioning
-  ```
 
 ### Alerts
 
@@ -2603,34 +2226,6 @@ On `409 ISSUE_CHANGED`, read the issue again, decide again, and run the command 
 A root in `icebox` stops its tree: its agents stop and the slots its issues held go to the next issues in line.
 `todo` admits a labelled root in `icebox` again as a new generation that starts from its architect, whether or not its work merged.
 The exceptions are a root that Dispatch closed as verified, where a person's `todo` starts one next change of it, and a root whose verification the controller paused, where a person's `todo` resumes that verification ([The close](/legion/legion/concepts/#the-close)).
-
-## Confirm the release of a pod no reader can read
-
-Legion no longer asks for or records a person's confirmation that a pod no reader can read may go, and nothing replaces it.
-The two `legion issue` commands that read a pod's release records and recorded that confirmation are removed, and `legion issue` has no command left under it.
-Their four daemon routes answer `404`, and `legion state --json` no longer has the `podReleaseRecords` key (daemon API contract entry `20261228072956_round-and-close-read-nothing`).
-
-The daemon keeps no pod because no reader can read its workspace.
-It reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
-When an issue other than its tree's root leaves the workflow while its tree still runs, the daemon's idle pass, which runs once a minute, closes the issue's pod unless a hold stands, such as a paused project or a role in a turn.
-That close ends the issue's sessions and deletes the issue's Sandbox, and the pod and its disk go with it.
-`legion project release` reads no workspace either, and deletes each pod of the project with its disk.
-So work that only the pod's disk holds goes with the pod.
-If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow or its project is released.
-[A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read) says how to find out what keeps a pod.
-
-## A pod `legion project release` left
-
-Move nothing while a pod that `legion project release` left stands, and stop and ask the Legion owner how to recover it.
-In a daemon left running, the read of the task roster that the finish asks for can start a claim of such a pod again in the pod it left, where the release reopened the task its phase held: it runs there on its disk.
-
-A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
-
-Stop the daemon at once when `legion project release` exits 0.
-The daemon starts the project's work again in this cluster as soon as the release finishes: the task of each claim the release stopped, each start that came due during the release, and the controller.
-Then list the project's Sandboxes in this cluster (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`).
-A Sandbox that stands was started after the release finished: start the daemon again on this cluster's configuration, since a daemon process runs one release, and release the project again.
-Once that list finds no Sandbox of the project, no role of the project runs until the daemon starts on the other cluster's configuration.
 
 ## Delete the actor of an issue whose work is saved
 
