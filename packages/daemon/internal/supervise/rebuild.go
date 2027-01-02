@@ -227,6 +227,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
+	m.capacityStored(row.TurnOutcomes)
 	m.build(row, doubtEventRefusedWrite)
 	m.confirmPodRegistration()
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {

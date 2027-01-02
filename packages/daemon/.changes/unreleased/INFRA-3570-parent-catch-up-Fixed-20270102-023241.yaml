@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+  A parent architect's ready launch and recovered work assignment share one startup catch-up per launch and issue generation.
+  A later answered wait keeps its own notice.
+time: 2027-01-02T02:32:41Z
+custom:
+  Issue: INFRA-3570

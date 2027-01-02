@@ -101,6 +101,6 @@ func TestThePreviousBuildReadsAnAgentsMarkAsOneOfAnUnknownWriter(t *testing.T) {
 		}
 	}
 	require("as this build wrote them", "The quick brown fox jumps.")
-	previous.call(t, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", `{"ops":[{"op":"replace","find":"fox","with":"hare"}]}`, http.StatusOK)
+	previous.call(t, http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", `{"ops":[{"op":"replace","find":"fox","with":"hare"}]}`, http.StatusOK)
 	require("after an edit through the earlier build", "The quick brown hare jumps.")
 }

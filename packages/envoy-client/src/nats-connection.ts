@@ -490,6 +490,7 @@ async function boundedDial(
     ...options,
     abandonSignal: abandon.signal,
   };
+  // arch: sends id=agent-broker-nats-admission in="Agents (their plugins and worker shim)" to="Secrets broker" via="NATS (authorization callout)" crosses="Agent session credentials and the broker's access decision" direction="two-way" when="NATS_AUTH=broker or envoy.natsAuth=broker"
   const dialing = connect(withAbandon);
   const expired = Promise.withResolvers<never>();
   const disarm = clock.arm(boundMs, () => {

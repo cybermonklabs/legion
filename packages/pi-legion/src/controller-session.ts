@@ -445,7 +445,7 @@ export function createControllerSession(
       notify(
         progress.registered
           ? `legion: re-claiming the controller for this session failed (${messageFor(error)}). The session keeps its controller registration, but until a re-claim succeeds controller wakes and merges will not reach this session.`
-          : `legion: re-claiming the controller for this session failed (${messageFor(error)}). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the \`legion\` tool's operations that call the daemon have no controller grant to mint and fail.`,
+          : `legion: re-claiming the controller for this session failed (${messageFor(error)}). Until a re-claim succeeds, controller wakes and merges will not reach this session${launcherRunsProcess(process.env) ? "." : ", and the `legion` tool's operations that call the daemon have no controller grant to mint and fail."}`,
         "warning"
       );
     } finally {

@@ -84,6 +84,11 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.ErrNoAdmittedCaller)
 		return
 	}
+	input, err := s.readDocumentTasks(r.Context(), r.PathValue("key"), input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	s.putIssuePlanFrom(w, r, input, nil)
 }
 
@@ -686,7 +691,14 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		return nil, nil, err
 	}
 	appended = append(appended, changed...)
-	settled, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, write.issue, write.caller, write.author, "")
+	workflow, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, write.caller), tx, write.issue)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := workflow.ValidateRecordedMergeWaits(); err != nil {
+		return nil, nil, err
+	}
+	settled, err := legionkit.Of(s.Server).SettleReadHeldCI(ctx, tx, workflow, write.author, "")
 	if err != nil {
 		return nil, nil, err
 	}

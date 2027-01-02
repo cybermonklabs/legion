@@ -24,9 +24,10 @@ func (c TaskContinuation) Body(attempt map[string]any) map[string]any {
 type EarlierTester string
 
 const (
-	TesterRunning       EarlierTester = "running"
-	TesterPassed        EarlierTester = "passed"
-	TesterWithEmptyPlan EarlierTester = "running, with no implementer in the plan"
+	TesterRunning         EarlierTester = "running"
+	TesterPassed          EarlierTester = "passed"
+	TesterWithEmptyPlan   EarlierTester = "running, with no implementer in the plan"
+	TesterWithEmptyInputs EarlierTester = "running, with an empty list of dependency inputs in the plan"
 )
 
 const earlierTesterAgent = "legion-leg-leg-1-tester"
@@ -66,6 +67,9 @@ func PrepareTaskContinuationOf(t *testing.T, rig TaskWorkflowRig, session string
 		t.Fatal(err)
 	}
 	planned := map[string]any{"id": task, "role": role, "type": "testing", "merges": false, "workspace": "issue", "model": "provider/test"}
+	if tester == TesterWithEmptyInputs {
+		planned["dependency_inputs"] = []any{}
+	}
 	tasks, attempts := []map[string]any{planned}, []map[string]any{}
 	id := earlierTesterRun(issue)
 	attempt := map[string]any{"id": id.String(), "task": task, "team_run": team, "current": true, "role": role, "type": "testing",

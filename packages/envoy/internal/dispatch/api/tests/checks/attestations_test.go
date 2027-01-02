@@ -213,7 +213,7 @@ func TestSelectedPlanBlockIDSurvivesAnEditButNotRecreation(t *testing.T) {
 	read := func(version string) string {
 		t.Helper()
 		got := apitest.DispatchRequest(t, handler, http.MethodGet,
-			"/api/v1/artifacts/"+plan.ID+"/versions/"+version+"?blocks=true&task-identities=true", nil, "alice")
+			"/api/v2/artifacts/"+plan.ID+"/versions/"+version+"?include=blocks&task-identities=true", nil, "alice")
 		if got.Code != http.StatusOK {
 			t.Fatalf("read plan version %s: %d %s", version, got.Code, got.Body)
 		}

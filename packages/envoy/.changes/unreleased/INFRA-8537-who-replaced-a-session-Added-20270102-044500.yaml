@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The role service answers a `successors` request of the kind `replaced_by` with every session that
+  replaced the asked one, directly or through another. Before, it could only say whom a session had
+  replaced. `listenerwire/native` has `RoleChainKindReplacedBy` and `RoleChainRow.Ends` for it. A role
+  service of an earlier release refuses the kind as `unknown_kind`.
+time: 2027-01-02T04:45:00Z
+custom:
+  Issue: INFRA-8537

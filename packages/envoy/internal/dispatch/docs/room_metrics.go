@@ -42,10 +42,10 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 		s.residentBytes.Load)
 	registry.NewGaugeFunc(roomChargedBytesGauge,
 		"Bytes of memory the open documents are charged against the process's limit on them, with those that pages being admitted are about to load",
-		func() int64 { return s.RoomFigures().ChargedBytes })
+		s.chargedBytes)
 	registry.NewGaugeFunc(roomAppendQueueMaxGauge,
 		"The most updates one room's persistence has yet to take: the longest room append queue",
-		func() int64 { return int64(s.RoomFigures().LargestAppendQueue) })
+		s.largestAppendQueue)
 	m.syncSends = registry.NewCounter(roomSyncSendsCounter,
 		"Notifications this process's document rooms sent to the other processes on PostgreSQL, by channel, once Postgres took each")
 	m.syncSends.Declare([2]string{"channel", documentAwarenessChannel})
