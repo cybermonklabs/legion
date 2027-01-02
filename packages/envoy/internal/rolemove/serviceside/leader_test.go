@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -194,9 +195,11 @@ func TestAWriteIsCalledRefusedOnlyIfNoStoreWillTakeIt(t *testing.T) {
 	} {
 		var fault leaderFault = func(atleader.Request, context.Context, *nats.Msg) (*nats.Msg, error) { return nil, row.err }
 		f.fault.Store(&fault)
-		if wrote := f.side.WriteCopy(t.Context(), write); wrote.State != row.state || wrote.Cause == "" {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		if wrote := f.side.WriteCopy(ctx, write); wrote.State != row.state || wrote.Cause == "" {
 			t.Errorf("%s: the write is %+v, want the state %d", name, wrote, row.state)
 		}
+		cancel()
 	}
 	f.fault.Store(nil)
 	subject := number.Prefix() + reviewer.Key() + ".copy-a"

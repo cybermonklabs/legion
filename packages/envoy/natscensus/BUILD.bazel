@@ -29,6 +29,7 @@ go_test(
         "census_answers_test.go",
         "census_live_test.go",
         "census_test.go",
+        "connections_live_test.go",
         "export_test.go",
         "readers_live_test.go",
         "readers_test.go",
