@@ -238,33 +238,36 @@ func TestASettlementThatWaitsForAPlaceKeepsItsTime(t *testing.T) {
 
 func TestSettlementsThatWaitForTheirIssuesKeepNoneOfAnotherWaiting(t *testing.T) {
 	t.Parallel()
-	for name, busyWith := range map[string]struct {
-		keep          func(t *testing.T, database *store.Store, owner store.Owner) (release func())
-		writesWaiting int
-	}{
-		"while a write holds each": {keep: func(t *testing.T, database *store.Store, owner store.Owner) func() {
+	for name, keepBusy := range map[string]func(t *testing.T, database *store.Store, owner store.Owner) (release func()){
+		"while a write holds each": func(t *testing.T, database *store.Store, owner store.Owner) func() {
 			return storetest.HoldInTurn(t, database, owner)
-		}},
-		"while writes follow each other at each": {keep: keepWriting, writesWaiting: 1},
+		},
+		"while writes follow each other at each": keepWriting,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			deps := testServiceDeps(storetest.Open(t))
 			deps.Settle = time.Hour
 			service := newSeamService(t, deps)
+			service.settlementLimits.deadline = time.Hour
 			limits := service.store.Pool.TurnLimits()
 			limits.GiveWay = time.Hour
 			service.store.Pool.SetTurnLimitsForTest(limits)
 			documents := oweSettlements(t, service, fourAtATime+2)
 			busy, free := documents[:fourAtATime+1], documents[fourAtATime+1]
+			var issues []store.Owner
 			var releases []func()
 			for index, document := range busy {
-				releases = append(releases, busyWith.keep(t, service.store, store.IssueOwner(fmt.Sprintf("DOC-%d", index+1))))
+				issue := store.IssueOwner(fmt.Sprintf("DOC-%d", index+1))
+				issues, releases = append(issues, issue), append(releases, keepBusy(t, service.store, issue))
 				armSettlement(service, document)
 			}
-			testwait.Until(t, "the settlements of the busy issues to wait for them", func() (int, bool) {
-				waiting := service.store.Pool.WritersInMemoryForTest()
-				return waiting, waiting >= len(busy)*(1+busyWith.writesWaiting)
+			testwait.Until(t, "a settlement to wait at each busy issue", func() (waiting int, all bool) {
+				for _, issue := range issues {
+					givingWay, placed := service.store.Pool.StepsWaitingForOwnerForTest(issue)
+					waiting += min(1, givingWay+placed)
+				}
+				return waiting, waiting == len(issues)
 			})
 			armSettlement(service, free)
 			awaitSettled(t, service, "the document of the free issue, while the others wait", free)
