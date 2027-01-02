@@ -2538,6 +2538,8 @@ The six share one module, which pins their dependency versions, and one image; t
   An address with cases states none: each case is paged in the orders of its own entry.
   The decoder opens the page that the query names in such an order, and refuses a `page_token` of another list or other filters before the handler runs (`openPage` in `internal/dispatch/api/usecases`).
   The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
+  An issue list's `sort=delivery_rank` has no such statement: each page reads the keys of the whole list and their ranks in one snapshot (`internal/dispatch/deliveryrank`), and Go sorts them by one text, which is a row's place and its `sort_key`.
+  So such a list is bounded, to `deliveryrank.MaxCandidates` issues.
   `OwnPage` on the row names the queries whose page the list reads itself: an issue list's `changed_after`, and the token of a continued list.
 
 - A strategic priority belongs to no project, so every full member reads each one, and a limited member, who reads only what their projects hold, reads none.
