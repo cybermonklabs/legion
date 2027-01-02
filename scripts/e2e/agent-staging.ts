@@ -2156,11 +2156,11 @@ async function selfTest() {
     rmSync(kept, { recursive: true, force: true });
   }
 
-  const home = mkdtempSync(join(tmpdir(), "agent-staging-writes-"));
+  const watchedDisk = mkdtempSync(join(tmpdir(), "agent-staging-writes-"));
   try {
-    for (const dir of ["journal", "saved"]) mkdirSync(join(home, dir));
+    for (const dir of ["journal", "saved"]) mkdirSync(join(watchedDisk, dir));
     const write = (path: string, what: unknown) =>
-      writeFileSync(join(home, path), JSON.stringify(what));
+      writeFileSync(join(watchedDisk, path), JSON.stringify(what));
     const state = {
       open: { id: "t1" },
       messages: { m1: { proof: "p" }, m2: {} },
@@ -2187,13 +2187,13 @@ async function selfTest() {
       write("journal/state.json", state);
       write("saved/task.json", started);
       for (const kind of ["wait", "report"]) {
-        rmSync(join(home, `saved/${kind[0]}2.json`), { force: true });
+        rmSync(join(watchedDisk, `saved/${kind[0]}2.json`), { force: true });
         write(`saved/${kind[0]}1.json`, { kind });
         write(`saved/${kind[0]}1.answer.json`, { kind });
       }
       const target = Bun.spawn(["sleep", "60"]);
       const watched: Watched = {
-        dirs: [home],
+        dirs: [watchedDisk],
         step,
         signal: "KILL",
         pids: [target.pid],
@@ -2208,11 +2208,11 @@ async function selfTest() {
       happens();
       const said = JSON.parse(await new Response(watch.stdout).text());
       await target.exited;
-      same(`after the ${step}`, [said.write, target.signalCode], [`${home} ${want}`, "SIGKILL"]);
+      same(`after the ${step}`, [said.write, target.signalCode], [`${watchedDisk} ${want}`, "SIGKILL"]);
       same(`soon after the ${step}`, performance.now() - ended < 1000, true);
     }
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    rmSync(watchedDisk, { recursive: true, force: true });
   }
 
   const row = (type: string, uuid: string, content: unknown, more = {}) =>

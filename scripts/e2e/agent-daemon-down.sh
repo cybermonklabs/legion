@@ -94,7 +94,7 @@ self_test() {
   put() { printf '%s' "$2" >"$work/$1.json"; }
   # turn ID AT CONFIRMED SILENT LAST-TRY
   turn() { printf '{"turn":"%s","number":1,"at":%s,"reason":"completed","confirmed":%s,"silent":%s,"last_try":%s}' "$@"; }
-  local question='{"at":1100,"kind":"message","text":"Your turn ended, and your task `a` of X-1 is still open: there is no report"}'
+  local question='{"at":1100,"kind":"message","text":"Your turn ended, and your task a of X-1 is still open: there is no report"}'
   local silent='{"at":5000,"to":"notifications.role.legion-smoke-x-1-architect","key":"s","status":200,"payload":{"kind":"message-refused","reason":"Legion asked it, and it ended that turn without an answer too. Look."}}'
   local died='{"at":5000,"to":"notifications.role.legion-smoke-x-1-architect","key":"d","status":200,"payload":{"kind":"worker-died","reason":"ran out"}}'
   good() {
