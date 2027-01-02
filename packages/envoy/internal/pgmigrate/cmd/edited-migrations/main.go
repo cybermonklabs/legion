@@ -23,11 +23,7 @@ type migrationStore struct {
 }
 
 var stores = []migrationStore{
-	{name: "dispatch", dir: "packages/envoy/internal/dispatch/store/migrations", withdrawn: []pgmigrate.Withdrawn{
-		{Version: 20270102062300, Identity: pgmigrate.Identity{Name: "20270102062300_agreements_old_places_cut.up.sql", Checksum: "87307647ed983a93c91ba6566e83d4b0de81c45ec18a8fa5fa8fa6877bd6c50d"}},
-		{Version: 20270102062301, Identity: pgmigrate.Identity{Name: "20270102062301_drop_decision_keeps.up.sql", Checksum: "41132c70faaadf732966642b93c1b1fb8006fb936d18f13d73434e5717c85763"}},
-		{Version: 20270102062302, Identity: pgmigrate.Identity{Name: "20270102062302_graph_tuples_old_agreements.up.sql", Checksum: "459ed0914f5c6cc207aeb32424e07e12abd02a6eebdb6174fa7f971915fe71cb"}},
-	}},
+	{name: "dispatch", dir: "packages/envoy/internal/dispatch/store/migrations"},
 	{name: "broker", dir: "packages/envoy/internal/cipher/store/migrations", former: "packages/envoy/internal/broker/store/migrations", withdrawn: []pgmigrate.Withdrawn{
 		{Version: 78, Identity: pgmigrate.Identity{Name: "0078_numbered_oauth_uses.up.sql", Checksum: "03fb540c6917d00a0482f2f9bc50cc0ecf8d7dfa96ebd27f34c7a9ca3dba3dbf"}},
 	}},
