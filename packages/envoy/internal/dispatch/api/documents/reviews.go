@@ -167,16 +167,14 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reviewed := model.AskApprovalDocument{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}
 	var request *model.AskApproval
 	if open != nil {
 		request = open.Approval
-		entry := request.Document(artifact.ID)
-		if entry == nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("the open approval request %s names no entry for the document %s it was found by", open.ID, artifact.ID))
-			return
-		}
-		reviewed = *entry
+	}
+	reviewed, named := core.ReviewedDocument(artifact.ID, artifact.Name, version, request)
+	if !named {
+		s.WriteHandlerError(w, r, fmt.Errorf("the open approval request %s names no entry for the document %s it was found by", open.ID, artifact.ID))
+		return
 	}
 	recorded := reviewed.Version
 	if readVersion != nil && *readVersion != recorded {
@@ -344,7 +342,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		status = http.StatusCreated
 	}
 	read := texttrees.NewShapedAsk(ask.Wire(), trees)
-	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
+	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, artifact.ID, ask), trees)
 	return status, answer, true
 }
 
@@ -449,7 +447,7 @@ func (s *Server) ApprovalRequestDocuments(ctx context.Context, q core.Queryer, a
 	return documents, nil
 }
 
-func approvalAfterRequest(approval model.ArtifactApproval, ask asks.Ask) model.ArtifactApproval {
+func approvalAfterRequest(approval model.ArtifactApproval, artifactID string, ask asks.Ask) model.ArtifactApproval {
 	requester := ask.Author
 	id := ask.ID
 	approval.State = "awaiting"
@@ -461,6 +459,10 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask asks.Ask) model.A
 	}
 	if len(ask.Approval.Documents) > 1 {
 		approval.Documents = ask.Approval.Documents
+	}
+	approval.ReviewVersion = 0
+	if reviewed, named := core.ReviewedDocument(artifactID, "", approval.LatestVersion, ask.Approval); named {
+		approval.ReviewVersion = reviewed.Version
 	}
 	return approval
 }

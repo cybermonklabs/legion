@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `ArtifactApproval` carries `review_version`, the version that a review of the document records now:
+  the version that its open approval request names for it, else its latest version. It is absent
+  when the document has no version or its open request names no entry for it.
+time: 2027-01-02T01:44:16Z
+custom:
+  Issue: INFRA-1588

@@ -53,6 +53,9 @@
     "requested_by": {
       "$ref": "#/components/schemas/Actor"
     },
+    "review_version": {
+      "type": "integer"
+    },
     "seq": {
       "type": "integer"
     },
