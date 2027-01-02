@@ -56,11 +56,9 @@ func (p sightPlanter) plantTable(issue string) {
 	}
 	p.keep("comment", comment.ID)
 	f.WalkMarkers = append(f.WalkMarkers, comment.ID)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		route := "GET " + version + "/artifacts/{id}/blocks/{block_id}"
-		f.WalkCalls[route] = append(f.WalkCalls[route], apitest.SightCall{
-			Target: version + "/artifacts/" + table.ID + "/blocks/" + comment.Anchor.Block, Sent: []string{table.ID, comment.Anchor.Block}})
-	}
+	const route = "GET /api/v2/artifacts/{id}/blocks/{block_id}"
+	f.WalkCalls[route] = append(f.WalkCalls[route], apitest.SightCall{
+		Target: "/api/v2/artifacts/" + table.ID + "/blocks/" + comment.Anchor.Block, Sent: []string{table.ID, comment.Anchor.Block}})
 }
 
 func (p sightPlanter) hiddenIssue() apitest.TourIssue {

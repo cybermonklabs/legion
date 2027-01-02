@@ -437,11 +437,9 @@ func (p sightPlanter) plantReasoned() sightReasoned {
 		document := "dispatch://" + issue.Key + "/artifact/" + written.Artifact.Slug
 		if name == "verification.md" {
 			reasoned.verification = document
-			for _, version := range []string{"/api/v1", "/api/v2"} {
-				block := "/artifacts/" + written.Artifact.ID + "/blocks/planted51callout"
-				p.f.WalkCalls["GET "+version+"/artifacts/{id}/blocks/{block_id}"] = append(p.f.WalkCalls["GET "+version+"/artifacts/{id}/blocks/{block_id}"],
-					apitest.SightCall{Target: version + block, Sent: []string{written.Artifact.ID, "planted51callout"}, Held: written.Artifact.ID})
-			}
+			const route = "GET /api/v2/artifacts/{id}/blocks/{block_id}"
+			p.f.WalkCalls[route] = append(p.f.WalkCalls[route], apitest.SightCall{
+				Target: "/api/v2/artifacts/" + written.Artifact.ID + "/blocks/planted51callout", Sent: []string{written.Artifact.ID, "planted51callout"}, Held: written.Artifact.ID})
 		}
 		p.ask("/block-links", url.Values{"from": {document}, "to": {reasoned.spec}})
 	}

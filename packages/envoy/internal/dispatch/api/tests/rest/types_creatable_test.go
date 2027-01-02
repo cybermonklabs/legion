@@ -147,7 +147,7 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 		t.Fatalf("the seed leaves the shaped %s (%v) on the ask's node %s, want none", apitest.TuplesText(history), err, askID)
 	}
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]any{{"op": "replace", "find": "The spec opens with prose.", "with": "The spec opens with words."}},
 		"actor": apitest.SessionActor(), "summary": "reword the opening",
 	})

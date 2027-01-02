@@ -32,24 +32,6 @@ func textNotFound(err error) error {
 
 const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
 
-func (s *Server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
-	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	path, err := s.Deps.Docs.BlockPath(r.Context(), artifact.ID, r.PathValue("block_id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, path)
-}
-
 func (s *Server) GetArtifactText(w http.ResponseWriter, r *http.Request) {
 	s.WriteArtifactText(w, r, func(err error) error { return err })
 }

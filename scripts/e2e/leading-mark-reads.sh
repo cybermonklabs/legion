@@ -259,7 +259,7 @@ def seed(artifact, markdown):
 
 
 def upload(key, name, content):
-    status, made = call("POST", f"/api/v1/issues/{key}/artifacts", {"name": name, "content": content})
+    status, made = call("POST", f"/api/v2/artifacts?issue={key}", {"name": name, "content": content})
     if not check(f"upload {name}", status == 201, f"{status} {str(made)[:300]}"):
         raise SystemExit(1)
     return made["artifact"]
@@ -400,17 +400,17 @@ def main():
     before = {artifact: seed(artifact, markdown) for artifact, markdown in seeds.items()}
     counts = {}
     for artifact in before:
-        status, answer = call("GET", f"/api/v1/artifacts/{artifact}")
+        status, answer = call("GET", f"/api/v2/artifacts/{artifact}")
         check(f"document read of {artifact[:8]} answers 200", status == 200, str(status))
-        counts[artifact] = len((answer or {}).get("versions") or [])
-        status, answer = call("GET", f"/api/v1/artifacts/{artifact}/versions/1", trees=True)
+        counts[artifact] = (answer or {}).get("version_count")
+        status, answer = call("GET", f"/api/v2/artifacts/{artifact}/versions/1", trees=True)
         check(f"version read of {artifact[:8]} answers 200 with the stored bytes",
               status == 200 and (answer or {}).get("markdown") == seeds[artifact], f"{status} {str(answer)[:160]}")
         tree = (answer or {}).get("markdown_tree") or {}
         if seeds[artifact].startswith(MARK):
             check(f"version display read of {artifact[:8]} keeps no dropped mark", no_mark(tree), json.dumps(tree)[:200])
 
-    status, lblocks = call("GET", f"/api/v1/artifacts/{ldoc}/versions/1?blocks=true", trees=True)
+    status, lblocks = call("GET", f"/api/v2/artifacts/{ldoc}/versions/1?include=blocks", trees=True)
     check("version blocks read of the mark-and-line-feed version answers 200", status == 200, f"{status} {str(lblocks)[:300]}")
     if status == 200:
         lr = (lblocks or {}).get("markdown") or ""
@@ -421,7 +421,7 @@ def main():
                   lr[block["from"]:block["to"]].rstrip("\n") == want_callout_lf, repr(lr[block["from"]:block["to"]][:120]))
         check("version blocks read: the rendering it answers holds no mark", MARK not in lr, repr(lr[:12]))
 
-    status, text = call("GET", f"/api/v1/artifacts/{doc}/text?blocks=true", trees=True)
+    status, text = call("GET", f"/api/v2/artifacts/{doc}?include=text,blocks", trees=True)
     check("text read answers 200", status == 200, f"{status} {str(text)[:200]}")
     tree = (text or {}).get("markdown_tree") or {}
     rendering = (text or {}).get("markdown") or ""
@@ -443,17 +443,17 @@ def main():
     check("text read: blocks name the heading, the callout and the list", seen == set(want_cuts),
           str([b.get("type") for b in (text or {}).get("blocks") or []]))
 
-    status, version = call("GET", f"/api/v1/artifacts/{doc}/versions/1", trees=True)
+    status, version = call("GET", f"/api/v2/artifacts/{doc}/versions/1", trees=True)
     vtree = (version or {}).get("markdown_tree") or {}
     check("version display read: the first line reads as a heading", has_heading(vtree, "Opening heading"), json.dumps(vtree)[:300])
     check("version display read: the task reads as a checked task", has_checked_task(vtree, "Finished task"))
-    status_twin, vtwin = call("GET", f"/api/v1/artifacts/{doc_twin}/versions/1", trees=True)
+    status_twin, vtwin = call("GET", f"/api/v2/artifacts/{doc_twin}/versions/1", trees=True)
     check("version display read equals the twin's, but for the twin's one changed word",
           json.dumps(without_ids(vtree)) == json.dumps(without_ids((vtwin or {}).get("markdown_tree") or {})).replace("zephyrinx", "zephyrine"),
           f"twin {status_twin}")
 
-    status_b, vblocks = call("GET", f"/api/v1/artifacts/{doc}/versions/1?blocks=true", trees=True)
-    status_bt, vblocks_twin = call("GET", f"/api/v1/artifacts/{doc_twin}/versions/1?blocks=true", trees=True)
+    status_b, vblocks = call("GET", f"/api/v2/artifacts/{doc}/versions/1?include=blocks", trees=True)
+    status_bt, vblocks_twin = call("GET", f"/api/v2/artifacts/{doc_twin}/versions/1?include=blocks", trees=True)
     observe("version blocks read of the seeded CR LF version", f"{status_b} {str(vblocks)[:200]}")
     observe("version blocks read of the twin CR LF version (no mark)", f"{status_bt} {str(vblocks_twin)[:200]}")
     check("version blocks read answers the twin's status and code: the mark changes nothing",
@@ -598,13 +598,13 @@ def main():
 
     pdoc = upload(key, "pieces.md", "Doc intro words.\n\n&#65279;# Not a heading in the doc\n\n"
                   ':::callout{#c9 kind="note" title="T"}\n&#65279;Callout marked words.\n:::\n')
-    status, version = call("GET", f"/api/v1/artifacts/{pdoc['id']}/versions/1")
+    status, version = call("GET", f"/api/v2/artifacts/{pdoc['id']}/versions/1")
     pmarkdown = (version or {}).get("markdown") or ""
     check("piece document: stored with the later U+FEFFs as themselves",
           pmarkdown == 'Doc intro words.\n\n\ufeff# Not a heading in the doc\n\n:::callout{#c9 kind="note" title="T"}\n\ufeffCallout marked words.\n:::\n',
           repr(pmarkdown))
-    status, dblocks = call("GET", f"/api/v1/artifacts/{pdoc['id']}/blocks")
-    blocks_list = (dblocks or {}).get("blocks") if isinstance(dblocks, dict) else dblocks
+    status, dblocks = call("GET", f"/api/v2/artifacts/{pdoc['id']}?include=blocks")
+    blocks_list = dblocks.get("blocks") if isinstance(dblocks, dict) else None
     observe("piece document blocks", f"{status} {str(blocks_list)[:300]}")
     marked_paragraphs = [
         b for b in blocks_list or []
@@ -637,9 +637,9 @@ def main():
               status == 200 and one_paragraph(atree, "Which one ships?"), f"{status} {json.dumps(atree)[:300]}")
 
     for artifact, state in before.items():
-        status, answer = call("GET", f"/api/v1/artifacts/{artifact}")
+        status, answer = call("GET", f"/api/v2/artifacts/{artifact}")
         check(f"version count of {artifact[:8]} unchanged by the reads",
-              len((answer or {}).get("versions") or []) == counts[artifact], f"{counts[artifact]} -> {len((answer or {}).get('versions') or [])}")
+              (answer or {}).get("version_count") == counts[artifact], f"{counts[artifact]} -> {(answer or {}).get('version_count')}")
         after = stored_state(artifact)
         check(f"stored bytes of {artifact[:8]} unchanged by the reads", after == state, f"{state} -> {after}")
 
@@ -669,7 +669,7 @@ def main():
             ("mark-dec.md", MARK + "&#65279;y", "&#xFEFF;y", MARK + "y"),
             ("two-marks.md", MARK + MARK + "z", "&#xFEFF;z", MARK + "z")):
         artifact = upload(key, name, content)["id"]
-        status, version = call("GET", f"/api/v1/artifacts/{artifact}/versions/1", trees=True)
+        status, version = call("GET", f"/api/v2/artifacts/{artifact}/versions/1", trees=True)
         markdown = (version or {}).get("markdown") or ""
         check(f"{name}: stored as {stored_start!r} and a line feed", markdown == stored_start + "\n", repr(markdown))
         paragraphs = [n for n in walk((version or {}).get("markdown_tree") or {}) if n.get("type") == "paragraph"]
@@ -677,10 +677,10 @@ def main():
               len(paragraphs) == 1 and text_of(paragraphs[0]) == paragraph, json.dumps((version or {}).get("markdown_tree"))[:200])
 
     artifact = upload(key, "insert.md", "Second paragraph.")["id"]
-    status, edited = call("POST", f"/api/v1/artifacts/{artifact}/edits",
+    status, edited = call("POST", f"/api/v2/artifacts/{artifact}/edits",
                           {"ops": [{"op": "insert", "before": "start", "markdown": MARK + "First words."}]})
     check("insert of a piece starting with U+FEFF at the start answers 200", status == 200, f"{status} {str(edited)[:300]}")
-    status, text = call("GET", f"/api/v1/artifacts/{artifact}/text", trees=True)
+    status, text = call("GET", f"/api/v2/artifacts/{artifact}?include=text", trees=True)
     markdown = (text or {}).get("markdown") or ""
     check("the inserted piece keeps its U+FEFF as content, written as the reference at the start",
           markdown == "&#xFEFF;First words.\n\nSecond paragraph.\n", repr(markdown))

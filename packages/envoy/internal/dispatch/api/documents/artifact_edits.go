@@ -70,7 +70,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.SuccessorValue(r, "id", artifact.ID)
 	if err := editedDocumentRefusal(r.Context(), s.Deps.Store.Pool, artifact); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

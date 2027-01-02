@@ -20,7 +20,7 @@ AT = "2026-11-01T00:00:00Z"
 class SetArtifactsTest(unittest.TestCase):
     def test_an_artifact_past_the_first_page_is_found(self):
         rows = [file_row(ISSUE, f"answers-{number}") for number in range(200)]
-        client = V2Reads({f"/api/v2/issues/{ISSUE}/artifacts": [
+        client = V2Reads({f"/api/v2/artifacts?issue={ISSUE}": [
             *rows, file_row(ISSUE, SLUG, name=RECORD), {"kind": "doc", "name": "rubric.md", "id": "rubric"}],
             file_path(ISSUE, SLUG): b"{}", "/api/v2/artifacts/rubric": {"markdown": "The rubric."}})
         artifacts = SetArtifacts(ISSUE, client)
@@ -29,7 +29,7 @@ class SetArtifactsTest(unittest.TestCase):
 
     def test_versions_and_the_upload_token_stop_at_the_version_listed_at_construction(self):
         versions = [{"number": number, "token": f"token-{number}"} for number in range(1, 203)]
-        client = V2Reads({f"/api/v2/issues/{ISSUE}/artifacts": [file_row(ISSUE, SLUG, name=RECORD, version=201)],
+        client = V2Reads({f"/api/v2/artifacts?issue={ISSUE}": [file_row(ISSUE, SLUG, name=RECORD, version=201)],
                           f"/api/v2/artifacts/{file_id(ISSUE, SLUG)}/versions": versions,
                           file_path(ISSUE, SLUG, 201): b"the listed version"})
         artifacts = SetArtifacts(ISSUE, client)
@@ -37,7 +37,7 @@ class SetArtifactsTest(unittest.TestCase):
         self.assertEqual(artifacts.read_judgments(RECORD), (b"the listed version", "token-201"))
 
     def test_a_file_with_no_version_or_no_row_has_no_token(self):
-        client = V2Reads({f"/api/v2/issues/{ISSUE}/artifacts": [
+        client = V2Reads({f"/api/v2/artifacts?issue={ISSUE}": [
             file_row(ISSUE, SLUG, name=RECORD) | {"latest_version": None, "version_count": 0}]})
         artifacts = SetArtifacts(ISSUE, client)
         for name in (RECORD, "absent.json"):
@@ -48,7 +48,7 @@ class SetArtifactsTest(unittest.TestCase):
 
     def test_a_file_whose_history_lacks_its_listed_version_is_refused(self):
         for held in ([], [{"number": 1, "token": "token-1"}]):
-            client = V2Reads({f"/api/v2/issues/{ISSUE}/artifacts": [file_row(ISSUE, SLUG, name=GATE_RECORD, version=2)],
+            client = V2Reads({f"/api/v2/artifacts?issue={ISSUE}": [file_row(ISSUE, SLUG, name=GATE_RECORD, version=2)],
                               f"/api/v2/artifacts/{file_id(ISSUE, SLUG)}/versions": held,
                               file_path(ISSUE, SLUG, 1): b'{"kind": "gate", "aimed_classes": []}',
                               file_path(ISSUE, SLUG, 2): b"{}"})
