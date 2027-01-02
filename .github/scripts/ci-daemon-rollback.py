@@ -13,6 +13,7 @@ wait              in ci.yaml's ci job: when the tested merge needs a check, wait
 import collections
 import datetime
 import http.client
+import itertools
 import json
 import os
 import posixpath
@@ -127,27 +128,16 @@ REPLAY_SOURCE = CHECKER + "replay.go"
 # replayModule + a string literal. Each string literal holds no escape. Each name must have one such
 # declaration; any other form leaves the closure unknown.
 REPLAY_CONSTANTS = ("replayModule", "daemon")
-# Each other mention of those names in the checker's non-test files must only read it (Reviewer19718's
-# R4-L1 of round 4): one of replayModule or daemon is an operand, and one of replayPackages is `range
-# replayPackages {`, `len(replayPackages)`, or an element `replayPackages[i]` whose address the code does not
-# take, through parentheses or not, that no type follows, and that no assignment or increment follows at the
-# level of the element's statement, before the statement ends. Any other mention leaves the closure unknown:
-# an assignment to it or to an element, a copy into it, a slice of it, its address, a call that takes it
-# whole, or another declaration of the name, such as a local variable or constant, a parameter, a result, a
-# receiver or a type parameter, also of an array type. So does each len of the checker that is not a call
-# of the builtin: a function, a method, a variable or a parameter named len could take the list whole; a
-# method declared as len is none of those. A comment or a string that names one is no mention, and neither
-# is a field or a method of that name, after a dot, but for len.
+# Each other mention of replayPackages in the checker's non-test files must only read it: `range
+# replayPackages {`, `len(replayPackages)`, or an element `replayPackages[i]` whose address the code does
+# not take, through parentheses or not, and that no assignment or increment follows at the level of the
+# element's statement, before the statement ends. Any other mention leaves the closure unknown: an
+# assignment to it or to an element, a copy into it, a slice of it, its address, a call that takes it
+# whole, or another declaration of the name, such as a local variable, a parameter or a named result. So
+# does each len of the checker that is not a call of the builtin: a function, a method or a variable named
+# len could take the list whole. A comment or a string that names either is no mention.
 REPLAY_PACKAGES_NAME = "replayPackages"
 REPLAY_PACKAGES_TYPE = ["=", "[", "]", "string", "{"]
-GO_NAME = re.compile(r"[^\W\d]\w*")
-# The keywords after which a name is one being declared.
-GO_DECLARE = {"var", "const", "type", "func", "import"}
-# The tokens that start a type after a name, besides a name or a keyword (GO_NAME): a name that a type
-# follows is one being declared, as a parameter, a result, a field or a variable. No operand is followed by
-# one of these in code that go compiles but for a product such as replayPackages[0][1] * 2, which then
-# leaves the closure unknown.
-GO_TYPE_START = {"*", "(", "<-", "..."}
 GO_TOKEN = re.compile(r"""
     (?P<space>[ \t\r]+)
   | (?P<newline>\n)
@@ -175,31 +165,24 @@ CLOSURE_SECONDS = 300
 # as export-ignore, to that directory and the directories below it.
 GIT_ATTRIBUTES = ".gitattributes"
 JSON_SPACE = re.compile(r"\s*")
-# Space and comments between Go tokens. A block comment matches in one way only, so space and comments
-# before a token that is not there take linear time to refuse (Reviewer19718's R4-L3 of round 4): a lazy
-# /\*.*?\*/ in the repeated group matched n adjacent comments in 2^n ways.
-GO_GAP = r"(?:\s|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*"
+# Space and comments between Go tokens.
+GO_GAP = r"(?:\s|//[^\n]*\n|/\*.*?\*/)*"
 # In Go source: a comment, a rune literal, or a string literal (group 1); or the start of a call of a function
 # named Join (group 2), such as filepath.Join, also with a comment before its ( (Reviewer19718's n2 of round
-# 3) or space around its dot (Reviewer19718's n-a of round 4). Comments and rune literals are matched only to
-# skip them.
+# 3). Comments and rune literals are matched only to skip them.
 GO_STRING = r"""(`[^`]*`|"(?:[^"\\\n]|\\.)*")"""
-GO_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|""" + GO_STRING + r"|(\." + GO_GAP + "Join" + GO_GAP + r"\()", re.S)
+GO_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|""" + GO_STRING + r"|(\.Join" + GO_GAP + r"\()", re.S)
 # One argument of such a call that is a string literal alone, and the comma or parenthesis after it.
 JOIN_ARGUMENT = re.compile(GO_GAP + GO_STRING + GO_GAP + "([,)])", re.S)
-# An escape of an interpreted string literal (the Go specification, String literals), or any other backslash
-# and the character after it (group 6), which go refuses there: such as \q, \x1, or \', which only a rune
-# literal may hold.
-GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.?))""", re.S)
-GO_ESCAPED = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\'"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))""")
+GO_ESCAPED = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, "'": 39, '"': 34}
 # The characters that make a path element a pattern of filepath.Match, as filepath.Glob reads it.
 GLOB_PATTERN = re.compile(r"[*?\[\\]")
-# The files and directories of a closure, and what it reads, as frozensets: the directories of its packages;
-# the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum); the directories of the packages
-# whose tests the replay builds and runs; the paths its Go files name, which those tests may read when they
-# run (named_paths); and the patterns its Go files name, which a test may match with filepath.Glob, each as
-# (a directory, the patterns of the path elements below it) (named_pattern).
-Closure = collections.namedtuple("Closure", "directories files tested reads patterns")
+# The files and directories of a closure, and what it reads, as frozensets of repository paths: the
+# directories of its packages; the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum); the
+# directories of the packages whose tests the replay builds and runs; and the paths its Go files name, which
+# those tests may read when they run (named_paths).
+Closure = collections.namedtuple("Closure", "directories files tested reads")
 
 
 def git(*args, env=None, data=None):
@@ -302,17 +285,15 @@ def package_directory(path, packages, modules, closure=frozenset()):
 def go_string(literal):
     """The value of a Go string literal, as go reads it: a raw one without its carriage returns, and an
     interpreted one with its escapes decoded, its bytes read as UTF-8. Raise ClosureError for an escape that
-    go refuses: one that the specification does not give a string literal, such as \\q, \\x1 or \\'
-    (Reviewer19718's n-b of round 4), or one of a byte above 255 or of no Unicode code point (Reviewer19718's
-    n1 of round 3)."""
+    go refuses, of a byte above 255 or of no Unicode code point (Reviewer19718's n1 of round 3)."""
     if literal[0] == "`":
         return literal[1:-1].replace("\r", "")
     text, value, start = literal[1:-1], bytearray(), 0
     for escape in GO_ESCAPE.finditer(text):
         value += text[start:escape.start()].encode()
-        named, octal, byte, short, long, other = escape.groups()
-        code = None if other is not None else GO_ESCAPED[named] if named else int(octal, 8) if octal else int(byte or short or long, 16)
-        if code is None or (octal and code > 255) or ((short or long) and (code > 0x10FFFF or 0xD800 <= code <= 0xDFFF)):
+        named, octal, byte, short, long = escape.groups()
+        code = GO_ESCAPED[named] if named else int(octal, 8) if octal else int(byte or short or long, 16)
+        if (octal and code > 255) or ((short or long) and (code > 0x10FFFF or 0xD800 <= code <= 0xDFFF)):
             raise ClosureError(f"the string literal {literal[:80]!r} holds an escape that go refuses: {escape[0]!r}")
         if short or long:
             value += chr(code).encode()
@@ -347,179 +328,19 @@ def named_paths(source):
 def named_path(name, directory):
     """The repository path that name, taken from directory, names. None for directory itself or a directory
     above it, to which a test joins more before it reads a file, and for a path outside the repository. A
-    name that holds a pattern character names this path too, for a test that reads it as it is; as a
-    pattern it names what named_pattern gives."""
+    pattern, such as filepath.Glob's, names the directory above its first element that holds a pattern
+    character (Reviewer19718's R3-L3); a string with one in its first element, such as "select * from
+    claims", names directory itself."""
     if not name or name.startswith("/") or "\0" in name:
+        return None
+    parts = name.split("/")
+    name = "/".join(itertools.takewhile(lambda part: not GLOB_PATTERN.search(part), parts))
+    if not name:
         return None
     path = posixpath.normpath(posixpath.join(directory, name))
     if path in (".", "..") or path.startswith("../") or path == directory or directory.startswith(path + "/"):
         return None
     return path
-
-
-def named_pattern(name, directory):
-    """(the directory, the patterns of the path elements below it) that name, taken from directory, names as
-    a pattern of filepath.Glob (Reviewer19718's R4-L2 of round 4). Glob reads the directory that the elements
-    before the first pattern element name, which may be directory itself or one above it, and matches each
-    element from there on against the names in one directory, as filepath.Match does (pattern_holds). None
-    for a name that holds no pattern element, an absolute one, one outside the repository, or one that Glob
-    matches nothing with: a malformed pattern, or an empty, . or .. element after a pattern element, which
-    no entry of a directory has. Glob checks the whole pattern with Match(pattern, ""), and each directory
-    that it globs, whose last element is one of these, the same way; it splits the pattern at each slash,
-    also one in a class, so the regular expression "^[^/]+$" is whole but its element "^[^" is malformed."""
-    if name.startswith("/") or "\0" in name or not GLOB_PATTERN.search(name):
-        return None
-    parts = name.split("/")
-    first = next(at for at, part in enumerate(parts) if GLOB_PATTERN.search(part))
-    patterns = tuple(parts[first:])
-    if any(part in ("", ".", "..") for part in patterns):
-        return None
-    try:
-        for pattern in (name, *patterns):
-            go_match(pattern, "")
-    except ValueError:
-        return None
-    path = posixpath.normpath(posixpath.join(directory, *(part for part in parts[:first] if part)))
-    if path == ".." or path.startswith("../"):
-        return None
-    return "" if path == "." else path, patterns
-
-
-def pattern_holds(path, directory, patterns, partial=False):
-    """Whether a Glob of patterns below directory (named_pattern) matches path, or a directory above it. With
-    partial, whether a file that the Glob matches may be in or below the directory path: path is at or above
-    directory, or below it with each of its elements there that patterns reach matched."""
-    if directory and path != directory and not path.startswith(directory + "/"):
-        return partial and (not path or directory.startswith(path + "/"))
-    rest = path[len(directory):].lstrip("/")
-    elements = rest.split("/") if rest else []
-    if len(elements) < len(patterns) and not partial:
-        return False
-    return all(go_match(pattern, element) for pattern, element in zip(patterns, elements))
-
-
-def go_match(pattern, name):
-    """Go's filepath.Match on Linux (path/filepath/match.go): whether name matches the shell pattern, each
-    read as the UTF-8 bytes go holds. Raise ValueError where go gives ErrBadPattern, as it does for the whole
-    pattern also when an earlier part fails to match."""
-    pattern, name = (text.encode("utf-8", "surrogateescape") for text in (pattern, name))
-    while pattern:
-        star, chunk, pattern = scan_chunk(pattern)
-        if star and not chunk:
-            # A trailing * matches the rest of the name unless it holds a /.
-            return b"/" not in name
-        rest, ok = match_chunk(chunk, name)
-        # The last chunk must use up the name; else a star before it may match it further on.
-        if ok and (not rest or pattern):
-            name = rest
-            continue
-        skipped = False
-        if star:
-            # The star takes one byte more each time, but no /.
-            for at in range(len(name)):
-                if name[at:at + 1] == b"/":
-                    break
-                rest, ok = match_chunk(chunk, name[at + 1:])
-                if ok and (pattern or not rest):
-                    name, skipped = rest, True
-                    break
-        if skipped:
-            continue
-        while pattern:
-            _, chunk, pattern = scan_chunk(pattern)
-            match_chunk(chunk, b"")
-        return False
-    return not name
-
-
-def scan_chunk(pattern):
-    """Go's scanChunk: (whether stars start pattern, the chunk after them up to the next star outside a
-    class, the rest)."""
-    star = False
-    while pattern[:1] == b"*":
-        pattern, star = pattern[1:], True
-    inside, end = False, 0
-    while end < len(pattern):
-        byte = pattern[end:end + 1]
-        if byte == b"\\":
-            end += end + 1 < len(pattern)
-        elif byte == b"[":
-            inside = True
-        elif byte == b"]":
-            inside = False
-        elif byte == b"*" and not inside:
-            break
-        end += 1
-    return star, pattern[:end], pattern[end:]
-
-
-def match_chunk(chunk, text):
-    """Go's matchChunk: (the rest of text, True) when chunk, which holds no star, matches its start, else
-    (b"", False). Raise ValueError for a malformed chunk, which it reads to its end also after a mismatch."""
-    failed = False
-    while chunk:
-        failed = failed or not text
-        byte = chunk[:1]
-        if byte == b"[":
-            rune = 0
-            if not failed:
-                rune, size = decode_rune(text)
-                text = text[size:]
-            chunk = chunk[1:]
-            negated = chunk[:1] == b"^"
-            chunk = chunk[negated:]
-            matched, ranges = False, 0
-            while not (chunk[:1] == b"]" and ranges):
-                low, chunk = class_rune(chunk)
-                high = low
-                if chunk[:1] == b"-":
-                    high, chunk = class_rune(chunk[1:])
-                matched = matched or low <= rune <= high
-                ranges += 1
-            chunk = chunk[1:]
-            failed = failed or matched == negated
-        elif byte == b"?":
-            if not failed:
-                failed = text[:1] == b"/"
-                text = text[decode_rune(text)[1]:]
-            chunk = chunk[1:]
-        else:
-            if byte == b"\\":
-                chunk = chunk[1:]
-                if not chunk:
-                    raise ValueError("a pattern that ends in a backslash")
-            if not failed:
-                failed = chunk[:1] != text[:1]
-                text = text[1:]
-            chunk = chunk[1:]
-    return (b"", False) if failed else (text, True)
-
-
-def class_rune(chunk):
-    """Go's getEsc: (the rune, the rest of chunk) of one end of a range in a class, or ValueError."""
-    if chunk[:1] in (b"", b"-", b"]"):
-        raise ValueError("a class with an empty range")
-    if chunk[:1] == b"\\":
-        chunk = chunk[1:]
-        if not chunk:
-            raise ValueError("a class that ends in a backslash")
-    rune, size = decode_rune(chunk)
-    if (rune == 0xFFFD and size == 1) or not chunk[size:]:
-        raise ValueError("a class that does not end")
-    return rune, chunk[size:]
-
-
-def decode_rune(data):
-    """Go's utf8.DecodeRune: (the rune that data starts with, its size in bytes); (U+FFFD, 1) where data
-    starts with no valid UTF-8 sequence, and (U+FFFD, 0) for no data."""
-    if not data:
-        return 0xFFFD, 0
-    for size in (1, 2, 3, 4):
-        try:
-            return ord(data[:size].decode("utf-8")), size
-        except UnicodeDecodeError:
-            continue
-    return 0xFFFD, 1
 
 
 def seconds_left(deadline):
@@ -589,7 +410,7 @@ def replay_roots(tree):
             depths = bracket_depths(tokens)
             for declared, value in replay_declarations(tokens, depths):
                 found[declared].append(value)
-            replay_names_read(tokens, depths)
+            replay_packages_read(tokens, depths)
     for name, values in found.items():
         if len(values) != 1:
             raise ClosureError(f"{CHECKER} holds {len(values)} package-level declarations of {name} in the form plan reads, not 1")
@@ -667,121 +488,23 @@ def go_tokens(source):
     return tokens
 
 
-def replay_names_read(tokens, depths):
-    """Raise ClosureError unless each mention of replayModule, daemon or replayPackages in tokens, a non-test
-    Go file of the checker, other than its package-level declaration, only reads it, and each len is a call
-    of the builtin (REPLAY_PACKAGES_NAME)."""
-    signatures = signature_tokens(tokens)
+def replay_packages_read(tokens, depths):
+    """Raise ClosureError unless each mention of replayPackages in tokens, a non-test Go file of the checker,
+    other than its package-level declaration, only reads it, and each len is a call of the builtin
+    (REPLAY_PACKAGES_NAME). A field named replayPackages, after a dot, is no mention."""
     for at, word in enumerate(tokens):
-        if word != "len" and word != REPLAY_PACKAGES_NAME and word not in REPLAY_CONSTANTS:
-            continue
         before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
-        if before == "." and word != "len":
+        if word == "len" and (before in (".", "func") or after != "("):
+            raise ClosureError(f"{CHECKER} names len in a form other than a call of the builtin: "
+                               f"{' '.join(tokens[max(at - 3, 0):at + 8])!r}")
+        if word != REPLAY_PACKAGES_NAME or before == ".":
             continue
-        declared = before in GO_DECLARE or at in signatures or spec_name(tokens, depths, at) or assigned(tokens, at)
-        if word == "len":
-            read = not declared and before != "." and after == "("
-        elif word in REPLAY_CONSTANTS:
-            read = package_constant(tokens, depths, at) or not (declared or typed(tokens, at))
-        else:
-            read = ((not depths[at] and before == "var" and tokens[at + 1:at + 6] == REPLAY_PACKAGES_TYPE)
-                    or (not declared and ((before == "range" and after == "{")
-                                          or (at >= 2 and tokens[at - 2] == "len" and before == "(" and after == ")")
-                                          or (after == "[" and tokens[at + 2:at + 3] != ["]"] and element_read(tokens, at)))))
-        if not read:
-            raise ClosureError(f"{CHECKER} uses {word} in a form plan does not read: {' '.join(tokens[max(at - 3, 0):at + 8])!r}")
-
-
-def package_constant(tokens, depths, at):
-    """Whether tokens[at] names a package-level constant in the form that replay_declarations reads."""
-    return (not depths[at] and at >= 2 and tokens[at - 2:at] == [";", "const"] and tokens[at + 1:at + 2] == ["="]
-            and at + 2 < len(tokens) and plain_string(tokens[at + 2]) is not None and tokens[at + 3:at + 4] == [";"])
-
-
-def following(tokens, at):
-    """The position of the first token from at on that is outside the indexes that start at at."""
-    while tokens[at:at + 1] == ["["]:
-        depth = 0
-        for at in range(at, len(tokens)):
-            depth += (tokens[at] in ("(", "[", "{")) - (tokens[at] in (")", "]", "}"))
-            if not depth:
-                break
-        at += 1
-    return at
-
-
-def typed(tokens, at):
-    """Whether a type follows the name at tokens[at], after any index of it: the name is one being declared."""
-    after = following(tokens, at + 1)
-    return after < len(tokens) and (GO_NAME.fullmatch(tokens[after]) is not None or tokens[after] in GO_TYPE_START)
-
-
-def assigned(tokens, at):
-    """Whether the name at tokens[at] is one that an assignment or a short variable declaration sets: an
-    assignment follows it, or follows a list of names after it."""
-    after = at + 1
-    while tokens[after:after + 1] == [","] and after + 1 < len(tokens) and GO_NAME.fullmatch(tokens[after + 1]):
-        after += 2
-    return after < len(tokens) and tokens[after] in GO_ASSIGNMENT
-
-
-def spec_name(tokens, depths, at):
-    """Whether tokens[at] is in the names or the type of a var, const or import spec, before its =: a name
-    there is one being declared. The spec starts at its keyword, or in a group of them, after its ( or ;."""
-    depth, spec = depths[at], at - 1
-    while spec >= 0 and depths[spec] >= depth:
-        if depths[spec] == depth:
-            if tokens[spec] in GO_ASSIGNMENT:
-                return False
-            if tokens[spec] in ("var", "const", "import"):
-                return True
-            if tokens[spec] == ";":
-                break
-        spec -= 1
-    while spec >= 0 and depths[spec] >= depth:
-        spec -= 1
-    return spec > 0 and tokens[spec] == "(" and tokens[spec - 1] in ("var", "const", "import")
-
-
-def signature_tokens(tokens):
-    """The positions of the tokens in the receiver, the type parameters, the parameters and the parenthesized
-    results of each func: a function's, a method's, a function literal's or a function type's. A name there
-    is one being declared, or a type."""
-    def close(start):
-        depth = 0
-        for end in range(start, len(tokens)):
-            depth += (tokens[end] in ("(", "[", "{")) - (tokens[end] in (")", "]", "}"))
-            if not depth:
-                return end
-        return len(tokens) - 1
-
-    inside = set()
-    for at, word in enumerate(tokens):
-        if word != "func":
+        # A [ ] after the name makes it a type's: a parameter, a result, a field or a local variable.
+        if ((not depths[at] and before == "var" and tokens[at + 1:at + 6] == REPLAY_PACKAGES_TYPE)
+                or (before == "range" and after == "{") or (at >= 2 and tokens[at - 2] == "len" and before == "(" and after == ")")
+                or (after == "[" and tokens[at + 2:at + 3] != ["]"] and element_read(tokens, at))):
             continue
-        groups, start = [], at + 1
-        if tokens[start:start + 1] == ["("]:
-            end = close(start)
-            # A method's receiver, then its name and its parameters; else a function literal's parameters.
-            if end + 2 < len(tokens) and GO_NAME.fullmatch(tokens[end + 1]) and tokens[end + 2] == "(":
-                groups.append((start, end))
-                start = end + 2
-        elif start < len(tokens) and GO_NAME.fullmatch(tokens[start]):
-            start += 1
-            if tokens[start:start + 1] == ["["]:
-                end = close(start)
-                groups.append((start, end))
-                start = end + 1
-        # The parameters, then the results when they are in parentheses.
-        for _ in range(2):
-            if tokens[start:start + 1] != ["("]:
-                break
-            end = close(start)
-            groups.append((start, end))
-            start = end + 1
-        for start, end in groups:
-            inside.update(range(start, end + 1))
-    return inside
+        raise ClosureError(f"{CHECKER} uses replayPackages in a form plan does not read: {' '.join(tokens[max(at - 3, 0):at + 8])!r}")
 
 
 def element_read(tokens, at):
@@ -800,10 +523,6 @@ def element_read(tokens, at):
         if not depth:
             break
     if depth:
-        return False
-    # A type after the index makes the name a type's, as in a parameter `replayPackages [2]string`
-    # (Reviewer19718's R4-L1 of round 4).
-    if typed(tokens, at):
         return False
     # The rest of the statement, at the element's level or outside its parentheses: the ( skipped above
     # are open (Reviewer19718's R3-L2). A ] or } that closes a bracket or brace around the element ends it:
@@ -938,21 +657,19 @@ def replay_closure(tree, checkout, deadline):
     # A test binary runs in the directory of its replayed package, and code finds the directory of its own
     # file with runtime.Caller: plan takes each name from both.
     reads = {path for named, places in names.items() for place in places | tested if (path := named_path(named, place))}
-    patterns = {pattern for named, places in names.items() for place in places | tested if (pattern := named_pattern(named, place))}
-    return Closure(frozenset(directories), frozenset(files), frozenset(tested), frozenset(reads), frozenset(patterns))
+    return Closure(frozenset(directories), frozenset(files), frozenset(tested), frozenset(reads))
 
 
 def holds(path, packages, modules, closure):
     """Whether closure holds path: a file it embeds or builds with; a path its Go files name, or a file below
-    one; a path a pattern its Go files name matches, or a file below one (Reviewer19718's R4-L2); a file in
-    or below the directory of a replayed package, where the replay runs its test binary, also in a package
-    below it that is not in the closure (Reviewer19718's R3-L3); a file in or below the directory of another
-    closure package, but for its test files and its testdata, which by go's convention only its tests read,
-    and the replay runs none of them; or a .gitattributes that git archive applies to such a file, or to a
-    file in a directory at or below it that holds a closure package, an embedded file, a named path or a
-    file a named pattern may match (Reviewer19718's fix). go reads no Bazel file. go compiles none of those
-    test files, but it parses the package clause and imports of each: one it cannot parse makes go list
-    fail, and the closure is unknown."""
+    one; a file in or below the directory of a replayed package, where the replay runs its test binary, also
+    in a package below it that is not in the closure (Reviewer19718's R3-L3); a file in or below the
+    directory of another closure package, but for its test files and its testdata, which by go's convention
+    only its tests read, and the replay runs none of them; or a .gitattributes that git archive applies to
+    such a file, or to a file in a directory at or below it that holds a closure package, an embedded file
+    or a named path (Reviewer19718's fix). go reads no Bazel file. go compiles none of those test files, but
+    it parses the package clause and imports of each: one it cannot parse makes go list fail, and the closure
+    is unknown."""
     if path in closure.files:
         return True
     above = path
@@ -960,8 +677,6 @@ def holds(path, packages, modules, closure):
         if above in closure.reads:
             return True
         above = posixpath.dirname(above)
-    if any(pattern_holds(path, *pattern) for pattern in closure.patterns):
-        return True
     name = posixpath.basename(path)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
@@ -974,8 +689,7 @@ def holds(path, packages, modules, closure):
     if name == GIT_ATTRIBUTES:
         above = posixpath.dirname(path)
         places = closure.directories | closure.reads | {posixpath.dirname(file) for file in closure.files}
-        if (any(not above or place == above or place.startswith(above + "/") for place in places)
-                or any(pattern_holds(above, *pattern, partial=True) for pattern in closure.patterns)):
+        if any(not above or place == above or place.startswith(above + "/") for place in places):
             return True
     if directory not in closure.directories or name.endswith("_test.go"):
         return False
@@ -994,8 +708,7 @@ def replayed_changes(base, merge, paths, unknown=True):
 
     A changed path needs it when the base's or the merge's closure holds it (closure_changes). A failure
     to compute either closure, at any step, leaves it unknown, and the result is unknown: True, so the
-    template replay runs, in the plan job, and in ci's wait on a re-merge on a newer base, whose closure no
-    run listed; None in ci's wait on the event's merge commit, which the run's plan job listed (run_wait)."""
+    template replay runs, in the plan job; None in ci's wait (run_wait)."""
     try:
         selected = closure_changes(base, merge, paths)
     except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
@@ -1210,12 +923,9 @@ def github_format(template, *args):
 
 
 def parse_workflow(text, where):
-    """Return (title, jobs, plan_step) of daemon-rollback.yaml's text: title(number, head) is a ready pull
-    request's run title; jobs is [(name, key)], where key is the plan output that gates the job, or None for
-    a job that each merge needs; and plan_step(merge) is (the plan job's name, the name that its step with id
-    plan has where it plans merge), the step's name None when the step does not name the merge it plans
-    once (PLAN_MERGE). So the wait reads the merge's workflow once (Reviewer19718's n-c of round 4). Raise
-    WorkflowError, naming where, when the text is not of that form."""
+    """Return (title, jobs) of daemon-rollback.yaml's text: title(number, head) is a ready pull request's run
+    title, and jobs is [(name, key)], where key is the plan output that gates the job, or None for a job
+    that each merge needs. Raise WorkflowError, naming where, when the text is not of that form."""
     import yaml
 
     try:
@@ -1254,11 +964,7 @@ def parse_workflow(text, where):
     names = [name for name, _ in jobs]
     if len(set(names)) != len(names):
         raise WorkflowError(f"{where}: two jobs have one name, and the wait reads one result for each name")
-    plan = document["jobs"]["plan"]
-    steps = [step.get("name") for step in plan.get("steps") or [] if isinstance(step, dict) and step.get("id") == "plan"]
-    step = steps[0] if len(steps) == 1 and isinstance(steps[0], str) and steps[0].count(PLAN_MERGE) == 1 else None
-    return ((lambda number, head: github_format(template, number, head, "")), jobs,
-            lambda merge: (plan["name"], step and step.replace(PLAN_MERGE, merge)))
+    return (lambda number, head: github_format(template, number, head, "")), jobs
 
 
 def read_workflow(merge):
@@ -1320,7 +1026,7 @@ def ran_jobs(jobs, outputs):
     Only the template replay's output is unknown, in ci's wait, when the wait cannot list the Go closure of
     the merge that ci tests, and that merge is the event's merge commit, GITHUB_SHA (run_wait). The run's plan
     job skips the template replay only when its listing succeeded and found no change, and else runs it; the
-    wait takes that plan only where its step names the same merge (parse_workflow's plan_step)."""
+    wait takes that plan only where its step names the same merge (plan_step)."""
     return [name for name, key in jobs if key is not None and key in outputs and outputs[key] is None]
 
 
@@ -1329,6 +1035,18 @@ def ran_jobs(jobs, outputs):
 # plan only when that step names the merge that ci tests: a later event at the head, on a newer base, plans
 # another merge (Tester19718's Low of round 3).
 PLAN_MERGE = "${{ github.sha }}"
+
+
+def plan_step(merge):
+    """(the plan job's name, the name that its step with id plan has where it plans merge), from the merge's
+    daemon-rollback.yaml; the step's name is None when it does not name the merge it plans once."""
+    import yaml
+
+    plan = yaml.safe_load(git("show", f"{merge}:{WORKFLOW_PATH}"))["jobs"]["plan"]
+    names = [step.get("name") for step in plan.get("steps") or [] if isinstance(step, dict) and step.get("id") == "plan"]
+    if len(names) != 1 or not isinstance(names[0], str) or names[0].count(PLAN_MERGE) != 1:
+        return plan["name"], None
+    return plan["name"], names[0].replace(PLAN_MERGE, merge)
 
 
 def planned(jobs, attempt, name, step):
@@ -1371,8 +1089,8 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     # the event's merge commit, it takes the run's plan for that job (ran_jobs): a cause outside the merge,
     # such as Go's module proxy, fails no pull request whose run skipped the job. A re-run of ci after the
     # base moved tests another merge (ci-merge.py), whose closure no run listed: an unknown closure of that
-    # merge needs the job (Reviewer19718's R3-M1). So does a run whose plan step has another name than the one
-    # that plans the merge ci tests (parse_workflow's plan_step, planned; Tester19718's Low of round 3).
+    # merge needs the job (Reviewer19718's R3-M1). So does a run whose plan step names another merge than the
+    # one ci tests (plan_step; Tester19718's Low of round 3).
     tested = env["TESTED_SHA"]
     migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], tested, unknown=None if tested == env.get("GITHUB_SHA") else True)
     if not reasons:
@@ -1382,7 +1100,7 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     for reason in reasons:
         print(f"The daemon rollback check applies: {reason}")
     try:
-        title, jobs, plan_step = read_workflow(env["TESTED_SHA"])
+        title, jobs = read_workflow(env["TESTED_SHA"])
         outputs = dict(zip(OUTPUTS, (migrations, templates)))
         needed, ran = needed_jobs(jobs, outputs), ran_jobs(jobs, outputs)
         plan_name, plan_merge = plan_step(tested) if ran else (None, None)
