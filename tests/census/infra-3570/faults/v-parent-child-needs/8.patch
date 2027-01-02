@@ -1,0 +1,11 @@
+Fault: Drop the waiting edge on removal: a need whose target task the producer's plan removed no longer holds its waiter
+Expect: the removed target must leave the current slot waiting: .*Ready:true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..4867edf433e0 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -633,3 +633,3 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
+ 	if task == nil {
+-		return nil, nil
++		return &TaskDependencyResult{Issue: issue, TaskKey: key}, nil
+ 	}

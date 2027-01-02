@@ -1,0 +1,11 @@
+Fault: The task notice gets a new publication key on each send, so a retry, a restart and a resume publish under different keys
+Expect: the daemon changed \{Target:\S+ SourceSession:\S+ Text:A task of
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c281847..39b6a597f4b9 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -318,3 +318,3 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
+ 		row.Issue, row.Task, row.Attempt, row.Launch)
+-	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d", row.Issue, row.Attempt, row.Launch)
++	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, n.now().UnixNano())
+ 
