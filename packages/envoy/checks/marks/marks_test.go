@@ -23,10 +23,6 @@ const marksDir = "internal/dispatch/marks/"
 
 var written = []string{"user_threads", "user_issue_state", "user_document_reads"}
 
-var writersOutside = map[string]string{
-	"internal/dispatch/api/inbox/state.go, Server.writeUserIssueStateIn": "it moves with the pins",
-}
-
 const (
 	onlyAQuestionLacksAPart = "no thread of a question is among its rows, and only a row of a question can lack a part"
 	theInboxLeavesItOut     = "its rows are of a state of the Inbox, or of threads that a read of the Inbox chose"
@@ -45,10 +41,14 @@ var usesWithoutAPart = map[string]string{
 	"internal/dispatch/api/inbox/replies.go, myRepliesPageRows":                         theInboxLeavesItOut,
 	"internal/dispatch/api/inbox/route_api_v1_me_inbox_dismiss+post.go, _":              noRead,
 	"internal/dispatch/api/inbox/route_api_v2_me_inbox+get.go, meInboxAtACut":           noRead,
+	"internal/dispatch/asks/rows/select.go, SnoozedUnchecked":                           "it reads the snooze, which needs no part",
 	"internal/dispatch/asof/absent.go, ReasonThreadMarks":                               noRead,
 	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesOwner":                       "each state of the Inbox that is built on it asks for unread, replied_at or dismissed_at, which only a row with a part has",
 	"internal/dispatch/inbox/statement.go, buildThreadParts":                            theInboxLeavesItOut,
 	"internal/dispatch/inbox/statement.go, pageRowsJoined":                              theInboxLeavesItOut,
+	"internal/dispatch/marks/snoozes.go, putAside":                                      "it writes a snooze, which needs no part",
+	"internal/dispatch/marks/snoozes.go, takeBack":                                      "it ends a snooze, which needs no part",
+	"internal/dispatch/marks/snoozes.go, takeBackAlone":                                 "it takes the rows that give no part",
 	"internal/dispatch/marks/threads.go, DeleteThreadsOf":                               "a document that goes takes each of its rows along",
 	"internal/dispatch/marks/threads.go, EnrolSQL":                                      "it gives a part to a row that has none",
 	"internal/dispatch/marks/threads.go, JoinThread":                                    onlyAQuestionLacksAPart,
@@ -77,20 +77,9 @@ var (
 )
 
 func TestOnlyMarksWritesItsTables(t *testing.T) {
-	found := map[string]string{}
 	for _, text := range textsOfDispatch(t) {
 		if table := text.writes(); table != "" && !strings.HasPrefix(text.place, marksDir) {
-			found[text.place] = table
-		}
-	}
-	for _, place := range slices.Sorted(maps.Keys(found)) {
-		if writersOutside[place] == "" {
-			t.Errorf("%s writes %s: give the write a function in internal/dispatch/marks, the only package that writes this table", place, found[place])
-		}
-	}
-	for _, place := range slices.Sorted(maps.Keys(writersOutside)) {
-		if found[place] == "" {
-			t.Errorf("%s writes none of %s any more: take it out of writersOutside", place, strings.Join(written, ", "))
+			t.Errorf("%s writes %s: give the write a function in internal/dispatch/marks, the only package that writes this table", text.place, table)
 		}
 	}
 }

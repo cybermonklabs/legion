@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -39,7 +40,7 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 		seen, args = ` and `+access.ProjectClause(access.KeyProjectSQL("issue_key"), "$2"), append(args, access.VisibilityArgument(viewer))
 	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
-		select issue_key, pinned, last_read_seq, dismissed, seq
+		select issue_key, pinned, last_read_seq, pinned_items, seq
 		from user_issue_state where login = $1`+seen+` order by issue_key
 	`, args...)
 	if err != nil {
@@ -51,12 +52,12 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var key string
 		var value model.UserIssueState
-		var dismissed []byte
-		if err := rows.Scan(&key, &value.Pinned, &value.LastReadSeq, &dismissed, &value.Seq); err != nil {
+		var pinnedItems []byte
+		if err := rows.Scan(&key, &value.Pinned, &value.LastReadSeq, &pinnedItems, &value.Seq); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := json.Unmarshal(dismissed, &value.Dismissed); err != nil {
+		if err := json.Unmarshal(pinnedItems, &value.Dismissed); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -175,17 +176,17 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		return model.UserIssueState{}, model.Event{}, err
 	}
 	value := model.UserIssueState{Dismissed: []string{}}
-	var encodedDismissed []byte
+	var pinnedItems []byte
 	err = store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(project), `
-		select pinned, last_read_seq, dismissed, seq
+		select pinned, last_read_seq, pinned_items, seq
 		from user_issue_state where login = $1 and issue_key = $2
-	`, []any{actor.ID, key}, &value.Pinned, &value.LastReadSeq, &encodedDismissed, &value.Seq)
+	`, []any{actor.ID, key}, &value.Pinned, &value.LastReadSeq, &pinnedItems, &value.Seq)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return model.UserIssueState{}, model.Event{}, err
 	default:
-		if err := json.Unmarshal(encodedDismissed, &value.Dismissed); err != nil {
+		if err := json.Unmarshal(pinnedItems, &value.Dismissed); err != nil {
 			return model.UserIssueState{}, model.Event{}, err
 		}
 	}
@@ -205,10 +206,6 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if input.Seq != nil {
 		value.Seq = *input.Seq
 	}
-	encodedDismissed, err = core.EncodeJSON(value.Dismissed)
-	if err != nil {
-		return model.UserIssueState{}, model.Event{}, err
-	}
 	changed := []string{}
 	if previous.Pinned != value.Pinned {
 		changed = append(changed, "pinned")
@@ -219,13 +216,7 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if !slices.Equal(previous.Dismissed, value.Dismissed) {
 		changed = append(changed, "dismissed")
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq)
-		values ($1, $2, $3, $4, $5, $6)
-		on conflict (login, issue_key) do update set
-			pinned = excluded.pinned, last_read_seq = excluded.last_read_seq,
-			dismissed = excluded.dismissed, seq = excluded.seq
-	`, actor.ID, key, value.Pinned, value.LastReadSeq, encodedDismissed, value.Seq); err != nil {
+	if err := marks.WriteIssueState(ctx, tx, actor.ID, key, value); err != nil {
 		return model.UserIssueState{}, model.Event{}, err
 	}
 	return value, model.UserStateUpdated.New(

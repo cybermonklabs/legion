@@ -696,7 +696,7 @@ func TestReadCounts(t *testing.T) {
 			}
 		}
 	}
-	exec(t, s.db, `insert into user_ask_snooze (ask_id, login, snoozed_until) values ($1::uuid, $2, now() + interval '1 day')`, s.mine[0], alice)
+	storetest.PutAside(t, s.db, alice, s.mine[0], time.Now().Add(24*time.Hour))
 	if counts := read(t, s.db.Pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)).Counts; counts.AsksWaiting != 1 || counts.NeedsYou != 3 {
 		t.Fatalf("counts %+v after a snooze past now, want 1 ask waiting and 3 in all", counts)
 	}

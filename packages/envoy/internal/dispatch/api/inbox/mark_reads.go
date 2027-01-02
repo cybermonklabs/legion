@@ -77,7 +77,7 @@ type pagedMarks struct {
 
 var pagedMarksOf = map[string]pagedMarks{
 	"issue": {
-		id: "issue_key", idType: "text", columns: "pinned, last_read_seq, dismissed, seq",
+		id: "issue_key", idType: "text", columns: "pinned, last_read_seq, pinned_items, seq",
 		from: `from user_issue_state where login = $1`,
 		seen: func(viewer string) string { return access.ProjectClause(access.KeyProjectSQL("issue_key"), viewer) },
 	},

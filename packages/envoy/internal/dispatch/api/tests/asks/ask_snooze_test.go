@@ -6,16 +6,19 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func inboxSnoozes(t *testing.T, handler http.Handler, login string) map[string]*string {
@@ -274,11 +277,7 @@ func TestInboxSurfacesASnoozeWhoseMomentHasPassed(t *testing.T) {
 	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Issue question")
 
 	lapsed := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into user_ask_snooze (login, ask_id, snoozed_until) values ($1, $2, $3)
-	`, "alice", askID, lapsed); err != nil {
-		t.Fatalf("record a lapsed snooze: %v", err)
-	}
+	storetest.PutAside(t, database, "alice", askID, lapsed)
 
 	got, listed := inboxSnoozes(t, handler, "alice")[askID]
 	if !listed {
@@ -342,5 +341,113 @@ func TestAskSnoozeRefusesBadInputAndACredentialWithoutThePersonScope(t *testing.
 		if response.Code != http.StatusForbidden {
 			t.Fatalf("a session's snoozed_until of %v: status=%d body=%s, want 403", until, response.Code, response.Body.String())
 		}
+	}
+}
+
+func markOf(t *testing.T, handler http.Handler, login, kind, id string) inbox.MarkV2ForTest {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks/"+kind+"/"+id, nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s's %s mark of %s: status=%d body=%s", login, kind, id, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[inbox.MarkV2ForTest](t, response)
+}
+
+func markAsk(t *testing.T, handler http.Handler, login, id string, until *time.Time) {
+	t.Helper()
+	body := map[string]any{"snoozed_until": nil}
+	if until != nil {
+		body["snoozed_until"] = until.Format(time.RFC3339Nano)
+	}
+	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/ask/"+id, body, login); response.Code != http.StatusOK {
+		t.Fatalf("%s sets the snooze of %s to %v: status=%d body=%s", login, id, until, response.Code, response.Body.String())
+	}
+}
+
+func commentOnAsk(t *testing.T, handler http.Handler, login, issue, ask, body string) string {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body, "ask_id": ask}, login)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("%s writes on %s: status=%d body=%s", login, ask, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[model.Comment](t, response).ID
+}
+
+func TestAMentionInASnoozedQuestionIsUnreadAndKeepsTheSnooze(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mentioned", "spec")
+	ask := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Which approach?")
+	until := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
+	markAsk(t, handler, "carol", ask, &until)
+	if unread := apitest.UnreadThreads(t, handler, "carol"); len(unread) != 0 {
+		t.Fatalf("carol's unread threads before the mention are %v, want none", unread)
+	}
+
+	commentOnAsk(t, handler, "bob", issue.Key, ask, "@carol what do you say?")
+
+	if unread := apitest.UnreadThreads(t, handler, "carol"); !slices.Equal(unread, []string{ask}) {
+		t.Errorf("carol's unread threads after the mention are %v, want the question %s", unread, ask)
+	}
+	if got := markOf(t, handler, "carol", "ask", ask).SnoozedUntil; got == nil || !apitest.ParseTimestamp(t, *got).Equal(until) {
+		t.Errorf("carol's snooze after the mention is %v, want %s", got, until.Format(time.RFC3339Nano))
+	}
+}
+
+func TestTheEndOfASnoozeLeavesTheThreadAsItWas(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ended", "spec")
+	ask := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Which approach?")
+	commentOnAsk(t, handler, "carol", issue.Key, ask, "The first.")
+	commentOnAsk(t, handler, "bob", issue.Key, ask, "The second.")
+	before := markOf(t, handler, "carol", "thread", ask)
+	if before.Version == nil || before.ReadThrough == nil {
+		t.Fatalf("carol's thread mark before the snooze is %+v, want her part in the thread", before)
+	}
+
+	until := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
+	markAsk(t, handler, "carol", ask, &until)
+	markAsk(t, handler, "carol", ask, nil)
+
+	if after := markOf(t, handler, "carol", "thread", ask); !reflect.DeepEqual(after, before) {
+		t.Errorf("carol's thread mark after the snooze is %+v, want it as it was, %+v", after, before)
+	}
+	dismissed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/thread/"+ask, map[string]any{
+		"dismissed": true, "version": *before.Version,
+	}, "carol")
+	if dismissed.Code != http.StatusOK {
+		t.Fatalf("carol dismisses the thread at the version from before the snooze: status=%d body=%s", dismissed.Code, dismissed.Body.String())
+	}
+	if got := markOf(t, handler, "carol", "thread", ask).Dismissed; got == nil || !*got {
+		t.Error("the dismissal with the version from before the snooze left the thread in carol's Inbox")
+	}
+}
+
+func TestASnoozeAloneGivesNoPart(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Alone", "spec")
+	ask := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Which approach?")
+	until := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
+	markAsk(t, handler, "carol", ask, &until)
+
+	for kind, want := range map[string][]string{"ask": {ask}, "thread": nil} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?kind="+kind, nil, "carol")
+		if response.Code != http.StatusOK {
+			t.Fatalf("list carol's %s marks: status=%d body=%s", kind, response.Code, response.Body.String())
+		}
+		var listed []string
+		for _, mark := range apitest.DecodeBody[core.PageForTest[inbox.MarkV2ForTest]](t, response).Items {
+			listed = append(listed, mark.ID)
+		}
+		if !slices.Equal(listed, want) {
+			t.Errorf("carol's %s marks list %v, want %v", kind, listed, want)
+		}
+	}
+
+	comment := commentOnAsk(t, handler, "bob", issue.Key, ask, "No name in here.")
+	if logins, _ := apitest.ThreadLoginsOf(t, database, "comment.created", comment); slices.Contains(logins, "carol") {
+		t.Errorf("the event of bob's comment names %v, and carol has no part in the thread", logins)
 	}
 }
