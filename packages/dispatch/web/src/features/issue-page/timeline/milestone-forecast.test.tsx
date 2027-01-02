@@ -633,6 +633,59 @@ test("another timeline observer cannot bypass the shared four-read limit", async
   }
 });
 
+test("forecasts observe a timeline the priority table reads and preserve its retries", async () => {
+  const client = new QueryClient();
+  const own = forecastMilestone({ tasks: ["finish"] });
+  const linked = forecastMilestone({ issues: [CORE], issue_details: [forecastMember(CORE)] });
+  const read = spyOn(api, "getIssueTimeline")
+    .mockRejectedValueOnce(new Error("temporarily unavailable"))
+    .mockResolvedValue(work(CORE, 2));
+
+  function Page({ tableReady }: { readonly tableReady: boolean }) {
+    const timeline = useQuery({
+      ...issueTimelineQuery(CORE),
+      enabled: tableReady,
+      retry: 1,
+      retryDelay: 0,
+    });
+    const tableTimelines = new Map([[CORE, timeline]]);
+    const ownForecast = useMilestoneForecasts(CORE, [own], TIMELINE_NOW, undefined, tableTimelines);
+    const linkedForecast = useMilestoneForecasts(
+      "OPS-1",
+      [linked],
+      TIMELINE_NOW,
+      undefined,
+      tableTimelines
+    );
+    return (
+      <>
+        <output>{milestoneForecastWords(ownForecast.get("deliver"), "UTC")}</output>
+        <output>{milestoneForecastWords(linkedForecast.get("deliver"), "UTC")}</output>
+      </>
+    );
+  }
+
+  const page = (tableReady: boolean) => (
+    <QueryClientProvider client={client}>
+      <Page tableReady={tableReady} />
+    </QueryClientProvider>
+  );
+  const view = render(page(false));
+  try {
+    await act(async () => {});
+    expect(read).not.toHaveBeenCalled();
+    view.rerender(page(true));
+    await waitFor(() =>
+      expect(view.getAllByText("At the speed so far: Tue 24 Nov")).toHaveLength(2)
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+  }
+});
+
 test("a whole member issue has no finish while its own direct child has unmeasured open work", () => {
   const active = forecastMilestone({ issues: ["OPS-1"], issue_details: [forecastMember("OPS-1")] });
   const timeline = {

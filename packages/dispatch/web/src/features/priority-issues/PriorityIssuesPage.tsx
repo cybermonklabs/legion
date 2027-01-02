@@ -21,6 +21,7 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import { useTableAddress } from "../../lib/page-address";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
+  type ForecastTimelineReads,
   type MilestoneForecast,
   useMilestoneForecasts,
   useMinute,
@@ -115,13 +116,15 @@ function ForecastReader({
   milestones,
   now,
   onForecast,
+  timelineReads,
 }: {
   issue: string;
   milestones: readonly MilestoneRead[];
   now: number;
   onForecast: (issue: string, forecasts: Forecasts) => void;
+  timelineReads: ForecastTimelineReads;
 }): ReactNode {
-  const forecasts = useMilestoneForecasts(issue, milestones, now);
+  const forecasts = useMilestoneForecasts(issue, milestones, now, undefined, timelineReads);
   useEffect(() => onForecast(issue, forecasts), [forecasts, issue, onForecast]);
   return null;
 }
@@ -175,8 +178,16 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
       return { ...options, queryFn: inTurn(options.queryFn) };
     }),
   });
+  const timelines = useMemo(() => {
+    const reads = new Map<string, (typeof timelineReads)[number] | undefined>(
+      timelineKeys.map((key, at) => [key, timelineReads[at]])
+    );
+    keys.forEach((key, at) => {
+      if (milestoneReads[at]?.isPending !== false) reads.set(key, undefined);
+    });
+    return reads;
+  }, [keys, milestoneReads, timelineKeys, timelineReads]);
   const milestones = useMemo(() => {
-    const timelines = new Map(timelineKeys.map((key, at) => [key, timelineReads[at]]));
     return new Map(
       keys.map((key, at) => [
         key,
@@ -191,7 +202,7 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
         ),
       ])
     );
-  }, [clock, days, forecasts, keys, milestoneReads, now, reader, timelineKeys, timelineReads]);
+  }, [clock, days, forecasts, keys, milestoneReads, now, reader, timelines]);
   const ordered = useMemo(() => {
     if (placed === undefined || placed.from !== issues) return issues;
     const byKey = new Map(issues.map((issue) => [issue.key, issue]));
@@ -316,6 +327,7 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
             milestones={read.data}
             now={now}
             onForecast={onForecast}
+            timelineReads={timelines}
           />
         );
       })}

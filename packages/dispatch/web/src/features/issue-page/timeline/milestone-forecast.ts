@@ -335,11 +335,17 @@ const forecastReadOptions = {
 const readerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const readerClock = wallClock(readerZone);
 
+export type ForecastTimelineReads = ReadonlyMap<
+  string,
+  { readonly data?: IssueTimeline; readonly isError: boolean } | undefined
+>;
+
 export function useMilestoneForecasts(
   issue: string,
   milestones: readonly MilestoneRead[],
   now: number,
-  visible?: ReadonlySet<string>
+  visible?: ReadonlySet<string>,
+  timelineReads?: ForecastTimelineReads
 ): ReadonlyMap<string, MilestoneForecast> {
   const client = useQueryClient();
   const timelineKeys = new Set<string>();
@@ -350,6 +356,10 @@ export function useMilestoneForecasts(
     now,
     {
       timeline(key) {
+        if (timelineReads?.has(key)) {
+          const result = timelineReads.get(key);
+          return result?.isError === true ? null : result?.data;
+        }
         timelineKeys.add(key);
         const state = client.getQueryState<IssueTimeline>(issueTimelineQuery(key).queryKey);
         return state?.status === "error" ? null : state?.data;
