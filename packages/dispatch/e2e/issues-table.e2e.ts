@@ -26,6 +26,7 @@ import {
 import { contrastOf, expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
+import { insertMenu } from "./document-pages";
 import {
   chooseDisplay,
   control,
@@ -85,6 +86,7 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { highlightedRow, refPicker } from "./ref-picker";
 import {
   expectClear,
   expectClearByTouch,
@@ -93,6 +95,7 @@ import {
   themeGround,
 } from "./row-grounds";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { closeControlPanel } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
@@ -1999,14 +2002,20 @@ test("a group heading shows every word of its name and its count, on more lines 
   }
 });
 
-async function seedTableRows(): Promise<void> {
+async function seedTableRows(): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ labels: ["bug"], project: "CORE", title: "Plain issue" });
   const ranked = await createIssue({ priority: 1, project: "CORE", title: "Ranked issue" });
   await patchIssue(ranked.key, { status: "in_progress" });
   await createIssue({ parent: ranked.key, project: "CORE", title: "Issue that inherits" });
-  for (const title of ["First item", "Second item"])
-    await createPriority({ owner: "alice", title });
+  await createPriority({ owner: "alice", title: "First item" });
+  await createPriority({
+    description:
+      ':::callout{#note kind="note" title="Read this"}\nBody text.\n:::\n\n1. First step',
+    owner: "alice",
+    title: "Second item",
+  });
+  return ranked.key;
 }
 
 const TABLES = [
@@ -2032,8 +2041,9 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
         const white = await themeGround(page, "--color-surface");
         const triangles = lines.getByRole("button", { name: /^(?:Open|Close) / });
         if (path === "/priorities") {
-          await triangles.last().click();
-          await expect(lines.last()).toContainText("No description is written.");
+          for (const triangle of await triangles.all()) await triangle.click();
+          await expect(lines.first()).toContainText("No description is written.");
+          await expect(lines.last().locator("[data-proof-block-name]")).toHaveText("callout");
         } else await expect(lines.locator("[data-priority-source]")).toHaveCount(1);
         for (let at = 0; at < count; at += 1) {
           const where = `${path} in ${colorScheme}, row ${at + 1}`;
@@ -2048,6 +2058,14 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
           ]);
           await expectReadable(line, `under the mouse, ${where}`);
         }
+        if (path === "/priorities") {
+          const step = lines.last().getByRole("listitem");
+          const ink = await step.evaluate((item) => getComputedStyle(item, "::marker").color);
+          expect(
+            await contrastOf(step, ink),
+            `a list's number under the mouse in ${colorScheme}`
+          ).toBeGreaterThanOrEqual(4.5);
+        }
         const pressed = await themeGround(page, "--color-surface-muted-strong");
         for (const triangle of await triangles.all()) {
           await triangle.hover();
@@ -2057,6 +2075,40 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
         }
       }
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): load the Priorities table and wait for a search while a description is written.
+test("in dark the # list and the Insert menu that open in a priority's row keep their own grey under the mouse", async ({
+  browser,
+}) => {
+  await searchable("Ranked", "issue", await seedTableRows());
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  try {
+    const page = await context.newPage();
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.goto("/priorities");
+    const grey = await themeGround(page, "--color-surface-muted");
+    const line = page.locator("[data-priority-row]").first();
+    await line.getByRole("button", { name: /^Open / }).click();
+    await line.getByRole("textbox", { exact: true, name: "Description of #1" }).click();
+    await page.keyboard.type("#Ranked");
+    const references = refPicker(page);
+    const marked = highlightedRow(references);
+    await expect(marked).toContainText("Ranked issue");
+    expect(await rowGround(line), "the row under the mouse").toBe(grey);
+    await expect.poll(() => rowGround(marked), { message: "the marked reference" }).toBe(grey);
+    await expectReadable(references, "in the # list");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("/");
+    const choice = insertMenu(page).locator("[data-highlighted]");
+    await expect(choice).toBeVisible();
+    expect(await rowGround(line), "the row under the mouse").toBe(grey);
+    await expect.poll(() => rowGround(choice), { message: "the marked choice" }).toBe(grey);
   } finally {
     await context.close();
   }

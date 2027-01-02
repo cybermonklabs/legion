@@ -315,6 +315,7 @@ test("the Inbox row under the mouse is grey and the open one is light blue, and 
       await rowGround(row(page, seeded.ask)),
       `${colorScheme}: the open row under the mouse`
     ).toBe(blue);
+    await expectReadable(row(page, seeded.ask), `open and under the mouse in ${colorScheme}`);
     for (const id of [seeded.ask, seeded.thread, ...seeded.unowned]) {
       await row(page, id).locator('time[data-list-part="age"]').first().click();
       await expect(row(page, id)).toHaveAttribute("data-inbox-selected", "true");

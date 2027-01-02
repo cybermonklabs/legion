@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { PriorityView } from "../../features/issue/issue-priority";
 import { closestMatching } from "../../features/shell/roving";
-import { listFocusRing, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { listFocusRing, textMutedOnSurface } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
 import { WindowSlotContext } from "./ListFrame";
 import { listRow } from "./list-row";
@@ -20,7 +20,7 @@ import { UrgencyBadge } from "./urgency";
 
 const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
 
-const AGE_CLASS = `ml-auto shrink-0 text-xs ${textMutedOnSurfaceMuted}`;
+const AGE_CLASS = `ml-auto shrink-0 text-xs ${textMutedOnSurface}`;
 
 export function compactInboxRowAge(at: string | undefined, clock: number): string | undefined {
   return at === undefined ? undefined : compactAgeWords(at, clock);
