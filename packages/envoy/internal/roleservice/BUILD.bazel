@@ -60,6 +60,7 @@ go_test(
         "cutoff_test.go",
         "end_test.go",
         "faults_test.go",
+        "follow_test.go",
         "holders_test.go",
         "links_test.go",
         "listener_mail_rights_test.go",
