@@ -18,6 +18,7 @@ depends_on:
   envoy: build
   envoy-listener: build
 paths:
+  - packages/envoy/dispatchops/unsubscriberequests
   - packages/envoy/internal/dispatch/sessionanswers
   - packages/envoy/internal/dispatch/agentstream
   - packages/envoy/internal/dispatch/acpview

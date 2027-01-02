@@ -85,22 +85,11 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/unsubscribe-requests", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue := tour.Issue(t)
-				caller := NewBrokerCaller(t)
-				token := "unsub-tour-get-" + uuid.NewString()
-				answer := apitest.LiveNamedToken(caller.Jkt)
-				answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
-				tour.BrokerSays(token, answer)
-				user := model.Actor{Kind: "user", ID: "alice"}
-				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, model.SubscriptionRemovedEventPayload{
-					SessionID: answer.Session, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
-				}, time.Time{})
-				return TourRequest{
-					Path: map[string]string{"session_id": answer.Session},
-					As:   TourCaller{Token: token, Broker: caller},
-				}
-			},
+			Setup: agentWithAnUnsubscribeRequest,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/unsubscribe-requests", Internal: true, Status: http.StatusOK,
+			Setup: agentWithAnUnsubscribeRequest,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Status: http.StatusNoContent,
@@ -521,4 +510,21 @@ func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	}
 	AwaitBackgroundWrites(t, tour.Served)
 	return answer.SearchID, answer.Items[0]
+}
+
+func agentWithAnUnsubscribeRequest(t *testing.T, tour *RouteTour) TourRequest {
+	issue := tour.Issue(t)
+	caller := NewBrokerCaller(t)
+	token := "unsub-tour-get-" + uuid.NewString()
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
+	tour.BrokerSays(token, answer)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+		SessionID: answer.Session, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
+	}, time.Time{})
+	return TourRequest{
+		Path: map[string]string{"session_id": answer.Session},
+		As:   TourCaller{Token: token, Broker: caller},
+	}
 }
