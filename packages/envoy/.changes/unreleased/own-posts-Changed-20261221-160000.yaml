@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  The posts Dispatch writes itself are comments. A broadcast's copy is a direct post of its
+  session's conversation that names the broadcast (`broadcast_id`, its position in the order the
+  sender listed the sessions); the broadcast routes still answer each copy in the message shape. An
+  Ask Rewrite side question is Dispatch's reviewer's direct post to the asking session, named in
+  `ask_rewrites.question_comment`. A Define side question is a direct post's `comment.created` frame
+  whose post id is the definition's, with no row, no attempt and no event; `direct-replies`, the
+  comment reply routes and `POST /api/v1/messages/{id}/reply` keep its answer with the definition
+  (202). The note about events a role did not take is an issue comment under its window's id, marked
+  in `outbox_role_undelivered_notes.comment_id`. A session's answer at the message reply route is a
+  comment reply that appends `comment.answered`. A direct post's frame keeps the header of its
+  stored `comment.created`, holds only a direct post's payload keys, and lists each attempt in the
+  whole comment delivery shape. Each attempt Dispatch sends for a message of no issue - a carried
+  direct message or broadcast copy, a carried message to a role, and a message the agent message
+  route writes - goes as a `comment.created` built from the post's comment row, with a comment's
+  delivery line, under the message's send key. A going run's posts and a replaced body are kept in
+  the comment column alone. The keyword fill starts no version for a direct post's events, as for a
+  message of no issue, rather than stopping at the first.
+time: 2026-12-21T16:00:00Z
+custom:
+  Issue: INFRA-9373
