@@ -348,6 +348,9 @@ export class ReadsTogether {
   }
 }
 
+export const ungatheredReads = new ReadsTogether();
+ungatheredReads.open();
+
 const ReadsTogetherContext = createContext<ReadsTogether | undefined>(undefined);
 
 export function useReadsTogether(): ReadsTogether | undefined {

@@ -36,6 +36,7 @@ import {
   type RowList,
   readRow,
   rowAddress,
+  ungatheredReads,
   useHoldReadsTogether,
   useReadsTogether,
 } from "./reference-reads-together";
@@ -86,6 +87,7 @@ export const REFERENCE_READ = {
 type AnswerReader = (body: never) => unknown;
 
 interface SingleReadMarks {
+  readonly alwaysGathered?: true;
   readonly answer?: AnswerReader;
   readonly enables?: true;
   readonly unannounced?: true;
@@ -95,10 +97,11 @@ export function singleRead(
   pattern: string,
   params: Readonly<Record<string, string | undefined>>,
   query?: Readonly<Record<string, string | undefined>>,
-  { answer, enables, unannounced }: SingleReadMarks = {}
+  { alwaysGathered, answer, enables, unannounced }: SingleReadMarks = {}
 ): {
   meta?: {
     readonly referenceRead: string;
+    readonly referenceReadAlwaysGathered?: true;
     readonly referenceReadAnswer?: AnswerReader;
     readonly referenceReadEnables?: true;
     readonly referenceReadUnannounced?: true;
@@ -109,6 +112,7 @@ export function singleRead(
   return {
     meta: {
       referenceRead: routeUrl(pattern, params, query),
+      ...(alwaysGathered === undefined ? {} : { referenceReadAlwaysGathered: alwaysGathered }),
       ...(answer === undefined ? {} : { referenceReadAnswer: answer }),
       ...(enables === undefined ? {} : { referenceReadEnables: enables }),
       ...(unannounced === undefined ? {} : { referenceReadUnannounced: unannounced }),
@@ -131,13 +135,15 @@ function singleRow(
 
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
   options: TOptions,
-  together: ReadsTogether | undefined
+  gathering: ReadsTogether | undefined
 ): TOptions {
   const read = options.meta?.referenceRead;
+  const row = options.meta?.referenceReadRow as ReadRow | undefined;
+  const alwaysGathered = row !== undefined || options.meta?.referenceReadAlwaysGathered === true;
+  const together = gathering ?? (alwaysGathered ? ungatheredReads : undefined);
   if (together === undefined || typeof read !== "string") return options;
   const enables = options.meta?.referenceReadEnables === true;
   const answer = options.meta?.referenceReadAnswer as ((body: unknown) => unknown) | undefined;
-  const row = options.meta?.referenceReadRow as ReadRow | undefined;
   const freshness =
     options.meta?.referenceReadUnannounced === true
       ? {}
@@ -250,6 +256,7 @@ export const issueDocumentQuery = (key: string | undefined, slug: string | undef
       { key },
       { slug },
       {
+        alwaysGathered: true,
         answer: ({ items, total }: PageOfArtifactV2) => {
           const rows = items ?? [];
           return rows.length < total ? readWhole() : linkedDocument(rows, slug ?? "");

@@ -81,6 +81,13 @@ Each concern goes through one module (paths under `web/src/`):
   No event tells that a claim's agent ended either, so a row is read again when the agents' roster contradicts its holder's state (`features/project/issue-list-claim-roster.ts`).
   One whole read follows the named ones, also those that failed, at the earliest a minute after the last whole read began, so that nothing stays wrong.
 
+- The names of links: `features/refs/reference-reads-together.ts` gathers the reads that the links of a page need, so that a page with many links sends few requests.
+  Some parts of a page, such as the Conversation, gather no other reads, but the names of their links are gathered there too.
+  The linked issues go by key in one read of the issue list, because that list answers up to 250 rows and a bundle of reference reads at most 100.
+  The list leaves out a key that is missing or hidden and gives no reason, so the page takes each key that did not come back as not found.
+  A linked document is read by its slug inside the bundle and never with its issue, which can have many documents.
+  That read also answers retired documents, and the page leaves them out, because a link draws a retired document as missing.
+
 - An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
   A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.
   The server pages by offset, so a link that goes while a later page is out moves the rows behind it, and that page skips one.

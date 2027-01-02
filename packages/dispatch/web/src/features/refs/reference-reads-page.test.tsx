@@ -764,6 +764,62 @@ function bareIssueSummary(key: string, title: string): IssueWithDocuments {
   return { documents: [], key, status: "in_progress", title };
 }
 
+test("the links of a text that no part of the page gathers go in one list of issues and one request of documents", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const keys = ["CORE-1", "CORE-2", "CORE-3"];
+  const names = ["plan.md", "notes.md"];
+  const issues = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
+    documents: names.map((name) => ({
+      id: `${key}-${name}`,
+      kind: "doc" as const,
+      latest_version: 1,
+      name,
+      primary: false,
+      retired: false,
+      slug: name.replace(".", "-"),
+    })),
+    key,
+    status: "todo",
+    title: `The work of ${key}`,
+  }));
+  const getLinkedIssues = spyOn(api, "getLinkedIssues");
+  const getLinkedDocument = spyOn(api, "getLinkedDocument");
+  const getReferenceReads = spyOn(api, "getReferenceReads");
+  const markdown = keys
+    .map((key) =>
+      [key, ...names.map((name) => `[${key} ${name}](dispatch://${key}/artifact/${name})`)].join(" ")
+    )
+    .join("\n\n");
+  try {
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <PageReadTogether page="/issues/CORE-9/conversation">
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
+        </PageReadTogether>
+      </QueryClientProvider>
+    );
+    await waitFor(() => {
+      for (const key of keys) {
+        within(container).getByRole("link", { name: new RegExp(`The work of ${key}$`) });
+        for (const name of names) {
+          expect(client.getQueryData(["issue-document", key, name])).toMatchObject({ name });
+        }
+      }
+    });
+    expect(getLinkedIssues.mock.calls).toEqual([[keys]]);
+    expect(getReferenceReads.mock.calls.map(([reads]) => reads.toSorted())).toEqual([
+      keys.flatMap((key) => names.map((name) => issueDocumentRead(key, name))).toSorted(),
+    ]);
+    expect(getLinkedDocument).not.toHaveBeenCalled();
+  } finally {
+    getReferenceReads.mockRestore();
+    getLinkedDocument.mockRestore();
+    getLinkedIssues.mockRestore();
+    issues.mockRestore();
+  }
+});
+
 test("pinned spec block links share the page's opening reads and retry only a failed read of a spec on focus", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
