@@ -203,9 +203,6 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{url.Values{"ref": {"dispatch://" + of.Issue, "dispatch://" + of.Issue + "/comment/" + of.Comment}}.Encode()}
 	case pattern == "/api/v2/issues/{key}/nodes":
 		return []string{"state=" + graphstore.StateProposed}
-	case strings.HasSuffix(pattern, "/block-links"):
-		document := "dispatch://" + of.Key + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, of.Document)
-		return []string{url.Values{"from": {document}, "to": {"dispatch://" + of.Issue + "/spec"}}.Encode()}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
 		handoff := uuid.NewString()
 		if of.Key == apitest.SightHidden {

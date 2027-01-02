@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "graph",
     srcs = [
-        "block_links.go",
         "bridge_checks_testhooks.go",
         "bridge_delivery_testhooks.go",
         "bridge_documents_testhooks.go",
@@ -37,7 +36,6 @@ go_library(
         "reference_targets.go",
         "references.go",
         "references_budget.go",
-        "route_api_v1_block-links+get.go",
         "route_api_v1_lenses+get.go",
         "route_api_v1_markdown_file-round-trip+post.go",
         "route_api_v1_markdown_round-trip+post.go",
@@ -45,7 +43,6 @@ go_library(
         "route_api_v1_reference-targets+get.go",
         "route_api_v1_references+get.go",
         "route_api_v1_references_questions+get.go",
-        "route_api_v2_block-links+get.go",
         "route_api_v2_definitions+get.go",
         "route_api_v2_definitions+post.go",
         "route_api_v2_definitions_{id}+get.go",

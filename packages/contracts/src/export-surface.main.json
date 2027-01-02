@@ -119,8 +119,6 @@
     "BlockAttributeValue": "type",
     "BlockContentRule": "type",
     "BlockInvalidEventPayload": "type",
-    "BlockLink": "type",
-    "BlockLinks": "type",
     "BlockPath": "type",
     "BlockPathEntry": "type",
     "BlockPin": "type",

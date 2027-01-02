@@ -139,15 +139,14 @@ type Located struct {
 
 //carry:part refs_extract.go
 
-// ParseRef reads value, the one reference a request names - an API route's `?to=` or `?from=`, or
-// a block-links document - by the grammar ExtractAt reads text by, without the bounds: they decide
-// only which references text indexes, so a node whatever the length of its name, and a block
-// whatever the length of its id, is read by its own reference (a block no index keys is simply
-// no node). value names a reference when it starts with one and holds no other, as ExtractAt would
-// find it in text; an external URL or a dashboard URL that names no page is none. It answers a
-// Ref and never the code fact: a request parameter is no markdown, and the one reference it
-// names starts at its first byte, which every code context would have taken for a fence, an
-// indent or a backtick.
+// ParseRef reads value, the one reference a request names in an API route's `?to=` or `?from=`, by
+// the grammar ExtractAt reads text by, without the bounds: they decide only which references text
+// indexes, so a node whatever the length of its name, and a block whatever the length of its id,
+// is read by its own reference (a block no index keys is simply no node). value names a reference
+// when it starts with one and holds no other, as ExtractAt would find it in text; an external URL or
+// a dashboard URL that names no page is none. It answers a Ref and never the code fact: a request
+// parameter is no markdown, and the one reference it names starts at its first byte, which every
+// code context would have taken for a fence, an indent or a backtick.
 func ParseRef(value string, origins Origins) (Ref, bool) {
 	located := extractAt(value, origins, false)
 	if len(located) != 1 || located[0].Offset != 0 || located[0].Kind == "url" {

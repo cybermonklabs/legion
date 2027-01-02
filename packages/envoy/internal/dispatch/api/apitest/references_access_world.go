@@ -933,14 +933,14 @@ type referencesAccessNode struct {
 // address the full seed's database holds it at, which names no row here. The second reader and the
 // agent send every form of each. The first sends one form for each node and issue, which shows that
 // the seed holds it and that a comparison can fail. The third, whose whole read the route refuses before it
-// looks for a node, sends every backlinks read, each question map, each block-links read, the whole
-// reads of one readable and one hidden node, and one page.
+// looks for a node, sends every backlinks read, each question map, the whole reads of one readable
+// and one hidden node, and one page.
 func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
 	trees := []http.Header{nil, {referencesAccessTreeHeader: {"1"}}}
 	readers := []string{ReferencesAccessFirstReader, ReferencesAccessSecondReader, ReferencesAccessAgentReader, ReferencesAccessThirdReader}
 	nodes := []referencesAccessNode{{"X", true}, {"Y", true}, {"R", true}, {"retired document", true}, {"requirement of X", true}, {"X's spec", true},
-		{"followed ask", true}, {"pointers block", true}, {"comment that links the hidden nodes", true}, {"comment that links the hidden nodes block", true},
+		{"crossing", true}, {"pointers", true}, {"followed ask", true}, {"pointers block", true}, {"comment that links the hidden nodes", true}, {"comment that links the hidden nodes block", true},
 		{"comment that links the reserved items", true}, {"comment that links the reserved items block", true}, {"triggered lens", true}, {"lens on the result", true}, {"lens on the result's finding", true},
 		{"P3", false}, {"comment of P", false}, {"comment of P block", false}, {"comment of P block, pinned past its revision", false},
 		{"comment of P, a block it does not hold", false}, {"deleted comment of P block", false}, {"ask of P", false}, {"ask of P block", false},
@@ -1006,16 +1006,6 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 				Name: "references/questions of " + source.label, Of: "questions of " + source.label,
 				Path:     "references/questions?kind=" + source.kind + "&id=" + w.sourceID(source.label),
 				Readable: source.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: source.label != "conversation file",
-			}, true, true)
-		}
-		for _, pair := range []struct {
-			from, to string
-			readable bool
-		}{{"crossing", "X's spec", true}, {"pointers", "notes of P", false}, {"notes of P", "pointers", false}} {
-			send(both, ReferencesAccessRead{
-				Name: "block-links from=" + pair.from + " to=" + pair.to, Of: "links of " + pair.from + " to " + pair.to,
-				Path:     "block-links?" + url.Values{"from": {w.address(pair.from)}, "to": {w.address(pair.to)}}.Encode(),
-				Readable: pair.readable, FirstReaderStatus: http.StatusOK,
 			}, true, true)
 		}
 		for offset := 0; offset <= w.full.windows; offset++ {

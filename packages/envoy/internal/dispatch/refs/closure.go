@@ -33,27 +33,23 @@ type References struct {
 }
 
 var (
-	documentBlockHeld = `left join lateral (` + movedTarget(`r.to_id`) + `
-				where r.to_kind = 'block'
-				offset 0
-			) block_target on true`
-	documentTarget   = `(r.to_kind in ('artifact', 'block') and (r.to_kind = 'artifact' or block_target.node_id is not null or block_target.ask_document is not null))`
-	documentOfTarget = `case when r.to_kind = 'block' then coalesce(split_part(block_target.node_id, '#', 1), block_target.ask_document) else r.to_id end`
-)
-
-func movedTarget(toID string) string {
-	return `
+	documentBlockHeld = `left join lateral (
 				select coalesce(probe.node_id, case when moved.kind = 'block' then moved.id end) as node_id,
 				       case when moved.kind = 'ask' then moved.id end as ask_id,
 				       case when moved.kind = 'ask' then (
 				           select asked_in.ref_key from asks moved_ask
 				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id
 				           where moved_ask.id = moved.id::uuid) end as ask_document
-				from (select (select d.node_id from document_blocks d where d.node_id = ` + toID + ` limit 1) as node_id) probe
+				from (select (select d.node_id from document_blocks d where d.node_id = r.to_id limit 1) as node_id) probe
 				left join lateral (
-					select reach.kind, reach.id from moved_to_reach(` + toID + `) reach where probe.node_id is null offset 0
-				) moved on true`
-}
+					select reach.kind, reach.id from moved_to_reach(r.to_id) reach where probe.node_id is null offset 0
+				) moved on true
+				where r.to_kind = 'block'
+				offset 0
+			) block_target on true`
+	documentTarget   = `(r.to_kind in ('artifact', 'block') and (r.to_kind = 'artifact' or block_target.node_id is not null or block_target.ask_document is not null))`
+	documentOfTarget = `case when r.to_kind = 'block' then coalesce(split_part(block_target.node_id, '#', 1), block_target.ask_document) else r.to_id end`
+)
 
 var itemBlockHeld = func() string {
 	arms := make([]string, 0, len(itemKinds)+1)
@@ -96,7 +92,7 @@ const closureLinkKinds = "$3"
 const closureViewer = "$4"
 
 func blockRefLinked(alias, declared string) string {
-	return textLink(alias, closureLinkKinds) + ` and ` + blockRefListedAmong(alias, alias+`.to_id`, declared)
+	return textLink(alias, closureLinkKinds) + ` and ` + blockRefListedAmong(alias, declared)
 }
 
 const declaredTargets = `declared_targets (type, name, seq, targets) as materialized (

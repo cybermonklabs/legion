@@ -139,13 +139,6 @@ func miscTourSteps() []TourStep {
 			Setup: asAlice(url.Values{"id": {apitest.TourRecipient, "session-nobody-recorded"}}),
 		},
 		{
-			Method: http.MethodGet, Pattern: "/block-links", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				spec := "dispatch://" + tour.Issue(t).Key + "/spec"
-				return TourRequest{Query: url.Values{"from": {spec}, "to": {spec}}, As: alice}
-			},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/reference-targets", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := "dispatch://" + tour.Issue(t).Key

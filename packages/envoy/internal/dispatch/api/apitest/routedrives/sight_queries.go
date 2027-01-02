@@ -156,8 +156,6 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 		return f.Lookup(`select slug from artifacts where issue_key = $1 order by created_at limit 1`, of.Issue), true
 	case "guideSlug":
 		return f.Lookup(`select slug from artifacts where id::text = $1`, of.Document), true
-	case "linksRef":
-		return "dispatch://" + of.Key + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, of.Document), true
 	case "block":
 		return f.Lookup(`select d.block_id from document_blocks d join artifacts a on a.id = d.artifact_id
 			where a.issue_key = $1 order by a.created_at, d.position, d.block_id limit 1`, of.Issue), true

@@ -10,7 +10,6 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 })
 
 var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
-	"GET /api/v2/block-links",
 	"GET /api/v2/lenses: on a node",
 	"GET /api/v2/lenses: whole chain of a lens",
 	"GET /api/v2/reference-reads",

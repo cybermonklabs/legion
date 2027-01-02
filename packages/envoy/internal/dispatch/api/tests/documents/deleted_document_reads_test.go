@@ -58,6 +58,7 @@ type deletedSubject struct {
 	suggestion string
 	insertion  string
 	linkRef    string
+	linkID     string
 	lens       string
 	latest     int
 }
@@ -182,7 +183,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 			owner, refOwner = projectOwner, key
 		}
 		link := apitest.UploadDocument(t, handler, owner, "links-"+subject.name, "The design lives at "+subject.ref+".\n").Artifact
-		subject.linkRef = "dispatch://" + refOwner + "/artifact/" + link.Slug
+		subject.linkRef, subject.linkID = "dispatch://"+refOwner+"/artifact/"+link.Slug, link.ID
 		awaitLinked(t, handler, subject.ref, link.ID)
 	}
 	return f
@@ -406,9 +407,6 @@ var deletedRoutes = map[string]deletedRoute{
 		return "/api/v1/references?to=" + url.QueryEscape(s.ref)
 	}, nil),
 	"GET /api/v1/issues/{key}/references": sentAt(issueDocument, issueTarget("v1", "/references"), nil),
-	"GET /api/v1/block-links": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v1/block-links?from=" + url.QueryEscape(s.linkRef) + "&to=" + url.QueryEscape(s.ref)
-	}, nil),
 	"GET /api/v1/reference-targets": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/reference-targets?ref=" + url.QueryEscape(s.ref)
 	}, nil),
@@ -646,6 +644,18 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 				path := "/api/" + version + "/references?to=" + url.QueryEscape(target)
 				apitest.RequireDeletedAnswer(t, "GET "+path+" for the deleted "+subject.name,
 					apitest.DispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice"))
+			}
+			path := "/api/" + version + "/references?from=" + url.QueryEscape(subject.linkRef)
+			read := apitest.DispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice")
+			if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), subject.artifact.ID) {
+				t.Errorf("GET %s, the links of the document that links the deleted %s: status=%d body=%s, want 200 naming it", path, subject.name, read.Code, read.Body.String())
+				continue
+			}
+			answer := apitest.DecodeBody[struct {
+				Node model.GraphNode `json:"node"`
+			}](t, read)
+			if answer.Node.ID != subject.linkID {
+				t.Errorf("GET %s: node.id = %q, want %q, the document that links the deleted %s", path, answer.Node.ID, subject.linkID, subject.name)
 			}
 		}
 	}

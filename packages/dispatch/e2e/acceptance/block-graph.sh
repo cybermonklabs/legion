@@ -119,6 +119,13 @@ send() { request agent "$@"; }
 person_send() { request person "$@"; }
 
 get() { send GET "$1"; }
+
+readonly links_to='[.items[] | select(.block != null and .node.kind == "block" and .node.document == $to)]'
+links_from() {
+  get "/api/v2/references?from=$(q "$2")&limit=200"
+  want_status 200 "$1" "?from=$2 answers"
+}
+
 body() { head -c 600 "$work/body"; }
 
 want_status() {
@@ -255,9 +262,9 @@ printf 'This document cites %s\n' "$x" >"$work/cites.md"
 upload A2 cites.md "$work/cites.md"
 cites="$doc_ref"
 cites_id="$doc_id"
-get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
-want_status 200 A2 "block-links cites.md -> spec answers"
-expect A2 "block-links cites.md -> spec holds the link to X" '["ship_it"]' '[.links[].to.block_id]'
+links_from A2 "$cites"
+expect A2 "the links of cites.md to blocks of the spec hold the link to X" '["ship_it"]' \
+  --arg to "$spec" "$links_to | map(.node.block_id)"
 x_sources="$(jq -cn --arg c "$comment" --arg d "$cites" '["block comment/\($c)#b1 of \($c)", $d] | sort')"
 readonly source_of='.node.document // "\(.node.kind) \(.node.id) of \(.node.parent.id)"'
 get "/api/v1/references?to=$(q "$x")"
@@ -272,9 +279,9 @@ pass A2 "?to=X of the deleted block is 404"
 get "/api/v1/references?from=$(q "$comment_ref")"
 want_status 200 A2 "?from=<comment> answers"
 expect A2 "?from=<comment> has no edge after the delete" 0 '.edges | length'
-get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
-want_status 200 A2 "block-links answers"
-expect A2 "block-links cites.md -> spec has no link after the delete" 0 '.links | length'
+links_from A2 "$cites"
+expect A2 "cites.md has no link to a block of the spec after the delete" 0 \
+  --arg to "$spec" "$links_to | length"
 
 doc_edit A2 "restore X with its id" spec \
   "$(jq -cn --arg m "$(callout ship_it 'Ship the block graph.')" \
@@ -287,10 +294,9 @@ get "/api/v1/references?from=$(q "$comment_ref")"
 want_status 200 A2 "?from=<comment> answers"
 expect A2 "?from=<comment> lists its edge to X again" "$(jq -cn --arg r "$x" '[["mentions",$r]]')" \
   '[.edges[] | [.kind, .node.ref]]'
-get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
-want_status 200 A2 "block-links answers"
-expect A2 "block-links cites.md -> spec lists the link to X again" '["ship_it"]' \
-  '[.links[].to.block_id]'
+links_from A2 "$cites"
+expect A2 "the links of cites.md to blocks of the spec list the link to X again" '["ship_it"]' \
+  --arg to "$spec" "$links_to | map(.node.block_id)"
 
 get "/api/v1/issues/$key/artifacts/spec/text"
 want_status 200 A2/A15 "read the spec's version"
@@ -348,16 +354,14 @@ block_ids A4 spec
 id_for A4 "A third way stays open: $(block_ref "$rollout" first_call)"
 back_from="$block_id"
 
-get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
-want_status 200 A4 "block-links rollout.md -> spec answers"
-expect A4 "block-links rollout.md -> spec has exactly the two links" \
+links_from A4 "$rollout"
+expect A4 "rollout.md has exactly the two links to blocks of the spec" \
   "$(jq -cn --arg a "$hold_from" --arg b "$third_from" '[[$a,"hold_line"],[$b,"third_way"]] | sort')" \
-  '[.links[] | [.from.block_id, .to.block_id]] | sort'
-get "/api/v1/block-links?from=$(q "$spec")&to=$(q "$rollout")"
-want_status 200 A4 "block-links spec -> rollout.md answers"
-expect A4 "block-links spec -> rollout.md has exactly the one link" \
+  --arg to "$spec" "$links_to | map([.block.block_id, .node.block_id]) | sort"
+links_from A4 "$spec"
+expect A4 "the spec has exactly the one link to a block of rollout.md" \
   "$(jq -cn --arg a "$back_from" '[[$a,"first_call"]]')" \
-  '[.links[] | [.from.block_id, .to.block_id]] | sort'
+  --arg to "$rollout" "$links_to | map([.block.block_id, .node.block_id]) | sort"
 
 printf '%s\n\nParagraph Q stands alone.\n\nParagraph R stands last.\n' \
   "$(callout callout_p 'Paragraph P sits in the callout.')" >"$work/changes.md"
@@ -583,17 +587,17 @@ node_of R12 "$spec"
 spec_node="$node"
 node_of R12 "$(block_ref "$spec" hold_line)"
 hold_node="$node"
-get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
-want_status 200 R12 "block-links rollout.md -> spec answers"
-expect R12 "block-links' from is rollout.md as its own reference reads it" "$rollout_node" \
-  "$defs .from | same"
-expect R12 "block-links' to is the spec as its own reference reads it" "$spec_node" \
-  "$defs .to | same"
-expect R12 "every link's two ends carry all six facts" true \
-  '[.links[] | .from, .to | has("made_by") and has("made_at") and has("changed_by")
-    and has("changed_at") and has("parent") and has("parent_version")] | length == 4 and all'
+links_from R12 "$spec"
+expect R12 "?from=<spec>'s node is the spec as its own reference reads it" "$spec_node" \
+  "$defs .node | same"
+links_from R12 "$rollout"
+expect R12 "?from=rollout.md's node is rollout.md as its own reference reads it" "$rollout_node" \
+  "$defs .node | same"
+expect R12 "both ends of each link to a block of the spec carry all six facts" true \
+  --arg to "$spec" "$links_to"' | map(.block, .node | has("made_by") and has("made_at") and has("changed_by")
+    and has("changed_at") and has("parent") and has("parent_version")) | length == 4 and all'
 expect R12 "the link to hold_line ends at the block as its own reference reads it" "[$hold_node]" \
-  "$defs"'[.links[] | select(.to.block_id == "hold_line") | .to | same]'
+  --arg to "$spec" "$defs $links_to"' | map(select(.node.block_id == "hold_line") | .node | same)'
 
 component_node() {
   local component_ref="dispatch://$component_project/component/$component"

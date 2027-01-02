@@ -28,7 +28,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/block-links":               {From: "GET /api/v1/block-links"},
 	"GET /api/v2/issues/{key}/coverage":     {From: "GET /api/v1/issues/{key}/coverage"},
 	"GET /api/v2/reference-reads":           {From: "GET /api/v1/reference-reads"},
 	"GET /api/v2/issues/{key}/constraints":  {From: "GET /api/v1/issues/{key}/constraints"},

@@ -1131,9 +1131,10 @@ references_mark() {
       "$(jq -cn --arg k "$by_kind" --arg i "$by_id" '[$k, $i, "string", true]')" --arg l "$link_ref" \
       '[(.node // .items[0].node // {}) as $n | $n.deleted_by.kind, $n.deleted_by.id, ($n.deleted_at | type),
         ([.. | objects | .document? | strings] | any(. == $l))]'
-    get "/api/$v/block-links?from=$(q "$link_ref")&to=$(q "$2")"
-    want_status 200 "$row" "GET /api/$v/block-links from the link to the marked document answers (Live)"
-    pass "$row" "GET /api/$v/block-links from the link to the marked document answers 200 (Live)"
+    get "/api/$v/references?from=$(q "$link_ref")"
+    want_status 200 "$row" "GET /api/$v/references?from= the link answers (Live)"
+    expect "$row" "GET /api/$v/references?from= the link answers 200 and lists the marked document (Live)" \
+      "$(jq -cn --arg l "$link_ref" '[$l, true]')" --arg t "$2" '[.node.ref, any((.edges // .items)[]; .node.ref == $t)]'
   done
 }
 

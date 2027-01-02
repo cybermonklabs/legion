@@ -104,6 +104,7 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"an ask's rewrite with instructions", http.MethodPost, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/instructed-rewrites"},
 		{"the draft of an ask's rewrite", http.MethodGet, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/rewrites/stream"},
 		{"the count of asks waiting on a person", http.MethodGet, "/api/v1/me/asks/waiting-count"},
+		{"the links between two documents' blocks", http.MethodGet, "/api/v1/block-links"},
 		{"an ask's snooze", http.MethodPut, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
 		{"the end of an ask's snooze", http.MethodDelete, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
 		{"the related-item check of a query, whose path still takes a body", http.MethodGet, "/api/v1/projects/CORE/related"},

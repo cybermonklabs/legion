@@ -121,9 +121,7 @@ func edgeFrom(alias string) string {
 
 // blockRefListed is whether the block_refs row alias is listed: the types test of a typed
 // block's pointer, made the way the arm of graph_edges that answers the row makes it, so a read
-// of the rows themselves and a read of the view cannot answer one link differently. target is
-// the node id of the block the link reaches: the row's own to_id, or, for a read that follows a
-// target no row holds through its moved_to tuples (refs.BlockLinks), the block it reaches there.
+// of the rows themselves and a read of the view cannot answer one link differently.
 //
 // A row that names its node is the tuple arm's (migration 20261109215947): a mention is listed
 // whatever its target's type, and a pointer only while block_ref_listed holds of the targets the
@@ -135,18 +133,18 @@ func edgeFrom(alias string) string {
 // kind, as the view does not, so a decision's decided_by and from_ask, whose attributes declare no
 // targets, are listed as graph_edges lists them; the references read admits only a text link
 // (textLink): a mention, or a pointer of a kind the schema declares (blockRefLinked).
-func blockRefListed(alias, target string) string {
-	return blockRefListedAmong(alias, target, blockPointerTargets(alias))
+func blockRefListed(alias string) string {
+	return blockRefListedAmong(alias, blockPointerTargets(alias))
 }
 
 func blockPointerTargets(alias string) string {
 	return `block_pointer_targets(` + alias + `.from_node, ` + alias + `.kind)`
 }
 
-func blockRefListedAmong(alias, target, declared string) string {
+func blockRefListedAmong(alias, declared string) string {
 	return `(case when ` + alias + `.node_kind is null
-		then ` + alias + `.to_types is null or block_ref_listed(` + alias + `.to_types, ` + target + `)
-		else ` + alias + `.kind = 'mentions' or block_ref_listed(` + declared + `, ` + target + `) end)`
+		then ` + alias + `.to_types is null or block_ref_listed(` + alias + `.to_types, ` + alias + `.to_id)
+		else ` + alias + `.kind = 'mentions' or block_ref_listed(` + declared + `, ` + alias + `.to_id) end)`
 }
 
 func textLink(alias, linkKinds string) string {
@@ -342,7 +340,7 @@ func edgeTupleStands(alias, param string) string {
 			and case when ` + alias + `.kind in (` + store.QuoteLiterals(storeArmPointers) + `, ` + storeSourcedKinds + `) then true
 				when ` + alias + `.from_kind = '` + BlockNodeKind + `' or ` + alias + `.kind = '` + graphstore.TupleShaped + `' then (` + alias + `.kind, ` + alias + `.from_kind, ` + alias + `.from_id) in (
 					select p.kind, p.node_kind, p.node_address from block_refs p
-					where p.to_kind = 'issue' and p.to_id = ` + param + ` and p.node_kind is not null and ` + blockRefListed("p", "p.to_id") + `)
+					where p.to_kind = 'issue' and p.to_id = ` + param + ` and p.node_kind is not null and ` + blockRefListed("p") + `)
 				else true end`
 }
 
@@ -444,7 +442,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node, null::text
-			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b", "b.to_id") +
+			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b") +
 			` and ` + gatedKind("block", "b.from_node", seen) + ` and ` + gatedEnd("b.to_kind", "b.to_id", true, seen)
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()

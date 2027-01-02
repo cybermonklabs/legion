@@ -312,7 +312,7 @@ func (j *sightJudge) pastEchoes(route core.ApiRouteForTest, reader string, call 
 
 var (
 	sightNamedKey      = regexp.MustCompile(`^(?:dispatch://)?(` + apitest.SightHidden + `-\d+)(?:/|$)`)
-	sightNamedDocument = regexp.MustCompile(`^dispatch://` + apitest.SightHidden + `/artifact/([\w.-]+)(?:#|$)`)
+	sightNamedDocument = regexp.MustCompile(`^dispatch://(` + apitest.SightHidden + `(?:-\d+)?)/artifact/([\w.-]+)(?:#|$)`)
 	sightSaid          = regexp.MustCompile(`(?:\bproject )?[\w:/.-]*\w`)
 )
 
@@ -334,7 +334,7 @@ func (j *sightJudge) pastRefusedKeys(rule string, call apitest.SightCall) func(a
 				echoes = append(echoes, key[1], "project "+core.LegionProjectOf(key[1]), core.LegionDaemonSessionOf(key[1]))
 			}
 			if document := sightNamedDocument.FindStringSubmatch(value); document != nil {
-				echoes = append(echoes, apitest.SightHidden+"/"+document[1])
+				echoes = append(echoes, document[1]+"/"+document[2])
 			}
 			for _, id := range sightID.FindAllString(value, -1) {
 				if slices.Contains(j.markers, id) {
@@ -501,6 +501,7 @@ func TestTheWalkPassesAKeyOnlyWhereTheRequestCarriedItOrTheReaderOwnsItsRow(t *t
 	const plan, references, tokens, questions, unsubscribe = "/api/v2/issues/{key}/plans/{id}", "/api/v2/references", "/api/v2/me/agent-tokens", "/api/v2/going-requests", "/api/v2/agents/{session_id}/unsubscribe-requests"
 	const handoff = "/api/v2/handoffs/{id}"
 	const askedDocument = "/api/v2/references?to=dispatch%3A%2F%2FHIDDEN%2Fartifact%2Fquoted-md%23b-1"
+	const askedIssueDocument = "/api/v2/references?from=dispatch%3A%2F%2FHIDDEN-1%2Fartifact%2Fverification-md"
 	const ok, created, refused, missing = http.StatusOK, http.StatusCreated, http.StatusForbidden, http.StatusNotFound
 	topic := func(key string) string { return contracts.LegacyDispatchIssueSubject(key, ">") }
 	j := sightJudgeWithoutServer(t)
@@ -548,6 +549,11 @@ func TestTheWalkPassesAKeyOnlyWhereTheRequestCarriedItOrTheReaderOwnsItsRow(t *t
 		{"the document in the query", get, references, askedDocument, nil, missing, refusal("no document at HIDDEN/quoted-md"), nil},
 		{"another document than the query's", get, references, askedDocument, nil, missing, refusal("no document at HIDDEN/notes-md"), said},
 		{"the project of the query's document", get, references, askedDocument, nil, missing, refusal("no project HIDDEN holds quoted-md"), said},
+		{"an issue's document with the slug of the query's", get, references, askedDocument, nil, missing, refusal("no document at HIDDEN-1/quoted-md"), said},
+		{"the issue's document in the query", get, references, askedIssueDocument, nil, missing, refusal("no document at HIDDEN-1/verification-md"), nil},
+		{"another document of the query's issue", get, references, askedIssueDocument, nil, missing, refusal("no document at HIDDEN-1/plan-md"), said},
+		{"another issue's document with the slug of the query's", get, references, askedIssueDocument, nil, missing, refusal("no document at HIDDEN-2/verification-md"), said},
+		{"the project's document with the slug of the query's", get, references, askedIssueDocument, nil, missing, refusal("no document at HIDDEN/verification-md"), said},
 		{"a hidden agent on a visible issue", get, references, "/api/v2/references?to=dispatch%3A%2F%2FSEEN-4", nil, ok, `{"node":{"changed_by":[{"id":"` + testserver.SightHiddenAgentSession + `"}]}}`, []string{"node.changed_by[].id"}},
 		{"the id in the path", get, handoff, "/api/v2/handoffs/" + sightTestItem, nil, missing, refusal("handoff " + sightTestItem + " not found"), nil},
 		{"another id than the path's", get, handoff, "/api/v2/handoffs/9391d206-e9f4-4ade-9c30-9bc1beb937bd", nil, missing, refusal("handoff " + sightTestItem + " not found"), said},

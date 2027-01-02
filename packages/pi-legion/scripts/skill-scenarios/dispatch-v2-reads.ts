@@ -41,7 +41,6 @@ const PERSON_HISTORY = { from: "since", to: "until", token_name: "through_token"
 const THROUGH_TOKEN: Readonly<Partial<Record<string, string>>> = { true: "yes", false: "no" };
 
 export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
-  "/block-links": { under: "links" },
   "/block-schema": { v1: "/schema/blocks" },
   "/ci-reconcile-passes": { v1: "/ci-reconcile/passes" },
   "/comments/{id}/corrections": { v1: "/comments/{id}/history", under: "entries" },

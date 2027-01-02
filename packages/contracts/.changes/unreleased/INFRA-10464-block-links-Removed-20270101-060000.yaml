@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI documents of `/api/v1` and `/api/v2` no longer have `GET /block-links`. The schemas `BlockLink`, `BlockLinks` and `BlockLinksV2` and their TypeScript types are gone.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10464

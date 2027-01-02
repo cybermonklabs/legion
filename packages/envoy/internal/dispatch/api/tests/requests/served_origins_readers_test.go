@@ -135,7 +135,7 @@ func (rig *servedOriginsRig) blockEdge(t *testing.T) (model.Issue, model.Artifac
 	issue := rig.Issue(t, "A block edge", ":::callout{#hold-it kind=\"note\" title=\"\"}\nHold it.\n:::\n\nOther paragraph.\n")
 	document := testserver.UploadIssueDocument(t, rig.handler, issue.Key, "links.md", "Hold per dispatch://"+issue.Key+"/spec#b-hold-it.\n")
 	from, to := "dispatch://"+issue.Key+"/artifact/"+document.Slug, "dispatch://"+issue.Key+"/spec"
-	if links := apitest.ReadBlockLinks(t, rig.handler, from, to).Links; len(links) != 1 {
+	if links := apitest.ReadBlockLinks(t, rig.handler, from, to); len(links) != 1 {
 		t.Fatalf("block links from %s to %s = %#v, want the one the document's paragraph writes", from, to, links)
 	}
 	return issue, document
@@ -173,20 +173,25 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 			return read
 		}
 	}
-	blockLinksRead := func(param string) func(t *testing.T) map[string]bool {
+	documentRead := func(param string) func(t *testing.T) map[string]bool {
 		return func(t *testing.T) map[string]bool {
 			issue, document := rig.blockEdge(t)
+			page, other := "/issues/"+issue.Key+"/artifacts/"+document.Slug, "dispatch://"+issue.Key+"/spec"
+			if param == "to" {
+				page, other = "/issues/"+issue.Key+"/spec", "dispatch://"+issue.Key+"/artifact/"+document.Slug
+			}
 			read := map[string]bool{}
 			for _, link := range rig.links {
-				query := url.Values{"from": {"dispatch://" + issue.Key + "/artifact/" + document.Slug}, "to": {"dispatch://" + issue.Key + "/spec"}}
-				if param == "from" {
-					query.Set("from", link.origin+"/issues/"+issue.Key+"/artifacts/"+document.Slug)
-				} else {
-					query.Set("to", link.origin+"/issues/"+issue.Key+"/spec")
-				}
-				response := apitest.BlockLinksRequest(t, rig.handler, query)
-				read[link.address] = answeredAsAReference(t, "GET /api/v1/block-links?"+query.Encode(), response, func() bool {
-					return len(apitest.DecodeBody[model.BlockLinks](t, response).Links) == 1
+				query := url.Values{param: {link.origin + page}}
+				response := apitest.GraphRequest(t, rig.handler, query)
+				read[link.address] = answeredAsAReference(t, "GET /api/v1/references?"+query.Encode(), response, func() bool {
+					links := 0
+					for _, edge := range apitest.DecodeBody[model.GraphReferences](t, response).Edges {
+						if edge.Kind == "mentions" && edge.Block != nil && edge.Node.Document == other {
+							links++
+						}
+					}
+					return links == 1
 				})
 			}
 			return read
@@ -261,8 +266,8 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 			}
 			return read
 		}},
-		{"GET /api/v1/block-links?from=", blockLinksRead("from")},
-		{"GET /api/v1/block-links?to=", blockLinksRead("to")},
+		{"GET /api/v1/references?from=, a document's page", documentRead("from")},
+		{"GET /api/v1/references?to=, a document's page", documentRead("to")},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			read := reader.read(t)

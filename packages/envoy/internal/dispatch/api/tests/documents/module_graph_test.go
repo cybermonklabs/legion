@@ -17,7 +17,6 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": answer410,
 	"GET /api/v2/references":                              answerLive,
 	"GET /api/v2/issues/{key}/references":                 answerLive,
-	"GET /api/v2/block-links":                             answerLive,
 	"GET /api/v2/reference-targets":                       answerLive,
 	"GET /api/v2/nodes":                                   answerLive,
 	"GET /api/v2/lenses":                                  answerLive,
@@ -38,9 +37,6 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 		return "/api/v2/references?to=" + url.QueryEscape(s.ref)
 	}, nil),
 	"GET /api/v2/issues/{key}/references": sentAt(issueDocument, issueTarget("v2", "/references"), nil),
-	"GET /api/v2/block-links": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v2/block-links?from=" + url.QueryEscape(s.linkRef) + "&to=" + url.QueryEscape(s.ref)
-	}, nil),
 	"GET /api/v2/reference-targets": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/reference-targets?ref=" + url.QueryEscape(s.ref)
 	}, nil),

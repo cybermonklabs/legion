@@ -273,20 +273,32 @@ var graphDocumentReads = []string{
 	"/api/v2/references?from={block}",
 	"/api/v1/reference-targets?ref={document}&ref={block}&ref={spec}",
 	"/api/v2/reference-targets?ref={document}&ref={block}",
-	"/api/v1/block-links?from={document}&to={spec}",
-	"/api/v2/block-links?from={spec}&to={document}",
+	"/api/v2/references?from={document}",
+	"/api/v2/references?from={spec}",
 	"/api/v1/references/questions?kind=artifact&id={id}",
 	"/api/v1/references/questions?kind=comment&id={comment}",
 	"/api/v2/asks?source=artifact:{id}",
 	"/api/v2/asks?source=comment:{comment}",
 }
 
+var issueAddressReads = []string{
+	"/api/v1/references?from={issue_document}",
+	"/api/v2/references?from={issue_document}",
+}
+
+var issueIDReads = []string{
+	"/api/v1/artifacts/{id}/references",
+	"/api/v2/artifacts/{id}/references?direction=out",
+}
+
 // TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne: each read of the reference graph
-// whose query names a document (graphDocumentReads) answers the unlisted person, at a browser and
-// by a personal token, a private project's document exactly as it answers a document that does not
-// exist (answerDifferences). The owner and the listed person read the private project's document,
-// and the unlisted person reads the public project's, each with an answer that is not a missing
-// document's.
+// that names a document of a project (graphDocumentReads) or a document of an issue beside its spec
+// (issueAddressReads, issueIDReads) answers the unlisted person, at a browser and by a personal
+// token, a private project's document exactly as it answers a document that does not exist
+// (answerDifferences). Each of issueAddressReads answers them the same before the issue's document
+// is written and after.
+// The owner and the listed person read the private project's document, and the unlisted person reads
+// the public project's, each with an answer that is not a missing document's.
 func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
@@ -305,36 +317,72 @@ func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) 
 			"{document}", url.QueryEscape(place.Address()),
 			"{block}", url.QueryEscape(place.Address()+"#b-"+apitest.HandbookQuestion),
 			"{spec}", url.QueryEscape("dispatch://"+place.Issue+"/spec"),
+			"{issue_document}", url.QueryEscape("dispatch://"+place.Issue+"/artifact/"+place.DocumentSlug),
 			"{id}", place.Document,
 			"{comment}", comments[place.Project],
 		).Replace(pattern)
 	}
-	for _, pattern := range graphDocumentReads {
-		for _, caller := range rig.DeniedCallers(t) {
-			hidden := rig.Answer(caller, http.MethodGet, target(rig.Private, pattern), "", "")
-			missing := rig.Answer(caller, http.MethodGet, target(testserver.MissingPlace, pattern), "", "")
-			for _, difference := range apitest.AnswerDifferences(hidden, missing, rig.Private.MissingAs(comments[rig.Private.Project])) {
-				t.Errorf("GET %s, %s: the private project's document %s", pattern, caller.Name, difference)
+	compare := func(patterns []string, private, public, none testserver.DocumentPlace) {
+		t.Helper()
+		for _, pattern := range patterns {
+			for _, caller := range rig.DeniedCallers(t) {
+				hidden := rig.Answer(caller, http.MethodGet, target(private, pattern), "", "")
+				missing := rig.Answer(caller, http.MethodGet, target(none, pattern), "", "")
+				for _, difference := range apitest.AnswerDifferences(hidden, missing, private.MissingAs(comments[private.Project])) {
+					t.Errorf("GET %s, %s: the private project's document %s", pattern, caller.Name, difference)
+				}
 			}
-		}
-		missing := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target(testserver.MissingPlace, pattern), nil, apitest.UnlistedPerson)
-		missingBody := apitest.ReadTimeField.ReplaceAllString(missing.Body.String(), "")
-		for _, reader := range []struct {
-			who   string
-			place testserver.DocumentPlace
-			login string
-		}{
-			{"the private project's owner", rig.Private, apitest.BrokerTestPerson},
-			{"the person its access list names", rig.Private, apitest.ListedPerson},
-			{"the unlisted person, for the public project's document,", rig.Public, apitest.UnlistedPerson},
-		} {
-			read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target(reader.place, pattern), nil, reader.login)
-			if read.Code == missing.Code && apitest.ReadTimeField.ReplaceAllString(read.Body.String(), "") ==
-				reader.place.MissingAs(comments[reader.place.Project]).Replace(missingBody) {
-				t.Errorf("GET %s: %s is answered as for a missing document: %d %s", pattern, reader.who, read.Code, strings.TrimSpace(read.Body.String()))
+			missing := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target(none, pattern), nil, apitest.UnlistedPerson)
+			missingBody := apitest.ReadTimeField.ReplaceAllString(missing.Body.String(), "")
+			for _, reader := range []struct {
+				who   string
+				place testserver.DocumentPlace
+				login string
+			}{
+				{"the private project's owner", private, apitest.BrokerTestPerson},
+				{"the person its access list names", private, apitest.ListedPerson},
+				{"the unlisted person, for the public project's document,", public, apitest.UnlistedPerson},
+			} {
+				read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target(reader.place, pattern), nil, reader.login)
+				if read.Code == missing.Code && apitest.ReadTimeField.ReplaceAllString(read.Body.String(), "") ==
+					reader.place.MissingAs(comments[reader.place.Project]).Replace(missingBody) {
+					t.Errorf("GET %s: %s is answered as for a missing document: %d %s", pattern, reader.who, read.Code, strings.TrimSpace(read.Body.String()))
+				}
 			}
 		}
 	}
+	compare(graphDocumentReads, rig.Private, rig.Public, testserver.MissingPlace)
+
+	unwritten, missing := rig.Private, testserver.MissingPlace
+	unwritten.DocumentSlug, missing.DocumentSlug = "verification-md", "verification-md"
+	callers := rig.DeniedCallers(t)
+	before := map[string]*httptest.ResponseRecorder{}
+	for _, pattern := range issueAddressReads {
+		for _, caller := range callers {
+			before[pattern+caller.Name] = rig.Answer(caller, http.MethodGet, target(unwritten, pattern), "", "")
+		}
+	}
+	verification := func(place testserver.DocumentPlace) testserver.DocumentPlace {
+		t.Helper()
+		written := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+place.Issue, "verification.md", "# Verification\n\nThe checks of "+place.Project+" hold.\n")
+		place.Document, place.DocumentSlug = written.Artifact.ID, written.Artifact.Slug
+		return place
+	}
+	private, public := verification(rig.Private), verification(rig.Public)
+	testserver.AwaitSettled(t, rig.Database, private.Document, public.Document)
+	if private.DocumentSlug != unwritten.DocumentSlug {
+		t.Fatalf("the issue's document has the slug %s, want %s, which was asked for before it was written", private.DocumentSlug, unwritten.DocumentSlug)
+	}
+	for _, pattern := range issueAddressReads {
+		for _, caller := range callers {
+			after := rig.Answer(caller, http.MethodGet, target(private, pattern), "", "")
+			for _, difference := range apitest.AnswerDifferences(after, before[pattern+caller.Name], strings.NewReplacer()) {
+				t.Errorf("GET %s, %s: the private project's document, once it is written, %s", pattern, caller.Name, difference)
+			}
+		}
+	}
+	compare(issueAddressReads, private, public, missing)
+	compare(issueIDReads, private, public, missing)
 }
 
 // TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject: a reader's sealed ETag

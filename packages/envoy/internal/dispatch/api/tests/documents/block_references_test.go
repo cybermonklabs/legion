@@ -586,7 +586,7 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 		if reached != want {
 			t.Fatalf("%s: closure of %s reaches %s %d times, want %d", stage, ops.Key, specRef, reached, want)
 		}
-		links := apitest.ReadBlockLinks(t, handler, notesRef, specRef).Links
+		links := apitest.ReadBlockLinks(t, handler, notesRef, specRef)
 		if len(links) != want || listed && (links[0].From.Document != notesRef || links[0].To.ID != nodeID) {
 			t.Fatalf("%s: block links from the notes to %s = %#v, want %d to the block", stage, specRef, links, want)
 		}

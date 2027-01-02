@@ -253,7 +253,6 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 				visible.Document = quoting.Artifact.ID
 				p.settled(quoting.Artifact.ID)
 				from := "dispatch://" + apitest.SightSeen + "/artifact/" + quoting.Artifact.Slug
-				p.ask("/block-links", url.Values{"from": {from}, "to": {document}})
 				p.ask("/references", url.Values{"from": {from}})
 			}
 			p.ask("/reference-targets", url.Values{"ref": {address}})
@@ -443,7 +442,7 @@ func (p sightPlanter) plantReasoned() sightReasoned {
 					apitest.SightCall{Target: version + block, Sent: []string{written.Artifact.ID, "planted51callout"}, Held: written.Artifact.ID})
 			}
 		}
-		p.ask("/block-links", url.Values{"from": {document}, "to": {reasoned.spec}})
+		p.ask("/references", url.Values{"from": {document}})
 	}
 	p.f.Plant("planted51check", "the block id of a check that serves the requirement", issue.Key+", verification.md")
 	p.f.Plant("planted51callout", "the block id of a note that cites the requirement and the question", issue.Key+", verification.md")

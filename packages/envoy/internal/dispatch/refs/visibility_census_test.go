@@ -10,19 +10,16 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func TestTheTupleRuleNamesEveryNodeKindAsATarget(t *testing.T) {
@@ -77,9 +74,8 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			strings.Join(problems, "\n  "), resolved, declared)
 	}
 
-	linked := seedBlockLink(t, ctx, database)
 	listed := seedReferencedByLinks(t, ctx, database)
-	families := graphReads(t, WithResultNodes(ctx), database, linked, listed)
+	families := graphReads(t, WithResultNodes(ctx), database, listed)
 	var (
 		recorded = map[string]bool{}
 		finished int
@@ -275,7 +271,7 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	return reads
 }
 
-func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked, listed string) []graphReadFamily {
+func graphReads(t *testing.T, ctx context.Context, database *store.Store, listed string) []graphReadFamily {
 	who := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -377,15 +373,6 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	family("OwedBlockNode", func(recorder *recordingQueryer, record recordCall) {
 		record("OwedBlockNode", "OwedBlockNode of a block of CORE-1/spec", func() error {
 			_, _, err := OwedBlockNode(ctx, recorder, who, "CORE-1/spec#no-such-block")
-			return err
-		})
-	})
-	family("BlockLinks", func(recorder *recordingQueryer, record recordCall) {
-		record("BlockLinks", "BlockLinks within the linked document", func() error {
-			links, err := BlockLinks(ctx, recorder, who, linked, linked)
-			if err == nil && len(links) != 1 {
-				err = fmt.Errorf("the linked document lists %d block links, want its one: with no link to list the read never reaches the loader that binds its predicate", len(links))
-			}
 			return err
 		})
 	})
@@ -637,35 +624,6 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 		})
 	})
 	return families
-}
-
-func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) string {
-	t.Helper()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the block link seed: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	createReferenceProject(t, tx, "LINK")
-	artifact, _ := createReferenceArtifact(t, tx, "", "LINK", "links-md")
-	const source = "See dispatch://LINK/artifact/links-md#b-target.\n"
-	markdown := source + "The target.\n"
-	blocks := []pmdoc.BlockOffset{
-		{ID: "source", Type: "paragraph", From: 0, To: len(source)},
-		{ID: "target", Type: "paragraph", From: len(source), To: len(markdown)},
-	}
-	located := text.ExtractAt(markdown, text.NewOrigins("https://dispatch.example"))
-	_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
-	if err != nil {
-		t.Fatalf("index the linked document: %v", err)
-	}
-	if err := graphstore.Caused(ctx, tx, write, graphstore.NoEvent); err != nil {
-		t.Fatalf("append what the linked document's index stated: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the block link seed: %v", err)
-	}
-	return artifact
 }
 
 func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.Store) string {

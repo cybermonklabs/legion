@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `GET /api/v1/block-links`, which answers `410 API_V1_ENDED`, or `GET /api/v2/block-links`, which answers `410 API_ROUTE_ENDED`. Read `GET /api/v2/references?from=<the citing document>` in place of both. It lists that document's links to blocks, issues, asks and other nodes alike, 50 to a page unless `limit` asks for up to 200: read every page, and keep the items whose `node.document` is the cited document. In such an item `node` is the cited block, and `block` is the citing block, left out where the link is one of the document as a whole. An item has no `created_version`: its `created_at` is the time of the version that first held the link, and `GET /api/v2/artifacts/{id}/versions` lists the versions with their times. `?from=` leaves out a link whose target moved; `?to=` with the address as cited, without its `@v` part, answers it.
+time: 2027-01-01T06:00:00Z
+custom:
+    Issue: INFRA-10464

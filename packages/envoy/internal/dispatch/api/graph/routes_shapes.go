@@ -19,8 +19,3 @@ type referenceQuestionsQuery struct {
 	Kind string `query:"kind" enum:"artifact,ask,comment,message"`
 	ID   string `query:"id"`
 }
-
-type blockLinksQuery struct {
-	From string `query:"from"`
-	To   string `query:"to"`
-}

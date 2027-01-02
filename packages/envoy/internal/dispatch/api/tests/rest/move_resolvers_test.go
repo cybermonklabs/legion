@@ -5,6 +5,7 @@ package rest_test
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
@@ -173,14 +174,20 @@ func TestEachResolverFollowsAMove(t *testing.T) {
 			cite("to-ask-0"), node.Kind, node.ID, node.Text, node.Ref, askID, wantAsk.Text, wantAsk.Ref)
 	}
 
-	links := apitest.ReadBlockLinks(t, handler, citingRef, "dispatch://"+issue.Key+"/spec").Links
-	reached := map[string]bool{}
-	for _, link := range links {
-		reached[link.To.Kind+":"+link.To.ID] = true
-	}
-	if len(links) != 3 || !reached["block:"+shipItKey] || !reached["block:"+holdItKey] || !reached[graphstore.KindAsk+":"+askID] {
-		t.Fatalf("the block links from %s to the spec are %#v, want one to %s, one to %s and one to the ask %s, and none through the cycle or the chain of nine",
-			citingRef, links, shipItKey, holdItKey, askID)
+	for _, cited := range []struct{ block, kind, id string }{
+		{"old-one", refs.BlockNodeKind, shipItKey}, {"eight-0", refs.BlockNodeKind, holdItKey}, {"to-ask-0", graphstore.KindAsk, askID},
+	} {
+		answer := apitest.GraphEdges(t, handler, url.Values{"to": {cite(cited.block)}})
+		citedBy := 0
+		for _, edge := range answer.Edges {
+			if edge.Kind == "mentions" && edge.Node.Document == citingRef {
+				citedBy++
+			}
+		}
+		if answer.Node.Kind != cited.kind || answer.Node.ID != cited.id || citedBy != 1 {
+			t.Fatalf("GET /api/v1/references?to=%s names %s %s with %d links from blocks of %s, want %s %s with one: %#v",
+				cite(cited.block), answer.Node.Kind, answer.Node.ID, citedBy, citingRef, cited.kind, cited.id, answer.Edges)
+		}
 	}
 
 	for block, wantSpec := range map[string]bool{"old-one": true, "eight-0": true, "to-ask-0": true, "cycle-a": false, "nine-0": false} {

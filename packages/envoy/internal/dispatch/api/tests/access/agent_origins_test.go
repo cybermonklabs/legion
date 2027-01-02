@@ -219,7 +219,7 @@ func (rig *originRig) reads() []originRead {
 			originRead{path: version + "/issues/" + rig.issue + "/collaborators", names: everyone},
 			originRead{path: version + "/reference-targets?" + targets.Encode(), names: everyone},
 			originRead{path: version + "/references?" + url.Values{"to": {berthsAddress}}.Encode(), names: everyone},
-			originRead{path: version + "/block-links?" + url.Values{"from": {cranesAddress}, "to": {berthsAddress}}.Encode(), names: everyone},
+			originRead{path: version + "/references?" + url.Values{"from": {cranesAddress}}.Encode(), names: everyone},
 			originRead{path: version + "/issues?project=" + apitest.BrokerTestProject, names: claimant})
 	}
 	return append(reads,

@@ -82,7 +82,7 @@ func RequireFacts(t *testing.T, what string, node model.GraphNode, want NodeFact
 	}
 }
 
-func RequireFactKeys(t *testing.T, what string, node map[string]json.RawMessage) {
+func requireFactKeys(t *testing.T, what string, node map[string]json.RawMessage) {
 	t.Helper()
 	for _, key := range []string{"made_by", "made_at", "changed_by", "changed_at", "parent", "parent_version", "state", "visibility"} {
 		value, present := node[key]
@@ -122,11 +122,11 @@ func ReadGraph(t *testing.T, handler http.Handler, query url.Values) model.Graph
 	if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
 		t.Fatalf("decode %s: %v", response.Body.String(), err)
 	}
-	RequireFactKeys(t, query.Encode(), raw.Node)
+	requireFactKeys(t, query.Encode(), raw.Node)
 	for _, edge := range raw.Edges {
-		RequireFactKeys(t, query.Encode()+" edge", edge.Node)
+		requireFactKeys(t, query.Encode()+" edge", edge.Node)
 		if edge.Block != nil {
-			RequireFactKeys(t, query.Encode()+" edge block", edge.Block)
+			requireFactKeys(t, query.Encode()+" edge block", edge.Block)
 		}
 	}
 	return DecodeBody[model.GraphReferences](t, response)

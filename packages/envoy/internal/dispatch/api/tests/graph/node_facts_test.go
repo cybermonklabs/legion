@@ -4,7 +4,6 @@ package graph_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -252,34 +251,16 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 
 	rollout := testserver.UploadIssueDocument(t, handler, child.Key, "rollout.md", "Ship per "+blockRef+".\n")
 	rolloutRef := "dispatch://" + child.Key + "/artifact/" + rollout.Slug
-	response := apitest.BlockLinksRequest(t, handler, url.Values{"from": {rolloutRef}, "to": {specRef}})
-	apitest.Succeeded(t, "GET /api/v1/block-links", response)
-	var raw struct {
-		From  map[string]json.RawMessage `json:"from"`
-		To    map[string]json.RawMessage `json:"to"`
-		Links []struct {
-			From map[string]json.RawMessage `json:"from"`
-			To   map[string]json.RawMessage `json:"to"`
-		} `json:"links"`
+	for _, document := range []string{rolloutRef, specRef} {
+		requireSameNode(t, "?from="+document, apitest.ReadGraph(t, handler, url.Values{"from": {document}}).Node, apitest.ReadNode(t, handler, document))
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
-		t.Fatalf("decode block links %s: %v", response.Body.String(), err)
+	links := apitest.ReadBlockLinks(t, handler, rolloutRef, specRef)
+	if len(links) != 1 {
+		t.Fatalf("links from rollout.md to the spec = %#v, want one", links)
 	}
-	apitest.RequireFactKeys(t, "block-links from", raw.From)
-	apitest.RequireFactKeys(t, "block-links to", raw.To)
-	for _, link := range raw.Links {
-		apitest.RequireFactKeys(t, "block-links links[].from", link.From)
-		apitest.RequireFactKeys(t, "block-links links[].to", link.To)
-	}
-	links := apitest.DecodeBody[model.BlockLinks](t, response)
-	requireSameNode(t, "block-links from", links.From, apitest.ReadNode(t, handler, rolloutRef))
-	requireSameNode(t, "block-links to", links.To, apitest.ReadNode(t, handler, specRef))
-	if len(links.Links) != 1 {
-		t.Fatalf("links from rollout.md to the spec = %#v, want one", links.Links)
-	}
-	for _, link := range links.Links {
-		requireSameNode(t, "block-links links[].from", link.From, apitest.ReadNode(t, handler, link.From.Ref))
-		requireSameNode(t, "block-links links[].to", link.To, apitest.ReadNode(t, handler, link.To.Ref))
+	for _, link := range links {
+		requireSameNode(t, "the citing block of a link from rollout.md", link.From, apitest.ReadNode(t, handler, link.From.Ref))
+		requireSameNode(t, "the cited block of a link from rollout.md", link.To, apitest.ReadNode(t, handler, link.To.Ref))
 	}
 }
 

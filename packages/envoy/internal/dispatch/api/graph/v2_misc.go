@@ -6,52 +6,13 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-type blockLinksV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	From           string `query:"from"`
-	To             string `query:"to"`
-}
-
-type blockLinksV2 struct {
-	From                       model.GraphNode `json:"from"`
-	To                         model.GraphNode `json:"to"`
-	core.Page[model.BlockLink] `dispatch:"private"`
-}
-
-func (s *Server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	caller, err := s.GraphReader(r.Context(), caller)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	query := core.V2Query[blockLinksV2Query](r)
-	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	links, err := refs.BlockLinks(r.Context(), s.Deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], Page: core.PageOf(links, query.PageQuery)})
-}
 
 type referenceTargetsV2Query struct {
 	core.PageQuery `dispatch:"private"`

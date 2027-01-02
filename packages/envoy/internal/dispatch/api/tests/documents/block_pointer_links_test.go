@@ -107,7 +107,7 @@ func testASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
 	if atR1 != 1 {
 		t.Fatalf("the spec's links at r1 from the claim = %d, want 1 serves edge", atR1)
 	}
-	links := apitest.ReadBlockLinks(t, handler, checksRef, specRef).Links
+	links := apitest.ReadBlockLinks(t, handler, checksRef, specRef)
 	if len(links) != 1 || links[0].Kind != "serves" || links[0].From.BlockID != "c1" || links[0].To.BlockID != "r1" {
 		t.Fatalf("block links from checks.md to the spec = %#v, want c1 serves r1", links)
 	}
@@ -116,7 +116,7 @@ func testASavedBlockPointerIsALinkNamedByItsAttribute(t *testing.T) {
 		t.Fatalf("upload the claim with no pointer: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireEdgeSources(t, "links to r1 once the claim points at nothing", apitest.GraphEdges(t, handler, url.Values{"to": {r1}}).Edges)
-	if links := apitest.ReadBlockLinks(t, handler, checksRef, specRef).Links; len(links) != 0 {
+	if links := apitest.ReadBlockLinks(t, handler, checksRef, specRef); len(links) != 0 {
 		t.Fatalf("block links once the claim points at nothing = %#v, want none", links)
 	}
 }
@@ -235,7 +235,7 @@ func testABlockPointerIsListedOnlyWhileItsTargetHasAnAllowedType(t *testing.T) {
 		default:
 			requireReferenceNotFound(t, handler, url.Values{"to": {r1}}, `no block "r1" in `+specRef)
 		}
-		if links := apitest.ReadBlockLinks(t, handler, checksRef, specRef).Links; len(links) != want || listed && links[0].Kind != "serves" {
+		if links := apitest.ReadBlockLinks(t, handler, checksRef, specRef); len(links) != want || listed && links[0].Kind != "serves" {
 			t.Fatalf("%s: block links from checks.md to the spec = %#v, want %d serves link", stage, links, want)
 		}
 		toR1 := 0
