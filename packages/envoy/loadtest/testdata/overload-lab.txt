@@ -1,11 +1,11 @@
 # Lines of overload.sh lab: shell, each run once.
 o install base
 RUN_WARMUP=3m o run lab-3 6.95 search=4m@1
-session_rows
+session_rows; look lab-3
 RUN_WARMUP=1m o run lab-4 10.42 reference=3m@1,overload=4m@2,after=4m@1
 session_rows; look lab-4
 o install head
 RUN_WARMUP=3m o run lab-5 6.95 search=4m@1
-session_rows
+session_rows; look lab-5
 RUN_WARMUP=1m o run lab-6 10.42 reference=3m@1,overload=4m@2,after=4m@1
 session_rows; look lab-6

@@ -537,6 +537,7 @@ look() {
   to=$(stat -c %Y "$RUNS/$1/verdict.json")
   python3 -I "$here/job/overload_lab.py" sessions "$OVERLOAD_OUT" "$from" "$to" || true
   python3 -I "$here/job/overload_lab.py" statements "$OVERLOAD_OUT" "$from" "$to" || true
+  python3 -I "$here/job/overload_lab.py" session-writes "$OVERLOAD_OUT" "$from" "$to" || true
 }
 
 # session_rows: the rows that Dispatch keeps for sessions, and the writes of them since Postgres counts.

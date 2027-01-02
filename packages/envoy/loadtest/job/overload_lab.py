@@ -2,6 +2,7 @@
 
 overload_lab.py sessions OUT FROM TO   each minute of a run: how many sessions stood in each state on average
 overload_lab.py statements OUT FROM TO the statements with the most time between two moments
+overload_lab.py session-writes OUT FROM TO the same for the statements that record a session
 overload_lab.py stacks FILE            the goroutines of a profile (debug=2), grouped by where they stand
 FROM and TO are seconds since 1970. OUT holds what the watcher beside the Job wrote.
 """
@@ -27,7 +28,10 @@ def sessions(out, start, end):
             print(f"  {total / len(readings[minute]):6.1f}  {app} | {state} | {wait} | {query}")
 
 
-def statements(out, start, end):
+SESSION_WRITES = r"session_owners|agent_sessions|with credential as|pg_advisory_xact_lock\(hashtext"
+
+
+def statements(out, start, end, like=""):
     first, last, text = {}, {}, {}
     for line in open(f"{out}/watch-statements.tsv", errors="replace"):
         cells = line.rstrip("\n").split("\t")
@@ -37,7 +41,8 @@ def statements(out, start, end):
         first.setdefault(cells[1], numbers)
         last[cells[1]], text[cells[1]] = numbers, cells[-1]
     grown = {q: (last[q][0] - first[q][0], last[q][1] - first[q][1]) for q in last}
-    for q, (calls, ms) in sorted(grown.items(), key=lambda kv: -kv[1][1])[:25]:
+    named = {q: n for q, n in grown.items() if re.search(like, text[q])}
+    for q, (calls, ms) in sorted(named.items(), key=lambda kv: -kv[1][1])[:25]:
         print(f"  {ms / 1000:8.1f} s {calls:9.0f} calls {ms / max(calls, 1):8.2f} ms  {text[q][:130]}")
 
 
@@ -59,4 +64,5 @@ if __name__ == "__main__":
     command, *rest = sys.argv[1:]
     {"sessions": lambda: sessions(rest[0], int(rest[1]), int(rest[2])),
      "statements": lambda: statements(rest[0], int(rest[1]), int(rest[2])),
+     "session-writes": lambda: statements(rest[0], int(rest[1]), int(rest[2]), SESSION_WRITES),
      "stacks": lambda: stacks(rest[0])}[command]()

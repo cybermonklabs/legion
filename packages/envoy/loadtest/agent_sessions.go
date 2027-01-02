@@ -139,14 +139,16 @@ func newAgentSessions(spread agentSessionSpread, multiple float64, run string) (
 	return s, nil
 }
 
-// measure counts from now on, with the load's multiple of production's at each moment.
+// measure counts from now on. multiple, where it is given, is the load's multiple of production's at each moment.
 func (s *agentSessions) measure(multiple func(time.Time) float64) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.multiple, s.unmeasured = multiple, s.started
+	if s.unmeasured = s.started; multiple != nil {
+		s.multiple = multiple
+	}
 	clear(s.sent)
 }
 
