@@ -40,8 +40,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 			return nil
 		}
 		if ctx.Value(authorityRetryKey{}) == nil {
-			saved, err := saveOwedEnvelope(ctx, in.pool, envelope.SourceEventID, envelope.Topic,
-				envelope.Payload, "", envelopeReceivedAt(envelope))
+			saved, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 0, 0, "", false)
 			if err != nil {
 				return fmt.Errorf("%w: %w", errGrantNotSaved, err)
 			}
@@ -80,6 +79,14 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 		"every_repository", event.EveryRepository, "installation_id", event.InstallationID, "github_user_id", event.GitHubUserID,
 		"generations_moved", ended.Repositories, "connections_ended", ended.Connections)
 	return nil
+}
+
+func (in *Intake) canMarkGrant() bool {
+	if in.pushes == nil {
+		return false
+	}
+	marker, reportsApp := in.pushes.(interface{ HasApp() bool })
+	return !reportsApp || marker.HasApp()
 }
 
 // markGrant marks, in one transaction with the claim of the grant's delivery, each architecture

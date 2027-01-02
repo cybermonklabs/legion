@@ -745,3 +745,81 @@ func (*blockedGrantMark) MarkGranted(ctx context.Context, tx pgx.Tx, _ int64, _ 
 	}
 	return errors.New("the test refuses the grant mark")
 }
+
+func TestACommittedAccessSaveWakesAnIdleRetryWorker(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	wake := hubtest.Wakes(t, &store.Store{Pool: pool}, AuthorityRetryChannel)[0]
+	testwait.Receive(t, "the authority retry LISTEN to begin", wake)
+	in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if wait, err := in.retryNextAuthority(ctx); wait >= 0 || err != nil {
+		t.Fatalf("the empty worker waited %s with error %v", wait, err)
+	}
+	envelope := authorityTestEnvelope(t, "committed-save", "privatized")
+	if _, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 1, 0, "refused", false); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the saved row's commit to wake the idle worker without an intake signal", wake)
+	if _, err := in.retryNextAuthority(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
+		t.Fatalf("the wake left generation=%d, effects=%d, notices=%d; want one of each", generation, effects, notices)
+	}
+}
+
+func TestAResultsOnlyHolderLeavesAGrantForAnAppHolder(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	grant := &contracts.Envelope{Source: "github", SourceEventID: "saved-grant",
+		Topic:   "notifications.github.unknown.unknown.installation",
+		Payload: `{"kind":"installation","action":"created","installation_id":"2","account":"acme"}`}
+	revocation := authorityTestEnvelope(t, "saved-revocation", "privatized")
+	in := &Intake{pool: pool, events: events.NewBroker(), pushes: &resultsOnlyGrantMarker{},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	for _, envelope := range []*contracts.Envelope{grant, revocation} {
+		if saved, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 0, 0, "", false); err != nil || !saved {
+			t.Fatalf("save %s: saved=%t error=%v", envelope.SourceEventID, saved, err)
+		}
+	}
+	if _, err := in.retryNextAuthority(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
+		t.Fatalf("the results-only holder left generation=%d, effects=%d, notices=%d; want only the revocation", generation, effects, notices)
+	}
+	if pending := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'saved-grant' and attempts = 0`); pending != 1 {
+		t.Fatalf("the results-only holder left %d untried grants, want one", pending)
+	}
+	imports := &recordingPushes{}
+	in.pushes = imports
+	if _, err := in.retryNextAuthority(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := imports.recordedReaches(); !slices.Equal(got, []recordedReach{{installationID: 2, account: "acme"}}) {
+		t.Fatalf("the App holder marked %+v, want the stored grant", got)
+	}
+}
+
+type resultsOnlyGrantMarker struct{ recordingPushes }
+
+func (*resultsOnlyGrantMarker) HasApp() bool { return false }
+
+func TestACommittedRevocationIsNotSavedAsExhausted(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	envelope := authorityTestEnvelope(t, "already-committed", "privatized")
+	if failures := in.route(ctx, envelope); len(failures) != 0 {
+		t.Fatal(failures)
+	}
+	if saved, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 30, 0, "commit reply lost", true); err != nil || saved {
+		t.Fatalf("last delivery reported saved=%t error=%v after the revocation had committed", saved, err)
+	}
+	if rows := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'already-committed'`); rows != 0 {
+		t.Fatalf("the already committed revocation left %d stopped rows, want none", rows)
+	}
+}

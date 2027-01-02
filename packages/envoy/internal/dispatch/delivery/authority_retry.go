@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// AuthorityRetryChannel wakes the intake after an operator changes a saved access event's retry time.
+// AuthorityRetryChannel wakes the intake when a saved access event is added or made due.
 const AuthorityRetryChannel = "dispatch_delivery_authority_retry"
 
 var authorityRetryKinds = []string{
@@ -53,20 +53,10 @@ func (in *Intake) settleAuthority(ctx context.Context, msg *natsgo.Msg, envelope
 	case errors.Is(failed.err, errGrantNotSaved):
 		saveErr = failed.err
 	case envelope.SourceEventID != "":
-		var fields struct{ Kind, Action string }
-		_ = json.Unmarshal([]byte(envelope.Payload), &fields)
-		saving, cancel := context.WithTimeout(ctx, in.tuning.messageTimeout)
-		defer cancel()
-		added, err := duty.ExecFenced(saving, in.pool, `
-			insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, last_error,
-				attempts, next_attempt_at, received_at)
-			values ($1, $2, $3, $4, $5, $6, $7,
-				case when $8 then 'infinity' else now() + $9::bigint * interval '1 microsecond' end,
-				coalesce($10::timestamptz, now())) on conflict (delivery_guid) do nothing`, envelope.SourceEventID, msg.Subject,
-			envelope.Payload, fields.Kind, fields.Action, failure, max(1, int64(delivered)), terminal,
-			in.tuning.headWriteRedeliverAfter.Microseconds(), nullableEnvelopeTime(envelope))
+		added, err := in.saveAuthorityEnvelope(ctx, envelope, msg.Subject, max(1, int64(delivered)),
+			in.tuning.headWriteRedeliverAfter, failure, terminal)
 		saveErr = err
-		if err == nil && added.RowsAffected() == 0 {
+		if err == nil && !added {
 			return deliverAcknowledge
 		}
 		if err == nil && !terminal {
@@ -93,6 +83,29 @@ func (in *Intake) settleAuthority(ctx context.Context, msg *natsgo.Msg, envelope
 	log.Error(eventGivenUpLine, "error", failure)
 	in.outcomes.count(partAuthority, outcomeGaveUp)
 	return deliverGiveUp
+}
+
+func (in *Intake) saveAuthorityEnvelope(ctx context.Context, envelope *listenerwire.Envelope, subject string,
+	attempts int64, delay time.Duration, failure string, terminal bool,
+) (bool, error) {
+	var fields struct{ Kind, Action string }
+	_ = json.Unmarshal([]byte(envelope.Payload), &fields)
+	saving, cancel := context.WithTimeout(ctx, in.tuning.messageTimeout)
+	defer cancel()
+	added, err := duty.ExecFenced(saving, in.pool, `
+		with saved as (
+			insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, last_error,
+				attempts, next_attempt_at, received_at)
+			select $1, $2, $3, $4, $5, $6, $7,
+				case when $8 then 'infinity' else now() + $9::bigint * interval '1 microsecond' end,
+				coalesce($10::timestamptz, now())
+			where not exists (select from applied_deliveries where delivery_id = $1 and effect = $11)
+			on conflict (delivery_guid) do nothing returning 1
+		)
+		select pg_notify($12, '') from saved`, envelope.SourceEventID, subject,
+		envelope.Payload, fields.Kind, fields.Action, failure, attempts, terminal,
+		delay.Microseconds(), nullableEnvelopeTime(envelope), effectGitHubAuthority, AuthorityRetryChannel)
+	return added.RowsAffected() != 0, err
 }
 
 func (in *Intake) wakeAuthorityRetries() {
@@ -170,8 +183,15 @@ func (in *Intake) retryNextAuthority(working context.Context) (time.Duration, er
 		select o.delivery_guid, o.subject, o.payload, coalesce(o.last_error, ''), o.attempts, o.received_at,
 		       extract(epoch from o.next_attempt_at - clock_timestamp())::double precision,
 		       exists (select from applied_deliveries where delivery_id = o.delivery_guid and effect = $2)
-		from delivery_owed_envelopes o where o.kind = any($1) and o.next_attempt_at < 'infinity'
-		order by o.next_attempt_at, o.owed_since, o.delivery_guid limit 1`, authorityRetryKinds, effectGitHubAuthority).
+		from delivery_owed_envelopes o
+		where o.kind = any($1) and o.next_attempt_at < 'infinity'
+			and ($3 or o.kind in ($4, $5)
+				or (o.kind = $6 and o.action in ('deleted', 'suspend'))
+				or (o.kind = $7 and o.action = 'removed'))
+		order by o.next_attempt_at, o.owed_since, o.delivery_guid limit 1`,
+		authorityRetryKinds, effectGitHubAuthority, in.canMarkGrant(),
+		githubauthorityevents.KindRepository, githubauthorityevents.KindAuthorization,
+		githubauthorityevents.KindInstallation, githubauthorityevents.KindInstallationRepositories).
 		Scan(&saved.id, &saved.subject, &saved.payload, &saved.lastError, &saved.attempts, &saved.received, &seconds, &applied)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return -1, nil
@@ -244,10 +264,13 @@ func (in *Intake) endAuthorityRetry(ctx context.Context, saved owedAuthority, fa
 		update delivery_owed_envelopes set next_attempt_at = 'infinity', last_error = $3
 		where delivery_guid = $1 and attempts = $2 and next_attempt_at < 'infinity'
 			and not exists (select from applied)`, saved.id, saved.attempts, failure, effectGitHubAuthority)
-	if err == nil && ended.RowsAffected() != 0 {
+	if err != nil {
+		return fmt.Errorf("record the stopped access event %q: %w", saved.id, err)
+	}
+	if ended.RowsAffected() != 0 {
 		in.tuning.log.Error(eventGivenUpLine, "delivery_guid", saved.id, "subject", saved.subject,
 			"part", partAuthority, "delivery", saved.attempts, "error", failure)
 		in.outcomes.count(partAuthority, outcomeGaveUp)
 	}
-	return err
+	return nil
 }
