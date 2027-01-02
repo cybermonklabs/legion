@@ -23,7 +23,7 @@ import (
 // holds: at the end of its transaction, or while it waits for a holder where it builds or drops an index concurrently,
 // which no transaction may. None takes ACCESS EXCLUSIVE on a relation of the held list, the tables that long reads hold,
 // but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a holder of each relation whose
-// saves or reads it holds up, and has to show one of the two lock forms (lockTrace).
+// saves or reads it holds up, and has to show one of the lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -126,6 +126,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101230813_drop_event_delivery_rollout": {},
 		"20270102035200_graph_edges_parts": {
 			"graph_edges": {"AccessExclusiveLock"},
+		},
+		"20270102051855_graph_tuples_moved_links_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
 	}
 
@@ -254,7 +257,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
+	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
 		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
@@ -279,7 +282,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
+		dropped := droppedRelations(t, ctx, runnerConn, standing)
+		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}
