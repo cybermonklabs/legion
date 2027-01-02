@@ -8,6 +8,8 @@ type issuesTestHooks struct{}
 
 func (*issuesTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
 
+func (*issuesTestHooks) AfterCloseWorkflowReadForAPI(context.Context, string) {}
+
 func (*issuesTestHooks) AfterCloseSettlementForAPI(context.Context, string) {}
 
 func (*issuesTestHooks) RunAfterStatusChangeStep(context.Context, int) {}

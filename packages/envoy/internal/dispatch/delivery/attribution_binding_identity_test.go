@@ -316,7 +316,7 @@ func TestTheRepositoryReadRecordsEachProjectsRepositoryIDOnce(t *testing.T) {
 	}
 	recorded("BOUND", 31)
 	id.Store(41)
-	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`, repo); err != nil {
+	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '25 hours' where repo = $1`, repo); err != nil {
 		t.Fatal(err)
 	}
 	recorded("BOUND", 31)

@@ -49,6 +49,7 @@ var (
 	closeCheckPendingRefusal = apicode.Refusal{Condition: apicode.CloseCheckNotPassed, Code: apicode.CloseCheckPending}
 	closeDefectRefusal       = apicode.Refusal{Condition: apicode.CloseDefectRecorded, Code: apicode.CloseDefectOpen}
 	closeAskRefusal          = apicode.Refusal{Condition: apicode.CloseAskNotSettled, Code: apicode.CloseAskOpen}
+	closeBranchRefusal       = apicode.Refusal{Condition: apicode.CloseBranchNotRead, Code: apicode.CloseDefaultBranchUnread}
 )
 
 func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record core.IssueCloseRecord) {

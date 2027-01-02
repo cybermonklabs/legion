@@ -115,7 +115,7 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 		core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestRepositoryIDOf(apitest.CloseRepo), "full_name": apitest.CloseRepo, "default_branch": "other"})
 	})
 	apitest.SeedExec(t, database, "age the stored default branch past the refresh interval",
-		`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`, apitest.CloseRepo)
+		`update repository_default_branches set read_at = now() - interval '25 hours' where repo = $1`, apitest.CloseRepo)
 	if err := delivery.RefreshRepositoryBranches(t.Context(), database.Pool, api.ServerDepsForTest(tour.Served).Events, api.ServerDepsForTest(tour.Served).GitHub); err != nil {
 		t.Fatalf("refresh the changed default branch: %v", err)
 	}

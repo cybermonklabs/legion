@@ -207,6 +207,10 @@ func RecordedDefaultBranchTipOf(window, branches string) string {
 	where t.repo = ` + branches + `.repo and t.base_ref = ` + branches + `.default_branch) end`
 }
 
+// RepositoryDefaultBranchReadAt is when the newest read of the repository's default branch began, by
+// the repository's read or the merge window's, over PullRequestDefaultBranchJoins.
+const RepositoryDefaultBranchReadAt = `greatest(b.read_at, r.read_at)`
+
 var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
 

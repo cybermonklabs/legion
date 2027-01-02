@@ -78,6 +78,7 @@ func AfterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSourc
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		github.Answer(r)
 		mux.ServeHTTP(w, r)
 	}})
 	options.GithubAPIBase = upstream

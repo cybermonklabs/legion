@@ -490,6 +490,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
 			return headWritten{}, err
 		}
+		if err := oweMergedRead(ctx, tx, head.Repo, head.Number); err != nil {
+			return headWritten{}, err
+		}
 	}
 	if head.Reopened && head.EventAt != nil {
 		if _, err := tx.Exec(ctx, `

@@ -15,6 +15,14 @@ WINDOW_CENSUS = ["TestGitHubReadinessCensusFitsItsBudget"]
 # keep
 PEERS_EVENT = ["TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt"]
 
+# Walks of every request path on two schedules, longer than a shard's minute on a loaded machine:
+# the pass's paths, and the paths with closes, each in a part of its own.
+# keep
+BRANCH_READS = ["TestRepositoryBranchReadsStayWithinMains"]
+
+# keep
+CLOSE_BRANCH_READS = ["TestRepositoryBranchReadsOfClosesStayWithinMains"]
+
 # gazelle:build_tags testhooks
 
 go_library(
@@ -379,6 +387,7 @@ go_test(
         "replay_cost_ordinary_path_test.go",
         "replay_cost_reruns_test.go",
         "replay_cost_snapshot_test.go",
+        "repository_branches_owed_test.go",
         "repository_branches_request_test.go",
         "repository_branches_test.go",
         "resolved_candidates_test.go",
@@ -480,7 +489,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT),
+        anchored(WINDOW_UNREAD + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT + BRANCH_READS + CLOSE_BRANCH_READS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -643,6 +652,36 @@ go_test_part(
     args = [
         "-test.run",
         anchored(PEERS_EVENT),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_branch_reads_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(BRANCH_READS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_close_branch_reads_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(CLOSE_BRANCH_READS),
     ],
     deadline = 60,
     shared = True,

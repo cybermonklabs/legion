@@ -188,8 +188,18 @@ type IssueCloseRequest struct {
 	Inclusions map[workflowstore.MergeInclusion]bool `json:"-" dispatch:"private"`
 	Sees       func(project string) bool             `json:"-" dispatch:"private"`
 	Record     *IssueCloseRecord                     `json:"-" dispatch:"private"`
+	Branches   CloseBranchReads                      `json:"-" dispatch:"private"`
 	// RechecksRefusal reports whether a repeat will judge the stored refusal again.
 	RechecksRefusal bool `json:"-" dispatch:"private"`
+}
+
+// CloseBranchReads is what a verified close's own reads of default branches found: the repositories
+// whose default branch it asked GitHub for, by lower-case name, those whose read failed, and the note
+// that the close's record gives as its reason.
+type CloseBranchReads struct {
+	Asked    map[string]bool  `json:"-" dispatch:"private"`
+	Failures map[string]error `json:"-" dispatch:"private"`
+	Note     string           `json:"-" dispatch:"private"`
 }
 
 // StoredAnswer reads the answer stored for a repeat that is judged again (RechecksRefusal). A
@@ -273,6 +283,7 @@ func CloseRevisionStaleReason(before model.Issue, expected int64) string {
 func (c *IssueCloseRequest) QueueClosed(b *store.WriteBatch, key string) {
 	record := IssueCloseRecord{Issue: key, RequestID: c.RequestID, ExpectedRevision: c.Expected, Actor: c.Actor,
 		Outcome: closeOutcomeClosed, RequestReason: c.Reason}
+	record.Reason = c.Branches.Note
 	if c.Cancelled {
 		record.Reason = c.Reason
 	}

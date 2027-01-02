@@ -63,6 +63,8 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a settlement whose older completion times were not read", partMergeWindow, fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowLegacyUnread), handBack, handBack},
 		{"a merge group event that was not recorded", partMergeGroup, context.DeadlineExceeded, handBack, giveUp},
 		{"a merge group event that another writer's row refuses", partMergeGroup, refusal(pgerrcode.UniqueViolation), handBack, giveUp},
+		{"a default-branch run whose owed read was not recorded", partDefaultBranch, context.DeadlineExceeded, handBack, giveUp},
+		{"a default-branch run whose payload cannot be read", partDefaultBranch, errMalformedPayload, giveUp, giveUp},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

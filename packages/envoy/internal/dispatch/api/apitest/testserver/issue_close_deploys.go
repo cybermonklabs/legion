@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,7 +88,14 @@ func LiveDeployCheck(program string) string {
 
 func NewCloseDeployRig(t *testing.T, program string, sampled, exact bool) CloseDeployRig {
 	t.Helper()
-	rig := CloseDeployRig{AfterMergeRig: NewAfterMergeRig(t)}
+	return NewCloseDeployRigWithSource(t, nil, program, sampled, exact)
+}
+
+// NewCloseDeployRigWithSource is NewCloseDeployRig on a server that reads GitHub through source alone,
+// without the App (NewAfterMergeRigWithSource); a nil source is the App.
+func NewCloseDeployRigWithSource(t *testing.T, source githubapp.RepositoryTokenSource, program string, sampled, exact bool) CloseDeployRig {
+	t.Helper()
+	rig := CloseDeployRig{AfterMergeRig: NewAfterMergeRigWithSource(t, source)}
 	checks := LiveDeployCheck(program)
 	if exact {
 		checks += "\n:::check{#branch when=\"after_merge\"}\nThe repaired gateway answers.\n:::\n"

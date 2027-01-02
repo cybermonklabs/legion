@@ -38,6 +38,8 @@ var (
 	CloseDefectOpen      = v2Only("CLOSE_DEFECT_OPEN", http.StatusConflict, "A defect still needs tasks, for example a recorded task defect or an unretracted failing check result recorded after the issue's verified close. At least one task must name each defect, and every task naming it must be delivered or cancelled with a recorded reason, so the issue stays open.")
 	CloseAskOpen         = v2Only("CLOSE_ASK_OPEN", http.StatusConflict, "The issue has an ask that is still open, neither answered nor resolved, so the issue stays open.")
 	CloseRequestReused   = v2Only("CLOSE_REQUEST_REUSED", http.StatusConflict, "The request_id already names a close with a different actor, expected revision or reason. Nothing changed; send a new request_id.")
+
+	CloseDefaultBranchUnread = v2Only("CLOSE_DEFAULT_BRANCH_UNREAD", http.StatusServiceUnavailable, "A merge that the close needs came more than an hour after Dispatch's last read of its repository's default branch, and the close's own read of the branch failed or is not due yet. Dispatch stores no answer to the request_id: ask again after the time the error names.")
 )
 
 var (

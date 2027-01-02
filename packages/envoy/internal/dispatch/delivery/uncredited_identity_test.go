@@ -113,7 +113,7 @@ func TestAPullRequestThatArrivesBeforeItsProjectsRepositoryIDGetsItsIssueOnceThe
 			r.want("once GitHub's answer named no id", nil, attributionRuleUncredited, false)
 
 			r.answers[deliveryRepo] = tc.projectID
-			r.exec(`update repository_default_branches set read_at = read_at - interval '2 hours'`)
+			r.exec(`update repository_default_branches set read_at = read_at - interval '25 hours'`)
 			r.branchPass()
 			r.want("once the project's id is recorded", nil, attributionRuleUncredited, tc.projectID == creditedRepository)
 			r.refresh()

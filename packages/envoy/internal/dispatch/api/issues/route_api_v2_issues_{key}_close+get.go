@@ -34,7 +34,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"as {rule, keys, count}, where keys names only what the reader may read and count is the number of those keys. A rule that something of another project holds has no key for it. A delivery blocker " +
 			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
 			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
-			"work. A check blocker lists Verification check block IDs. Its checks list names each outstanding check with its delivered merge and pull request when known. " + closeVerificationDescription +
+			"work. After those it lists each merged pull request (owner/repo#N) whose merge the close needs and that still waits for a read of its " +
+			"repository's default branch, as POST describes; this read reads no branch. A check blocker lists Verification check block IDs. " +
+			"Its checks list names each outstanding check with its delivered merge and pull request when known. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
 			"When a delivery is visible, verification lists the selected deliveries and each delivery's outstanding after-merge and default-branch checks. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +

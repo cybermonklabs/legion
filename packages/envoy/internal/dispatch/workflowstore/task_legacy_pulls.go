@@ -57,10 +57,21 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 // UndeliveredPositionalMerges reports selected tasks with a pull but no merge
 // at the head their current positional run passed.
 func (w *TaskWorkflow) UndeliveredPositionalMerges() []string {
+	missing, _ := w.positionalMerges()
+	return missing
+}
+
+// PositionalDeliveryPulls reports the protected pull requests that deliver the selected tasks of a
+// positional plan: each one merged at the head its task's current positional run passed.
+func (w *TaskWorkflow) PositionalDeliveryPulls() []*TaskPull {
+	_, delivered := w.positionalMerges()
+	return delivered
+}
+
+func (w *TaskWorkflow) positionalMerges() (missing []string, delivered []*TaskPull) {
 	if w.Plan == nil || w.Plan.TaskForm() {
-		return nil
+		return nil, nil
 	}
-	var missing []string
 	for _, task := range w.Plan.Tasks {
 		var roles []string
 		for _, word := range task.Steps {
@@ -87,12 +98,13 @@ func (w *TaskWorkflow) UndeliveredPositionalMerges() []string {
 		pull := latest.PullRequest
 		if latest.MadeByDaemon() && passed && pull != nil {
 			if merged := w.Pull(pull.Repo, pull.Number); merged != nil && merged.Protected && strings.EqualFold(merged.Head, head) {
+				delivered = append(delivered, merged)
 				continue
 			}
 		}
 		missing = append(missing, task.ID)
 	}
-	return missing
+	return missing, delivered
 }
 
 // LegacyMergedPull is the pull assigned before import. Head is empty until the merge is verified.

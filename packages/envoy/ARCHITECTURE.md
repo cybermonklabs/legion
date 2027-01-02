@@ -2214,7 +2214,21 @@ The six share one module, which pins their dependency versions, and one image; t
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
-  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or when the write of its answer fails.
+  The refresh rereads a repository once its last successful answer is a day old.
+  A repository owes a read sooner where a workflow run on its default branch has named another branch than the recorded one, or where a pull request merged into the recorded branch more than an hour after its last read.
+  The refresh reads an owed repository once its last read is an hour old and an hour has passed since the retry time of its last failed read: about 70 minutes after a failed read, and 2 hours after one that GitHub refused.
+  The intake records such a run, the listener's copy on the repository's `default_branch` subject, in `repository_default_branches.read_owed_at`, the write of a merged pull request's head records such a merge there, and a read that starts after it clears it.
+  A verified close waits while a merge that it needs came more than an hour after the last read of its repository's default branch (`delivery.MergesAwaitingBranchRead`), so a merge is judged against a branch read no more than an hour before it.
+  A merge is not needed where a delivered merge that does not wait meets its requirement: the same task's or planned step's merge, or any delivered merge where the plan requires none.
+  A close without a reason reads the branch itself (`delivery.ReadBranchForClose`) under the owed read's rule before it reads its checks, so it judges them once; the merge owes that read already, so the close adds none.
+  Where a merge comes to wait after that read and nothing else refuses the close, it reads the branch in the same way and judges again.
+  The refresh and the close each claim a read first, by setting the retry time 10 minutes ahead, as a failed read does, so owed reads and a close's own read together come at most once an hour; the read's answer then sets the retry time again.
+  The daily read is not held to that: while it fails, the refresh tries it again 10 minutes later, or an hour later where GitHub refuses the repository.
+  A read that a pass's deadline cuts short puts back the retry time that its claim replaced.
+  Where GitHub refused the last read (404 or 403, `repository_default_branch_read_retries.github_refused`), or no read succeeded within two hours of the merge, the merge waits no longer: the close counts it on the stored branch, and its record's reason says that it could not confirm the branch.
+  Otherwise it answers 503 `CLOSE_DEFAULT_BRANCH_UNREAD` and stores no answer, so the daemon's request ID, made from the issue and its revision, is judged again.
+  The close compares each delivered pull request's base with the repository's default branch after it reads the waits, so a branch write between its reads makes it judge again.
+  The refresh records a retry time when GitHub refuses a read, an hour later, or when the write of its answer fails.
   A repository without a recorded GitHub id goes first until it fails, and then the one that has waited longest.
   Where the time of its reads is over, only the first repository gets a retry time, so failing repositories cannot keep the others out.
   Another process's record of the branch ends the wait of a refused read, because the App then sees the repository, and leaves the wait of a failed write.

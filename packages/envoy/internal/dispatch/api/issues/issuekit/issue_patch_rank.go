@@ -28,11 +28,14 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil; {
 		written, err := s.writeIssueWithRank(ctx, call)
 		waited := errors.Is(err, store.ErrAcquireWait)
+		var unread *closeBranchesUnread
 		switch {
 		case waited && noConnection.IsZero():
 			noConnection = s.Clock().Now()
 		case waited:
 		case errors.Is(err, core.ErrCloseBranchesOld):
+		case errors.As(err, &unread) && call.Close != nil:
+			s.readCloseBranches(ctx, call.Close, unread.waits)
 		case errors.Is(err, core.ErrStaleCloseChecks):
 			changed++
 		default:

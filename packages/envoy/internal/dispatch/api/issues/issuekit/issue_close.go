@@ -86,7 +86,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	case c.Expected != record.Revision:
 		record.Refuse(apicode.CloseRevisionStale, core.CloseRevisionStaleReason(before, c.Expected))
 	default:
-		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil)
+		blockers, err := s.verifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil, closeBranchReadsOf(c), &c.Branches.Note)
 		if err != nil {
 			return false, err
 		}
@@ -120,7 +120,7 @@ func (s *Server) judgeRefusalAgain(ctx context.Context, tx pgx.Tx, before model.
 	read *verifiedCloseCheckRead, held core.IssueCloseRecord,
 ) (bool, error) {
 	if before.Status != "done" && c.Expected == int64(before.LastSeq) {
-		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil)
+		blockers, err := s.verifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions, nil, closeBranchReadsOf(c), &c.Branches.Note)
 		if err != nil {
 			return false, err
 		}
@@ -151,9 +151,9 @@ func (block closeBlock) Blocker() IssueCloseBlocker {
 	return IssueCloseBlocker{Rule: block.code.Name(), Keys: keys, Count: len(keys), Checks: block.checks}
 }
 
-func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *verifiedCloseCheckRead, sees func(string) bool,
+func (s *Server) closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *verifiedCloseCheckRead, sees func(string) bool,
 	inclusions map[workflowstore.MergeInclusion]bool,
-	verification *IssueCloseVerification,
+	verification *IssueCloseVerification, branches *core.CloseBranchReads, note *string,
 ) ([]closeBlock, error) {
 	checks := read.checks
 	var blocks []closeBlock
@@ -169,17 +169,19 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	if err != nil {
 		return nil, fmt.Errorf("read the delivery of %s: %w", before.Key, err)
 	}
+	s.Hooks.AfterCloseWorkflowReadForAPI(ctx, before.Key)
 	var open, intermediate, unprotected []string
 	var waitingForJoin []core.CloseDeliveryJoin
 	var mergeRepositories []string
-	protected := false
+	delivered := closeDeliveredPulls(workflow)
+	protected := len(delivered) > 0
 	for _, pull := range workflow.PullRequestsForClose() {
 		name := fmt.Sprintf("%s#%d", pull.Repository, pull.Number)
 		switch {
 		case pull.State == "open":
 			open = append(open, name)
 		case workflow.DeliveryMerge(&pull) != "":
-			protected = true
+			// closeDeliveredPulls lists it.
 		case pull.State == "merged":
 			intermediate = append(intermediate, name)
 			if joiner := workflow.PendingJoiner(&pull); joiner != "" {
@@ -198,11 +200,17 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, reason: reason})
 	}
 	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
+	branchWaits, err := closeBranchWaits(ctx, q, before.Key, workflow, delivered)
+	if err != nil {
+		return nil, err
+	}
 	var deliveryBlock *closeBlock
 	switch {
 	case len(missing) > 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: missing,
 			reason: fmt.Sprintf("%s stays open: %s", before.Key, strings.Join(deliveryReasons, " "))}
+	case len(branchWaits.holding) > 0:
+		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, reason: before.Key + " stays open:"}
 	case protected:
 	case len(intermediate) > 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: intermediate,
@@ -216,6 +224,13 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit, "+
 				"and it has no Verification check that can deliver document-only work.", before.Key)}
 	}
+	if len(branchWaits.holding) > 0 {
+		unread := closeWaitNames(branchWaits.holding)
+		deliveryBlock.reason += fmt.Sprintf(" Dispatch counts the merges of %s once it reads their repositories' default branches again: "+
+			"the last read began more than an hour before the merge.", strings.Join(unread, ", "))
+		deliveryBlock.keys = append(deliveryBlock.keys, unread...)
+	}
+	waitsOnly := deliveryBlock != nil && len(missing) == 0 && len(branchWaits.holding) > 0
 	if deliveryBlock != nil {
 		delivery := core.CloseDeliveryReason{Base: deliveryBlock.reason, Joins: waitingForJoin}
 		if len(waitingForJoin) > 0 {
@@ -232,7 +247,9 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 			delivery.UnknownDefaultBranches = unknown
 		}
 		deliveryBlock.reason = delivery.Render(sees)
-		blocks = append(blocks, *deliveryBlock)
+		if !waitsOnly {
+			blocks = append(blocks, *deliveryBlock)
+		}
 	}
 	merges := selectedCloseCheckMerges(workflow, workflow.TaskCloseMerge)
 	if verification != nil {
@@ -253,6 +270,9 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, checks: pending.deliveries,
 			reason: fmt.Sprintf("%s stays open: its checks %s have no standing pass.", before.Key, strings.Join(pending.named, ", "))})
 	}
+	if waitsOnly {
+		blocks = append(blocks, *deliveryBlock)
+	}
 	lateResults, err := core.RetainedCheckDefects(ctx, q, before.Key, nil, false)
 	if err != nil {
 		return nil, err
@@ -272,6 +292,19 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	if len(asks) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseAskOpen, keys: asks,
 			reason: fmt.Sprintf("%s stays open: its asks %s are neither answered nor resolved.", before.Key, strings.Join(asks, ", "))})
+	}
+	others := len(blocks)
+	if len(missing) == 0 && len(branchWaits.holding) > 0 {
+		others--
+	}
+	if note != nil {
+		*note = ""
+		if len(branchWaits.holding) == 0 {
+			*note = strings.Join(branchWaits.notes, " ")
+		}
+	}
+	if branches != nil && len(branchWaits.waits) > 0 && others == 0 {
+		return nil, branchWaits.judge(before.Key, branches)
 	}
 	return blocks, nil
 }
@@ -680,9 +713,22 @@ func (s *Server) confirmVerifiedCloseInputs(ctx context.Context, q core.Queryer,
 	return nil
 }
 
+// VerifiedCloseBlockers answers what blocks the issue's verified close now, in rule order, except that
+// a delivery block that only waits for reads of default branches comes after the check blocks, so a
+// close that waits for both is refused for its checks, which a repeat judges again. A merge that the
+// close needs and that waits for a read of its repository's default branch blocks it until GitHub
+// refuses that read or the wait ends (closeBranchWaits); a close without a reason reads the branch
+// itself before it reads its checks (closeBranchReadsOf).
 func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead,
 	sees func(string) bool, inclusions map[workflowstore.MergeInclusion]bool,
 	verification *IssueCloseVerification,
+) ([]closeBlock, error) {
+	return s.verifiedCloseBlockers(ctx, q, issue, read, sees, inclusions, verification, nil, nil)
+}
+
+func (s *Server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead,
+	sees func(string) bool, inclusions map[workflowstore.MergeInclusion]bool,
+	verification *IssueCloseVerification, branches *core.CloseBranchReads, note *string,
 ) ([]closeBlock, error) {
 	if err := s.confirmVerifiedCloseInputs(ctx, q, issue.Key, read); err != nil {
 		return nil, err
@@ -690,7 +736,7 @@ func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return nil, err
 	}
-	return closeBlockers(ctx, q, issue, read, sees, inclusions, verification)
+	return s.closeBlockers(ctx, q, issue, read, sees, inclusions, verification, branches, note)
 }
 
 type closeCheckList struct {

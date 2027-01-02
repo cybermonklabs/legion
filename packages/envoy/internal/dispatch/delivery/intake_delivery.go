@@ -412,7 +412,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 			owner, _, err := refs.SplitGitHubRepo(repo)
 			return err == nil && strings.EqualFold(contracts.SanitizeSubjectSegment(owner), tokens[2])
 		}))
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness {
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness && !defaultBranchRunSubject(tokens) {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -452,11 +452,17 @@ func subjectKey(subject string, tokens []string) string {
 		return "merge_group " + tokens[2] + "/" + tokens[3]
 	case contracts.GithubReadinessKind:
 		return "readiness " + tokens[2] + "/" + tokens[3]
+	case "default_branch":
+		return "default_branch " + tokens[2] + "/" + tokens[3]
 	case githubauthorityevents.KindRepository, githubauthorityevents.KindInstallation,
 		githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
 		return "github_authority " + tokens[2] + "/" + tokens[3]
 	}
 	return "workflow " + subject
+}
+
+func defaultBranchRunSubject(tokens []string) bool {
+	return len(tokens) == 9 && tokens[4] == "default_branch" && tokens[5] == "workflow"
 }
 
 func subjectNamesRepo(tokens []string, repo string) bool {

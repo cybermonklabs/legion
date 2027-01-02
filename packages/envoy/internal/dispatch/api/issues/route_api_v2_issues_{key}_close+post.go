@@ -48,7 +48,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"delivers, and the refusal names the undelivered task IDs. A task merges separately when merges is true. If merges " +
 			"is omitted, a task that produces work merges separately when no other task that produces work lists it in needs. " +
 			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
-			"recorded default branch. " +
+			"recorded default branch. A merge that the close needs and that came more than an hour after Dispatch's last read of that branch " +
+			"waits for a read. A merge is not needed where a delivered merge that does not wait meets its requirement: the merge of the same task " +
+			"or planned step, or any delivered merge where the plan requires none. A close without a reason reads the branch from GitHub itself before it reads its checks, " +
+			"no sooner than an hour after the repository's last read and an hour after the retry time of its last failed read, so it judges them once. " +
+			"Where a merge comes to wait after that read and nothing else refuses the close, it reads the branch in the same way and judges again. Where GitHub refused the repository's last read (404 or 403), or no read succeeded within 2 hours of the merge, " +
+			"Dispatch counts the merge on its stored record of the branch, and the closed record's reason says that it could not confirm the branch. " +
+			"Otherwise the close gives 503 CLOSE_DEFAULT_BRANCH_UNREAD, which names the failed or pending read and when to ask again, and Dispatch " +
+			"stores no answer to the request_id. A repeat that Dispatch rechecks reads the branch in the same way, and returns its stored record " +
+			"where that read fails or waits. A close with a reason, or one that another rule refuses, counts a merge that still waits as " +
+			"undelivered: CLOSE_DELIVERY_MISSING names it. A failed or pending check is named before a merge that only waits. " +
 			"Without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
 			"CLOSE_CHECK_PENDING. For verified close of an issue with a task plan, each after_merge or default_branch check needs a pass for each applicable delivered merge. " +
@@ -75,7 +84,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
-			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
+			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, closeBranchRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),
