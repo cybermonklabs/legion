@@ -898,6 +898,41 @@ func TestGateOffRoutineDebtDoesNotHoldDeliberateMail(t *testing.T) {
 	}
 }
 
+// TestGateOffRefusesARoutineSessionCopyBeforeItsPublisher pins the refusal in publishAutomaticCopy:
+// with DISPATCH_CONTROLLER_DELIVERY_GATE off, a routine copy to a session's subject is refused
+// before the publisher is asked, and its event keeps one attempt whose error names the gate, while
+// the issue's topic copy still goes out. The role tests above cannot tell this refusal from a
+// delivery authority that does not answer, since both leave the role's copy pending.
+func TestGateOffRefusesARoutineSessionCopyBeforeItsPublisher(t *testing.T) {
+	t.Parallel()
+	const session = "ses_gate_off_route"
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", new("session:"+session))
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000002", IssueKey: new("T-1"), Body: "for the route"}},
+	})
+	publisher := &countingPublisher{}
+	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker})
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatalf("scan the batch: %v", err)
+	}
+	subject := contracts.LegacyAgentSubject(session)
+	if attempted := publisher.attempted(); slices.Contains(attempted, subject) {
+		t.Errorf("the publisher was asked for %v, want no copy to %s while the gate is off", attempted, subject)
+	}
+	topic := contracts.DispatchIssueSubject("TT", "T-1", event.Type)
+	attempts, failure, destinations := eventState(t, database, event.ID)
+	if attempts != 1 || failure == nil || !strings.Contains(*failure, "DISPATCH_CONTROLLER_DELIVERY_GATE is off") || !slices.Equal(destinations, []string{topic}) {
+		t.Errorf("event %d has attempt_count %d, publish_error %s and published_destinations %v, want one attempt refused while the gate is off and %s reached",
+			event.ID, attempts, publishFailure(failure), destinations, topic)
+	}
+	if publishedAt(t, database, event.ID) != nil {
+		t.Errorf("event %d was published with its route's copy refused", event.ID)
+	}
+}
+
 func TestUnreadableControllerClaimsDoNotHoldDeliberateMail(t *testing.T) {
 	t.Parallel()
 	for _, corrupt := range []bool{false, true} {

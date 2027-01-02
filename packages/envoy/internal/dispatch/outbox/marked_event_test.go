@@ -918,7 +918,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 				t.Fatalf("read the events before the next take: %q", end)
 			}
 			since := scene.mark()
-			if end := next.scan(t.Context(), hold); end != (scanEnd{}) {
+			if end := next.scan(t.Context(), hold); end != (scanEnd{woken: end.woken}) {
 				t.Fatalf("the next holder's scan ended %+v", end)
 			}
 			calls, singles := scene.publisher.snapshot()

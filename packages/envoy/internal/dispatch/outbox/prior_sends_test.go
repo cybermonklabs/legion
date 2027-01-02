@@ -153,7 +153,7 @@ func TestAPausedHolderReadsNothingOnceItsHoldIsAnothers(t *testing.T) {
 			if calls, singles := scene.publisher.snapshot(); len(calls) != 0 || len(singles) != 0 {
 				t.Fatalf("the paused holder sent %d batches and %d single publishes beside its successor", len(calls), len(singles))
 			}
-			if end := current.scan(t.Context(), currentHold); end != (scanEnd{}) {
+			if end := current.scan(t.Context(), currentHold); end != (scanEnd{woken: end.woken}) {
 				t.Fatalf("the successor's scan ended %+v", end)
 			}
 			scene.requireOneCoveredBatch(t, 0, written)
@@ -315,8 +315,9 @@ func TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass(t *testing
 			testwait.Receive(t, "the batch's first message lost on the way", lost.Held())
 			row.end(t, scene.proxy, stop, acknowledgements, holds)
 			testwait.Receive(t, "the pass whose batch had no first answer to return", run.done)
-			if run.end != row.want {
-				t.Fatalf("the pass whose batch %s ended = %+v, want %+v", row.name, run.end, row.want)
+			want := row.want
+			if want.woken = run.end.woken; run.end != want {
+				t.Fatalf("the pass whose batch %s ended = %+v, want %+v", row.name, run.end, want)
 			}
 			calls, singles := scene.publisher.snapshot()
 			if len(calls) != 1 || len(calls[0].items) != 20 || calls[0].outcome.Sent != 1 || calls[0].outcome.Stored != 0 || len(singles) != 0 {
@@ -477,7 +478,7 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	}
 	scene.requireUnmarked(t, written)
 	again := next.mark()
-	if end := next.outbox.scan(t.Context(), hold); end != (scanEnd{}) {
+	if end := next.outbox.scan(t.Context(), hold); end != (scanEnd{woken: end.woken}) {
 		t.Fatalf("the successor's next scan ended %+v", end)
 	}
 	next.requireSentAlone(t, again, written)
@@ -513,7 +514,7 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 		t.Fatalf("the second take's read of the events before it ended %q", end)
 	}
 	before := scene.mark()
-	if end := scene.outbox.scan(t.Context(), again); end != (scanEnd{}) {
+	if end := scene.outbox.scan(t.Context(), again); end != (scanEnd{woken: end.woken}) {
 		t.Fatalf("the second take's scan ended %+v", end)
 	}
 	scene.requireSentAlone(t, before, written)

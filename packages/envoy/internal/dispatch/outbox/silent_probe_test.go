@@ -245,7 +245,8 @@ func TestAScanNamesNATSLostWhicheverOfItsLateProbesFails(t *testing.T) {
 			ended[row.ended] <- publisher.silentConnection.Probe(0)
 			close(ended[1-row.ended])
 
-			if got, want := testwait.Receive(t, "the scan to return", scanned), (scanEnd{natsLost: true, failed: true}); got != want {
+			got, want := testwait.Receive(t, "the scan to return", scanned), (scanEnd{natsLost: true, failed: true})
+			if want.woken = got.woken; got != want {
 				t.Fatalf("the scan ended %+v, want %+v", got, want)
 			}
 		})
@@ -268,7 +269,8 @@ func requireEndOnceAnotherBatchFails(t *testing.T, publisher *heldProbe, want sc
 	}
 	answer()
 
-	if got := testwait.Receive(t, "the scan to return", scanned); got != want {
+	got := testwait.Receive(t, "the scan to return", scanned)
+	if want.woken = got.woken; got != want {
 		t.Fatalf("the scan ended %+v, want %+v", got, want)
 	}
 }

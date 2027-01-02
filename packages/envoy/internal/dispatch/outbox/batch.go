@@ -187,13 +187,15 @@ func (e *batchEvent) skippedSubject(subject string) bool {
 
 // blocker is what held an event's send to a destination back: an earlier event of its owner that
 // had that destination unreached, or, on any key, the owner's topic family neither reached nor
-// refused for good; or whose list is incomplete and neither names nor reached it. It is either an
-// event of the batch, whose outcome then says when the held one is tried again - its send to the
-// destination failed or waits on a mention, or its topic send that this one waited for
-// (chainSend.after) failed, or its recipient read failed - or one that is not due, until its
-// nextAttempt. It is never the held event itself: the copies of one event have no order among
-// themselves, so the batch reads a blocker only for the owner's later events, and the outcome read
-// of one is always an outcome the batch has settled already (planChains, holdBack).
+// refused for good, or, on a routine key, the deliberate key of the same session unreached; or
+// whose list is incomplete and neither names nor reached it. It is either an event of the batch,
+// whose outcome then says when the held one is tried again - its send to the destination failed or
+// waits on a mention, or its send that this one waited for (chainSend.after,
+// chainSend.afterDeliberate) failed or waits on a mention, or its recipient read failed - or one
+// that is not due, until its nextAttempt. It is never the held event itself: the copies of one
+// event have no order among themselves, so the batch reads a blocker only for the owner's later
+// events, and the outcome read of one is always an outcome the batch has settled already
+// (planChains, holdBack).
 type blocker struct {
 	event *batchEvent
 	until *time.Time
@@ -228,8 +230,9 @@ const (
 	// send a fast batch handed to NATS that the pass stopped before it went again alone
 	// (sendChains).
 	lost
-	// held: an earlier send of the chain failed, or the earlier event's topic send this one waited
-	// for (chainSend.after) failed or was held back itself, so this one was not made.
+	// held: an earlier send of the chain failed, or the earlier event's send this one waited for
+	// (chainSend.after, chainSend.afterDeliberate) failed or was held back itself, so this one was
+	// not made.
 	held
 	// skipped: the batch decided to make no send to this destination at all - the copy of a
 	// comment whose mention's own intent delivered it to that session (decidePostIntentCopy, D4).
@@ -267,6 +270,13 @@ type chainSend struct {
 	// only once that one reached the topic family or was refused for good, and is held back when
 	// that one failed or was held back itself (planChains, sendChains).
 	after *chainSend
+	// afterDeliberate is, on a routine send (routineOutboxKey), the last send the batch makes for
+	// an earlier event of the owner on the deliberate key of the same session, nil when there is
+	// none: this send is made only once that one reached the session, was refused for good or was
+	// skipped, and is held back when that one failed, waits on a mention or was held back itself,
+	// so a routine copy never overtakes the owner's earlier deliberate mail to a session. No
+	// deliberate send waits for a routine one (planChains).
+	afterDeliberate *chainSend
 	// standIn is the envelope this send carries once NATS refused the event's own
 	// (standInEnvelope): the same event with its payload left out. It is set once, so a
 	// stand-in NATS refuses too settles the send refused.
@@ -296,6 +306,17 @@ type chainSend struct {
 func busHandedOff(err error) bool {
 	return !errors.Is(err, bus.ErrUnsent) && !errors.Is(err, bus.ErrAutomaticDeliveryNotStarted) &&
 		!errors.Is(err, bus.ErrAutomaticDeliveryIneligible)
+}
+
+// awaited is the send of another chain that this one waits for and that has not passed yet (after,
+// then afterDeliberate), nil when it waits for none.
+func (s *chainSend) awaited() *chainSend {
+	for _, earlier := range [...]*chainSend{s.after, s.afterDeliberate} {
+		if earlier != nil && !earlier.passed() {
+			return earlier
+		}
+	}
+	return nil
 }
 
 func (s *chainSend) envelope() contracts.Envelope {
@@ -445,8 +466,11 @@ func planMentionCopyOrder(ctx context.Context, deps Deps, events []*batchEvent) 
 // topic family or was refused for good (a refused topic send is never made again, so nothing is
 // left for the session to see first), its chain parked until then, and when the topic send failed
 // or was held back itself, the waiting send and the rest of its chain are held back by the same
-// event, as a failed send holds back the rest of its own chain. A topic send waits for no other
-// chain, so every such wait ends at an answer on the owner's topic chain, or when the batch stops.
+// event, as a failed send holds back the rest of its own chain. A routine send waits the same way
+// for the owner's earlier deliberate send to its session (chainSend.afterDeliberate), and is held
+// back also when that one waits on a mention. A topic send waits for no other chain, and a send on a
+// deliberate key waits for none but the topic send, so every such wait ends at an answer on the
+// owner's topic chain or on a deliberate chain, or when the batch stops.
 // A send that meets a lost connection, a reply path the fence found shut or a passed deadline
 // (bus.ErrUnavailable, which bus.ErrReplyPathShut wraps; bus.ErrWindowDeadline, the window
 // refusing a send past the publisher hold's deadline) stops the batch: no further send of any
@@ -507,8 +531,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	handed := newKeptHandovers()
 	stopped := false
 	var inflight []*chain
-	// parked are the chains whose next send waits for a topic send that has no answer yet
-	// (chainSend.after).
+	// parked are the chains whose next send waits for a send of another chain that has no answer yet
+	// (chainSend.awaited).
 	var parked []*chain
 	var outcomes []<-chan bus.BatchOutcome
 	window := deps.laneWindow()
@@ -558,9 +582,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// follow it on c, in order, each with the turn of the send before it (model.SendTurn), so its
 	// relay makes its listener send only once that one handed its turn on. It launches a send
 	// while fewer than chainRelayWindow sends from c.next on are launched, the send is an intent's,
-	// the topic send it waits for (chainSend.after) has passed, and the batch has not stopped, and
-	// stops at the first send that fails one of those. The loop reads each send it launched once it
-	// is its chain's next, and the end of sendChains reads each the loop left unread.
+	// the sends of other chains it waits for (chainSend.awaited) have passed, and the batch has not
+	// stopped, and stops at the first send that fails one of those. The loop reads each send it
+	// launched once it is its chain's next, and the end of sendChains reads each the loop left unread.
 	launchAhead := func(c *chain) {
 		if c.next >= len(c.sends) || c.sends[c.next].dest.intent == nil {
 			return
@@ -570,7 +594,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			if send.launchedAhead {
 				continue
 			}
-			if send.dest.intent == nil || (send.after != nil && !send.after.passed()) || stopped || ctx.Err() != nil {
+			if send.dest.intent == nil || send.awaited() != nil || stopped || ctx.Err() != nil {
 				return
 			}
 			send.turn = model.NewIntentSendTurn(c.sends[k-1].turn, send.dest.intent.ID)
@@ -592,7 +616,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			cut(c)
 			return
 		}
-		if send.after != nil && !send.after.passed() {
+		if send.awaited() != nil {
 			parked = append(parked, c)
 			return
 		}
@@ -714,25 +738,26 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		inflight = append(inflight, c)
 	}
-	// unpark takes on each parked chain whose topic send has its answer: on to its send when the
-	// topic send reached the topic family or was refused for good, and to its end when it failed or
-	// was held back, its sends held back by the event whose failed send stopped it, the topic send's
-	// own or the one that held it back. A batch that stopped makes no further send, so a parked
-	// chain then ends with its sends unsent: its next send waits for a topic send, so it was never
-	// launched ahead (launchAhead). The answer that ran it may also be the topic send an intent
-	// send behind a chain's next waits for, so each chain in flight then launches ahead what it now
-	// can.
+	// unpark takes on each parked chain whose awaited send (chainSend.awaited: the topic send, then
+	// on a routine key the earlier deliberate send to the session) has its answer: on to its send
+	// when both reached their destination, were refused for good or skipped, and to its end when one
+	// failed, waits on a mention or was held back, its sends held back by the event whose send
+	// stopped it, the awaited send's own or the one that held it back. A batch that stopped makes no
+	// further send, so a parked chain then ends with its sends unsent: its next send waits for
+	// another send, so it was never launched ahead (launchAhead). The answer that ran it may also be
+	// the send an intent send behind a chain's next waits for, so each chain in flight then launches
+	// ahead what it now can.
 	unpark := func() {
 		taken := parked
 		parked = parked[:0]
 		for _, c := range taken {
-			after := c.sends[c.next].after
+			after := c.sends[c.next].awaited()
 			switch {
 			case stopped || ctx.Err() != nil:
 				finish(c)
-			case after.passed():
+			case after == nil:
 				issue(c)
-			case after.state == failed:
+			case after.state == failed, after.state == waiting:
 				holdRest(c, after.event)
 			case after.state == held:
 				holdRest(c, after.heldBy)

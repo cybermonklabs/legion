@@ -102,7 +102,7 @@ func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testi
 	if recorded {
 		t.Fatalf("event %d has an owed_seq, which a record by the holder writes, want it null as it was appended: its record wrote where it must fail", event.ID)
 	}
-	if want := (scanEnd{natsLost: true, failed: true}); end != want {
+	if want := (scanEnd{natsLost: true, failed: true, woken: end.woken}); end != want {
 		t.Fatalf("the scan ended %+v, want %+v: NATS lost, with the record's failure marked beside it", end, want)
 	}
 }

@@ -91,7 +91,7 @@ func TestALaneBatchRecordedAfterItsHoldWasLostIsTimedWhenItsEventsAreSentAgain(t
 	if end := next.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the next holder's read of the events before its take ended %q", end)
 	}
-	if end := next.scan(t.Context(), unfenced{}); end != (scanEnd{}) {
+	if end := next.scan(t.Context(), unfenced{}); end != (scanEnd{woken: end.woken}) {
 		t.Fatalf("the next holder's scan ended %+v", end)
 	}
 	scene.assertPublishedWithoutAttempts(t, written)

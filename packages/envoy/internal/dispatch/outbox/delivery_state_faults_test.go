@@ -219,7 +219,7 @@ func TestStateOnlyABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	}
 	scene.requireUnmarked(t, written)
 	again := next.mark()
-	if end := next.outbox.scan(t.Context(), hold); end != (scanEnd{}) {
+	if end := next.outbox.scan(t.Context(), hold); end != (scanEnd{woken: end.woken}) {
 		t.Fatalf("the successor's next scan ended %+v", end)
 	}
 	next.requireSentAlone(t, again, written)
@@ -259,7 +259,7 @@ func TestStateOnlyABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *t
 		t.Fatalf("the second take's read of the events before it ended %q", end)
 	}
 	before := scene.mark()
-	if end := scene.outbox.scan(t.Context(), again); end != (scanEnd{}) {
+	if end := scene.outbox.scan(t.Context(), again); end != (scanEnd{woken: end.woken}) {
 		t.Fatalf("the second take's scan ended %+v", end)
 	}
 	scene.requireSentAlone(t, before, written)
@@ -369,7 +369,7 @@ func TestStateOnlyABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails
 	if row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil || len(row.destinations) != 0 || len(row.refused) != 0 {
 		t.Fatalf("the failed record left authoritative progress: %+v", row)
 	}
-	if want := (scanEnd{natsLost: true, failed: true}); end != want {
+	if want := (scanEnd{natsLost: true, failed: true, woken: end.woken}); end != want {
 		t.Fatalf("the scan ended %+v, want %+v", end, want)
 	}
 	deliveryWriteAssertEvents(t, database, "state-only", original, []model.Event{event})

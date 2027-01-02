@@ -589,6 +589,7 @@ func TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup(t *testing.T) {
 func TestARefusedOwnersSessionCopiesAloneAreKeptAsLate(t *testing.T) {
 	t.Parallel()
 	group := newOwnerGroup(t, 3, &countingPublisher{})
+	group.deps.ControllerDeliveryGate = true
 	group.deps.late = &lateCopies{store: group.database, kept: map[lateCopyKey]lateCopy{}}
 	if _, err := group.database.Pool.Exec(t.Context(), `update issues set route = 'session:s-' || number`); err != nil {
 		t.Fatal(err)
@@ -601,7 +602,28 @@ func TestARefusedOwnersSessionCopiesAloneAreKeptAsLate(t *testing.T) {
 		t.Fatalf("the batch came to %+v and %v, want the refusal and the two other owners' events published", end.result, end.err)
 	}
 	ids := eventNumbers(written)
-	group.requireRecords(t, ids, ids[:1], ids[1:2], ids[2:])
+	// Each owner's session copy is answered from publishAutomaticCopy's goroutine, so the owners are
+	// settled, and recorded, as their answers come in (publishBatch), and which of them share a record
+	// is not fixed. The flow is: the record that holds the refused owner's event is refused and, where
+	// it is a group, each owner of it is then recorded alone; every event is in one record beside those.
+	records := group.recorded()
+	at := slices.IndexFunc(records, func(record []int64) bool { return slices.Contains(record, ids[1]) })
+	if at < 0 {
+		t.Fatalf("the records wrote the events %v, want one with the refused owner's event %d", records, ids[1])
+	}
+	refusedGroup, later := records[at], slices.Clone(records[at+1:])
+	if len(refusedGroup) > 1 {
+		for _, id := range refusedGroup {
+			alone := slices.IndexFunc(later, func(record []int64) bool { return slices.Equal(record, []int64{id}) })
+			if alone < 0 {
+				t.Fatalf("the records wrote the events %v, want each owner of the refused group %v alone after it", records, refusedGroup)
+			}
+			later = slices.Delete(later, alone, alone+1)
+		}
+	}
+	if once := slices.Concat(slices.Concat(records[:at]...), refusedGroup, slices.Concat(later...)); !slices.Equal(slices.Sorted(slices.Values(once)), ids) {
+		t.Fatalf("the records wrote the events %v, want each of %v in one record beside the refused group's owners alone", records, ids)
+	}
 	group.requirePublished(t, false, written[1])
 	for _, number := range []int{1, 3} {
 		copied := contracts.LegacyAgentSubject(fmt.Sprintf("s-%d", number))
@@ -789,7 +811,7 @@ func TestAHoldLostAtTheRecordOfFastBatchesLeavesEachEventToGoAloneUnderItsID(t *
 	if ended := next.readPriorSends(t.Context()); ended != "" {
 		t.Fatalf("the next holder's read of the events before its take ended %q", ended)
 	}
-	if ended := next.scan(t.Context(), hold); ended != (scanEnd{}) {
+	if ended := next.scan(t.Context(), hold); ended != (scanEnd{woken: ended.woken}) {
 		t.Fatalf("the next holder's scan ended %+v", ended)
 	}
 	group.requirePublished(t, true, written...)
@@ -861,6 +883,7 @@ func TestEachOwnerOfAGroupKeepsItsMentionBeforeItsNextMessage(t *testing.T) {
 	t.Parallel()
 	publisher := &countingPublisher{}
 	group := newOwnerGroup(t, 2, publisher)
+	group.deps.ControllerDeliveryGate = true
 	if _, err := group.database.Pool.Exec(t.Context(), `update issues set route = 'session:s-' || number`); err != nil {
 		t.Fatal(err)
 	}
@@ -910,5 +933,177 @@ func TestEachOwnerOfAGroupKeepsItsMentionBeforeItsNextMessage(t *testing.T) {
 	slices.Sort(ids)
 	if want := []int64{written[0].ID, written[1].ID, written[2].ID, written[3].ID}; !slices.Equal(ids, want) {
 		t.Fatalf("the records wrote the events %v, want each of %v once", ids, want)
+	}
+}
+
+// mentionOrderWait is how long the tests below hold one send back for another to go out first. A
+// send the outbox does not order behind the held one goes at once, well inside it; a send ordered
+// behind it waits it out, and the held send then goes.
+const mentionOrderWait = 5 * time.Second
+
+func waitAtMost(ctx context.Context, done <-chan struct{}, wait time.Duration) error {
+	select {
+	case <-done:
+	case <-time.After(wait):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
+}
+
+// mentionGroup is an owner group of one issue whose route is session s-1, with the delivery gate
+// on, as TestEachOwnerOfAGroupKeepsItsMentionBeforeItsNextMessage's is.
+func mentionGroup(t *testing.T, publisher Publisher) *ownerGroup {
+	t.Helper()
+	group := newOwnerGroup(t, 1, publisher)
+	group.deps.ControllerDeliveryGate = true
+	if _, err := group.database.Pool.Exec(t.Context(), `update issues set route = 'session:s-1'`); err != nil {
+		t.Fatal(err)
+	}
+	return group
+}
+
+// relayMentions relays each mention as TestEachOwnerOfAGroupKeepsItsMentionBeforeItsNextMessage
+// does: once its turn came and before returned, it publishes "mention <addressee>" and settles
+// the mention sent.
+func (g *ownerGroup) relayMentions(publisher *countingPublisher, before func(context.Context) error) {
+	g.deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
+		if err := turn.Await(ctx); err != nil {
+			return model.IntentOutcome{}, err
+		}
+		if before != nil {
+			if err := before(ctx); err != nil {
+				return model.IntentOutcome{}, err
+			}
+		}
+		if err := publisher.Publish(contracts.Envelope{Topic: "mention " + intent.Addressee}); err != nil {
+			return model.IntentOutcome{}, err
+		}
+		for _, settle := range []string{
+			`update comment_deliveries set state = 'sent' where comment_id = $1`,
+			`update delivery_intents set state = 'sent', settled_at = now() where post_id = $1`,
+		} {
+			if _, err := g.database.Pool.Exec(ctx, settle, intent.PostID); err != nil {
+				return model.IntentOutcome{}, err
+			}
+		}
+		return model.IntentOutcome{Settled: true, State: model.IntentSent}, nil
+	}
+}
+
+// TestARoutineCopyWaitsForTheMentionOfAnEarlierEventToItsSession holds the mention's send until the
+// routine copy of the owner's next message went to the same session, or mentionOrderWait passed: a
+// copy the outbox does not order behind the mention then goes first on every run, where
+// TestEachOwnerOfAGroupKeepsItsMentionBeforeItsNextMessage sees it go first on some. The routine
+// copy has a chain of its own, so that routine debt holds no deliberate mail back, and waits for
+// the owner's earlier deliberate send to its session (chainSend.afterDeliberate).
+func TestARoutineCopyWaitsForTheMentionOfAnEarlierEventToItsSession(t *testing.T) {
+	t.Parallel()
+	const session = "s-1"
+	subject := contracts.LegacyAgentSubject(session)
+	copied := make(chan struct{})
+	var once sync.Once
+	publisher := &countingPublisher{published: func(topic string) {
+		if topic == subject {
+			once.Do(func() { close(copied) })
+		}
+	}}
+	group := mentionGroup(t, publisher)
+	mentioning, _ := group.mention(t, 1, session)
+	next := group.messages(t, 1)[0]
+	group.relayMentions(publisher, func(ctx context.Context) error { return waitAtMost(ctx, copied, mentionOrderWait) })
+
+	end := group.scan(t)
+	if end.err != nil || end.result.published != 2 {
+		t.Fatalf("the batch came to %+v and %v, want events %d and %d published", end.result, end.err, mentioning.ID, next.ID)
+	}
+	got := slices.DeleteFunc(publisher.attempted(), func(topic string) bool { return topic != "mention "+session && topic != subject })
+	if want := []string{"mention " + session, subject}; !slices.Equal(got, want) {
+		t.Fatalf("the session got %v, want %v: the earlier event's mention before the next message's routine copy", got, want)
+	}
+}
+
+// TestARoutineCopyWaitsForAMentionLeftToALaterScan is the same order across batches: the mention
+// failed, so its event waits out a back-off with the session's deliberate key unreached, and the
+// next scan sends the owner's next message to its issue's topic but holds its routine copy to the
+// session until the mention's event is due.
+func TestARoutineCopyWaitsForAMentionLeftToALaterScan(t *testing.T) {
+	t.Parallel()
+	const session = "s-1"
+	subject := contracts.LegacyAgentSubject(session)
+	publisher := &countingPublisher{}
+	group := mentionGroup(t, publisher)
+	mentioning, _ := group.mention(t, 1, session)
+	group.deps.Intents = func(context.Context, model.DeliveryIntent, *model.SendTurn, model.Fence) (model.IntentOutcome, error) {
+		return model.IntentOutcome{}, errors.New("the listener did not answer")
+	}
+	if end := group.scan(t); end.result.published != 0 {
+		t.Fatalf("the first batch came to %+v and %v, want the mention failed and nothing published", end.result, end.err)
+	}
+	if _, err := group.database.Pool.Exec(t.Context(), `
+		update events set next_attempt_at = now() + interval '1 hour' where id = $1
+	`, mentioning.ID); err != nil {
+		t.Fatalf("keep the mention's event in back-off for the next scan: %v", err)
+	}
+	backedOff := readEventRow(t, group.database, mentioning.ID)
+	if backedOff.publishedAt != nil || backedOff.nextAttempt == nil {
+		t.Fatalf("the mention's event reads %+v, want it unpublished and backed off", backedOff)
+	}
+
+	next := group.messages(t, 1)[0]
+	group.scan(t)
+	if attempted := publisher.attempted(); slices.Contains(attempted, subject) {
+		t.Fatalf("the publisher was asked for %v, want no copy to %s before the earlier mention reached it", attempted, subject)
+	}
+	held := readEventRow(t, group.database, next.ID)
+	if held.publishedAt != nil || !slices.Contains(held.destinations, lastTopicOf(1)) || held.nextAttempt == nil || !held.nextAttempt.Equal(*backedOff.nextAttempt) {
+		t.Fatalf("the next message reads %+v, want its topic reached and its copy held until the mention's event is due at %v", held, backedOff.nextAttempt)
+	}
+}
+
+// copiesAfter is a countingPublisher whose automatic copies wait until first is closed, or wait
+// has passed, before they are sent.
+type copiesAfter struct {
+	*countingPublisher
+	first <-chan struct{}
+	wait  time.Duration
+}
+
+func (p copiesAfter) PublishAutomaticEnvelope(
+	ctx context.Context, holder, subject string, item contracts.Envelope, messageID string, keep envoybustest.Keep,
+) (envoybustest.StoredAck, error) {
+	if err := waitAtMost(ctx, p.first, p.wait); err != nil {
+		return envoybustest.StoredAck{}, err
+	}
+	return p.countingPublisher.PublishAutomaticEnvelope(ctx, holder, subject, item, messageID, keep)
+}
+
+// TestADeliberateMentionDoesNotWaitForAnEarlierRoutineCopyToItsSession is the other direction, the
+// one the delivery gate needs: the routine copy of the owner's message to the session is still
+// being sent, held until the mention of the next event went out or mentionOrderWait passed, and
+// the mention goes out beside it, not behind it.
+func TestADeliberateMentionDoesNotWaitForAnEarlierRoutineCopyToItsSession(t *testing.T) {
+	t.Parallel()
+	const session = "s-1"
+	subject, mention := contracts.LegacyAgentSubject(session), "mention "+session
+	mentioned := make(chan struct{})
+	var once sync.Once
+	counting := &countingPublisher{published: func(topic string) {
+		if topic == mention {
+			once.Do(func() { close(mentioned) })
+		}
+	}}
+	group := mentionGroup(t, copiesAfter{countingPublisher: counting, first: mentioned, wait: mentionOrderWait})
+	first := group.messages(t, 1)[0]
+	mentioning, _ := group.mention(t, 1, session)
+	group.relayMentions(counting, nil)
+
+	end := group.scan(t)
+	if end.err != nil || end.result.published != 2 {
+		t.Fatalf("the batch came to %+v and %v, want events %d and %d published", end.result, end.err, first.ID, mentioning.ID)
+	}
+	got := slices.DeleteFunc(counting.attempted(), func(topic string) bool { return topic != mention && topic != subject })
+	if len(got) == 0 || got[0] != mention || !slices.Contains(got, subject) {
+		t.Fatalf("the session got %v, want the later event's mention first and the earlier message's routine copy after it", got)
 	}
 }

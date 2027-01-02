@@ -21,6 +21,14 @@ package outbox
 // that session, so a later event let past it would overtake the comment there. Its event settles
 // blocked for mentionPendingDelay, so the held events are read again beside it.
 //
+// A routine send (routineOutboxKey) has a chain of its own beside the deliberate sends to the same
+// session, so that routine debt never holds deliberate mail back. The other way, the order still
+// holds: a routine send of event N+1 waits for the last send of an earlier event of the owner on
+// the deliberate key of its session (chainSend.afterDeliberate), as a send waits for the owner's
+// topic send (chainSend.after), and an earlier event that is not due with that key unreached holds
+// it back, so a routine copy never reaches a session before the owner's earlier deliberate
+// mention or message does.
+//
 // A role route that counts as reached with nothing to send (roleForward.skip) goes on no chain: a
 // due event's is reached at once, and a not-due event's holds nothing back, since nothing of it is
 // delivered to anyone. A role route that stays pending (roleForward.err) goes on its key's chain
@@ -77,6 +85,11 @@ func planChains(events []*batchEvent) []*chain {
 						event.held = append(event.held, by)
 					}
 				}
+				if deliberateKey, routine := deliberateOutboxKey(key); routine {
+					if by, ok := blocked[event.owner][deliberateKey]; ok {
+						event.held = append(event.held, by)
+					}
+				}
 				for _, earlier := range unknown[event.owner] {
 					if _, ok := earlier.named[key]; !ok {
 						event.held = append(event.held, earlier.by)
@@ -95,6 +108,9 @@ func planChains(events []*batchEvent) []*chain {
 			send := &chainSend{event: event, dest: dest}
 			if key != ownerTopicKey && !deliberate {
 				send.after = after
+				if deliberateKey, routine := deliberateOutboxKey(key); routine {
+					send.afterDeliberate = lastSendBefore(byOwner[event.owner][deliberateKey], event)
+				}
 			}
 			keyed.sends = append(keyed.sends, send)
 			event.sends = append(event.sends, send)
@@ -121,4 +137,18 @@ func planChains(events []*batchEvent) []*chain {
 		}
 	}
 	return chains
+}
+
+// lastSendBefore is the last send of c that is not event's own, nil where c is nil or has none: the
+// copies of one event have no order among themselves (blocker).
+func lastSendBefore(c *chain, event *batchEvent) *chainSend {
+	if c == nil {
+		return nil
+	}
+	for index := len(c.sends) - 1; index >= 0; index-- {
+		if send := c.sends[index]; send.event != event {
+			return send
+		}
+	}
+	return nil
 }

@@ -102,7 +102,7 @@ func (s *laneScene) serveAnEmptyLane(t *testing.T) {
 
 func (s *laneScene) publishAsTheNextHolder(t *testing.T, hold *duty.Hold, written []model.Event) {
 	t.Helper()
-	if end := s.outbox.scan(t.Context(), hold); end != (scanEnd{}) {
+	if end := s.outbox.scan(t.Context(), hold); end != (scanEnd{woken: end.woken}) {
 		t.Fatalf("the next process's scan ended %+v", end)
 	}
 	s.assertPublishedWithoutAttempts(t, written)

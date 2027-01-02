@@ -246,7 +246,7 @@ func TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner(t *testing.T
 	})
 	replace()
 
-	if end := testwait.Receive(t, "the scan to return", ended); end != (scanEnd{}) {
+	if end := testwait.Receive(t, "the scan to return", ended); end != (scanEnd{woken: end.woken}) {
 		t.Fatalf("the scan ended %+v, want nothing lost or failed", end)
 	}
 	select {
@@ -277,7 +277,7 @@ func TestABatchThatEndsBlockedGivesBackTheWakeItSpent(t *testing.T) {
 	testwait.Receive(t, "the second batch to send beside the first", publisher.sending)
 	replace()
 
-	if end := testwait.Receive(t, "the scan to return", ended); end != (scanEnd{}) {
+	if end := testwait.Receive(t, "the scan to return", ended); end != (scanEnd{woken: end.woken}) {
 		t.Fatalf("the scan ended %+v, want nothing lost or failed", end)
 	}
 	if left := unpublishedCount(t, database); left != 2 {
@@ -307,6 +307,36 @@ func (p *answeringTopics) PublishAutomaticEnvelope(_ context.Context, _, subject
 }
 
 func (p *answeringTopics) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return deadlineWindow{Sender: p, deadline: deadline}
+}
+
+// answeredAfterCount is answeringTopics whose answer to the send to held comes only once counted
+// reports true. The gate answers a routine copy to a session's subject from a goroutine of its own
+// (publishAutomaticCopy), so that answer is not yet in when the synchronous answers beside it are,
+// and the batch would read those first. counted reports that the batch has read a send that met
+// NATS unreachable, so the batch reads the lost connection before it reads held's answer.
+type answeredAfterCount struct {
+	*answeringTopics
+	held    string
+	counted func() bool
+}
+
+func (p *answeredAfterCount) PublishAsync(item contracts.Envelope) <-chan error {
+	if item.Topic != p.held {
+		return p.answeringTopics.PublishAsync(item)
+	}
+	answer := make(chan error, 1)
+	go func() {
+		if err := testwait.InHelper("answeredAfterCount", "the batch counting the send that met NATS unreachable", p.counted); err != nil {
+			answer <- err
+			return
+		}
+		answer <- p.answers[item.Topic]
+	}()
+	return answer
+}
+
+func (p *answeredAfterCount) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -346,7 +376,19 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 		contracts.LegacyAgentSubject("router"): fmt.Errorf("bus: %w", envoybustest.ErrUnavailable),
 		contracts.LegacyAgentSubject("writer"): fmt.Errorf("bus: %w", envoybustest.ErrPublishDenied),
 	}}
-	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true})
+	deps, _ := countingRefusals(withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}))
+	// The route's copy goes through the delivery gate, whose answer comes from a goroutine. The
+	// denied event's issue copy is answered only once the batch has counted the route's lost
+	// connection, so the batch stops before it makes the next event's issue copy.
+	failures := deps.PublishFailures
+	deps.Publisher = &answeredAfterCount{answeringTopics: publisher, held: contracts.DispatchIssueSubject("TT", "T-2", denied.Type), counted: func() bool {
+		for _, sample := range failures.Samples() {
+			if slices.Equal(sample.Labels, [][2]string{{"reason", "failed"}}) && sample.Value > 0 {
+				return true
+			}
+		}
+		return false
+	}}
 	holder := holding(t, deps).instance
 	before := eventUpdates(t, database)
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {

@@ -2120,6 +2120,30 @@ func (p takenOverPublisher) WindowUntil(deadline func() time.Time) envoybustest.
 	return p.Publisher.WindowUntil(deadline)
 }
 
+// PublishAutomaticEnvelope and PublishAutomaticEnvelopeUntil pass a routine copy on to the
+// publisher p wraps, as publishAutomaticCopy asks of the outbox's publisher: the Publisher
+// interface that p embeds carries neither, so without them every routine copy would be refused
+// as one the publisher cannot reserve.
+func (p takenOverPublisher) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	automatic, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep) (envoybustest.StoredAck, error)
+	})
+	if !ok {
+		return envoybustest.StoredAck{}, fmt.Errorf("the wrapped publisher %T cannot reserve delivery for %s", p.Publisher, holder)
+	}
+	return automatic.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+}
+
+func (p takenOverPublisher) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	fenced, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep, func() time.Time) (envoybustest.StoredAck, error)
+	})
+	if !ok {
+		return p.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+	}
+	return fenced.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+}
+
 func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
 	return New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener}))
 }

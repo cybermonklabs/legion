@@ -698,7 +698,7 @@ func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T)
 	if end := next.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the read of the events before the take ended %q", end)
 	}
-	if end := next.scan(t.Context(), hold); end != (scanEnd{}) {
+	if end := next.scan(t.Context(), hold); end != (scanEnd{woken: end.woken}) {
 		t.Fatalf("the next holder's scan ended %+v", end)
 	}
 	if got := deliveries(); !slices.Equal(got, []int{1, 1, 1, 1, 1}) {

@@ -282,7 +282,7 @@ func TestATakeoversCopyUnderAMentionsKeyIsKeptAgainAndEndsInOneComment(t *testin
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	recv := rig.receiver(t, holder)
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox := holding(t, rig.withIssueMessages(t, rig.guardedDeps(t, nil)))
 	outbox.scan(ctx, unfenced{})
 	taken := handedNow(t, recv, "the event for the role's holder")
 	rig.release(t, role, holder)
