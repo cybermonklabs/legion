@@ -61,7 +61,7 @@ func (e *Engine) stopLeaving(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return err
 	}
 	spare := e.spareProvenRuns
-	if in.Alone {
+	if in.Alone || DispatchStopRecipient(ctx, in.Issue) {
 		spare = e.spareTree
 	}
 	if fenced, err = spare(ctx, tx, issue, fenced); err != nil {
@@ -84,6 +84,19 @@ func stopNeedsRelease(ctx context.Context, issue record.Issue) bool {
 	}
 	marked, ok := ctx.Value(taskStopMarksKey{}).(func(string) bool)
 	return ok && marked(issue.Key)
+}
+
+type dispatchStopRecipientKey struct{}
+
+// WithDispatchStopRecipient confines a committed Dispatch stop to the issue it names.
+func WithDispatchStopRecipient(ctx context.Context, issue string) context.Context {
+	return context.WithValue(ctx, dispatchStopRecipientKey{}, issue)
+}
+
+// DispatchStopRecipient reports whether Dispatch already named this issue as reached by the stop.
+func DispatchStopRecipient(ctx context.Context, issue string) bool {
+	named, _ := ctx.Value(dispatchStopRecipientKey{}).(string)
+	return named == issue
 }
 
 // fenced holds the members of the issue's tree the stop leaves as they stand: those whose claim of it
@@ -125,16 +138,19 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 	if err := e.endTaskWithLeave(ctx, tx, &left, "cancelled"); err != nil {
 		return err
 	}
-	members, err := e.treeMembers(ctx, tx, issue)
-	if err != nil {
-		return err
+	var cut []record.Issue
+	if !DispatchStopRecipient(ctx, issue.Key) {
+		members, err := e.treeMembers(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		beneath := record.Beneath(issue, members)
+		reaches, err := e.stopReaches(ctx, tx, beneath...)
+		if err != nil {
+			return err
+		}
+		cut = slices.DeleteFunc(beneath, func(member record.Issue) bool { return !stopEligibleForRelease(ctx, member, reaches) })
 	}
-	beneath := record.Beneath(issue, members)
-	reaches, err := e.stopReaches(ctx, tx, beneath...)
-	if err != nil {
-		return err
-	}
-	cut := slices.DeleteFunc(beneath, func(member record.Issue) bool { return !stopEligibleForRelease(ctx, member, reaches) })
 	reason := fmt.Sprintf("%s was cancelled", left.Key)
 	request := record.SuperviseRequest{Op: "issue_close", CutsTurn: true, FoldedClose: fact.FoldedCloseSeq > 0, Reason: reason}
 	for _, member := range append(cut, issue) {
@@ -1203,7 +1219,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		}
 	}
 	root, reached := issue, []record.Issue(nil)
-	if !in.Alone {
+	if !in.Alone && !DispatchStopRecipient(ctx, in.Issue) {
 		var err error
 		if root, reached, err = e.openStopMembers(ctx, tx, issue); err != nil {
 			return nil, nil, err
@@ -1214,7 +1230,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return nil, nil, err
 	}
 	var roots []record.Issue
-	if !in.Alone {
+	if !in.Alone && !DispatchStopRecipient(ctx, in.Issue) {
 		if roots, err = e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key); err != nil {
 			return nil, nil, err
 		}
@@ -1341,22 +1357,25 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
-	if parkedHere(*issue) {
+	proven := DispatchStopRecipient(ctx, issue.Key)
+	if !proven && parkedHere(*issue) {
 		if through, err := e.parkedIntermediate(ctx, tx, *issue); err != nil || through {
 			return intake.Result{}, err
 		}
 	}
 	held := issue.StoppedBy != ""
-	reaches, err := e.stopReaches(ctx, tx, *issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if reach := reaches[issue.Key]; reach != stopReachesIssue {
-		history, checked := ctx.Value(stopNoticeHistoryKey{}).(stopNoticeHistory)
-		checked = checked && history.issue == fact.Issue && history.seq == fact.Seq && issue.LastDispatchSeq >= history.after
-		closedBeforeNotice := reach == stopShownDone && !held && ClosedHere(*issue) &&
-			!claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Behind(fact.Seq)
-		return intake.Result{Unspent: closedBeforeNotice && !checked}, nil
+	if !proven {
+		reaches, err := e.stopReaches(ctx, tx, *issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if reach := reaches[issue.Key]; reach != stopReachesIssue {
+			history, checked := ctx.Value(stopNoticeHistoryKey{}).(stopNoticeHistory)
+			checked = checked && history.issue == fact.Issue && history.seq == fact.Seq && issue.LastDispatchSeq >= history.after
+			closedBeforeNotice := reach == stopShownDone && !held && ClosedHere(*issue) &&
+				!claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Behind(fact.Seq)
+			return intake.Result{Unspent: closedBeforeNotice && !checked}, nil
+		}
 	}
 	if fact.BySeq <= 0 {
 		return intake.Result{}, unsequencedStop(fact)

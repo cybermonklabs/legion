@@ -2303,7 +2303,7 @@ func (w *workflowRuntime) releaseSelectedTask(ctx context.Context, snapshot disp
 		if err != nil {
 			return err
 		}
-		if local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !snapshot.Open {
+		if releaseStoppedRun(ctx, snapshot.Issue) || taskIssueStopped(snapshot, local) || !snapshot.Open {
 			release = stopTaskReleaseID(snapshot.Issue, slot)
 		}
 	}

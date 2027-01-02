@@ -634,23 +634,40 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 	if recorded.StoppedBy == "" {
 		return nil, nil
 	}
-	if w.taskIssues != nil && recorded.Parent == nil && claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if w.taskIssues != nil && w.taskIssues.client != nil {
 		snapshot, err := w.taskIssues.workflowSnapshot(ctx, recorded.Key)
-		snapshot = workflowReadmissionForIssue(snapshot, &recorded)
-		readmission := intake.TaskReadmissionFact(snapshot)
-		if err == nil && snapshot.Issue == recorded.Key && snapshot.Project == recorded.Project && snapshot.Revision == upTo &&
-			readmission != nil && snapshotRecoversTaskLifecycle(snapshot, recorded) {
-			verifiedClose := recorded.VerifiedClosedRoot()
-			if verifiedClose && snapshot.Open && snapshot.Status == "todo" && snapshot.Labeled &&
-				snapshotVerifiedRootClose(snapshot) != nil && readmission.Todo != nil && readmission.Todo.Seq > recorded.LastDispatchSeq {
-				return nil, nil
+		if err != nil && !dispatch.NoRouteAtV2(err) {
+			return nil, err
+		}
+		if lifecycle := snapshot.Lifecycle; lifecycle != nil {
+			if snapshot.Issue != recorded.Key || snapshot.Project != recorded.Project || snapshot.Revision < upTo {
+				return nil, fmt.Errorf("Dispatch workflow does not cover the listed status of %s at revision %d", recorded.Key, upTo)
 			}
-			todo := snapshotPersonTodo(snapshot)
-			if !verifiedClose && todo != nil && todo.Seq > recorded.LastDispatchSeq && recorded.TodoClearsHold(todo.Seq) {
-				return w.untakenEvents(ctx, []intake.IssueHint{
-					{Issue: recorded.Key, Kind: "issue.updated", Event: todo.ID, Revision: todo.Seq, Lifecycle: true},
-				})
+			var pending []string
+			add := func(id, sequence int64) {
+				if sequence > recorded.LastDispatchSeq {
+					pending = append(pending, intake.DispatchEventID(id))
+				}
 			}
+			if last := lifecycle.Last; last != nil {
+				add(last.ID, last.Seq)
+			}
+			if resumed := lifecycle.Resumed; resumed != nil {
+				add(resumed.ID, resumed.Seq)
+			}
+			if todo := lifecycle.UnattributedTodo; todo != nil {
+				add(todo.ID, todo.Seq)
+			}
+			if len(pending) > 0 {
+				applied, err := intake.Applied(ctx, w.pool, "dispatch", pending)
+				if err != nil {
+					return nil, err
+				}
+				if slices.ContainsFunc(pending, func(id string) bool { return !applied[id] }) {
+					return []intake.IssueHint{{Issue: recorded.Key, Revision: snapshot.Revision, Reload: true}}, nil
+				}
+			}
+			return nil, nil
 		}
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)

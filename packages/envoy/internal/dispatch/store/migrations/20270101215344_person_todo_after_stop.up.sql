@@ -2,8 +2,8 @@
 -- Preserve old stop rows so a later resume cannot revive a launch bound before the stop.
 set local lock_timeout = '3s';
 
--- Filing an issue in Triage does not stop work. Once a status move parks it,
--- later moves between parked statuses keep that stop.
+-- A filing's parked status is only placement unless the issue already holds work.
+-- A grant, not a launch binding, is the earliest task authority a stop must fence.
 create function public.workflow_task_status_stop(team_issue text, event_seq integer, event_payload jsonb)
 returns boolean language sql stable parallel safe security invoker as $$
     select case when event_payload->'changed' @> '"status"'::jsonb
@@ -13,11 +13,18 @@ returns boolean language sql stable parallel safe security invoker as $$
                 and (previous.type in ('issue.closed', 'issue.reopened')
                     or previous.type = 'issue.updated' and previous.payload->'changed' @> '"status"'::jsonb)
                 and previous.payload ? 'status'
-            order by previous.seq desc limit 1), '') not in ('backlog', 'icebox', 'triage')
-        and (select label.payload->>'legion_label_change' from public.events label
+            order by previous.seq desc limit 1),
+            (select filed.payload->>'status' from public.events filed
+             where filed.issue_key = team_issue and filed.seq < event_seq and filed.type = 'issue.created'
+                and not exists (select from public.workflow_task_attempts a
+                    where a.issue_key = team_issue
+                        and coalesce(nullif(a.task->>'team_issue', ''), a.issue_key) = team_issue
+                        and (a.task->>'team_seq')::bigint < event_seq)
+             order by filed.seq limit 1), '') not in ('backlog', 'icebox', 'triage')
+        and coalesce(event_payload->>'legion_label_change', (select label.payload->>'legion_label_change' from public.events label
             where label.issue_key = team_issue and label.seq <= event_seq
                 and label.payload->>'legion_label_change' in ('added', 'removed')
-            order by label.seq desc limit 1) is distinct from 'removed'
+            order by label.seq desc limit 1)) is distinct from 'removed'
         else false end
 $$;
 

@@ -7,8 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -139,6 +146,91 @@ func (unavailableStopHistory) EventsPage(context.Context, string, int64) (dispat
 	return dispatch.EventPage{}, errors.New("event pages are unavailable")
 }
 
+func (unavailableStopHistory) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+	return nil, errors.New("event history is unavailable")
+}
+
+type replayWriter struct {
+	process *os.Process
+	done    chan struct{}
+	writes  string
+}
+
+func startReplayWriter(ctx context.Context, dir string) (*replayWriter, error) {
+	writes := filepath.Join(dir, "writes")
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `
+		/bin/sh -c 'while :; do date -u +%s%N >>"$1"; sleep 1; done' writer "$1" &
+		writer=$!
+		printf '%s\n' "$writer" > "$2"
+		trap 'wait "$writer"; exit 0' TERM
+		wait "$writer"
+	`, "agent", writes, filepath.Join(dir, "writer.pid"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = 2 * time.Second
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	agent := &replayWriter{process: cmd.Process, done: make(chan struct{}), writes: writes}
+	go func() {
+		_ = cmd.Wait()
+		close(agent.done)
+	}()
+	return agent, nil
+}
+
+func (w *replayWriter) stop(ctx context.Context) error {
+	select {
+	case <-w.done:
+		return nil
+	default:
+	}
+	if err := syscall.Kill(-w.process.Pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	select {
+	case <-w.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (w *replayWriter) exited() bool {
+	select {
+	case <-w.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *replayWriter) lastWrite() time.Time {
+	raw, err := os.ReadFile(w.writes)
+	if err != nil {
+		return time.Time{}
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) == 0 {
+		return time.Time{}
+	}
+	ns, err := strconv.ParseInt(fields[len(fields)-1], 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+func (w *replayWriter) pid(t *testing.T) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(w.writes), "writer.pid"))
+	pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || parseErr != nil || pid <= 1 {
+		t.Fatalf("read the worker's background writer: pid %d, read error %v, parse error %v", pid, err, parseErr)
+	}
+	return pid
+}
+
 func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T) {
 	t.Parallel()
 	r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
@@ -159,6 +251,22 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 			t.Log(logs.String())
 		}
 	})
+	var writerMu sync.Mutex
+	var writers []*replayWriter
+	var overlapped bool
+	startWriter := func(context.Context) error {
+		writerMu.Lock()
+		defer writerMu.Unlock()
+		if len(writers) > 0 && !writers[0].exited() {
+			overlapped = true
+		}
+		agent, err := startReplayWriter(t.Context(), t.TempDir())
+		if err == nil {
+			writers = append(writers, agent)
+		}
+		return err
+	}
+	r.rt.OnSpawn, r.rt.OnResume = startWriter, startWriter
 	r.reconcile("to take the original task")
 	r.reconcile("to launch the original worker")
 	before, slot := r.read()
@@ -166,6 +274,22 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 	if err != nil || !found || old.ProcessLocator == nil || len(r.rt.CallsOf("Spawn")) != 1 {
 		t.Fatalf("original launch = %+v, found %t, error %v, starts %d", old, found, err, len(r.rt.CallsOf("Spawn")))
 	}
+	writerMu.Lock()
+	if len(writers) != 1 {
+		writerMu.Unlock()
+		t.Fatal("the original launch did not start exactly one real process")
+	}
+	originalWriter := writers[0]
+	writerMu.Unlock()
+	testwait.Eventually(t, "the original worker's writer to run", func() bool { return !originalWriter.lastWrite().IsZero() })
+	originalPID := originalWriter.pid(t)
+	r.rt.HoldStop(func(loc runtime.Locator) {
+		if loc.Claim == old.ProcessLocator.Claim && loc.Incarnation == old.ProcessLocator.Incarnation {
+			if err := originalWriter.stop(r.ctx); err != nil {
+				t.Errorf("end original worker process %d and writer %d: %v", originalWriter.process.Pid, originalPID, err)
+			}
+		}
+	})
 	machine, unpin, found, err := sup.MachineOf(r.ctx, old.Claim)
 	if err != nil || !found {
 		t.Fatalf("read the original worker: found %t, error %v", found, err)
@@ -210,6 +334,11 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatalf("want the Stop and Todo committed and neither applied locally: before %d, stop %d, todo %d, applied %v, error %v",
 			before.Revision, stop.Revision, todo.Revision, applied, err)
 	}
+	disconnectedAt := time.Now()
+	testwait.Eventually(t, "the original writer to keep writing before recovery",
+		func() bool { return originalWriter.lastWrite().After(disconnectedAt) })
+	t.Logf("the original launch, attempt %s launch %d, agent PID %d, writer PID %d, wrote at %s before recovery",
+		old.Attempt, old.Launch, originalWriter.process.Pid, originalPID, originalWriter.lastWrite())
 	q := r.queue
 	q.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return r.w.applyTaskSnapshot(ctx, snapshot, r.client, nil)
@@ -233,17 +362,26 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 	}
 
 	applied, err = intake.Applied(r.ctx, st.Pool(), "dispatch", events)
-	if err != nil || !applied[events[0]] || !applied[events[1]] || r.stoppedBy() != "" {
-		t.Fatalf("the roster applied %v, held by %q, error %v, want both the Stop and Todo applied with no hold left",
-			applied, r.stoppedBy(), err)
+	stopReads, readErr := intake.Applied(r.ctx, st.Pool(), taskStopReadSource, events)
+	if err != nil || readErr != nil || applied[events[0]] || !applied[events[1]] || !stopReads[events[0]] || r.stoppedBy() != "" {
+		t.Fatalf("roster event receipts %v (%v), stop read receipts %v (%v), held by %q; want recovery without a delivered stop receipt",
+			applied, err, stopReads, readErr, r.stoppedBy())
 	}
 	readmitted := readIssue(t, r.w.pool, r.issue)
 	if readmitted.Generation != 2 || readmitted.ReadmittedSeq != todo.Revision {
 		t.Fatalf("the roster did not readmit generation 2 on Todo %d: %+v", todo.Revision, readmitted)
 	}
+	recoveredAt := time.Now()
 	ended, err := st.ReadTaskLaunch(r.ctx, old.TaskLaunch, old.TeamRun)
 	if err != nil || ended.EndedAt == nil {
 		t.Fatalf("the roster left the original launch unended: %+v, error %v", ended, err)
+	}
+	if !originalWriter.exited() || syscall.Kill(originalPID, 0) == nil {
+		t.Fatalf("recovery recorded launch %d ended but original agent %d or writer %d is still alive", old.Launch, originalWriter.process.Pid, originalPID)
+	}
+	lastOriginalWrite := originalWriter.lastWrite()
+	if lastOriginalWrite.After(recoveredAt) {
+		t.Fatalf("the old writer wrote at %s after reconciliation completed at %s", lastOriginalWrite, recoveredAt)
 	}
 	var endRow record.OutboxRow
 	if err := st.Pool().QueryRow(r.ctx, `select id, kind, issue, payload from outbox where issue = $1 and kind = 'supervise'
@@ -298,6 +436,18 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatalf("the roster left Dispatch at revision %d with replacement %+v, found %t, error %v and %d total starts",
 			after.Revision, replacement, found, err, len(launched))
 	}
+	writerMu.Lock()
+	if overlapped || len(writers) != 2 {
+		writerMu.Unlock()
+		t.Fatalf("real process starts: %d, overlapped with the old writer: %t; want exactly two ordered starts", len(writers), overlapped)
+	}
+	replacementWriter := writers[1]
+	writerMu.Unlock()
+	testwait.Eventually(t, "the replacement worker's writer to run", func() bool {
+		return replacementWriter.lastWrite().After(lastOriginalWrite)
+	})
+	t.Logf("the replacement launch, attempt %s launch %d, agent PID %d, writer PID %d, started after the original launch ended",
+		replacement.Attempt, replacement.Launch, replacementWriter.process.Pid, replacementWriter.pid(t))
 	if allowed, err := r.client.TaskLaunchEligible(r.ctx, old.TaskLaunch, oldSession, old.TaskLaunchProof); allowed || !dispatch.ReportConflict(err) {
 		t.Fatalf("Dispatch did not refuse the original launch as stale: eligible %t, error %v", allowed, err)
 	}
@@ -346,6 +496,9 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 	}
 	if afterNotices := endRequests(); !slices.Equal(beforeNotices, afterNotices) {
 		t.Fatalf("late notices changed the pending end-session requests from %v to %v", beforeNotices, afterNotices)
+	}
+	if replacementWriter.exited() || !originalWriter.lastWrite().Equal(lastOriginalWrite) {
+		t.Fatal("the old writer wrote again or the late receipt ended the replacement writer")
 	}
 }
 

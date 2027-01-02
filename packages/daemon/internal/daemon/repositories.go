@@ -1733,12 +1733,20 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 	if !fact.NeedsEventLog() {
 		return fact, nil
 	}
+	lifecycle, err := readIssueLifecycle(ctx, w.dispatch, fact.Key, project, fact.Issue.LastSeq)
+	if err != nil {
+		return fact, err
+	}
 	events, err := w.dispatch.EventsAfter(ctx, fact.Key, 0)
 	if err != nil {
 		return fact, fmt.Errorf("read the event log of %s from Dispatch for a change of its status after the approval at %d: %w", fact.Key, fact.Mark.Seq, err)
 	}
 	if fact, err = fact.WithStatusChange(events); err != nil {
 		return fact, fmt.Errorf("read a change of the status of %s after the approval at %d from its event log: %w", fact.Key, fact.Mark.Seq, err)
+	}
+	if lifecycle != nil {
+		fact.HandoverStopSeq = lifecycle.HoldSeq
+		return fact, nil
 	}
 	fact.HandoverStopSeq, err = intake.HandoverStopSequence(events, fact.Issue.LastSeq)
 	if err != nil {
@@ -2215,33 +2223,51 @@ func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.Di
 var errUnrecordedRootReadSkew = errors.New("Dispatch reads disagree about the unrecorded root's Todo")
 
 func (w *workflowRuntime) readUnrecordedRootApproval(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	lifecycle, err := readIssueLifecycle(ctx, w.dispatch, issue.Key, w.dispatchProject, issue.Seq)
+	if err != nil {
+		return issue, err
+	}
+	var stop int64
+	if lifecycle != nil {
+		if lifecycle.Holding != nil {
+			issue.UnrecordedStopSeq = lifecycle.HoldSeq
+			return issue, nil
+		}
+		if lifecycle.Resumed == nil {
+			return issue, nil
+		}
+		stop = lifecycle.Resumed.ClearsSeq
+	}
 	history, err := w.dispatch.EventsAfter(ctx, issue.Key, 0)
 	if err != nil {
 		return issue, fmt.Errorf("read the stop history of %s before its admission: %w", issue.Key, err)
 	}
 	historyThrough := issue.Seq
-	if len(history) > 0 {
-		latest, err := dispatch.EventSequence(history[len(history)-1])
-		if err != nil {
-			return issue, fmt.Errorf("read the latest issue event of %s before its admission: %w", issue.Key, err)
+	if lifecycle == nil {
+		if len(history) > 0 {
+			latest, err := dispatch.EventSequence(history[len(history)-1])
+			if err != nil {
+				return issue, fmt.Errorf("read the latest issue event of %s before its admission: %w", issue.Key, err)
+			}
+			historyThrough = max(historyThrough, latest)
 		}
-		historyThrough = max(historyThrough, latest)
-	}
-	stop, resumedAt, err := intake.LastHandoverStop(history, historyThrough)
-	if err != nil {
-		return issue, fmt.Errorf("find the last stop of %s before its admission: %w", issue.Key, err)
-	}
-	move, err := intake.NewestStatusChangeUpTo(history, historyThrough)
-	if err != nil {
-		return issue, fmt.Errorf("read the current status move of %s before its admission: %w", issue.Key, err)
-	}
-	if move != nil && (move.Seq > issue.Seq || move.Status != "todo") {
-		return issue, fmt.Errorf("%w: the read of %s at %d shows Todo, but its history moved to %s at %d",
-			errUnrecordedRootReadSkew, issue.Key, issue.Seq, move.Status, move.Seq)
-	}
-	if stop != 0 && (resumedAt == 0 || move == nil || move.Seq < resumedAt || move.DaemonActor || move.Person() == "") {
-		issue.UnrecordedStopSeq = stop
-		return issue, nil
+		var resumedAt int64
+		stop, resumedAt, err = intake.LastHandoverStop(history, historyThrough)
+		if err != nil {
+			return issue, fmt.Errorf("find the last stop of %s before its admission: %w", issue.Key, err)
+		}
+		move, err := intake.NewestStatusChangeUpTo(history, historyThrough)
+		if err != nil {
+			return issue, fmt.Errorf("read the current status move of %s before its admission: %w", issue.Key, err)
+		}
+		if move != nil && (move.Seq > issue.Seq || move.Status != "todo") {
+			return issue, fmt.Errorf("%w: the read of %s at %d shows Todo, but its history moved to %s at %d",
+				errUnrecordedRootReadSkew, issue.Key, issue.Seq, move.Status, move.Seq)
+		}
+		if stop != 0 && (resumedAt == 0 || move == nil || move.Seq < resumedAt || move.DaemonActor || move.Person() == "") {
+			issue.UnrecordedStopSeq = stop
+			return issue, nil
+		}
 	}
 
 	var current dispatch.Approval

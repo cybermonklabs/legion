@@ -1999,6 +1999,17 @@ func (r *outbox) handoverStopped(ctx context.Context, row record.OutboxRow, read
 		r.log.Info("outbox: a person's handover is not written; the root is stopped", "row", row.ID, "issue", row.Issue, "stopped_by", recorded.StoppedBy)
 		return true, nil
 	}
+	lifecycle, err := readIssueLifecycle(ctx, r.dispatch, read.Key, r.dispatchProject, read.LastSeq)
+	if err != nil {
+		return false, err
+	}
+	if lifecycle != nil {
+		if lifecycle.Holding != nil {
+			r.log.Info("outbox: a person's handover is not written; Dispatch shows the root stopped",
+				"row", row.ID, "issue", row.Issue, "stop_seq", lifecycle.HoldSeq)
+		}
+		return lifecycle.Holding != nil, nil
+	}
 	events, err := r.dispatch.EventsAfter(ctx, row.Issue, 0)
 	if err != nil {
 		return false, fmt.Errorf("read the Dispatch history of %s before its handover: %w", row.Issue, err)
@@ -4730,6 +4741,9 @@ func firstArchitectAdmissionStopped(ctx context.Context, client any, issue recor
 	if current.Issue != issue.Key || current.Project != issue.Project {
 		return false, false, fmt.Errorf("received workflow %s in %s for the first architect of %s in %s",
 			current.Issue, current.Project, issue.Key, issue.Project)
+	}
+	if current.Lifecycle != nil && current.Lifecycle.Holding != nil {
+		return true, true, nil
 	}
 	if !current.Open || !current.Labeled || record.OutOfWorkflow(current.Status) {
 		return true, true, nil

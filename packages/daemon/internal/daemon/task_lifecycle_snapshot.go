@@ -16,6 +16,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+type issueWorkflowReader interface {
+	WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+}
+
+func readIssueLifecycle(ctx context.Context, client any, issue, project string, revision int64) (*report.TaskLifecycle, error) {
+	reader, ok := client.(issueWorkflowReader)
+	if !ok {
+		return nil, nil
+	}
+	snapshot, err := reader.WorkflowSnapshot(ctx, issue)
+	if dispatch.NoRouteAtV2(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the workflow lifecycle of %s: %w", issue, err)
+	}
+	if snapshot.Lifecycle == nil {
+		return nil, nil
+	}
+	if snapshot.Issue != issue || snapshot.Project != project || revision != 0 && snapshot.Revision != revision {
+		return nil, fmt.Errorf("the workflow of %s in %s at %d does not match %s in %s at %d", snapshot.Issue,
+			snapshot.Project, snapshot.Revision, issue, project, revision)
+	}
+	return snapshot.Lifecycle, nil
+}
+
 func workflowReadmissionForIssue(snapshot dispatch.WorkflowSnapshot, local *record.Issue) dispatch.WorkflowSnapshot {
 	fact := intake.TaskReadmissionFact(snapshot)
 	if fact == nil {
@@ -133,20 +159,6 @@ func snapshotLifecycleNamesEvent(lifecycle *report.TaskLifecycle, id int64) bool
 	)
 }
 
-func snapshotRecoversTaskLifecycle(snapshot dispatch.WorkflowSnapshot, local record.Issue) bool {
-	if snapshot.Lifecycle == nil {
-		return false
-	}
-	fact := intake.TaskReadmissionFact(snapshot)
-	if fact == nil && snapshot.Lifecycle.CloseSeq > local.LastDispatchSeq {
-		return false
-	}
-	if !claim.IsTreeRoot(local.Key, local.Tree) {
-		return true
-	}
-	return snapshot.Parent == nil && local.Parent == nil
-}
-
 func snapshotVerifiedRootClose(snapshot dispatch.WorkflowSnapshot) *report.TaskLifecycleEventRef {
 	fact := intake.TaskReadmissionFact(snapshot)
 	if snapshot.Parent != nil || fact == nil || !fact.CloseWasRoot || fact.Close == nil ||
@@ -231,12 +243,23 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 		if taken[id] {
 			continue
 		}
+		source := "dispatch"
+		if event.Cause != "" && event.ID != scan.parentNotice.Event {
+			source = taskStopReadSource
+			taken, err := intake.Applied(ctx, q.work.pool, source, []string{id})
+			if err != nil {
+				return err
+			}
+			if taken[id] {
+				continue
+			}
+		}
 		if event.Cause != "" && event.By != snapshot.Issue {
 			stop := intake.StopReached{Issue: snapshot.Issue, By: event.By, BySeq: event.BySeq, Seq: event.Seq, Cause: record.StopCause(event.Cause)}
 			if stop.By == "" {
 				stop.By, stop.BySeq = record.HiddenAncestor, event.Seq
 			}
-			waiting, err := q.takeStopNotice(ctx, event.ID, stop)
+			waiting, err := q.takeStopNoticeFrom(workflow.WithDispatchStopRecipient(ctx, stop.Issue), source, event.ID, stop)
 			if err != nil {
 				return err
 			}
@@ -255,7 +278,7 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			}
 			current = &issue
 		}
-		stopped, err := q.applySnapshotLifecycleEvent(ctx, snapshot, *current, *local, event)
+		stopped, err := q.applySnapshotLifecycleEvent(ctx, snapshot, *current, *local, event, source)
 		if err != nil {
 			return err
 		}
@@ -309,7 +332,7 @@ func (q *taskIssueQueue) recoverUnattributedTodo(ctx context.Context, snapshot d
 }
 
 func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, current dispatch.Issue,
-	local record.Issue, event *report.TaskLifecycleEvent,
+	local record.Issue, event *report.TaskLifecycleEvent, source string,
 ) (bool, error) {
 	fact := intake.ObservedIssue(current)
 	fact.Observed, fact.Type, fact.Seq, fact.StatusMoveSeq = false, "issue.updated", event.Seq, event.Seq
@@ -337,9 +360,11 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	switch event.Cause {
 	case "cancelled":
 		fact.Type, fact.Status, fact.CancelledCloseSeq = "issue.closed", record.DoneStatus, event.Seq
-		return true, q.applyTaskCloseFactFrom(ctx, "dispatch", event.ID, fact)
+		ctx = workflow.WithDispatchStopRecipient(ctx, snapshot.Issue)
+		return true, q.applyTaskCloseFactFrom(ctx, source, event.ID, fact)
 	case "backlog":
 		change.Parked, fact.StatusChanged, fact.ExplicitStop = true, !event.ExplicitStop, event.ExplicitStop
+		fact.ParkSeq = event.Seq
 		change.ParentParked = event.WriterRole == "managing_parent" && !event.ExplicitStop
 		fact.ManagingParentPark = change.ParentParked
 	case "label_removed":
@@ -358,6 +383,9 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	}
 	stop := change.Parked || change.RemovedLabel
 	hint := intake.IssueHint{Issue: snapshot.Issue, Event: event.ID, Revision: event.Seq, Kind: fact.Type, Lifecycle: true}
+	if stop && claim.IsTreeRoot(local.Key, local.Tree) && snapshot.Lifecycle.CloseSeq <= local.LastDispatchSeq {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: local.LastDispatchSeq, Through: event.Seq}
+	}
 	if shown.Parent == nil {
 		closeSeq := snapshot.Lifecycle.CloseSeq
 		if snapshot.Lifecycle.Readmission == nil && closeSeq > local.LastDispatchSeq {
@@ -375,7 +403,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 			ctx = intake.WithSnapshotPersonTodo(ctx, fact.Key, fact.Seq)
 		}
 	}
-	options := taskLifecycleApply{fromSnapshot: true}
+	options := taskLifecycleApply{fromSnapshot: true, source: source}
 	if event.ClearsSeq > 0 {
 		by := event.By
 		if by == "" {

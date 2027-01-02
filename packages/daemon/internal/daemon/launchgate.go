@@ -131,6 +131,15 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		return nil
 	}
 	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) || issue.ClosedOnChecksAt == nil || c.ServingGeneration == issue.Generation {
+		if w.taskIssues != nil && w.taskIssues.client != nil {
+			lifecycle, err := readIssueLifecycle(ctx, w.taskIssues.client, issue.Key, issue.Project, 0)
+			if err != nil {
+				return fmt.Errorf("resume the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
+			}
+			if lifecycle != nil && lifecycle.Holding != nil {
+				return fmt.Errorf("Dispatch holds the architect of %s at sequence %d: %w", c.Issue, lifecycle.HoldSeq, supervise.ErrLaunchWaits)
+			}
+		}
 		return nil
 	}
 	readmission := issue.Readmitted()
@@ -153,11 +162,19 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	}
 	if w.taskIssues != nil && w.taskIssues.client != nil {
 		snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, c.Issue)
-		snapshot = workflowReadmissionForIssue(snapshot, issue)
-		if fact := intake.TaskReadmissionFact(snapshot); err == nil && fact != nil && fact.Todo != nil &&
-			fact.Todo.Seq == readmission.Seq && snapshot.Issue == c.Issue && snapshot.Project == root.Project &&
-			snapshot.Revision == root.LastSeq && snapshot.Open && snapshot.Labeled && snapshot.Status == root.Status {
-			return nil
+		if err != nil && !dispatch.NoRouteAtV2(err) {
+			return fmt.Errorf("read the workflow of %s before its recovered architect starts: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
+		}
+		if lifecycle := snapshot.Lifecycle; lifecycle != nil {
+			if snapshot.Issue != c.Issue || snapshot.Project != root.Project || snapshot.Revision != root.LastSeq ||
+				!snapshot.Open || !snapshot.Labeled || snapshot.Status != root.Status || lifecycle.Holding != nil {
+				return fmt.Errorf("Dispatch does not confirm readmission of %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+			}
+			proven := workflowReadmissionForIssue(snapshot, issue)
+			if fact := intake.TaskReadmissionFact(proven); fact != nil && fact.Todo != nil && fact.Todo.Seq == readmission.Seq {
+				return nil
+			}
+			return fmt.Errorf("Dispatch does not confirm the readmission receipt of %s at %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 		}
 	}
 	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)

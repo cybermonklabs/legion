@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -79,6 +80,36 @@ func TestAReadmittedRootsArchitectStartsOnceDispatchHoldsTheRootOpen(t *testing.
 				t.Fatalf("the architect's start = %v, want a launch wait", err)
 			case errors.Is(tc.err, unread) && !errors.Is(err, unread):
 				t.Fatalf("the architect's start = %v, want the unanswered read beside the wait", err)
+			}
+		})
+	}
+}
+
+func TestAnExistingArchitectWaitsForTheDispatchHold(t *testing.T) {
+	t.Parallel()
+	const issue, parent = "LEGION-933", "LEGION-932"
+	pool := isolatedOutboxPool(t)
+	local := record.Issue{Key: issue, Tree: parent, Project: "LEGION", Parent: new(parent), Generation: 3}
+	start := supervise.Claim{Role: claim.RoleArchitect, Issue: issue, Tree: parent, ServingGeneration: 3}
+	for _, tc := range []struct {
+		name string
+		life *report.TaskLifecycle
+		wait bool
+	}{
+		{name: "the parent's stop is still held", life: &report.TaskLifecycle{
+			Holding: &report.TaskLifecycleEvent{Seq: 8, By: parent, Cause: "backlog"}, HoldSeq: 8,
+		}, wait: true},
+		{name: "Dispatch shows no hold", life: &report.TaskLifecycle{}},
+		{name: "the older server does not expose the lifecycle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Status: "in_progress",
+				Open: true, Labeled: true, Parent: &dispatch.WorkflowTaskReference{Issue: parent}, Revision: 8, Lifecycle: tc.life}
+			w := &workflowRuntime{pool: pool, records: readmittedRootRecords{issue: local},
+				taskIssues: &taskIssueQueue{client: nativeRecoverySnapshots{snapshot: &snapshot}}}
+			err := w.checkArchitectProcessStart(t.Context(), start)
+			if tc.wait && !errors.Is(err, supervise.ErrLaunchWaits) || !tc.wait && err != nil {
+				t.Fatalf("restart with a Dispatch hold = %t: %v", tc.wait, err)
 			}
 		})
 	}

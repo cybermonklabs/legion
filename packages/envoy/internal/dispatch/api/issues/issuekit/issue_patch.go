@@ -144,14 +144,10 @@ type OpenedIssueWrite struct {
 	ownersLocked func() error
 }
 
-// parkPlansStop answers whether a status write to status, from the status prior its issue stood in
-// when the write read it before any lock, is planned as a stop. A park is a stop only from a status
-// that is not parked (stopCauseOf): a move between two parked statuses, backlog to icebox, stops
-// nothing, so it plans no stop and takes no lock for one. A park this read misses, of an issue that
-// left the parked statuses before the write locked it, is refused 409 PARENT_CONTENDED under the
-// locks. A status the write could not read ("") is not parked, so a park from it plans a stop.
+// ParkPlansStop includes a park from filing in Triage: a grant may already hold work.
+// A move from Backlog to Icebox needs no stop lock.
 func ParkPlansStop(prior, status string) bool {
-	return isBacklogStatus(status) && !isBacklogStatus(prior)
+	return isBacklogStatus(status) && prior != status && (!isBacklogStatus(prior) || prior == "triage")
 }
 
 func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
@@ -1352,7 +1348,16 @@ func (s *Server) PrepareIssueWrite(
 		// writer that skipped it would change the set here, and the stop is then refused the same way
 		// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
 		cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
-		if cause, stops := stopCauseOf(before, after, cancelled); stops {
+		cause, stops := stopCauseOf(before, after, cancelled)
+		if !stops && before.Status == "triage" && statusChanged && isBacklogStatus(after.Status) {
+			// The event is queued but not yet stored. Use the same rule as the launch guard.
+			if err := tx.QueryRow(ctx, `select public.workflow_task_status_stop($1, $2::integer, $3::jsonb)`,
+				key, before.LastSeq+1, payload).Scan(&stops); err != nil {
+				return IssueWriteResult{}, err
+			}
+			cause = contracts.DispatchStopCauseBacklog
+		}
+		if stops {
 			if !mayStop {
 				return IssueWriteResult{}, core.Errorf(apicode.ParentContended,
 					"%s changed while this request read it, so its stop was not locked. Read the issue and retry.", key)

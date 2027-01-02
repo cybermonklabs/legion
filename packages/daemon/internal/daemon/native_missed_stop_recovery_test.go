@@ -37,11 +37,19 @@ type nativeRecoveryBoard struct {
 	log      map[string][]json.RawMessage
 	snapshot *dispatch.WorkflowSnapshot
 	pageErr  error
+	walkErr  error
 }
 
 func (b *nativeRecoveryBoard) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	s := b.snapshot
 	return dispatch.Issue{Key: s.Issue, Project: s.Project, Title: s.Issue, Status: s.Status, HandedOver: s.Labeled, LastSeq: s.Revision}, nil
+}
+
+func (b *nativeRecoveryBoard) ListChildren(ctx context.Context, issue string) ([]dispatch.IssueSummary, error) {
+	if b.walkErr != nil {
+		return nil, b.walkErr
+	}
+	return b.nativeStopBoard.ListChildren(ctx, issue)
 }
 
 func (b *nativeRecoveryBoard) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
@@ -416,10 +424,85 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 		}
 		ids := []string{intake.DispatchEventID(1003), intake.DispatchEventID(1004)}
 		applied, err := intake.Applied(ctx, pool, "dispatch", ids)
-		if err != nil || !applied[ids[0]] || !applied[ids[1]] {
-			t.Fatalf("the Todo and later ancestor stop receipts are %v, error %v", applied, err)
+		recovered, readErr := intake.Applied(ctx, pool, taskStopReadSource, ids)
+		if err != nil || readErr != nil || !applied[ids[0]] || applied[ids[1]] || !recovered[ids[1]] {
+			t.Fatalf("Todo event receipts %v (%v), ancestor stop from the current read %v (%v)", applied, err, recovered, readErr)
 		}
 	})
+}
+
+func TestAReparentedRootRecoversTheStopNamedByDispatch(t *testing.T) {
+	t.Parallel()
+	const root, parent = "LEGION-344", "LEGION-345"
+	const reached, joined = "LEGION-348", "LEGION-349"
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: root, Project: "LEGION", Tree: root, Title: root,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "U",
+		Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "in_progress",
+		Generation: 1, LastDispatchSeq: 1, HandedOver: true})
+	for _, key := range []string{reached, joined} {
+		putOutboxIssue(t, pool, records, record.Issue{Key: key, Project: "LEGION", Tree: root, Parent: new(root), Title: key,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "U",
+			Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "in_progress",
+			Generation: 1, LastDispatchSeq: 1, HandedOver: true})
+	}
+	stop := &report.TaskLifecycleEvent{ID: 1002, Seq: 2, Cause: "backlog", By: root, BySeq: 2, Parent: parent,
+		Status: "backlog", Labeled: true, Actor: report.TaskLifecycleActor{Kind: "user", ID: "smoke"}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "icebox", Revision: 3,
+		Parent:    &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "delegate"},
+		Lifecycle: &report.TaskLifecycle{Last: stop, Holding: stop, HoldSeq: 2}}
+	board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{}, snapshot: &snapshot,
+		pageErr: errors.New("event pages are unavailable"), walkErr: errors.New("the later tree must not choose stop recipients")}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	queue := nativeStopQueue(t, pool, records, board, engine)
+	queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+	if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Reload: true}); err != nil {
+		t.Fatal(err)
+	}
+	got := readIssue(t, pool, root)
+	if got == nil || got.StoppedBy != root || got.StopSeq != 2 || got.Generation != 1 || record.InWorkflow(*got) {
+		t.Fatalf("a reparented root must keep the Backlog hold at sequence 2, not Icebox at 3: %+v", got)
+	}
+	if got := readIssue(t, pool, joined); got.StoppedBy != "" || !record.InWorkflow(*got) {
+		t.Fatalf("the current tree's unnotified member was stopped: %+v", got)
+	}
+	notice := &report.TaskLifecycleEvent{ID: 1004, Seq: 4, Cause: "backlog", By: root, BySeq: 2}
+	snapshot = dispatch.WorkflowSnapshot{Issue: reached, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 5,
+		Parent:    &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "delegate"},
+		Lifecycle: &report.TaskLifecycle{Last: notice, Holding: notice, HoldSeq: notice.Seq}}
+	if err := queue.reconcile(ctx, intake.IssueHint{Issue: reached, Reload: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, pool, reached); got.StoppedBy != root || got.StopSeq != notice.Seq || record.InWorkflow(*got) {
+		t.Fatalf("the moved recipient did not take its own committed hold: %+v", got)
+	}
+}
+
+func TestFirstArchitectCannotStartAChildHeldByDispatch(t *testing.T) {
+	const child, parent = "LEGION-346", "LEGION-347"
+	snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 4,
+		Parent: &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "delegate"}}
+	local := record.Issue{Key: child, Project: "LEGION", Tree: parent, Parent: new(parent), LastDispatchSeq: 3}
+	for _, tc := range []struct {
+		name string
+		life *report.TaskLifecycle
+		stop bool
+	}{
+		{name: "the parent's stop reached the child", life: &report.TaskLifecycle{
+			Holding: &report.TaskLifecycleEvent{ID: 1004, Seq: 4, By: parent, BySeq: 8, Cause: "backlog"}, HoldSeq: 4,
+		}, stop: true},
+		{name: "no standing hold", life: &report.TaskLifecycle{}},
+		{name: "an older server supplies no lifecycle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot.Lifecycle = tc.life
+			stopped, native, err := firstArchitectAdmissionStopped(t.Context(), nativeRecoverySnapshots{snapshot: &snapshot}, local, time.Time{})
+			if err != nil || !native || stopped != tc.stop {
+				t.Fatalf("first start: stopped=%t, snapshot read=%t, err=%v; want stopped=%t", stopped, native, err, tc.stop)
+			}
+		})
+	}
 }
 
 // TestANativeRecoveryReadThatFailsIsRetriedNotTakenAsEmpty fails the native issue worker's read of
