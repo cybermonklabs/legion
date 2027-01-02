@@ -2614,7 +2614,6 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		if move > 0 {
 			applyCtx = workflow.WithStopWalkMembership(applyCtx, hint.Issue, preparedStop.walked)
 		}
-		applyCtx = workflow.WithStopWalkClosed(applyCtx, hint.Issue, preparedStop.closed)
 	}
 	if sessionTodo && snapshot.Parent == nil && q.work.admission != nil {
 		applyCtx = q.work.admission.ReadTaskAdmission(applyCtx, []string{fact.Parent})
