@@ -56,13 +56,25 @@ func (m *manager) paneBesideEnvironment(env []string, command shimwire.LauncherS
 	return append(shimwire.WithoutEnv(env, besideSocketName), besideSocketName+"="+filepath.Join(m.private, besideSocketFile))
 }
 
-func (m *manager) runsEnvoyProgram() bool {
-	program := cmp.Or(m.cfg.EnvoyProgram, EnvoyProgram)
+func (m *manager) envoyProgram() string {
 	if m.inPane() {
-		program = m.cfg.EnvoyProgram
+		return m.cfg.EnvoyProgram
 	}
-	info, err := os.Stat(program)
-	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 && m.clientsSocket() != ""
+	return cmp.Or(m.cfg.EnvoyProgram, EnvoyProgram)
+}
+
+func (m *manager) runsEnvoyProgram() bool {
+	return isProgram(m.envoyProgram()) && m.clientsSocket() != ""
+}
+
+func (m *manager) hasEnvoyCommand() bool {
+	commands := filepath.Dir(m.envoyProgram())
+	return m.runsEnvoyProgram() && isProgram(filepath.Join(commands, "envoy")) && isProgram(filepath.Join(commands, "dispatch"))
+}
+
+func isProgram(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
 func besideStateOf(settings agentrun.Settings) string {

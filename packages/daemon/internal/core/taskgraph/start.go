@@ -378,12 +378,13 @@ func NextStart(f StartFacts) StartStep {
 }
 
 // inTurn is the step for a worker in its turn. A worker that reads its tasks by command takes a launch of its own
-// issue that is bound to nothing yet as a free worker does, where its process and its session can stay as they
-// are. Every other step waits for the end of the turn.
+// issue as a free worker does, where its process and its session can stay as they are. That launch is bound to
+// nothing yet, or the worker's process was started for it. Every other step waits for the end of the turn.
 func inTurn(f StartFacts) StartStep {
 	l := f.Launch
-	unbound := l.Session == "" && l.Generation == 0 && !l.Process && !l.Prepared
-	if f.Worker.Process == ProcessRuns && f.RunsByCommand && !f.Outside && f.Message == MessageNone && unbound {
+	unbound := l.Generation == 0 && !l.Process && !l.Prepared
+	if f.Worker.Process == ProcessRuns && f.RunsByCommand && !f.Outside && f.Message == MessageNone && l.Session == "" &&
+		(unbound || f.Worker.OwnsLaunch) {
 		f.Worker.State = WorkerFree
 		step := NextStart(f)
 		switch {

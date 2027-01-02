@@ -101,6 +101,24 @@ rules:
         value: 80
         reason: The rule fires at most 80 s, and one 30-second evaluation, after the first heartbeat with no answer, so within 110 s and inside 2 minutes. The 10-second scrape that first carries the send time comes inside the 80 s. The read service has about 70 s to answer one of the session's next tries, which are at most 40 s apart, before the alert, since the last scrape can be 10 s old. The 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker.
 
+  - name: envoy_role_message_unplaced
+    summary: A role message was stored whose projects cannot be read, so nobody gets it.
+    expr: sum(increase(envoy_role_service_unplaced_messages_total[10m])) > ${messages}
+    for: 0s
+    params:
+      messages:
+        value: 0
+        reason: Such a message is a fault of the program that wrote it or of the rule that reads it. Without the alert its sender hears of it only when it ends, after 72 hours.
+
+  - name: envoy_role_group_stores_differ
+    summary: The two stores of the role groups' records have differed for 5 minutes, and the roles go on with only one of them.
+    expr: max(envoy_role_service_group_stores_differ) > ${differ}
+    for: 5m
+    params:
+      differ:
+        value: 0
+        reason: The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person. The roles go on with one store meanwhile, and only the loss of both stops them.
+
   - name: envoy_role_group_listeners_differ
     summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
     expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}

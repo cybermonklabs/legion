@@ -877,33 +877,74 @@ func TestTheLauncherHelloSaysThatItTakesAStartThroughACP(t *testing.T) {
 	}
 }
 
-func TestTheLauncherSaysThatItRunsEnvoysProgramOnlyWhenItCan(t *testing.T) {
+func TestTheLauncherSaysInItsHelloWhatOfEnvoyItsImageCanRun(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	program, text := filepath.Join(dir, "envoy-agent"), filepath.Join(dir, "text")
-	for path, mode := range map[string]os.FileMode{program: 0o755, text: 0o644} {
-		if err := os.WriteFile(path, nil, mode); err != nil {
-			t.Fatal(err)
-		}
+	all := map[string]os.FileMode{"envoy-agent": 0o755, "envoy": 0o755, "dispatch": 0o755}
+	with := func(name string, mode os.FileMode) map[string]os.FileMode {
+		files := maps.Clone(all)
+		files[name] = mode
+		return files
 	}
-	for _, tc := range []struct {
-		name, program, roles string
-		pane, want           bool
+	without := func(name string) map[string]os.FileMode {
+		files := maps.Clone(all)
+		delete(files, name)
+		return files
+	}
+	for name, tc := range map[string]struct {
+		files            map[string]os.FileMode
+		exposed, pane    bool
+		unnamed          bool
+		program, command bool
 	}{
-		{name: "the program and a roles directory", program: program, roles: dir, want: true},
-		{name: "an image without the program", program: filepath.Join(dir, "missing"), roles: dir},
-		{name: "a file that nobody can run", program: text, roles: dir},
-		{name: "no roles directory, so the agent could pass as a person", program: program},
-		{name: "a tmux pane with the program beside legion", program: program, pane: true, want: true},
-		{name: "a tmux pane without the program beside legion, which does not look in the image", pane: true},
+		"the program and the two commands":                                         {files: all, program: true, command: true},
+		"no program":                                                               {files: without("envoy-agent")},
+		"a program that nobody can run":                                            {files: with("envoy-agent", 0o644)},
+		"no roles directory, so the agent could pass as a person":                  {files: all, exposed: true},
+		"no command envoy, as in the image of an earlier release":                  {files: without("envoy"), program: true},
+		"a command envoy that nobody can run":                                      {files: with("envoy", 0o644), program: true},
+		"no command dispatch":                                                      {files: without("dispatch"), program: true},
+		"a tmux pane with the program and the commands beside legion":              {files: all, pane: true, program: true, command: true},
+		"a tmux pane with the program beside legion and no command":                {files: without("envoy"), pane: true, program: true},
+		"a tmux pane with nothing beside legion, which does not look in the image": {files: all, pane: true, unnamed: true},
 	} {
-		m := &manager{cfg: Config{EnvoyProgram: tc.program, RolesDir: tc.roles}, role: "implementer", private: dir}
-		if tc.pane {
-			m.cfg.PaneDispatch = noPaneLogin
-		}
-		if got := m.runsEnvoyProgram(); got != tc.want {
-			t.Errorf("%s: the launcher says %t, want %t", tc.name, got, tc.want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bin := t.TempDir()
+			for file, mode := range tc.files {
+				if err := os.WriteFile(filepath.Join(bin, file), nil, mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := agentManager(t)
+			m.role, m.acknowledged = "implementer", make(chan struct{})
+			m.cfg.EnvoyProgram, m.cfg.RolesDir = filepath.Join(bin, "envoy-agent"), t.TempDir()
+			if tc.exposed || tc.pane {
+				m.cfg.RolesDir = ""
+			}
+			if tc.pane {
+				m.cfg.PaneDispatch = noPaneLogin
+			}
+			if tc.unnamed {
+				m.cfg.EnvoyProgram = ""
+			}
+			daemon, launcher := net.Pipe()
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				_, _ = m.serve(t.Context(), "test", func(context.Context, string) (net.Conn, error) { return launcher, nil })
+			}()
+			frame, err := readFrame(shimwire.NewReader(daemon))
+			_ = daemon.Close()
+			<-served
+			hello, ok := frame.(shimwire.LauncherHello)
+			if err != nil || !ok {
+				t.Fatalf("the launcher said %#v and ended with %v, want its hello", frame, err)
+			}
+			if hello.EnvoyProgram != tc.program || hello.EnvoyCommand != tc.command {
+				t.Errorf("the launcher says that it runs Envoy's program: %t, and that it has the commands too: %t; want %t and %t",
+					hello.EnvoyProgram, hello.EnvoyCommand, tc.program, tc.command)
+			}
+		})
 	}
 }
 
