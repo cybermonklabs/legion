@@ -78,6 +78,57 @@ The command prints these points, and you need no argument for them:
 - If sessions can lose a project on this stack, the auth service knows the address of Dispatch (`BROKER_PROJECT_ACCESS_URL`).
 
 For the way back to the listeners there is nothing to confirm.
+But compare the three servers before it too.
+
+### Compare the three servers
+
+**Do this before each move, in both directions, and again after it has ended.**
+
+A server that has lost a file of a stream does not say so, and the other servers do not repair it.
+While it leads the stream, the messages of that file are hidden from every reader.
+The command then reports no fault and leaves them behind.
+
+Where your deployment has a tool that compares the copies of the three servers, run it for each set of servers, and go on only once it has found nothing.
+Without one, do it by hand:
+
+1. Read what each server holds of these streams:
+
+   - `ENVOY_NOTIFICATIONS`, the listeners' log,
+   - `ENVOY_ROLE_MAILBOXES_0` to `_3`, the role mail of the role service,
+   - `KV_envoy_roles` and `KV_envoy_role_leases`, which say who holds each role on either side.
+     If such a record is hidden, its role has no holder after the move, and no alarm tells of it.
+
+   `stores` under [Before step 1](../../infra/docs/nats-hub.md#before-step-1-save-what-each-server-holds) prints one line for each server.
+   The metrics `nats_stream_total_messages`, `nats_stream_first_seq` and `nats_stream_last_seq` have the same numbers.
+
+2. In `ENVOY_NOTIFICATIONS` nobody deletes a single message, so each server shows a gap by itself.
+   Take its last number less its first number, add 1, and take its number of messages away.
+   The result has to be 0 on each of the three.
+
+3. In the other streams single messages are deleted, so only a comparison shows a gap.
+   Compare two servers that have the **same last number**: they have to hold the same number of messages.
+   The servers are read at slightly different moments, so the numbers of a busy stream often differ for a moment with no fault.
+   Read such a stream again, up to ten times, until each server was equal to another one once.
+
+4. Search the log of each server since its last start for `could not locate msg block` and for `loadBlock error`.
+
+**If a server shows a gap, or stays below the others, or its log has one of these lines, start no move, and restart no server.**
+While a server with a gap leads the stream, it hands its gap on: a server that comes back after a while takes over what the leader has, and loses its own good copies.
+More than one server can have a gap, each in another place, so a server with fewer messages can still hold the only copy of one.
+A person who may give a server a new disk therefore decides which server leads and which one gets the disk.
+Then compare again before you move a group.
+
+Equal numbers do not prove that every message can be read:
+
+- A file that is there and damaged counts in full.
+  Only the line `loadBlock error` in the log shows it, and only after somebody has read there.
+
+- A gap that has reached all three servers shows no difference any more.
+  Only in `ENVOY_NOTIFICATIONS` the calculation of step 2 still shows it.
+  The messages in it are gone.
+
+- If the lost file was the oldest one, the first number moves with it.
+  Then that server has a higher first number than the others, and the calculation of step 2 says 0.
 
 ## The Job
 
@@ -313,6 +364,11 @@ The group goes back to the listeners with the same Job and these arguments:
 It needs no confirmation.
 An old listener, an unknown build or a store that is missing does not hold it back, since one of them can be the reason to go back.
 It prints them as a warning.
+
+**First the group goes back, and only then Dispatch's setting.**
+While the roles are at the role service and `DISPATCH_ROLE_DELIVERY` is `listener`, no comment to a role reaches its agent.
+So leave `DISPATCH_ROLE_DELIVERY=service` until the way back has ended with `moved`.
+An older release of Dispatch that you go back to after a move has to run with `service` too.
 
 Move the group back **before** you start an older release of the role service that does not know how a move notes the end of a message.
 Such a release cannot read those notes, and holds the messages back.
