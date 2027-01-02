@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The descriptions of Dispatch's search routes and of the tool `dispatch_search` say what a search finds with
+  `DISPATCH_MEANING_VECTOR_ARMS=on`. A comment or a document must match by keyword. An answer marked
+  `degraded: meaning_partial` can lack issues and questions (asks) that match by meaning alone.
+time: 2027-01-02T13:35:00Z
+custom:
+  Issue: INFRA-7284

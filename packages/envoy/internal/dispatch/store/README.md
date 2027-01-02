@@ -1759,8 +1759,8 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
 6. Turn the arms on again, where step 1 turned them off.
    With the arms on before the graphs are warm, a search can run out of its time for walks of cold graphs, leave large slices of issues or asks out and mark its answer `meaning_partial`.
 
-While a document or comment graph is missing and the arms are on, a search that would walk it leaves that slice out and marks its answer `meaning_partial`.
-It reads a slice whose issue, ask or message graph is missing exactly instead, which takes longer.
+While an issue or ask graph is missing and the arms are on, a search reads that slice exactly, which takes longer.
+A search with the header `Dispatch-Meaning-Vector-Arms: all` that would walk a missing document or comment graph leaves that slice out and marks its answer `meaning_partial`.
 
 ### The test of a search's condition
 
