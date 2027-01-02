@@ -901,6 +901,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It builds the editor for production, as the page ships it: a development build of micromark can stop at an assertion on a text that the page reads.
   It compares what each side reads, what a page that only shows the text and a stored version hold, and what each side reads from the Markdown that each of the two writes.
   The new texts hold the form of each difference that was found before, and documents that a page can make and no Markdown gives: both sides write such a document, and both texts must make the same document again.
+  A mark that both writers lose from such a document counts only where the change brings the loss, because Markdown has no text for some of these documents.
   The headless engine writes for the editor, and the page's own editor writes each text beside it, so a change to the page alone does not pass unseen.
   The judge (`gen/judge.ts`) imports code of neither side: a rule that it took from one of them would excuse that side's own mistake.
   A write may change the spacing of a list, and leave out an empty paragraph beside another block or the line breaks at the end of a paragraph or a heading, only where both writers do the same: Markdown has no text for some of these.

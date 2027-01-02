@@ -119,6 +119,23 @@ export const markdownForms: Record<string, (next: Next) => string> = {
   "definition twice in nested items": (next) => `- - [x]: /n\n  \n  [x]: /u\n\n[${word(next)}][x]`,
   "emoji beside a mark": (next) =>
     `${pick(next, ["🎉", "✅", "𠀀", ""])}**${pick(next, ["Done!", '"Launch"', "(a)"])}**${pick(next, ["🎉", "𠀀"])}`,
+  "numbered list past nine digits": (next) => {
+    const below = pick(next, ["", "\n   :::callout{}\n   b\n   :::", "\n   - b"]);
+    const later = Array.from({ length: pick(next, [1, 2]) }, () => `1. ${word(next)}${below}`);
+    const first = `${pick(next, ["999999998", "999999999"])}. ${word(next)}`;
+    return [first, ...later].join(pick(next, ["\n", "\n\n"]));
+  },
+  "typed block alone in a footnote in an item": (next) =>
+    `- [^1]: :::callout{}\n      ${pick(next, ["b", "- b", "> b"])}\n${pick(next, ["", "\n", "\n\n"])}      :::`,
+  "quote that opens with a list below words": (next) => {
+    const [marker, indent] = pick(next, [
+      ["- ", "  "],
+      ["1. ", "   "],
+      ["- [x] ", "  "],
+    ]);
+    const quote = `${indent}${pick(next, [">", "> >"])}`;
+    return `${marker}${word(next)}\n${quote}\n${quote} ${pick(next, ["2. b", "3) b", "-", "1. b", "- b"])}`;
+  },
 };
 
 const names = Object.keys(markdownForms);
@@ -127,19 +144,36 @@ export function formOf(index: number): string {
   return names[index % names.length];
 }
 
+const containers = [
+  ["> ", "> "],
+  ["- ", "  "],
+  ["1. ", "   "],
+  ["- m\n  ", "  "],
+  ["[^z]: ", "    "],
+] as const;
+
+function typedBlock(text: string): string {
+  const inner = (text.match(/:{3,}/g) ?? []).map(({ length }) => length + 1);
+  const fence = ":".repeat(Math.max(3, ...inner));
+  return `${fence}callout{}\n${text}\n${fence}`;
+}
+
+function inContainer(next: Next, text: string): string {
+  if (next() < 0.2) return typedBlock(text);
+  const [first, other] = pick(next, containers);
+  const blank = pick(next, [other, other.trimEnd()]);
+  return text
+    .split("\n")
+    .map((line, index) => (index === 0 ? first : line === "" ? blank : other) + line)
+    .join("\n");
+}
+
 export function formDocument(form: string, seed: number): string {
   const next = random(seed);
-  const own = markdownForms[form](next);
+  const own = `${next() < 0.1 ? "---\n" : ""}${markdownForms[form](next)}`;
   const around = next();
-  if (around < 0.6) return `${own}\n`;
-  if (around < 0.8) return `${word(next)}\n\n${own}\n\n${word(next)}\n`;
-  const [first, other] = pick(next, [
-    ["> ", "> "],
-    ["- ", "  "],
-    ["1. ", "   "],
-  ]);
-  return `${own
-    .split("\n")
-    .map((line, index) => (index === 0 ? first : other) + line)
-    .join("\n")}\n`;
+  if (around < 0.4) return `${own}\n`;
+  if (around < 0.5) return `${word(next)}\n\n${own}\n\n${word(next)}\n`;
+  const inOne = inContainer(next, own);
+  return `${around < 0.75 ? inOne : inContainer(next, inOne)}\n`;
 }

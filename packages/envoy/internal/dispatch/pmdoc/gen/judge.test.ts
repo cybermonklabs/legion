@@ -117,6 +117,10 @@ const ofPage = (sent: DocumentNode, server: DocumentNode, editor: DocumentNode):
 const twoCodes = (one: string, two: string): DocumentNode =>
   doc(paragraph(text(one, "inlineCode"), text("-"), text(two, "inlineCode")));
 
+const emptyItem = (checked: boolean | null) => item(checked, false, paragraph());
+
+const bold = doc(paragraph(text("a", "strong"), text(" b")));
+const plain = doc(paragraph(text("a b")));
 const between = doc(paragraph(text("a")), paragraph(), paragraph(text("b")));
 const beside = doc(paragraph(text("a")), paragraph(text("b")));
 const both = ["server's text", "editor's text"];
@@ -382,6 +386,20 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
     fault: "none where both leave out an empty paragraph of a document of the page alone",
     of: ofPage(between, beside, beside),
     kinds: [],
+  },
+  {
+    fault: "the checkbox of an empty item of a document of the page alone, which both lose",
+    of: ofPage(emptyItem(true), emptyItem(null), emptyItem(null)),
+    kinds: both,
+  },
+  {
+    fault: "a mark that the editor alone loses, where the server writes no comment",
+    of: ofPage(
+      doc(paragraph(text("a b", "proofComment"), text("c ", "strong"), text("d"))),
+      doc(paragraph(text("a b"), text("c", "strong"), text(" d"))),
+      doc(paragraph(text("a b", "proofComment"), text("c d")))
+    ),
+    kinds: ["editor's text"],
   },
   {
     fault: "an id of a page's document that the editor's text brings back as another",
@@ -898,6 +916,36 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     found: ["NEW server's text"],
   },
   {
+    change: "both writers lose a mark of a page's document, which both kept",
+    base: ofPage(bold, bold, bold),
+    head: ofPage(bold, plain, plain),
+    found: ["NEW server's text", "NEW editor's text"],
+  },
+  {
+    change: "the server loses a mark of a page's document, which the editor lost before",
+    base: ofPage(bold, bold, plain),
+    head: ofPage(bold, plain, plain),
+    found: ["NEW server's text", "HELD editor's text"],
+  },
+  {
+    change: "none in a page's document of which both writers lose a mark",
+    base: ofPage(bold, plain, plain),
+    head: ofPage(bold, plain, plain),
+    found: [],
+  },
+  {
+    change: "both writers keep one of two line breaks of a page's document that both lost",
+    base: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c d"), twoCodes("a b", "c d")),
+    head: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c\nd"), twoCodes("a b", "c\nd")),
+    found: [],
+  },
+  {
+    change: "both writers stop keeping an empty paragraph of a page's document",
+    base: ofPage(between, between, between),
+    head: ofPage(between, beside, beside),
+    found: [],
+  },
+  {
     change: "the head repairs the fault",
     base: side(read, { stored: other }),
     head: side(),
@@ -1150,7 +1198,13 @@ describe("the command line", () => {
   function run(
     texts: Record<
       string,
-      { id?: string; head: { pm: DocumentNode }; base?: { pm: DocumentNode }; wrote?: string }
+      {
+        id?: string;
+        doc?: DocumentNode;
+        head: { pm: DocumentNode };
+        base?: { pm: DocumentNode };
+        wrote?: string;
+      }
     >,
     ...args: string[]
   ) {
@@ -1177,7 +1231,10 @@ describe("the command line", () => {
     };
     try {
       const ids = Object.keys(texts);
-      write("corpus.jsonl", ids, (key) => ({ md: `${key}\n` }));
+      write("corpus.jsonl", ids, (key) => {
+        const { doc } = texts[key];
+        return doc ? { md: "", doc } : { md: `${key}\n` };
+      });
       sideFiles("head", ids, (id) => texts[id].head);
       sideFiles("base", ids, () => right);
       const again = ids.filter((id) => texts[id].base);
@@ -1200,15 +1257,30 @@ describe("the command line", () => {
     expect(exitCode).toBe(0);
   });
 
-  test("holds a fault that the base's own editor shows too, and fails on a new one", () => {
-    const held = run({ a: { head: right }, b: { head: wrong, base: wrong } });
-    expect(held.out).toContain("HELD reading: 1 text");
-    expect(held.exitCode).toBe(0);
-    const both = run({ b: { head: wrong, base: wrong }, c: { head: wrong, base: right } });
-    expect(both.out).toContain("HELD reading: 1 text");
-    expect(both.out).toContain("NEW reading: 1 text");
-    expect(both.exitCode).toBe(1);
-    const found = both.report.slice(0, -1).map((line) => JSON.parse(line));
+  test("names each document of the page alone, for the base's editor to read", () => {
+    const { exitCode, out } = run(
+      { a: { head: right }, b: { doc: read, head: right } },
+      "--faults"
+    );
+    expect(out).toBe(`${JSON.stringify({ id: "b", md: "", doc: read })}\n`);
+    expect(exitCode).toBe(0);
+  });
+
+  test("holds a fault that the base's own editor shows too", () => {
+    const { exitCode, out } = run({ a: { head: right }, b: { head: wrong, base: wrong } });
+    expect(out).toContain("HELD reading: 1 text");
+    expect(exitCode).toBe(0);
+  });
+
+  test("fails on a new fault beside one that the base has too", () => {
+    const { exitCode, out, report } = run({
+      b: { head: wrong, base: wrong },
+      c: { head: wrong, base: right },
+    });
+    expect(out).toContain("HELD reading: 1 text");
+    expect(out).toContain("NEW reading: 1 text");
+    expect(exitCode).toBe(1);
+    const found = report.slice(0, -1).map((line) => JSON.parse(line));
     expect(found.filter(({ kind }) => kind === "reading")).toMatchObject([
       { state: "HELD", head: { id: "b", stored: read }, base: { editor: wrong } },
       { state: "NEW", head: { id: "c", editor: wrong }, base: { editor: right } },

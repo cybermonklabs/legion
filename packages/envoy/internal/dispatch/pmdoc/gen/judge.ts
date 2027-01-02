@@ -230,8 +230,9 @@ function sourceOf(side: Side): string {
 
 function documentToWrite(side: Side, other?: Side): DocumentNode | null {
   const source = sourceOf(side);
-  const sent = readingOf(side.editor, source) ?? side.stored;
-  if (!side.doc || !sent) return sent;
+  const read = readingOf(side.editor, source) ?? side.stored;
+  if (!side.doc || !read) return read;
+  const sent = withoutComments(read);
   const own = resultsOf(side);
   const others = other ? resultsOf(other) : [];
   return (
@@ -242,15 +243,17 @@ function documentToWrite(side: Side, other?: Side): DocumentNode | null {
 }
 
 function resultsOf(side: Side): DocumentNode[] {
-  return [side.textStored, side.written?.stored].filter((back) => back != null);
+  return [side.textStored, side.written?.stored]
+    .filter((back) => back != null)
+    .map(withoutComments);
 }
 
 function closestResult(sent: DocumentNode, results: DocumentNode[]): DocumentNode {
-  const before = wordsAndLists(sent);
+  const before = wordsAndItems(sent);
   let closest = sent;
   let least = Number.POSITIVE_INFINITY;
   for (const back of results) {
-    const after = wordsAndLists(back);
+    const after = wordsAndItems(back);
     if (after.words !== before.words) continue;
     const changed = before.places.filter((place, index) => place !== after.places[index]).length;
     if (changed < least) [closest, least] = [back, changed];
@@ -258,10 +261,11 @@ function closestResult(sent: DocumentNode, results: DocumentNode[]): DocumentNod
   return closest;
 }
 
-function wordsAndLists(document: DocumentNode): { words: string; places: string[] } {
+function wordsAndItems(document: DocumentNode): { words: string; places: string[] } {
   const places: string[] = [];
   let words = "";
   let lists = 0;
+  const checkboxes: unknown[] = [];
   let space = "";
   const walk = ({ type, attrs, text, marks, content }: DocumentNode, parents: string) => {
     const shown = type === "footnote_reference" ? `[^${attrs?.label}]` : text;
@@ -277,10 +281,11 @@ function wordsAndLists(document: DocumentNode): { words: string; places: string[
     }
     if (type === "hardbreak") space += type;
     if (type === "bullet_list" || type === "ordered_list") lists++;
+    if (type === "list_item") checkboxes.push(attrs?.checked ?? null);
     for (const child of content ?? []) walk(child, `${parents}/${type}`);
   };
   walk(document, "");
-  return { words: `${lists} ${words}`, places: [...places, space] };
+  return { words: JSON.stringify([lists, checkboxes, words]), places: [...places, space] };
 }
 
 export function judge(side: Side, other?: Side): string[] {
@@ -413,7 +418,7 @@ function faultBefore(
 }
 
 export function verdicts(head: Side, base?: Side): Verdict[] {
-  const faults = judge(head);
+  const faults = judge(head, base);
   const before = base?.editor && faults.length > 0 ? judge(base, head) : [];
   const found = faults.map((kind): Verdict => {
     if (!base?.editor || missingAnswers.has(kind)) return { state: "FOUND", kind };
@@ -727,7 +732,7 @@ if (import.meta.main) {
   } else if (values.faults) {
     for (const { head } of pairsIn(directory, false)) {
       const { id, md, doc } = head;
-      if (judge(head).length > 0) console.log(JSON.stringify({ id, md, doc }));
+      if (doc || judge(head).length > 0) console.log(JSON.stringify({ id, md, doc }));
     }
   } else {
     const report = openSync(join(directory, "report.jsonl"), "w");

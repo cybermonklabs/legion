@@ -94,22 +94,29 @@ function paragraph(next: Next, empty = 0.15): DocumentNode {
   return { type: "paragraph", content: drawn > 0.97 ? [lineBreak] : inline(next) };
 }
 
+const spacings = [
+  { list: false, items: true },
+  { list: false, items: true },
+  { list: false, items: false },
+  { list: true, items: true },
+] as const;
+
 function list(next: Next, depth: number): DocumentNode {
   const ordered = next() < 0.3;
-  const spread = next() < 0.3;
+  const spread = pick(next, spacings);
   const item = (index: number): DocumentNode => ({
     type: "list_item",
     attrs: {
       label: ordered ? `${index + 1}.` : "•",
       listType: ordered ? "ordered" : "bullet",
-      spread,
+      spread: spread.items,
       checked: !ordered && next() < 0.15 ? next() < 0.5 : null,
     },
-    content: [paragraph(next, 0.3), ...(depth > 0 && next() < 0.5 ? [block(next, depth - 1)] : [])],
+    content: [paragraph(next, 0.3), ...(next() < 0.5 ? inner(next, depth) : [])],
   });
   return {
     type: ordered ? "ordered_list" : "bullet_list",
-    attrs: { spread, ...(ordered ? { order: 1 } : {}) },
+    attrs: { spread: spread.list, ...(ordered ? { order: 1 } : {}) },
     content: Array.from({ length: few(next, 3) }, (_, index) => item(index)),
   };
 }
@@ -149,12 +156,25 @@ function footnote(next: Next, depth: number): DocumentNode {
   return {
     type: "footnote_definition",
     attrs: { label: pick(next, footnotes) },
-    content: [paragraph(next), ...(depth > 0 && next() < 0.5 ? [block(next, depth - 1)] : [])],
+    content: [paragraph(next), ...(next() < 0.5 ? inner(next, depth) : [])],
   };
 }
 
+function typedBlock(next: Next, depth: number): DocumentNode {
+  return {
+    type: "callout",
+    attrs: { blockId: `c-${Math.floor(next() * 2 ** 32).toString(16)}` },
+    content: inner(next, depth),
+  };
+}
+
+function inner(next: Next, depth: number): DocumentNode[] {
+  if (depth === 0) return [];
+  return Array.from({ length: few(next, 2) }, () => block(next, depth - 1));
+}
+
 function block(next: Next, depth: number): DocumentNode {
-  switch (Math.floor(next() * 10)) {
+  switch (Math.floor(next() * 11)) {
     case 0:
       return {
         type: "heading",
@@ -172,11 +192,12 @@ function block(next: Next, depth: number): DocumentNode {
     case 3:
       return next() < 0.3 ? { type: "hr" } : footnote(next, depth);
     case 4:
-      if (depth > 0) return { type: "blockquote", content: [block(next, depth - 1)] };
-      return paragraph(next);
+      return depth > 0 ? { type: "blockquote", content: inner(next, depth) } : paragraph(next);
     case 5:
     case 6:
       return list(next, depth);
+    case 7:
+      return depth > 0 ? typedBlock(next, depth) : paragraph(next);
     default:
       return paragraph(next);
   }
@@ -212,10 +233,26 @@ const pageForms: Record<string, (next: Next) => DocumentNode> = {
 
 const pageFormNames = Object.keys(pageForms);
 
+function inPlainWords(next: Next, node: DocumentNode): DocumentNode {
+  const { type, attrs, content } = node;
+  if (content?.some((child) => child.text !== undefined || child.type === "footnote_reference")) {
+    return { ...node, content: [{ type: "text", text: pick(next, ["a", "a b", "word"]) }] };
+  }
+  return {
+    ...node,
+    ...(type === "footnote_definition" ? { attrs: { ...attrs, label: `${few(next, 99)}` } } : {}),
+    ...(content ? { content: content.map((child) => inPlainWords(next, child)) } : {}),
+  };
+}
+
 export function pageDocument(seed: number): DocumentNode {
   const next = random(seed);
   if (next() < 0.3) {
     return { type: "doc", content: [pageForms[pick(next, pageFormNames)](next)] };
   }
-  return { type: "doc", content: Array.from({ length: few(next, 4) }, () => block(next, 2)) };
+  const structure = (most: number, depth: number): DocumentNode => ({
+    type: "doc",
+    content: Array.from({ length: few(next, most) }, () => block(next, depth)),
+  });
+  return next() < 0.3 ? structure(2, 1) : inPlainWords(next, structure(3, 2));
 }
