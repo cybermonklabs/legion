@@ -39,19 +39,30 @@ declare -A control_reason=(
   [discard-pushed]="the successor's workspace does not hold pushed work "
   [old-workspace-hold]="the restored workspace hold kept the original pod "
 )
-usage() { echo "usage: $0 [--positive | --all-published | --test <GoTestName> | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
+usage() { echo "usage: $0 [--positive | --all-published | --test <GoTestName> [<subtest> ...] | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive all-published controller-minute replace-unsafe discard-task discard-work discard-pushed old-workspace-hold)
+subtests=()
 case "${1:-}" in
   "") ;;
   --positive) runs=(positive) ;;
   --all-published) runs=(all-published) ;;
   --test)
-    if [ "$#" -ne 2 ] || [[ ! $2 =~ ^Test[[:upper:]_][[:alnum:]_]*$ ]] || [ "$2" = "$upgrade_test" ]; then
+    if [ "$#" -lt 2 ] || [[ ! $2 =~ ^Test[[:upper:]_][[:alnum:]_]*$ ]] || [ "$2" = "$upgrade_test" ]; then
       usage
       exit 2
     fi
     test_name=$2
+    subtests=("${@:3}")
+    for subtest in "${subtests[@]}"; do
+      if [[ ! $subtest =~ ^[[:alnum:]_-]+$ ]]; then
+        usage
+        exit 2
+      fi
+    done
     runs=("$test_name")
+    if [[ $test_name == TestImageDriftRefusalKind ]]; then
+      runs+=(accept-forbidden-eviction)
+    fi
     ;;
   --control)
     if [ -z "${2:-}" ] || [ -z "${control_step[${2:-}]:-}" ]; then
@@ -144,6 +155,35 @@ mapfile -t nats_flags <<< "$nats_stamp"
 # It runs in the worker image, whose C library must be as new as this host's.
 CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
+case "$test_name" in
+  TestImageDriftNativeKind|TestImageDriftConvertedKind)
+    CGO_ENABLED=0 go -C "$root/packages/envoy" build -tags testhooks -o "$work/bin/dispatch" ./cmd/dispatch ||
+      fail "scratch Dispatch did not build"
+    if [[ $test_name == TestImageDriftConvertedKind ]]; then
+      CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/cipherd" ./cmd/cipherd ||
+        fail "the broker did not build"
+    fi
+    ;;
+  TestImageDriftRefusalKind)
+    control="$work/accept-forbidden-eviction"
+    source_file=packages/daemon/internal/runtime/sandbox/evict.go
+    control_pin=${CHECK_PROOFS_MAP_HEAD:-77c6d4c33d74cad8beeb06b8140e4faab5ee26db}
+    [[ $control_pin =~ ^[a-f0-9]{40}$ ]] || fail "invalid fault commit $control_pin"
+    git -C "$root" cat-file -e "$control_pin^{commit}" 2>/dev/null ||
+      git -C "$root" fetch --no-tags origin "$control_pin"
+    mkdir -p "$control/$(dirname "$source_file")" "$evidence/accept-forbidden-eviction"
+    cp "$root/$source_file" "$control/$source_file"
+    fault_patch="$evidence/accept-forbidden-eviction/fault.patch"
+    git -C "$root" show "$control_pin:tests/census/infra-3570/faults/v-image-drift/9.patch" > "$fault_patch"
+    git -C "$control" apply "$fault_patch" ||
+      fail "the forbidden eviction fault did not apply"
+    jq -n --arg source "$root/$source_file" --arg patched "$control/$source_file" \
+      '{Replace: {($source): $patched}}' > "$work/accept-forbidden-eviction.json"
+    CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e \
+      -overlay "$work/accept-forbidden-eviction.json" -o "$work/accept-forbidden-eviction.test" ./internal/daemon ||
+      fail "the forbidden eviction control did not build"
+    ;;
+esac
 case " ${runs[*]} " in
   *" old-workspace-hold "*)
     python3 "$root/scripts/e2e/lib/automatic-upgrade-old-hold.py" "$root/packages/daemon/internal/daemon/podupdate.go" "$work" ||
@@ -165,6 +205,10 @@ pass
 begin cluster
 kind_sandbox_create "$cluster" "$work"
 pod_range=$(kind_k get node "$kind_node" -o jsonpath='{.spec.podCIDR}')
+if [[ $test_name == TestImageDriftNativeKind ]]; then
+  kind_k_within 30 label node "$kind_node" cloud.google.com/compute-class=test-microvm --overwrite ||
+    fail "could not label the disposable node for the kept-volume sandbox"
+fi
 [ -n "$pod_range" ] || fail "the node $kind_node names no range of pod addresses"
 pass
 
@@ -172,7 +216,7 @@ begin agent-sandbox
 kind_sandbox_install_agent_sandbox "$work"
 pass
 
-if [[ $test_name == TestImageDriftKind || $test_name == TestInstalledEvictionAdmissionKind ]]; then
+if [[ $test_name == TestImageDrift*Kind || $test_name == TestInstalledEvictionAdmissionKind ]]; then
   begin eviction-admission
   extract_eviction_policy() {
     awk '
@@ -246,10 +290,6 @@ kind_sandbox_load_image "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
-begin broker
-kind_broker_start "$root" "$work" "$image"
-pass
-
 begin upgrade-image
 docker pull --quiet "$image" >/dev/null || fail "docker could not pull $image"
 printf 'FROM %s\nLABEL dev.legion.e2e.automatic-upgrade=%s\n' "$image" "$cluster" |
@@ -282,23 +322,61 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 note "Postgres $pg at $pg_ip on the kind network: the daemon's store by its name, the pods' session database by its address"
 pass
 
+begin broker
+if [[ $test_name == TestImageDriftConvertedKind ]]; then
+  docker exec "$pg" psql -q -v ON_ERROR_STOP=1 -U postgres -c 'create database broker' ||
+    fail "could not create the broker's database"
+  (
+    umask 077
+    person=kind-proof-operator@example.com
+    {
+      printf 'BROKER_DATABASE_URL=postgres://postgres:p@%s:5432/broker?sslmode=disable\n' "$pg_ip"
+      printf 'BROKER_EXCHANGE_ACCOUNTS=%s=KIND=%s=legion-daemon:KIND system:serviceaccount:legion:legion-worker=KIND=%s\n' \
+        "$kind_broker_registrar" "$person" "$person"
+    } > "$work/broker-settings.env"
+  )
+  kind_broker_start_cipherd "$root" "$work" "$image" "$work/bin/cipherd" "$work/broker-settings.env"
+else
+  kind_broker_start "$root" "$work" "$image"
+fi
+pass
+
 run_driver() {
   local name=$1 control='' published=0 out status host missing binary="$work/automatic-upgrade.test"
+  local selector="^$test_name\$"
   local -a proof_status
   case "$name" in
     positive) ;;
-    "$test_name") ;;
+    "$test_name")
+      if (( ${#subtests[@]} )); then
+        local subtest_selector
+        subtest_selector=$(IFS='|'; printf '%s' "${subtests[*]}")
+        selector="$selector/^($subtest_selector)\$"
+      fi
+      ;;
     all-published) published=1 ;;
+    accept-forbidden-eviction)
+      [[ $test_name == TestImageDriftRefusalKind ]] || fail "the forbidden eviction control needs its installed test"
+      control=$name
+      binary="$work/accept-forbidden-eviction.test"
+      selector="$selector/^(same-uid|failed-read)\$"
+      ;;
     old-workspace-hold) control=$name; binary="$work/old-workspace-hold.test" ;;
     *) control=$name ;;
   esac
   out=$evidence/$name
   mkdir -p "$out"
   kind_k delete sandboxes --all -n legion --wait=true --timeout=300s >/dev/null 2>&1 || true
-  kind_k delete pods,pvc --all -n legion --wait=true --timeout=300s >/dev/null 2>&1 || true
+  if [[ -n $kind_broker_exchange_token_file ]]; then
+    kind_k delete pods -n legion --field-selector="metadata.name!=$kind_broker_daemon_pod" --wait=true --timeout=300s >/dev/null
+    kind_k delete pvc --all -n legion --wait=true --timeout=300s >/dev/null
+  else
+    kind_k delete pods,pvc --all -n legion --wait=true --timeout=300s >/dev/null 2>&1 || true
+  fi
   driver=$cluster-$name
   docker run -d --name "$driver" --cpus 4 --memory 6g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -v "$evidence:$evidence" -w "$work" -e HOME=/tmp -e TMPDIR="$work/tmp" \
+    -v "$root:$root:ro" \
     --entrypoint sleep "$image" infinity >/dev/null || fail "could not start the driver's container"
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")
   [ -n "$host" ] || fail "docker names no address of $driver on the kind network"
@@ -308,7 +386,7 @@ run_driver() {
     fail "could not give $driver a route to the pods' addresses, $pod_range, through $kind_node"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
   set +e
-  docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="$control" \
+  docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="${control#accept-forbidden-eviction}" \
     -e LEGION_E2E_UPGRADE_ALL_PUBLISHED="$published" \
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
@@ -318,7 +396,11 @@ run_driver() {
     -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \
     -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
-    "$driver" "$binary" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |
+    -e LEGION_E2E_REPO_ROOT="$root" \
+    -e LEGION_E2E_DISPATCH_BIN="$work/bin/dispatch" \
+    -e LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE="$kind_broker_dispatch_token_file" \
+    -e LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE="$kind_broker_exchange_token_file" \
+    "$driver" "$binary" -test.count=1 -test.timeout=150m -test.v -test.run "$selector" 2>&1 |
     tee "$out/proof.log"
   proof_status=("${PIPESTATUS[@]}")
   set -e
@@ -357,6 +439,19 @@ run_driver() {
       .successorTurn > 0
     ' "$out/report.json" >/dev/null || fail "the driver's report lacks a required upgrade observation: $out/report.json"
     note "the proof passed: $out/report.json"
+    return
+  fi
+  if [[ $control == accept-forbidden-eviction ]]; then
+    [[ $status == 1 ]] || fail "the forbidden eviction control exited $status, expected failing assertions"
+    awk '
+      { gsub(/\026/, ""); sub(/^[[:space:]]+/, "") }
+      /^--- FAIL: TestImageDriftRefusalKind\/same-uid \(/ { same++ }
+      /^--- FAIL: TestImageDriftRefusalKind\/failed-read \(/ { unread++ }
+      /accepted a refused eviction without proof:/ { assertions++ }
+      /^FAIL$/ { terminal++ }
+      END { exit !(same == 1 && unread == 1 && assertions == 2 && terminal == 1) }
+    ' "$out/proof.log" || fail "the forbidden eviction control did not fail both intended assertions; see $out/proof.log"
+    note "both installed cases caught the forbidden eviction fault: $out/proof.log"
     return
   fi
   local want=${control_step[$control]} reason=${control_reason[$control]} got

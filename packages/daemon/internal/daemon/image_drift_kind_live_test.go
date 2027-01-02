@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,9 +80,6 @@ func TestImageDriftKind(t *testing.T) {
 				}
 			})
 			r.step("observe-real-workspace-before-replacement", func(s *upgradeStep) { imageDriftWorktree(s, state.dirty) })
-			if state.budget {
-				r.step("installed-eviction-admission", func(s *upgradeStep) { kube.proveAdmission(s) })
-			}
 			r.step("the-absent-role-slot-makes-the-image-update-due", r.makeDue)
 			if !state.budget {
 				r.step("due-update-keeps-original-pod-while-the-turn-runs", func(s *upgradeStep) {
@@ -175,6 +173,9 @@ func startImageDriftCase(t *testing.T, driverLog string, published bool) (*upgra
 	}
 	t.Setenv(upgradePublishedEnv, mode)
 	r := newUpgradeRun(t)
+	if strings.HasPrefix(t.Name(), "TestImageDriftKind/") {
+		observeImageDriftWorkspaceEffects(t, r)
+	}
 	wire := &releaseWire{t: t}
 	kube := observeImageDriftKubernetes(t, r)
 	t.Cleanup(func() { cleanImageDriftSandbox(t, r) })
@@ -203,6 +204,7 @@ func imageDriftNoReads(s *upgradeStep, wire *releaseWire, kube *imageDriftKubern
 		s.fail("the Kubernetes observer saw no daemon request during the lifecycle action")
 	}
 	s.note("the observers saw %d worker frames across the case and %d Kubernetes calls during the lifecycle action, with no read-unpushed frame, workspace-work frame or daemon pod exec", wire.seen(), calls)
+	imageDriftNoWorkspaceEffects(s, since)
 }
 
 func observeImageDriftHold(s *upgradeStep, kube *imageDriftKubernetes, present, absent string, since time.Time) {
@@ -607,6 +609,7 @@ type imageDriftKubernetes struct {
 	policy           string
 	mu               sync.Mutex
 	calls            []imageDriftKubernetesCall
+	refusal          atomic.Pointer[imageDriftRefusal]
 }
 
 func observeImageDriftKubernetes(t *testing.T, r *upgradeRun) *imageDriftKubernetes {
@@ -797,6 +800,13 @@ func (k *imageDriftKubernetes) proveAdmission(s *upgradeStep) {
 			name, k.project, k.account, pod.Namespace, pod.Name, pod.Labels["legion.dev/project"], r.images[0], pod.UID, uid, code, strings.TrimSpace(body))
 		return code, body
 	}
+	requireLive := func(name string, pod *corev1.Pod) {
+		live, err := r.kube.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
+		if err != nil || live.UID != pod.UID || live.DeletionTimestamp != nil {
+			s.fail("%s changed target %s, UID %s: %v", name, pod.Name, pod.UID, err)
+		}
+		s.note("%s: UID %q remains and is not terminating", name, pod.UID)
+	}
 	check := func(name string, pod *corev1.Pod, uid types.UID, want int, message string) {
 		code, body := observe(name, pod, uid)
 		if !matches(code, body, want, message) {
@@ -814,11 +824,7 @@ func (k *imageDriftKubernetes) proveAdmission(s *upgradeStep) {
 			s.note("%s: the original UID %q is absent after the request", name, pod.UID)
 			return
 		}
-		live, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
-		if err != nil || live.UID != pod.UID || live.DeletionTimestamp != nil {
-			s.fail("%s changed the original target %s, UID %s: %v", name, pod.Name, pod.UID, err)
-		}
-		s.note("%s: UID %q remains and is not terminating", name, pod.UID)
+		requireLive(name, pod)
 	}
 	replay := func(id string, pod *corev1.Pod, uid types.UID, before int, refusal string, after int) {
 		s.await(30*time.Second, "the original policy's refusal before fault "+id, func() (bool, string) {
@@ -853,6 +859,30 @@ func (k *imageDriftKubernetes) proveAdmission(s *upgradeStep) {
 			s.fail("restore the original policy after fault %s: %v", id, err)
 		}
 	}
+	replayUID := func(id string, target *corev1.Pod, uid types.UID, other *corev1.Pod) {
+		const compare = "object.deleteOptions.preconditions.uid == params.metadata.uid"
+		if strings.Count(k.policy, compare) != 1 {
+			s.fail("fault %s needs exactly one UID comparison in the installed guide policy", id)
+		}
+		fault := strings.Replace(k.policy, compare, "true", 1)
+		if err := k.applyPolicy(r, ns, fault); err != nil {
+			s.fail("install the comparison-only policy fault %s: %v", id, err)
+		}
+		const precondition = "UID in the precondition"
+		s.await(30*time.Second, "Kubernetes' own UID precondition after fault "+id, func() (bool, string) {
+			code, body := k.requestEviction(ctx, ns, target.Name, uid, true)
+			return matches(code, body, http.StatusConflict, precondition), fmt.Sprintf("HTTP %d: %s", code, body)
+		})
+		check("policy-fault-"+id, target, uid, http.StatusConflict, precondition)
+		requireLive("policy-fault-"+id+" other live pod", other)
+		if err := k.installPolicy(r, ns); err != nil {
+			s.fail("restore the installed policy after fault %s: %v", id, err)
+		}
+		s.await(30*time.Second, "the installed guide UID comparison after fault "+id, func() (bool, string) {
+			code, body := k.requestEviction(ctx, ns, target.Name, uid, true)
+			return matches(code, body, http.StatusForbidden, uidMessage), fmt.Sprintf("HTTP %d: %s", code, body)
+		})
+	}
 	waitForOwnerRefusal := func() {
 		s.await(30*time.Second, "the API server's ownership refusal", func() (bool, string) {
 			code, body := k.requestEviction(ctx, ns, foreign.Name, foreign.UID, true)
@@ -865,6 +895,7 @@ func (k *imageDriftKubernetes) proveAdmission(s *upgradeStep) {
 	check("unknown-owner-with-correct-uid", unknown, unknown.UID, http.StatusForbidden, ownerMessage)
 	check("missing-uid", allowed, "", http.StatusForbidden, "eviction must set deleteOptions.preconditions.uid")
 	check("wrong-uid", allowed, foreign.UID, http.StatusForbidden, uidMessage)
+	replayUID("6.5", allowed, foreign.UID, foreign)
 	check("other-namespace", elsewhere, elsewhere.UID, http.StatusForbidden, "may evict pods only in namespace")
 
 	zero := int64(0)
@@ -890,6 +921,7 @@ func (k *imageDriftKubernetes) proveAdmission(s *upgradeStep) {
 		return matches(code, body, http.StatusForbidden, uidMessage), fmt.Sprintf("HTTP %d: %s", code, body)
 	})
 	check("same-name-successor-with-original-uid", successor, allowed.UID, http.StatusForbidden, uidMessage)
+	replayUID("6.6", successor, allowed.UID, foreign)
 
 	replay("6.1", foreign, foreign.UID, http.StatusForbidden, ownerMessage, http.StatusCreated)
 	replay("6.2", unknown, unknown.UID, http.StatusForbidden, ownerMessage, http.StatusCreated)
@@ -976,6 +1008,13 @@ type imageDriftHTTPTransport struct {
 }
 
 func (p imageDriftHTTPTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if refusal := p.kube.refusal.Load(); refusal != nil {
+		return refusal.roundTrip(request, p.observe)
+	}
+	return p.observe(request)
+}
+
+func (p imageDriftHTTPTransport) observe(request *http.Request) (*http.Response, error) {
 	path, found := strings.CutPrefix(request.URL.Path, "/api/v1/namespaces/"+roleProfileNamespace+"/pods/")
 	pod, eviction := strings.CutSuffix(path, "/eviction")
 	call := imageDriftKubernetesCall{At: time.Now().UTC(), Method: request.Method, Path: request.URL.Path}
