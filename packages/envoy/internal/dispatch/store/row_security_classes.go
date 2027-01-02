@@ -1099,7 +1099,7 @@ var RowSecurityClasses = RowSecurityList{
 	"verification_logged_runs":             {Class: RowSecurityServer, Holds: "a repository, a commit and the check run and title that the verification writer logged last there"},
 	"verification_owed":                    {Class: RowSecurityServer, Holds: "an issue whose pull requests the verification writer owes a decision", Requests: true},
 	"verification_owed_pending":            {Class: RowSecurityServer, Holds: "an issue whose verification mark is queued by an uncommitted input write"},
-	"verification_writer_scope":            {Class: RowSecurityServer, Holds: "the GitHub App and the repositories the verification writer last prepared its owed marks for", Requests: true},
+	"verification_writer_scope":            {Class: RowSecurityServer, Holds: "the GitHub App, repositories and origin the verification writer last prepared its owed marks for", Requests: true},
 	"word_records_cursor":                  {Class: RowSecurityServer, Holds: "the event that a pass reached"},
 	"writing_check_events":                 {Class: RowSecurityServer, Holds: "a write that the writing checks judged, with its actor and project", Requests: true},
 
