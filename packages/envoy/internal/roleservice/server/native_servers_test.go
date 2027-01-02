@@ -86,6 +86,50 @@ func TestTheServiceStartsWithoutTheNativeServersUnlessTheyAreUnfit(t *testing.T)
 	}
 }
 
+func TestTheServiceIsNotReadyWhileTheBuildOfTheNativeServersIsRefused(t *testing.T) {
+	t.Parallel()
+	_, ofLog := testnats.Start(t)
+	_, ofNative := testnats.Start(t)
+	var refused atomic.Bool
+	var last atomic.Pointer[nats.Conn]
+	dial := func() (*nats.Conn, error) {
+		conn, err := nats.Connect(ofNative, nats.NoReconnect())
+		last.Store(conn)
+		return conn, err
+	}
+	shifts := inMemory(ofLog, roleservice.SideService)
+	shifts.Hub = func(_ context.Context, conn *nats.Conn) error {
+		if refused.Load() && conn.ConnectedUrl() == ofNative {
+			return natsversion.ErrHubNotFixed
+		}
+		return nil
+	}
+	shifts.Native = &NativeServers{
+		Calls: dial, Stores: dial,
+		Open: func(ctx context.Context, _, _ rolestore.Connections, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+			return shifts.Open(ctx, nil, nil, seen, signals, logger)
+		},
+	}
+	base, _, _ := runShifts(t, shifts)
+	serves := func(set, value string) bool {
+		return strings.Contains(scrape(t, base), ServersMetric+`{set="`+set+`"} `+value+"\n")
+	}
+	awaitReady(t, base, http.StatusOK)
+	require.True(t, serves("native", "1"))
+
+	refused.Store(true)
+	last.Load().Close()
+	awaitReady(t, base, http.StatusServiceUnavailable)
+	_, body := health(t, base, "/readyz")
+	require.Contains(t, body.Error, natsversion.ErrHubNotFixed.Error())
+	require.True(t, serves("log", "1"))
+	require.True(t, serves("native", "0"))
+
+	refused.Store(false)
+	awaitReady(t, base, http.StatusOK)
+	testwait.Eventually(t, "the native servers to serve again", func() bool { return serves("native", "1") })
+}
+
 func TestAStopWhileTheNativeServersComeBackLeavesNoConnection(t *testing.T) {
 	t.Parallel()
 	_, ofLog := testnats.Start(t)
