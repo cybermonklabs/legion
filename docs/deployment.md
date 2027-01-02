@@ -1652,7 +1652,8 @@ Issue and repository authors cannot select this setting. Existing Oh My Pi role 
 
 Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
 To tag the gateway's calls, set `LEGION_CODEX_TAGS_COMMAND` to a shell command. Each Codex launch runs it once, in the launch's own environment (`LEGION_ISSUE`, `LEGION_ROLE`, `LEGION_TREE` and `OTEL_RESOURCE_ATTRIBUTES` among it), and Codex sends what it prints as the `x-litellm-tags` header of every Responses request, a fresh launch's and a resume's alike.
-A command that fails or prints a control character stops the launch; one that prints nothing sends no header. The runtime alone sets `LEGION_CODEX_TAGS`, which holds the output.
+A command that fails or prints a control character stops the launch; one that prints nothing sends no header.
+Without the command, each Codex launch sends `legion-project:<PROJECT>,legion-issue:<KEY>` of its `LEGION_ISSUE`, as Claude Code does on the routes that Legion holds, and no header where `LEGION_ISSUE` is not one issue key, such as a controller's. The runtime alone sets `LEGION_CODEX_TAGS`, which holds the header's value.
 The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
 The Codex launcher refuses a different provider prefix or unknown effort.
 The Kubernetes worker requires a dedicated projected gateway volume mounted at `/var/run/operator`, with its rotating credential at `token`.

@@ -24,6 +24,13 @@ import (
 
 const codexFixtureTagsCommand = `printf 'legion-issue:%s,%s' "$LEGION_ISSUE" "$(printf %s "$OTEL_RESOURCE_ATTRIBUTES" | tr , '\n' | sed -n 's|^legion\.repository=\(.*\)%2F\(.*\)$|legion-repository:\1/\2|p')"`
 
+// TestNativeCodexSendsTheLaunchsGatewayTags runs the native Codex worker against a stand-in gateway
+// and reads the x-litellm-tags header of each Responses request. With the operator's
+// LEGION_CODEX_TAGS_COMMAND, a fresh launch and its resume send what the command prints. With none, a
+// launch of issue A and a launch of issue B each send legion-project and legion-issue of their own
+// LEGION_ISSUE, not a LEGION_CODEX_TAGS that the launch's environment brings, and a launch whose
+// LEGION_ISSUE is not one issue key sends none. A command that fails or prints a control character
+// stops the launch before it reaches the gateway.
 func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 	t.Parallel()
 	binary, bun := codexFixturePrograms(t)
@@ -135,16 +142,25 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 			}
 		}
 	})
-	t.Run("untagged", func(t *testing.T) {
-		t.Parallel()
-		f := fixtureFor(t, "codex-untagged")
-		untagged := runtime.SpawnSpec{Generation: 3, CodexFreshGeneration: 3, Issue: "INFRA-4045", Repository: repository}
-		for _, got := range turn(t, "untagged", f, worker(t, ctx, f, untagged, runtime.CodexTagsVariable+"=legion-project:FORGED")) {
-			if len(got) != 0 {
-				t.Errorf("a launch with no tag command sent x-litellm-tags %q, want none", got)
+	for _, tc := range []struct {
+		name, issue string
+		want        []string
+	}{
+		{"untagged-issue-a", "ABC-12", []string{"legion-project:ABC,legion-issue:ABC-12"}},
+		{"untagged-issue-b", "INFRA-4045", []string{"legion-project:INFRA,legion-issue:INFRA-4045"}},
+		{"untagged-project-key", "INFRA", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := fixtureFor(t, "codex-"+tc.name)
+			spec := runtime.SpawnSpec{Generation: 3, CodexFreshGeneration: 3, Issue: tc.issue, Repository: repository}
+			for _, got := range turn(t, tc.name, f, worker(t, ctx, f, spec, runtime.CodexTagsVariable+"=legion-project:FORGED")) {
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("a launch of %q with no tag command sent x-litellm-tags %q, want %q", tc.issue, got, tc.want)
+				}
 			}
-		}
-	})
+		})
+	}
 	for index, tc := range []struct{ name, command, want string }{
 		{"failing-command", "exit 3", "The gateway tag command " + runtime.CodexTagsCommandVariable + " failed"},
 		{"control-character", `printf 'legion-issue:A-1\nlegion-project:FORGED'`, "The gateway tag command " + runtime.CodexTagsCommandVariable + " printed a control character"},
