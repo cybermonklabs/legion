@@ -234,6 +234,30 @@ test("a mention's Retry promises no single delivery, and warns of a second where
   expect(safeRetryGuidance("mention", null)).not.toContain(second);
 });
 
+const relayGaveUpAfterItsWrite =
+  "delivery may already have been delivered; the relay could not settle it within 24 hours of its write";
+const relayGaveUpAfterItsFirstTry =
+  "delivery may already have been delivered; the relay could not settle it within 72 hours of its first try";
+const supersededAfterATry =
+  "superseded by a later attempt of this mention; it may already have been delivered";
+
+test("each failure Dispatch writes of a send that may already have been delivered warns of a second delivery", () => {
+  const second = "the session can get it twice";
+  const modeChange = "sending in a different mode delivers it again";
+  for (const cause of [
+    relayGaveUpAfterItsWrite,
+    `${relayGaveUpAfterItsWrite}; its event was not published`,
+    relayGaveUpAfterItsFirstTry,
+    supersededAfterATry,
+  ]) {
+    expect(safeRetryGuidance("mention", cause)).toContain(second);
+    expect(safeRetryGuidance("card", cause)).toContain(modeChange);
+  }
+  const neverSent = "not sent: the relay could not send it within 24 hours of its write";
+  expect(safeRetryGuidance("mention", neverSent)).not.toContain(second);
+  expect(safeRetryGuidance("card", neverSent)).not.toContain(modeChange);
+});
+
 test("a plain message is a Send unless every addressed session takes Aside and one refuses Send", () => {
   const omp = ["aside", "btw", "steer"];
   const claude = ["aside"];
