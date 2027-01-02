@@ -346,7 +346,9 @@ The calibration's hour keeps all 60 minutes from minute 0, and a shorter window,
 Google Cloud copies a disk, or any clone of it, once in 30 seconds.
 Cloud SQL refuses a clone asked for sooner with 409, or takes it and leaves the new instance `FAILED`.
 The campaign therefore starts a run only when each run before it that cloned the same copy has its shape, which its runner Job shows.
-`prepare`, `derive` and `shape` delete an instance that a clone left `FAILED`, and ask for a clone three times, five minutes apart, before they fail.
+`prepare`, `derive` and `shape` delete an instance that a clone left `FAILED`, and ask every five minutes for a clone that Google refused; `prepare` asks so for a change of an instance's flags too.
+They fail after three tries, and a preparation after 72 tries, six hours or a quarter of the instance's life, whichever comes first.
+Each refusal is one line in the Job's log, `GOOGLE REFUSED`, with Google's words and the time of the next try.
 
 `loadgen campaign` runs the whole campaign from the issue pod: each dump's copies and shape runs as Jobs of `cluster.sh run-job --create`, keeping every Job in its `-state` directory and off its pod before its create, so that `-resume` after a replaced or lost pod makes none twice ([The campaign's records](#the-campaigns-records-off-its-pod)).
 No deadline ends the pods that a run brings up: its Dispatch, listeners, hub and stand-ins stand until something deletes them, which is the run's own end while its Job lives.
