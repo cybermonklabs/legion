@@ -3,6 +3,10 @@ package natsgrant
 // HeldEntryStream is heldEntryStream, the stream an entry of the held operator's grant names.
 var HeldEntryStream = heldEntryStream
 
+// OverlapsFlowControlForm is overlapsFlowControlForm, whether a grant that allows a subject could answer the flow
+// control of the retired store.
+var OverlapsFlowControlForm = overlapsFlowControlForm
+
 // OperatorHeldShared is operatorHeldShared, the held entries that name no stream.
 func OperatorHeldShared() []string {
 	return operatorHeldShared()
@@ -11,6 +15,11 @@ func OperatorHeldShared() []string {
 // OperatorGrant is operatorGrant, the operator's grant in a phase from a publish list of the
 // caller's, so a test can give a phase a row it does not hold.
 var OperatorGrant = operatorGrant
+
+// NewDispatchRightsBetween is newDispatchRights, so a test can compare two grants that no release has.
+func (r *ProgramRecords) NewDispatchRightsBetween(older, newer Permissions) []DispatchRight {
+	return r.newDispatchRights(older, newer)
+}
 
 // KeepsSourceDenies is keepsSourceDenies, so a test can hand it a scoped grant that carries a
 // deny WithinProjects never adds itself.

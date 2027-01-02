@@ -499,60 +499,51 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 	t.Parallel()
 	rig := newResolvedRig(t, testserver.TestServerOptions{})
 	shared := rig.Credential(t, apitest.LegionSharedToken)
-	roled := func(t *testing.T) testserver.ResolvedSeed {
-		t.Helper()
-		seed := rig.FreshSeed(t)
-		rig.PublishSeedRoles(t, seed)
-		return seed
-	}
+	seed := rig.FreshSeed(t)
+	rig.PublishSeedRoles(t, seed)
 	refused := func(t *testing.T, project, parent, session string) {
 		t.Helper()
 		title, response := rig.FileChild(t, shared.Send, project, parent, session, nil)
 		apitest.RequireP0Refusal(t, response)
 		testserver.RequireNoIssueTitled(t, rig.BrokerTokenRig, title)
 	}
-	filed := func(t *testing.T, seed testserver.ResolvedSeed, project, parent, session string, fields map[string]any, want apitest.ResolvedWant) {
+	filed := func(t *testing.T, project, parent, session string, fields map[string]any, want apitest.ResolvedWant) {
 		t.Helper()
 		_, response := rig.FileChild(t, shared.Send, project, parent, session, fields)
 		seed.RequireFiledAs(t, rig.Handler, "the new child of "+seed.IssueNames[parent], response, want)
 	}
 
 	t.Run("under A by A's architect", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.BrokerTestProject, seed.A, apitest.ArchitectOfA, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.A})
+		filed(t, apitest.BrokerTestProject, seed.A, apitest.ArchitectOfA, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.A})
 	})
 	t.Run("under M0 by M0's architect", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
+		filed(t, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
 	})
 	t.Run("under C by a session that is no architect of C", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).C, holdsNoRole)
+		refused(t, apitest.BrokerTestProject, seed.C, holdsNoRole)
 	})
 	t.Run("under M0 by a session that holds no role", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, holdsNoRole)
+		refused(t, apitest.BrokerTestProject, seed.M0, holdsNoRole)
 	})
 	t.Run("under M0 by M0's implementer", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, apitest.ImplementerOfM0)
+		refused(t, apitest.BrokerTestProject, seed.M0, apitest.ImplementerOfM0)
 	})
 	t.Run("under M0 by the holder of M0's claim", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, apitest.ClaimantOfM0)
+		refused(t, apitest.BrokerTestProject, seed.M0, apitest.ClaimantOfM0)
 	})
 	t.Run("under M0 by B's architect", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, apitest.ArchitectOfB)
+		refused(t, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfB)
 	})
 	t.Run("a new issue of the second project under M0 by M0's architect", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.LegionOtherProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
+		filed(t, apitest.LegionOtherProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
 	})
 	t.Run("a new issue of the second project under M0 by a session that holds no role", func(t *testing.T) {
-		refused(t, apitest.LegionOtherProject, roled(t).M0, holdsNoRole)
+		refused(t, apitest.LegionOtherProject, seed.M0, holdsNoRole)
 	})
 	t.Run("a create with its own priority 1 under M0 by a session that holds no role", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.BrokerTestProject, seed.M0, holdsNoRole, map[string]any{"priority": 1}, apitest.ResolvedWant{Own: new(1), Resolved: new(1)})
+		filed(t, apitest.BrokerTestProject, seed.M0, holdsNoRole, map[string]any{"priority": 1}, apitest.ResolvedWant{Own: new(1), Resolved: new(1)})
 	})
 	t.Run("a create under M0 by a credential that holds p0 and no role", func(t *testing.T) {
-		seed := roled(t)
 		holder := rig.Bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopeP0), apitest.SessionActor())
 		_, response := rig.FileChild(t, holder, apitest.BrokerTestProject, seed.M0, "", nil)
 		seed.RequireFiledAs(t, rig.Handler, "the p0 holder's new child of M0", response, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})

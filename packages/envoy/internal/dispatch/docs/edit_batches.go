@@ -146,7 +146,8 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 				if err := working(); err != nil {
 					return err
 				}
-				if err := pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
+				var err error
+				if write.edited, err = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
 					return err
 				}
 				return s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -172,6 +173,7 @@ type batchWrite struct {
 	prevalidated *prevalidatedBatch
 	working      stillWorking
 	asRead       *pmdoc.Node
+	edited       pmdoc.ValidDocument
 }
 
 func (w *batchWrite) run(start *batchTree) (editBatch, []model.EditBlockPrecondition, error) {
@@ -204,7 +206,8 @@ func (w *batchWrite) readChanges(before *pmdoc.RenderedDocument, written rendere
 	if before == nil || written.runs == nil {
 		return pmdoc.TextReading{}
 	}
-	return before.ReadChanges(written.tree, written.markdown, written.layout, written.runs, w.batch.kept)
+	after := &pmdoc.RenderedDocument{Tree: written.tree, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout}
+	return before.ReadChanges(after, written.runs, w.batch.kept)
 }
 
 func (w *batchWrite) judgeStored(beforeValid bool, previous string, written renderedTree) ([]pmdoc.StoredMisread, error) {
@@ -357,7 +360,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			}
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
+				if write.edited, updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
 					return
 				}
 				updateErr = s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -370,7 +373,9 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {
 	if current.Node() != nil && pmdoc.BlockIDRepairCount(current.Node()) == 0 {
-		return validatedBatchTree(current), nil
+		start := validatedBatchTree(current)
+		start.distinctIDs = true
+		return start, nil
 	}
 	tree, err := read()
 	if err != nil {

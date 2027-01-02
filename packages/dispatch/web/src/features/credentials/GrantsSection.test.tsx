@@ -1,9 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ApproverGrantResp } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
-
 import { api } from "../../api/client";
-import type { ApproverGrantResp } from "../../api/types";
 import { GrantsSection } from "./GrantsSection";
 
 const operated: ApproverGrantResp = {

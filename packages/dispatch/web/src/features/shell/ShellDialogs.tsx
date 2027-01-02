@@ -2,7 +2,7 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
-
+import { DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "../../hooks/keymap";
 import { usePageAddress } from "../../lib/page-address";
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { type Opening, readOpening } from "../search/opening";
@@ -10,7 +10,6 @@ import { useBarScope } from "../search/useBarScope";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
 import { type EarlyWords, NOTHING_SAID, type SayEarly, useEarlyWords } from "./early-words";
-import { DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "./keymap";
 
 export function ShellDialogs({
   creating,
@@ -34,7 +33,7 @@ export function ShellDialogs({
 export function ShellSearch({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
   const parts = useDialogParts();
   const address = usePageAddress();
-  const [words, say] = useEarlyWords();
+  const [words, say] = useEarlyWords(open);
   const [openedAt, setOpenedAt] = useState<Opening>();
   if (open !== (openedAt !== undefined)) {
     setOpenedAt(open ? readOpening(address) : undefined);
@@ -85,6 +84,7 @@ function WaitingSearch({
       placeholder="Search Dispatch"
       say={say}
       type="search"
+      width="2xl"
       words={words}
     >
       {header}
@@ -100,7 +100,7 @@ function Shortcuts({
   snapshot: readonly KeyBindingDescription[] | null;
 }): ReactNode {
   const parts = useDialogParts();
-  const [words, say] = useEarlyWords();
+  const [words, say] = useEarlyWords(snapshot !== null);
   if (parts !== undefined) {
     return <parts.ShortcutHelp early={words} onClose={onClose} snapshot={snapshot} />;
   }
@@ -112,6 +112,7 @@ function Shortcuts({
       onClose={onClose}
       say={say}
       type="search"
+      width="2xl"
       words={words}
     />
   );
@@ -134,6 +135,7 @@ function NewIssue({ onClose }: { onClose: () => void }): ReactNode {
       }}
       say={say}
       type="text"
+      width="lg"
       words={words}
     />
   );

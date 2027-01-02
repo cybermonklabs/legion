@@ -59,7 +59,7 @@ func seedParkTree(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // parkEvent is the child's issue.updated as Dispatch commits a move of it to backlog: the payload
-// Dispatch writes (issue_patch.go), with status_role where Dispatch names the permission used.
+// Dispatch writes (issuekit's queueChange), with status_role where Dispatch names the permission used.
 // The managing parent's park is a status write of backlog by the current managing architect's
 // proven session, with status_role managing_parent (issue_status_rights.go managingPark,
 // issue_managing_park_test.go requireManagingParkHistory); its labels do not change.

@@ -13,6 +13,7 @@ import { rangeWords } from "../../components/RangeFilter";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
+import { type IssueStatus, issueStatuses, statusLabel } from "../../lib/issue-status";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -28,7 +29,6 @@ import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 import { FACT_COLUMNS, type FactColumnId } from "./done-issues-columns";
 import type { IssueListing } from "./issues-table-data";
 import {
@@ -134,22 +134,15 @@ const renderings = (
       Number(issueNumber(a.original.issue.key)) - Number(issueNumber(b.original.issue.key)),
     cell: ({ row }) => {
       const key = row.original.issue.key;
-      const number = issueNumber(key);
       return (
-        <span className="flex flex-wrap items-center gap-1 font-semibold">
+        <span className="flex items-center gap-1 font-semibold whitespace-nowrap">
           <Link
             aria-label={key}
-            className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            className={`${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key, kind: "issue" })}
             {...referenceTriggerProps({ key, kind: "issue" })}
           >
-            {issueProject(key)}
-            {number === "" ? null : (
-              <>
-                -<wbr />
-                {number}
-              </>
-            )}
+            {key}
           </Link>
           {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
             <UnreadDot />

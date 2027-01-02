@@ -76,15 +76,8 @@ func (r *Refusal) Error() string { return "cievents: refused (" + r.Reason + "):
 
 func (r *Refusal) Unwrap() error { return r.Err }
 
-func ciCopyKind(kind string) bool {
-	switch kind {
-	case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubWorkflowRun,
-		contracts.GithubWorkflowJob, contracts.GithubStatusKind:
-		return true
-	default:
-		return false
-	}
-}
+// errNotRecorded is Decode's answer for a copy of an event the CI record does not apply. The intake acknowledges it.
+var errNotRecorded = errors.New("cievents: the CI record does not apply this event")
 
 func subjectKind(raw Raw) string {
 	if raw.Stream == cievidence.ReceiptsStream {
@@ -96,8 +89,10 @@ func subjectKind(raw Raw) string {
 	if raw.Stream == cievidence.CopiesStream {
 		if rest, ok := strings.CutPrefix(raw.Subject, cievidence.CopiesSubjectPrefix); ok {
 			tokens := strings.Split(rest, ".")
-			if len(tokens) == 4 && tokens[0] != "" && tokens[1] != "" && ciCopyKind(tokens[2]) && tokens[3] != "" {
-				return tokens[2]
+			if len(tokens) == 4 && tokens[0] != "" && tokens[1] != "" {
+				if _, copied := contracts.GitHubCICopyRecorded(tokens[2], tokens[3]); copied {
+					return tokens[2]
+				}
 			}
 		}
 		return ""
@@ -112,8 +107,10 @@ func subjectKind(raw Raw) string {
 			raw.Stream == bus.Stream && tokens[5] == contracts.GitHubCIReceiptKind) {
 			return tokens[5]
 		}
-		if len(tokens) == 7 && tokens[6] != "" && ciCopyKind(tokens[5]) {
-			return tokens[5]
+		if len(tokens) == 7 {
+			if recorded, _ := contracts.GitHubCICopyRecorded(tokens[5], tokens[6]); recorded {
+				return tokens[5]
+			}
 		}
 	}
 	return ""
@@ -182,6 +179,9 @@ func Decode(raw Raw) (Message, error) {
 	}
 	if msg.Kind == "" {
 		return msg, &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q on %q is not a CI copy, receipt or repair subject", raw.Subject, raw.Stream)}
+	}
+	if raw.Stream == cievidence.CopiesStream && !contracts.CILaneKind(msg.Kind) {
+		return msg, errNotRecorded
 	}
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
@@ -328,6 +328,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	var refusal *Refusal
 	if errors.As(err, &refusal) {
 		return Result{Kind: msg.Kind, Refused: refusal.Reason, Err: refusal}, nil
+	}
+	if errors.Is(err, errNotRecorded) {
+		return Result{Kind: msg.Kind}, nil
 	}
 	if err != nil {
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}

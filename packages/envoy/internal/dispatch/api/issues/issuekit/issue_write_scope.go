@@ -22,7 +22,7 @@ type issueWriteScope interface {
 	lockOwners(ctx context.Context, tx pgx.Tx, key string, chain issueOwnerChain, named []string) ([]string, error)
 	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller core.ProjectTie) error
 	prepareReopenAbove(ctx context.Context, tx pgx.Tx, above *reopenAbove) error
-	lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error)
+	rankOrdersBefore(ctx context.Context, tx pgx.Tx, projects, seeds []string) (rankOrders, error)
 	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error)
 	lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error
 	refuseUnlockedStop(key string, recipients []string) error
@@ -95,8 +95,8 @@ func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, pl
 
 func (*loneIssueWrite) prepareReopenAbove(context.Context, pgx.Tx, *reopenAbove) error { return nil }
 
-func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error) {
-	return Of(lone.server).LockRankOrders(ctx, tx, seeds, actor)
+func (*loneIssueWrite) rankOrdersBefore(ctx context.Context, tx pgx.Tx, projects, _ []string) (rankOrders, error) {
+	return readRankOrders(ctx, tx, projects)
 }
 
 func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error) {
@@ -167,7 +167,7 @@ func (joined *IssueWriteTransaction) prepareReopenAbove(ctx context.Context, tx 
 	return Of(joined.Server).prepareReopenAboveComments(ctx, tx, above)
 }
 
-func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx, seeds []string, _ model.Actor) (rankOrders, error) {
+func (joined *IssueWriteTransaction) rankOrdersBefore(_ context.Context, _ pgx.Tx, _, seeds []string) (rankOrders, error) {
 	joined.RankSeeds = append(joined.RankSeeds, seeds...)
 	return rankOrders{}, nil
 }

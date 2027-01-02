@@ -245,7 +245,7 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	unread := testserver.CreateProjectIssue(t, mux, "LINK", "Rotate database credentials", "")
 	under := (*api.ServerAgentReadsForTest(served))
 	(*api.ServerAgentReadsForTest(served)) = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v2/limit-set" {
+		if r.URL.Path == "/api/v2/schema" {
 			panic("test route panic")
 		}
 		under.ServeHTTP(w, r)

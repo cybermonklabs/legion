@@ -540,27 +540,27 @@ function ContinuationControl({
   readonly words: ContinuationWords;
 }): ReactNode {
   if (paging.shown === "end") return null;
+  const failed = paging.shown === "failed" || paging.shown === "refused";
   return (
     <div className="flex flex-wrap items-center justify-center gap-3">
-      {paging.shown === "failed" ? (
+      {failed ? (
         <p className={`text-sm ${dangerText}`} role="alert">
           {words.refused}
         </p>
       ) : null}
-      <Button
-        onClick={(event) => {
-          onPagePress?.(event.currentTarget);
-          paging.press();
-        }}
-        pending={paging.shown === "loading"}
-        ref={controlRef}
-      >
-        {paging.shown === "loading"
-          ? words.loading
-          : paging.shown === "failed"
-            ? words.retry
-            : words.more}
-      </Button>
+      {paging.shown === "refused" ? null : (
+        <Button
+          onClick={(event) => {
+            onPagePress?.(event.currentTarget);
+            paging.press();
+          }}
+          pending={paging.shown === "loading"}
+          ref={controlRef}
+          variant={failed ? "link" : "secondary"}
+        >
+          {paging.shown === "loading" ? words.loading : failed ? words.retry : words.more}
+        </Button>
+      )}
     </div>
   );
 }

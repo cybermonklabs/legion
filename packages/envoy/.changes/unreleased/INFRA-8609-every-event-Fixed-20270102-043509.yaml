@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `envoy-agent` with the flag `-every-event` shows its agent also the events of Dispatch that are quiet or its own, as Legion's controller needs them.
+time: 2027-01-02T04:35:09Z
+custom:
+  Issue: INFRA-8609

@@ -37,7 +37,8 @@ var unansweredReads = []error{bus.ErrPublishUncertain, context.DeadlineExceeded,
 // with sessionmove.ErrDenied, and an answer is the request's answer. Any other request has the outcome
 // of its one send, and a write of a move's record goes out once, on a connection of its own. The first
 // send, and a write of a record, wait at most half of the time that the caller has left, so the caller
-// keeps time for the second send or for a read of the record.
+// keeps time for the second send or for a read of the record. Where the hub's servers have not answered
+// once, each request fails with the reason at once (OpenNewServers).
 type Hub struct {
 	conn    *nats.Conn
 	streams jetstream.JetStream
@@ -50,13 +51,33 @@ type Hub struct {
 	shut    chan nats.Status
 	shutMu  sync.Mutex
 	gone    bool
+
+	mu        sync.Mutex
+	unreached error
 }
+
+type unreachedError struct{ error }
 
 // Open logs in at servers with the token that reader gives, and logs in again before the hub ends
 // the login, since a move lasts longer than one.
 func Open(servers []string, reader natscred.TokenReader, clk clock.Clock) (*Hub, error) {
+	return openKept("the hub", servers, reader, clk, nil)
+}
+
+// OpenNewServers is Open for the native path's own servers. Until they have answered once, each request fails with
+// the reason and the connection is tried again, since a session can go back to the old path without them.
+func OpenNewServers(servers []string, reader natscred.TokenReader, clk clock.Clock) (*Hub, error) {
+	const name = "the native path's servers"
+	h, err := openKept(name, servers, reader, clk, nil)
+	if err != nil {
+		return openKept(name, servers, reader, clk, unreachedError{err})
+	}
+	return h, nil
+}
+
+func openKept(name string, servers []string, reader natscred.TokenReader, clk clock.Clock, unreached error) (*Hub, error) {
 	login, keeper := natscred.Service(reader)
-	h, err := connect(servers, clk, login)
+	h, err := connect(name, servers, clk, login, unreached)
 	if err != nil {
 		return nil, err
 	}
@@ -70,15 +91,15 @@ func Open(servers []string, reader natscred.TokenReader, clk clock.Clock) (*Hub,
 	return h, nil
 }
 
-func connect(servers []string, clk clock.Clock, login nats.Option) (*Hub, error) {
-	h := &Hub{clock: clk, stop: func() {}}
+func connect(name string, servers []string, clk clock.Clock, login nats.Option, unreached error) (*Hub, error) {
+	h := &Hub{clock: clk, stop: func() {}, unreached: unreached}
 	urls := strings.Join(servers, ",")
 	settings := []nats.Option{login, nats.Name("envoy-admin session move"), nats.CustomInboxPrefix(natsgrant.SessionMoveInbox),
-		nats.IgnoreDiscoveredServers(), nats.Timeout(requestWait)}
-	conn, err := natsconn.Connect(urls, append(slices.Clip(settings), nats.MaxReconnects(-1), nats.ReconnectBufSize(-1),
-		nats.ErrorHandler(bus.HearingPublishRefusals(nil)))...)
+		nats.IgnoreDiscoveredServers(), nats.Timeout(requestWait), nats.ReconnectBufSize(-1)}
+	conn, err := natsconn.Connect(urls, append(slices.Clip(settings), nats.RetryOnFailedConnect(unreached != nil), nats.MaxReconnects(-1),
+		nats.ErrorHandler(bus.HearingPublishRefusals(nil)), nats.ConnectHandler(func(*nats.Conn) { h.hears() }))...)
 	if err != nil {
-		return nil, fmt.Errorf("connect to the hub: %s", natsconn.ConnectionClass(err))
+		return nil, fmt.Errorf("connect to %s: %s", name, natsconn.ConnectionClass(err))
 	}
 	h.conn, h.dial = conn, bus.DialWith(urls, settings...)
 	h.shut = conn.StatusChanged(nats.CLOSED)
@@ -99,16 +120,49 @@ func (h *Hub) Close() {
 	h.conn.Close()
 }
 
-func (h *Hub) definite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+func (h *Hub) hears() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.unreached = nil
+}
+
+func reached[T any](h *Hub, call func() (T, error)) (T, error) {
+	h.mu.Lock()
+	err := h.unreached
+	h.mu.Unlock()
+	var value T
+	if err == nil {
+		value, err = call()
+	}
+	if errors.Is(err, nats.ErrReconnectBufExceeded) {
+		err = nats.ErrConnectionReconnecting
+	}
+	return value, err
+}
+
+func onItsOwn[T any](ctx context.Context, h *Hub, dial bus.DefiniteDial, call func(ctx context.Context, conn *nats.Conn) (T, error)) (T, error) {
 	if h.life.Err() != nil || h.closedForGood() {
-		return nil, nats.ErrConnectionClosed
+		var none T
+		return none, nats.ErrConnectionClosed
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(h.life, cancel)()
-	return bus.DefiniteOn(ctx, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+	return bus.DefiniteOn(ctx, dial, call)
+}
+
+func (h *Hub) definite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return onItsOwn(ctx, h, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
 		return bus.AskDefinitely(ctx, conn, msg)
 	})
+}
+
+func leftUnanswered(err error) bool {
+	return slices.ContainsFunc(unansweredReads, func(unanswered error) bool { return errors.Is(err, unanswered) })
+}
+
+func deniedOnItsOwn(err error) bool {
+	return errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrPermissionViolation)
 }
 
 func (h *Hub) closedForGood() bool {
@@ -144,7 +198,7 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 		return send(first)
 	}
 	reply, err := bus.RefusedOn(first, h.conn, []string{msg.Subject}, send)
-	if ctx.Err() != nil || !slices.ContainsFunc(unansweredReads, func(unanswered error) bool { return errors.Is(err, unanswered) }) {
+	if ctx.Err() != nil || !leftUnanswered(err) {
 		return reply, err
 	}
 	again, stop := context.WithTimeout(ctx, requestWait)
@@ -153,7 +207,7 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	switch {
 	case errors.Is(definiteErr, bus.ErrNoDefiniteAnswer):
 		return reply, err
-	case errors.Is(definiteErr, bus.ErrPublishDenied), errors.Is(definiteErr, nats.ErrPermissionViolation):
+	case deniedOnItsOwn(definiteErr):
 		return nil, fmt.Errorf("%w: %s", sessionmove.ErrDenied, msg.Subject)
 	}
 	return definite, definiteErr
@@ -171,10 +225,12 @@ func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 		header[key] = slices.Clone(values)
 	}
 	msg = &nats.Msg{Subject: msg.Subject, Header: header, Data: slices.Clone(msg.Data)}
-	if strings.HasPrefix(msg.Subject, recordSubject) {
-		return h.recordWrite(ctx, msg)
-	}
-	return h.asked(ctx, msg)
+	return reached(h, func() (*nats.Msg, error) {
+		if strings.HasPrefix(msg.Subject, recordSubject) {
+			return h.recordWrite(ctx, msg)
+		}
+		return h.asked(ctx, msg)
+	})
 }
 
 func (h *Hub) recordWrite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {

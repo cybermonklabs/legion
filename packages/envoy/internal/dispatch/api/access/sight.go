@@ -84,18 +84,40 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				next(w, r)
 				return
 			}
-			refusal, err := SightRowRefusal(r.Context(), s.Deps.Store.Pool, route, r, caller, viewer)
+			refusal, err := SightRowRefusal(r.Context(), s.Deps.Store.Pool, route, r, viewer)
 			if err == nil {
 				err = refusal
 			}
 			if err != nil {
-				s.WriteMissingMessage(w, r, err)
+				s.WriteHandlerError(w, r, err)
 				return
 			}
 			next(w, r)
 		}
 	}
 	return next
+}
+
+// ViewerNow asks again whether the caller's credential stands, and then reads afresh what the caller may
+// see, past the view that the request keeps. refusal is what the route answers where the credential has
+// ended, or where the caller no longer sees what its path names.
+func (s *Server) ViewerNow(r *http.Request) (now model.Viewer, refusal, err error) {
+	caller, human, admitted := core.AdmittedCallerOf(r)
+	route, mounted := core.MountedRoute(r.Context())
+	if !admitted || !mounted {
+		return model.Viewer{}, nil, core.ErrNoAdmittedCaller
+	}
+	if err := s.CallerResolvesAgain(r); core.CredentialEnded(err) {
+		return model.Viewer{}, &core.WriteCredentialRefusal{Err: err}, nil
+	} else if err != nil {
+		return model.Viewer{}, nil, err
+	}
+	now, err = s.ViewerOf(r.Context(), caller)
+	if err != nil || s.SightPassesUnread(*route, r.PathValue("key"), caller, human, now, true) {
+		return now, nil, err
+	}
+	refusal, err = SightRowRefusal(r.Context(), s.Deps.Store.Pool, *route, r, now)
+	return now, refusal, err
 }
 
 func BrowserRefusedLater(route core.ApiRoute, human bool) bool {
@@ -110,20 +132,32 @@ func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model
 		route.AccessAccountsReach && ListsServiceAccount(caller, s.Deps.AccessAccounts)
 }
 
-func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
+func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, viewer model.Viewer) (refusal, err error) {
 	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
-	if err == nil && !sees && route.IDs != nil && route.IDs.OrDefinition {
-		found, sees, err = ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
-	}
 	if err != nil || found && sees {
 		return nil, err
 	}
-	code, message := SightNotFound(route.ProjectOf, route.IDs)
-	refusal = core.Errorf(code, "%s", message)
-	if route.SendsOnLaterPost && core.CredentialProvesSession(caller) {
-		return core.MissingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
+	if core.AnswersSideQuestion(route) {
+		if _, asked, err := core.SideQuestionWriter(ctx, q, path.PathValue("id"), viewer); err != nil || asked && !found {
+			return nil, err
+		}
 	}
-	return refusal, nil
+	code, message := SightNotFound(route.ProjectOf, route.IDs)
+	return core.Errorf(code, "%s", message), nil
+}
+
+// RequireSeenRow repeats, for a read that waited, the check that routing.SightPath makes before the handler, and answers as
+// it does. of is the kind of the row that r's path names.
+func (s *Server) RequireSeenRow(w http.ResponseWriter, r *http.Request, of routing.ProjectPath) bool {
+	reads, err := s.ReadsRow(r.Context(), of, r)
+	if err == nil && !reads {
+		code, message := SightNotFound(of, nil)
+		err = core.Errorf(code, "%s", message)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err == nil
 }
 
 func (s *Server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
@@ -159,10 +193,6 @@ func SightClassMessage(route core.ApiRoute) (string, bool) {
 	return "", false
 }
 
-var (
-	sightDefinitionQuery = `select ` + core.DefinitionVisible("d", "$2") + ` from definitions d where d.id = $1`
-)
-
 func SightNotFound(of routing.ProjectPath, ids *routing.IDRoute) (apicode.Code, string) {
 	row, held := core.SightRows[of]
 	if !held {
@@ -176,15 +206,6 @@ func SightNotFound(of routing.ProjectPath, ids *routing.IDRoute) (apicode.Code, 
 		}
 	}
 	return code, message
-}
-
-func ReadSightDefinition(ctx context.Context, q core.Queryer, id string, viewer model.Viewer) (found, sees bool, err error) {
-	defer core.AuthTimeOf(ctx).Span()()
-	canonical, valid := access.CanonicalID(id)
-	if !valid {
-		return false, false, nil
-	}
-	return core.ScanSeen(q.QueryRow(ctx, sightDefinitionQuery, canonical, access.VisibilityArgument(viewer)), "the definition "+canonical)
 }
 
 func SightClassRefusal(route core.ApiRoute, viewer model.Viewer) error {

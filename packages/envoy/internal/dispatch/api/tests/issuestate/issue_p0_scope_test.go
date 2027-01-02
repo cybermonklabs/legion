@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -332,14 +333,14 @@ func TestACloseUnderAParentNotYetCreatedKeepsItsRefusalsAndSettlementBeforeThePa
 		t.Run(closing.name, func(t *testing.T) {
 			child := rig.Issue(t, nil, root, "triage")
 			unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
-			before := childStatusSnapshotOf(t, rig, root, child)
+			before := issuestatetest.ChildStatusSnapshotOf(t, rig, root, child)
 			response := testserver.AnsweredWhileHeld(t, (*api.ServerDepsForTest(rig.Served)), unborn,
 				closing.send(t, "/api/v1/issues/"+child, map[string]any{"status": "done", "parent": unborn}), "the close of "+child)
 			if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != closing.status || code != closing.code {
 				t.Fatalf("%s: the close of %s under %s: status=%d body=%s, want %d %s",
 					closing.name, child, unborn, response.Code, response.Body.String(), closing.status, closing.code)
 			}
-			requireChildStatusUnchanged(t, rig, before, root, child)
+			issuestatetest.RequireChildStatusUnchanged(t, rig, before, root, child)
 		})
 	}
 

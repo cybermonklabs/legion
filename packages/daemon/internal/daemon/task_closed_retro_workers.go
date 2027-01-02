@@ -21,7 +21,7 @@ import (
 
 // wakeTaskSlotSoon wakes, off the caller's path, the task reconcile of the claim's issue and of each issue whose
 // task the claim's launches hold (wakeTaskClaimSlot), when the claim holds task custody, as the end of a task
-// claim's process does (taskClaimObservation). The outbox calls it once an issue close ended the claim. The end of
+// claim's process does (taskClaimCustody). The outbox calls it once an issue close ended the claim. The end of
 // the last open retro after the close of a done issue ends the retro's agent so (workflow's stopIssueAfterRetro
 // queues that issue_close), and nothing else then reads the done issue to release the task the agent holds: the
 // roster reads no done issue, and the close's end of the claim raises no task observation.
@@ -50,9 +50,20 @@ func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 // the agent of each open retro (keptRetroAgents). The claims are those the linger and the grant route keep
 // (record.LingerRetroAgents). Only a launch of the slot's current attempt counts: an ended launch of an earlier
 // attempt names no process that a release of the slot would end. Nor does the claim of a launch that failed or
-// ran out of tries (supervise.IsGone): it runs no process for the retro to use, and a claim that holds a task
-// launch applies no ClaimFailed fact (taskClaimObservation), so its retro may never end. The failure's task
-// observation wakes this reconcile, which then releases the task. A stop of the issue keeps none. The keep is
+// ran out of tries (supervise.IsGone), or one that is over: queued on the done issue while its role holds no open
+// production check of the issue, as a stop of the agent, its own exit, the death of its process or the daemon's end
+// of its session leaves it. Such a claim runs no process for the retro to use. A failed claim's failure reaches the
+// workflow only to end the retro it works, as a ClaimFailed marked RetroOnly (claimDurableState, failsAnOpenRetro),
+// and the keep does not wait for that end, which comes when the workflow applies the fact. The keep reads the over
+// rule from the issue's open checks, not from the claim's stored over mark (supervise.ClaimOver): the store moves the
+// mark only with a write of the claim or a move of its issue's status, so the mark stays unset after the last open
+// check of the claim's role closes. A failure reports the claim's durable state, and so does each of those ends where
+// it leaves the claim over (supervise's endReportsOver, and the task process's end); the claim's task observation of
+// that state wakes this reconcile, which then releases the task. A check's close reports no state of the claim and
+// wakes no reconcile, so the task stays held until the issue's next reconcile; only a check that an earlier release
+// opened can keep a claim so, since the daemon opens no production check now and each boot closes the open ones. The
+// keep's reads (the open retros and checks, then each claim) are not one snapshot: a check that closes between them
+// keeps the task until that next reconcile. A stop of the issue keeps none. The keep is
 // narrower than workflow's: stopMembers spares the retro's agent and the grant route still keeps it under a stop,
 // but a person's stop ends the issue's work, so the reconcile releases the task and ends the session that retro
 // uses. Nor does a done root without its legion label keep one: the label's removal is a stop (R36) that no stop
@@ -63,19 +74,37 @@ func (w *workflowRuntime) closedTaskRetroWorkers(ctx context.Context, snapshot d
 		return nil, nil
 	}
 	records := record.NewStore()
-	agents, err := store.ReadOnly(ctx, w.pool, "read the agents of a done issue's open retros",
-		func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+	// open is what the keep reads of the done issue: the agents of its open retros, and the roles that hold an open
+	// production check of it.
+	type open struct {
+		agents   []claim.Token
+		checking map[claim.Role]bool
+	}
+	read, err := store.ReadOnly(ctx, w.pool, "read the agents of a done issue's open retros and its open production checks",
+		func(ctx context.Context, tx pgx.Tx) (open, error) {
 			issue, err := records.Issue(ctx, tx, snapshot.Issue)
 			if err != nil || issue == nil || issue.StoppedBy != "" {
-				return nil, err
+				return open{}, err
 			}
-			open, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
+			retros, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
 			if err != nil {
-				return nil, err
+				return open{}, err
 			}
-			return record.LingerRetroAgents(open)[issue.Key], nil
+			agents := record.LingerRetroAgents(retros)[issue.Key]
+			if len(agents) == 0 {
+				return open{}, nil
+			}
+			checks, err := records.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+			if err != nil {
+				return open{}, err
+			}
+			checking := make(map[claim.Role]bool, len(checks))
+			for _, check := range checks {
+				checking[check.Role] = true
+			}
+			return open{agents: agents, checking: checking}, nil
 		})
-	if err != nil || len(agents) == 0 {
+	if err != nil || len(read.agents) == 0 {
 		return nil, err
 	}
 	workers := make(map[string]claim.Token)
@@ -88,14 +117,16 @@ func (w *workflowRuntime) closedTaskRetroWorkers(ctx context.Context, snapshot d
 			return nil, err
 		}
 		for _, launch := range launches {
-			if launch.Attempt != slot.Attempt || !slices.Contains(agents, launch.Claim) {
+			if launch.Attempt != slot.Attempt || !slices.Contains(read.agents, launch.Claim) {
 				continue
 			}
 			held, found, err := w.bootStore.ReadClaim(ctx, launch.Claim)
 			if err != nil {
 				return nil, fmt.Errorf("read the worker of %s task %s: %w", snapshot.Issue, slot.Key, err)
 			}
-			if found && !supervise.IsGone(held.State) {
+			// Over: queued while the claim's role holds no open production check of the issue (the store's rule).
+			over := held.State == supervise.StateQueued && !read.checking[held.Role]
+			if found && !supervise.IsGone(held.State) && !over {
 				workers[slot.Key] = launch.Claim
 			}
 		}
@@ -148,7 +179,8 @@ func (r *closedTaskReleases) note(log *slog.Logger, issue string, facts taskgrap
 // closedTaskDecision names each own task of a closed issue that the decision releases, and each it keeps,
 // with why. A stop releases every task; the close releases each task but a retro's, an open retro after
 // the close's worker's and a production check's that continues after the close, which a cancel or a release
-// under way still releases.
+// under way still releases. A cancelled task is released because Dispatch cancelled it, also where the close
+// releases it in any case, as the task of a retro worker whose claim is over.
 func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, workers map[string]claim.Token) (released, kept []string) {
 	releases := make(map[string]bool)
 	for _, action := range actions {
@@ -168,7 +200,7 @@ func closedTaskDecision(facts taskgraph.Issue, actions []taskgraph.Action, worke
 			switch {
 			case facts.Stopped:
 				why = "the issue is stopped"
-			case exempt && slot.Cancelled:
+			case slot.Cancelled:
 				why = "Dispatch cancelled the task"
 			case exempt:
 				why = "its release is under way"

@@ -34,6 +34,7 @@ export interface Move {
   readonly v1?: string;
   readonly under?: string;
   readonly query?: Readonly<Record<string, string>>;
+  readonly row?: (row: Json) => Json;
 }
 
 const PERSON_HISTORY = { from: "since", to: "until", token_name: "through_token" };
@@ -65,10 +66,10 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
   "/limit-set": { v1: "/limits" },
   "/machine-logins": { under: "credentials" },
-  "/me/answers": { under: "rows", query: PERSON_HISTORY },
+  "/me/answers": { under: "rows", query: PERSON_HISTORY, row: noLabelsOfNoIssue },
   "/me/reviews": { under: "rows", query: PERSON_HISTORY },
   "/me/signins": { v1: "/signins", under: "signins" },
-  "/me/threads": { v1: "/me/replies", under: "rows" },
+  "/me/threads": { v1: "/me/replies", under: "rows", row: noLabelsOfNoIssue },
   "/messages/{id}/corrections": { v1: "/messages/{id}/history", under: "entries" },
   "/priorities": { under: "priorities" },
   "/priorities/{id}/acts": { v1: "/priorities/{id}/history" },
@@ -122,7 +123,7 @@ const REACH_MEMBERS = [
   "takeable_at",
 ];
 const TEXT_MEMBERS = ["asks", "markdown", "markdown_tree", "token", "unsettled", "version"];
-const PAGE_MEMBERS = ["items", "total", "limit", "offset"];
+const PAGE_MEMBERS = ["items", "total", "limit", "offset", "next"];
 const REFUSED_FOR_THE_DATA: Readonly<Partial<Record<number, "each" | readonly string[]>>> = {
   400: ["ARTIFACT_AGENT_OWNED", "ARTIFACT_LINKED", "INVALID_ISSUE_REF", "NOT_DOCUMENT"],
   403: "each",
@@ -144,6 +145,7 @@ const RENDERING_INCLUDES = ["text", "blocks", "body", "steps", "thread"];
 const RENDERED_PAGE = 20;
 const INCLUDED_AT: Readonly<Partial<Record<string, readonly string[]>>> = {
   fault_issues: ["priority_work_parked.issues", "work_under_no_priority.issues"],
+  task_identities: ["blocks"],
   text: ["markdown"],
 };
 const LOSSLESS_V1_FORMS: ReadonlySet<string> = new Set([
@@ -281,11 +283,14 @@ class Read {
   }
 
   page(listed: readonly unknown[], members: Json = {}): Json {
-    const { itemMembers } = this.declared;
+    const { limit, offset } = this;
+    const { itemMembers, members: declared } = this.declared;
     const items = listed
-      .slice(this.offset, this.offset + this.limit)
+      .slice(offset, offset + limit)
       .map((row) => (itemMembers === undefined || !isJson(row) ? row : picked(row, itemMembers)));
-    return { total: listed.length, ...members, items, limit: this.limit, offset: this.offset };
+    const page: Json = { total: listed.length, ...members, items, limit, offset };
+    const ends = typeof page.total === "number" && offset + items.length >= page.total;
+    return ends && declared?.includes("next") === true ? { ...page, next: null } : page;
   }
 
   list(template: string, query: URLSearchParams, under = "items") {
@@ -381,6 +386,7 @@ function artifactRow(read: Read, artifact: Json, named: readonly string[] = []):
 function artifactRead(read: Read): Json {
   const id = read.params.id ?? "";
   const own = read.answer(read.at("/artifacts/{id}"));
+  if (read.query.has("version") || read.include.has("task_identities")) throw new Ended(undefined);
   const artifact = own ?? (read.include.size === 0 ? undefined : read.v1.artifact(id));
   if (!isJson(artifact)) throw new Ended(undefined);
   return artifactRow(read, artifact);
@@ -479,6 +485,7 @@ function issueRead(read: Read): Json {
   return picked(
     {
       comment_count: 0,
+      conversation_nodes: STAND_INS.conversationNodesOfIssue,
       ...issue,
       ...eligibility(read, issue),
       artifacts:
@@ -500,6 +507,21 @@ function lastReply(read: Read, ask: Json): unknown {
   return last === undefined ? null : picked(last, ["author", "created_at"]);
 }
 
+function commentV2(comment: Json): Json {
+  return { direct_session_id: null, broadcast_id: null, ...comment };
+}
+
+function repliesV2(thread: Json): Json {
+  return Array.isArray(thread.replies)
+    ? { ...thread, replies: rows(thread.replies).map(commentV2) }
+    : thread;
+}
+
+function commentList(read: Read, template: string): Json {
+  const page = movedRead(read, template);
+  return { ...page, items: rows(page.items).map(commentV2) };
+}
+
 function askRow(read: Read, ask: Json): Json {
   const document =
     typeof ask.issue_key !== "string" && typeof ask.artifact_id === "string"
@@ -510,6 +532,7 @@ function askRow(read: Read, ask: Json): Json {
     ...askV2(ask, read.issue(ask.issue_key), document),
     opened_event_id: ask.opened_event_id ?? opened,
     last_reply: lastReply(read, ask),
+    ...(isJson(ask.thread) ? { thread: repliesV2(ask.thread) } : {}),
   };
 }
 
@@ -518,7 +541,7 @@ function askRead(read: Read): Json {
   if (!isJson(ask)) throw new Ended(undefined);
   return {
     ...without(askRow(read, ask), ["write_recipients"]),
-    ...(read.include.has("thread") ? { thread: picked(thread, THREAD_MEMBERS) } : {}),
+    ...(read.include.has("thread") ? { thread: repliesV2(picked(thread, THREAD_MEMBERS)) } : {}),
   };
 }
 
@@ -566,7 +589,8 @@ function sessionAnswers(read: Read, template: string): Json {
 function threadV2(item: unknown, member: "comment" | "message"): Json {
   const post = isJson(item) ? item[member] : undefined;
   if (!isJson(item) || !isJson(post)) throw new Ended(undefined);
-  return { ...without(post, ["write_recipients"]), replies: item.replies };
+  const thread = { ...without(post, ["write_recipients"]), replies: item.replies };
+  return member === "comment" ? commentV2(repliesV2(thread)) : thread;
 }
 
 function postRead(read: Read, member: "comment" | "message"): Json {
@@ -707,11 +731,22 @@ function me(read: Read): Json {
   };
 }
 
+const FILE_LIMITS = {
+  file_bytes: STAND_INS.fileBytes,
+  file_too_large: STAND_INS.fileTooLarge,
+};
+
 function limitSet(read: Read, template: string): Json {
+  return { ...movedRead(read, template), ...FILE_LIMITS };
+}
+
+function schemaRead(read: Read): Json {
+  const blocks = read.object("/api/v1/schema/blocks");
+  const limits = read.held("/api/v1/limits") ?? STAND_INS.limits;
   return {
-    ...movedRead(read, template),
-    file_bytes: STAND_INS.fileBytes,
-    file_too_large: STAND_INS.fileTooLarge,
+    ...without(blocks, ["store_types"]),
+    lens_kinds: [],
+    limits: { ...limits, ...FILE_LIMITS },
   };
 }
 
@@ -826,6 +861,12 @@ function personHistory(read: Read, template: string): Json {
   return page;
 }
 
+function noLabelsOfNoIssue(row: Json): Json {
+  const ofOwner = isJson(row.owner) ? row.owner.issue : undefined;
+  const ofNoIssue = [row.issue, ofOwner, row.root].every((held) => held === undefined);
+  return ofNoIssue ? { labels: [], ...row } : row;
+}
+
 function checkList(read: Read, template: string): Json {
   const page = movedRead(read, template);
   const comparedNothing = ({ issue_key: key, compared_nothing: reason }: Json) => {
@@ -867,14 +908,15 @@ function relatedCheckStats(read: Read, template: string): Json {
 }
 
 function movedRead(read: Read, template: string): Json {
-  const { v1 = template, under, query }: Move = MOVED_READS[template] ?? {};
+  const { v1 = template, under, query, row = (held) => held }: Move = MOVED_READS[template] ?? {};
   const asked = renamed(read.query, query);
   if (!read.declared.query.has("limit")) {
     const body = read.object(read.at(v1, asked));
     return read.declared.members === undefined ? body : picked(body, read.declared.members);
   }
   const { listed, extra, total } = read.list(v1, asked, under);
-  return read.page(listed, { ...picked(extra, read.declared.members ?? []), total });
+  const shown = listed.map((held) => (isJson(held) ? row(held) : held));
+  return read.page(shown, { ...picked(extra, read.declared.members ?? []), total });
 }
 
 const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) => Json>>> = {
@@ -883,6 +925,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/agents/{session_id}/messages": threads,
   "/artifacts/{id}": artifactRead,
   "/artifacts/{id}/asks": askList,
+  "/artifacts/{id}/comments": commentList,
   "/artifacts/{id}/events": eventList,
   "/artifacts/{id}/references": artifactReferences,
   "/artifacts/{id}/versions": versionList,
@@ -898,6 +941,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/artifacts": artifactList,
   "/issues/{key}/asks": askList,
   "/issues/{key}/checks": checkList,
+  "/issues/{key}/comments": commentList,
   "/issues/{key}/decisions": decisionList,
   "/issues/{key}/events": eventList,
   "/issues/{key}/handoffs": handoffList,
@@ -911,6 +955,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/projects": projectList,
   "/projects/{key}/artifacts": artifactList,
   "/related-check-stats": relatedCheckStats,
+  "/schema": schemaRead,
   "/search-results": searchResults,
 };
 

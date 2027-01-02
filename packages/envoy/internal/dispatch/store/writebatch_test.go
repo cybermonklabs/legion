@@ -75,7 +75,7 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 		{
 			name: "an unqualified derived lock lifts before its prepare",
 			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
-				`select pg_advisory_xact_lock(key) from (select distinct hashtext(n::text) as key from unnest($1::bigint[]) as pr(n) order by key offset 0) keys`,
+				pullRequestHeadsLock,
 				RestoreStatementTimeout},
 			bound: 16, ends: []int{2, 4},
 		},
@@ -294,6 +294,69 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	}
 	if len(missing) > 0 {
 		t.Errorf("statements %v begin the parts after the batches %v, but the table holds no row of them", missing, sent.batches)
+	}
+}
+
+func TestOnlyTheStatementOfALongListIsPlannedForItsValues(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	admin := adminDatabaseURL(t)
+	conn, err := pgx.Connect(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"))
+	if err != nil {
+		t.Fatalf("connect to the test database: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	const mode = `select pg_catalog.current_setting('plan_cache_mode')`
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"a long list", "after it", "a short list", "a second long list", "after both"}
+	modes := make([]string, len(names))
+	if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
+		for index, queued := range []Queued{
+			b.QueueList(longList, names[0], mode),
+			b.Queue(names[1], mode),
+			b.QueueList(longList-1, names[2], mode),
+			b.QueueList(longList, names[3], mode),
+			b.Queue(names[4], mode),
+		} {
+			queued.QueryRow(func(row pgx.Row) error { return row.Scan(&modes[index]) })
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"force_custom_plan", "force_generic_plan", "force_generic_plan", "force_custom_plan", "force_generic_plan"}; !slices.Equal(modes, want) {
+		t.Errorf("%v ran under %v, want %v", names, modes, want)
+	}
+
+	failing, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RunWrite(ctx, failing, func(b *WriteBatch) error {
+		b.QueueList(longList, "fail", "select 1/0")
+		return nil
+	}); err == nil {
+		t.Fatal("the statement of a long list that divides by zero succeeded")
+	}
+	if err := failing.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var after string
+	if err := tx.QueryRow(ctx, mode).Scan(&after); err != nil || after != "force_generic_plan" {
+		t.Errorf("after the savepoint of a failed long list the transaction runs under %q, want force_generic_plan: %v", after, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, mode).Scan(&after); err != nil || after != "auto" {
+		t.Errorf("after the transaction its connection runs under %q, want auto: %v", after, err)
 	}
 }
 

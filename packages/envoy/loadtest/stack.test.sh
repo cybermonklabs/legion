@@ -2,7 +2,7 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 
-cases=(migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers
+cases=(migrate-step historical retired-metrics record-without-key no-metadata migrate-fails readyz-timeout record-readers
   replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse
   postgres-locks pg-statements step-name nats-module help)
 case ${1:-} in
@@ -162,7 +162,46 @@ case_historical() (
   expect_trace $'launch\nhealthz\nhealthz'
   ! grep -q DISPATCH_MIGRATE_STEP "$ROOT/launch.env" || fail 'historical binary was started step-on'
   grep -qxF 'declare -x LOADTEST_DISPATCH_PPROF_PORT="10004"' "$ROOT/launch.env" || fail 'historical pprof overlay lost its port'
-  grep -qxF 'declare -x DISPATCH_METRICS_ADDR="127.0.0.1:10005"' "$ROOT/launch.env" || fail 'historical metrics address was dropped'
+  ! grep -q '^declare -x DISPATCH_METRICS_ADDR=' "$ROOT/launch.env" || fail 'historical binary received the retired metrics setting'
+)
+
+case_retired_metrics() (
+  rig retired-metrics
+  printf '2\n' >"$ROOT/help-exit"
+  write_fixture_record "$BIN/envoy-dispatch" '{"routes", routesCommand},'
+  printf 'SET_BY_STACK_TEST=from-file\nDISPATCH_METRICS_ADDR=127.0.0.1:19991\nLOADTEST_METRICS_PORT=19992\n' >"$LOADTEST_DISPATCH_ENV"
+  export DISPATCH_METRICS_ADDR=127.0.0.1:19993 LOADTEST_METRICS_PORT=19994
+  check_port() { printf '%s %s\n' "$1" "$2" >>"$ROOT/checked-ports"; }
+  local var p
+  warn_retired_metrics_variables 2>"$ROOT/shell-notes"
+  for var in DISPATCH_METRICS_ADDR LOADTEST_METRICS_PORT; do
+    grep -qF "(variable=$var replacement=ports.dispatch would_refuse=true)" "$ROOT/shell-notes" || fail "the shell's $var drew no warning that names it: $(<"$ROOT/shell-notes")"
+  done
+  ! grep -qE '1999[34]' "$ROOT/shell-notes" || fail "a warning printed the value of a shell variable: $(<"$ROOT/shell-notes")"
+
+  (launch) 2>"$ROOT/launch-notes" || fail "launch failed: $(<"$ROOT/launch-notes")"
+  expect_trace $'launch\nhealthz\nhealthz'
+  grep -qxF 'declare -x DISPATCH_METRICS_ADDR="127.0.0.1:19991"' "$ROOT/launch.env" || fail "the env file's DISPATCH_METRICS_ADDR line did not reach Dispatch"
+  grep -qxF 'declare -x LOADTEST_METRICS_PORT="19992"' "$ROOT/launch.env" || fail "the env file's LOADTEST_METRICS_PORT line did not reach Dispatch"
+  ! grep -qE '1999[34]' "$ROOT/launch.env" || fail "a retired metrics variable of the shell reached Dispatch"
+  for var in DISPATCH_METRICS_ADDR LOADTEST_METRICS_PORT; do
+    grep -qF "(variable=$var file=$LOADTEST_DISPATCH_ENV replacement=ports.dispatch would_refuse=true)" "$ROOT/launch-notes" || fail "the env file's $var line drew no warning that names the file and the variable: $(<"$ROOT/launch-notes")"
+  done
+  ! grep -qE '1999[12]' "$ROOT/launch-notes" || fail "a warning printed the value of an env file line: $(<"$ROOT/launch-notes")"
+  grep -qx 'dispatch dispatch' "$ROOT/checked-ports" || fail 'launch checked no port of Dispatch'
+  ! grep -q ' metrics$' "$ROOT/checked-ports" || fail "launch checked a metrics port: $(<"$ROOT/checked-ports")"
+  for p in "${START_ORDER[@]}"; do ports_of "$p"; done >"$ROOT/start-ports"
+  ! grep -qx metrics "$ROOT/start-ports" || fail 'stack.sh start checks a metrics port'
+
+  stack_sh() { LOADTEST_PORT_RANGE_FILE=$ROOT/ephemeral-range bash -c 'set -euo pipefail; source "$1"; shift; "$@"' stack-test "$here/stack.sh" "$@"; }
+  printf '32768 60999\n' >"$ROOT/ephemeral-range"
+  stack_sh write_stack_json 2>"$ROOT/setup-notes" || fail "setup failed: $(<"$ROOT/setup-notes")"
+  jq -e '.ports.metrics == 10005' "$STACK" >/dev/null || fail "setup dropped the recorded ports.metrics: $(jq -c .ports "$STACK")"
+  grep -qF "(field=ports.metrics replacement=ports.dispatch would_refuse=true)" "$ROOT/setup-notes" || fail "setup did not warn of ports.metrics: $(<"$ROOT/setup-notes")"
+  ! recorded_ports | grep -q '^metrics ' || fail 'the recorded ports that stack.sh checks include ports.metrics'
+  printf '10005 10005\n' >"$ROOT/ephemeral-range"
+  stack_sh check_ephemeral_ports "$(recorded_ports)" 2>"$ROOT/range-notes" || fail "the ephemeral-range check covered ports.metrics: $(<"$ROOT/range-notes")"
+  if stack_sh check_ephemeral_ports 'metrics 10005' 2>/dev/null; then fail 'the ephemeral-range check passed a port inside the range'; fi
 )
 
 case_step_name() (

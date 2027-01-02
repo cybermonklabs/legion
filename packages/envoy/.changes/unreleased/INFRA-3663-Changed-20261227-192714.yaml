@@ -1,0 +1,68 @@
+kind: Changed
+body: |-
+  Dispatch imports architecture from GitHub on events, with no timed pass. A read starts only
+  when the source's row says one is owed (migration `20261230122236`, twelve columns on
+  `architecture_sources`, all granted to `dispatch_reader`). The migration owes a read to each
+  source the previous release reads at its next pass, due 5 minutes after the source's last
+  read, as that pass is, or 5 minutes after the migration for a source a save in Settings of the
+  previous release reset; while the push intake's hold is live that leaves out a source whose
+  last read refused its notes. A push of the source's branch marks
+  it in the delivery transaction and makes it due at once, also during a retry wait. Refresh
+  (`dispatch architecture-sync`) marks it too. A save in Settings marks it: a save of a new
+  source, of a source owed no read, or during a read makes it due 5 minutes after that save, and
+  a later save keeps that time, so saves within those 5 minutes share one read; a save leaves a
+  read a push or Refresh made due at once due at once, and shortens a retry wait to at most 5
+  minutes. An `installation`
+  `created`, `unsuspend` or `new_permissions_accepted` event, or an `installation_repositories`
+  `added` event, is a grant: it leaves a grant mark on every source of that installation or of an
+  installation of its account, or only on the repositories added, for the next read already
+  owed. A source whose last answer refused the App's access is due on its grant mark alone once
+  that answer is 5 minutes old. An `installation` `deleted` or `suspend`, an
+  `installation_repositories` `removed` or a `repository` event ends the stored authority, marks
+  no source and asks GitHub nothing; the source's next read records GitHub's refusal.
+  Each worker marks sources at startup and each hour using the database clock without taking a
+  lease. It selects each source that has never answered, that the previous release marked by
+  clearing `succeeded_at`, or that last answered at least 24 hours ago, but, while the push
+  intake's hold is live, no source whose last read refused its notes at the tree it read, which
+  the previous release then also reads only on a push, a save or a Refresh. With no live hold
+  (no NATS client, or an intake that stopped) the mark selects that source 24 hours after its
+  last answer, where the previous release reads it at each pass. Each process claims owed
+  sources, oldest mark first, four at once, for 5 minutes. Saving Settings during a live read
+  keeps the claim, stops that read from storing under the old settings, and leaves one follow-up
+  owed 5 minutes after the save. The database applies this rule to Settings writes from either
+  server version during a
+  rollout. Refresh marks first and never takes the source from a read that may still ask GitHub:
+  it waits until that read ends or may ask GitHub nothing more, 2 minutes after its claim. It
+  answers with a read that looked the branch head up after its mark, a refusal included, with the
+  same error code as the server of that read, and else reads the branch
+  head again; a read still storing then loses its claim to the Refresh and stores nothing.
+  Refresh also reads a source turned off in Settings. A stored answer
+  clears the owed read unless another mark arrived during it. A read GitHub did not answer (a
+  5xx, a rate limit, a network failure, the 2-minute deadline) keeps the source owed and is tried
+  again 15 minutes later, then 30 minutes later, then hourly. Such a read keeps the trees and
+  blobs it got and the part it failed on in a new column, `read_parts`, and the next read on any
+  server asks GitHub for none of them again; with no push, save, grant or Refresh since, it asks
+  first for the part that failed and looks up the branch head only after that part answers.
+  Unavailable repository metadata leaves the stored CI checks map in place while the importer can
+  still read and store architecture notes. A database error leaves the claim in place, so the
+  next claim after its 5 minutes reads the source again; a Refresh on the same server takes that
+  claim at once. A Refresh on another server waits until 2 minutes after the claim, within its
+  own 2-minute call. A read a Refresh claims, at once or after that wait, runs to its own read
+  time, not to the end of the call, so the call can end with
+  its timeout while the read stores the answer. A push or grant that never reached
+  the importer leaves the source stale for 24 hours after its last answer, plus the hour, the
+  minute and the read, and, while the push intake's hold is live, a source whose notes the last
+  read refused until its next event, as the previous release does. A push
+  or grant the intake receives twice marks once.
+  A grant whose mark fails is handed back up to the head
+  write's 30 deliveries, then logged at ERROR and acknowledged. The import's log lines are
+  `dispatch architecture: read a source` (with `project`, `repo`, `github_requests`, `stored`,
+  `answered` and `commit` or `error`), `dispatch architecture: marked each source no answer of GitHub reached for a
+  day` (with `sources`) and their siblings; the `architecture-import` lease and
+  `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START` are gone. With the lease's caller gone,
+  `store.LeasePoolSize` is 49, one fewer, and a process running `all` at the default pool sizes
+  opens up to 141 connections (`store.ConnectionsPerProcess`). Envoy infrastructure uses 141 for
+  `dispatchConnectionsPerPod`.
+time: 2026-12-27T19:27:14Z
+custom:
+  Issue: INFRA-3663

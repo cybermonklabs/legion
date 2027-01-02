@@ -238,7 +238,7 @@
         { "name": "mayHaveRunMarked", "kind": "witness" },
         { "name": "checkpointCoversCall", "kind": "witness" },
         { "name": "cancelKilledRunning", "kind": "witness" },
-        { "name": "attachedWhileStarting", "kind": "witness" },
+        { "name": "attachedWhileStarting", "kind": "witness", "depths": ["deep"] },
         { "name": "notStartedReported", "kind": "witness" }
       ],
       "faults": [
@@ -405,7 +405,7 @@
             {
               "name": "witness-one",
               "part": "witness",
-              "members": ["attachedWhileStarting", "duplicateAcknowledged"]
+              "members": ["duplicateAcknowledged"]
             },
             {
               "name": "witness-two",
@@ -474,6 +474,43 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "agentsession-liveness",
+      "kind": "quint",
+      "protocol": "A started harness turn ends or the driver sets the session aside with a recorded reason, under fair progress and recovery.",
+      "owner": "INFRA-9156",
+      "dir": "tests/models/agentsession-liveness",
+      "code": [
+        "packages/daemon/internal/agentsession/driver",
+        "packages/daemon/internal/agentsession/executor"
+      ],
+      "quint": { "main": "liveness.qnt", "module": "liveness", "tests": [] },
+      "properties": [{ "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G",
+            "timeout": "25s",
+            "timeouts": { "transpile": "25s" }
+          }
+        },
+        "deep": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G",
+            "timeout": "25s",
+            "timeouts": { "transpile": "25s" }
+          }
+        }
+      },
+      "inputs": [
+        { "path": "tests/models/agentsession/protocol.qnt", "depth": "deep", "use": "quint-test" }
+      ]
     },
     {
       "id": "revocation",
@@ -855,6 +892,139 @@
             "heap": "4G",
             "module": "dispatch_intake_deep",
             "timeouts": { "fault": "15m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "lock-order",
+      "kind": "quint",
+      "protocol": "This model covers the order in which the Legion daemon's transactions ask Postgres for locks, across the trees and the projects of one database: the leader gate, the engine's keys, the project barrier, the tree keys, the lock of admission, the advisory locks that guard one check, and the rows.",
+      "owner": "INFRA-6532",
+      "dir": "tests/models/lock-order",
+      "code": [
+        "packages/daemon/internal/daemon/selected_claim_states.go",
+        "packages/daemon/internal/platform/pg/gate.go",
+        "packages/daemon/internal/platform/pg/keys.go",
+        "packages/daemon/internal/platform/pg/locks.go",
+        "packages/daemon/internal/platform/pg/opening.go",
+        "packages/daemon/internal/record/intake_failures.go",
+        "packages/daemon/internal/record/selected_claims.go",
+        "packages/daemon/internal/record/store_outbox_catchups.go",
+        "packages/daemon/internal/record/store_outbox_leases.go",
+        "packages/daemon/internal/store/migrations/20261212082621_tree_locks.up.sql",
+        "packages/daemon/internal/store/scoped.go",
+        "packages/daemon/internal/treelock/treelock.go"
+      ],
+      "quint": {
+        "main": "lock_order_checks.qnt",
+        "module": "lock_order_ci",
+        "tests": []
+      },
+      "properties": [
+        { "name": "noWaitCycle", "kind": "hold" },
+        { "name": "rowsWrittenUnderTheirTree", "kind": "hold" },
+        { "name": "movesHoldBothTrees", "kind": "hold" },
+        { "name": "treesShareNoRow", "kind": "hold" },
+        { "name": "projectsShareOnlyAdmission", "kind": "hold" },
+        { "name": "twoTreesAtOnce", "kind": "witness" },
+        {
+          "name": "everyTransactionEnds",
+          "kind": "hold",
+          "temporal": true,
+          "depths": ["deep"],
+          "stage": "exhaustive"
+        }
+      ],
+      "faults": [
+        {
+          "name": "pass-takes-no-barrier",
+          "patch": "tests/models/lock-order/faults/pass-takes-no-barrier.patch",
+          "violates": "noWaitCycle",
+          "stage": "simulate"
+        },
+        {
+          "name": "exclusive-takes-a-global-lock",
+          "patch": "tests/models/lock-order/faults/exclusive-takes-a-global-lock.patch",
+          "violates": "projectsShareOnlyAdmission",
+          "stage": "simulate"
+        },
+        {
+          "name": "facts-write-the-stream-position",
+          "patch": "tests/models/lock-order/faults/facts-write-the-stream-position.patch",
+          "violates": "treesShareNoRow",
+          "stage": "simulate"
+        },
+        {
+          "name": "facts-run-exclusive",
+          "patch": "tests/models/lock-order/faults/facts-run-exclusive.patch",
+          "violates": "twoTreesAtOnce",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "tree-keys-unsorted",
+          "patch": "tests/models/lock-order/faults/tree-keys-unsorted.patch",
+          "violates": "noWaitCycle",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "tree-keys-before-the-barrier",
+          "patch": "tests/models/lock-order/faults/tree-keys-before-the-barrier.patch",
+          "violates": "rowsWrittenUnderTheirTree",
+          "stage": "simulate"
+        },
+        {
+          "name": "barrier-raised-in-place",
+          "patch": "tests/models/lock-order/faults/barrier-raised-in-place.patch",
+          "violates": "noWaitCycle",
+          "stage": "simulate"
+        },
+        {
+          "name": "second-barrier-in-place",
+          "patch": "tests/models/lock-order/faults/second-barrier-in-place.patch",
+          "violates": "noWaitCycle",
+          "stage": "simulate"
+        },
+        {
+          "name": "row-dropped-before-its-lock",
+          "patch": "tests/models/lock-order/faults/row-dropped-before-its-lock.patch",
+          "violates": "noWaitCycle",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "second-run-stays-narrow",
+          "patch": "tests/models/lock-order/faults/second-run-stays-narrow.patch",
+          "violates": "everyTransactionEnds",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "move-forgets-its-destination",
+          "patch": "tests/models/lock-order/faults/move-forgets-its-destination.patch",
+          "violates": "movesHoldBothTrees",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "sweep-tells-one-issue-at-a-time",
+          "patch": "tests/models/lock-order/faults/sweep-tells-one-issue-at-a-time.patch",
+          "violates": "noWaitCycle",
+          "stage": "simulate"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": { "seed": "0x9065", "samples": 2000, "steps": 40 },
+          "exhaustive": { "workers": 1, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 60, "module": "lock_order_deep" },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "lock_order_deep",
+            "timeout": "25m",
+            "timeouts": { "fault": "10m", "transpile": "2m" }
           }
         }
       },

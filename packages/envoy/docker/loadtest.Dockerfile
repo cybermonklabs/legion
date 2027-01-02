@@ -8,9 +8,11 @@ RUN case "$BUILDARCH:$TARGETARCH" in \
       *) echo "loadtest requires a native linux/amd64 or linux/arm64 builder (builder: $BUILDARCH, target: $TARGETARCH)" >&2; exit 1 ;; \
     esac
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY dispatch/internal/go.mod dispatch/internal/go.sum /src/dispatch/internal/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY bazel/go/nats_server_stamp.bzl /src/bazel/go/
 COPY packages/envoy/ ./
+COPY dispatch /src/dispatch/
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p /out \
     && CGO_ENABLED=0 go build -trimpath -o /out/loadgen ./loadtest \

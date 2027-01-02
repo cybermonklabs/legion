@@ -334,6 +334,158 @@ describe("consumer delivery", () => {
     })
   );
 
+  test(
+    "a gap notice lost to losesRow is retold after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-losesrow-a", {
+        gap: true,
+        losesRow: (message) => message.content.includes("no longer holds some messages"),
+      });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(1);
+      await first.stop();
+
+      const second = await bootConsumer("consumer-losesrow-b", { entries: first.entries() });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a gap notice lost to refuseEntry on REPLAY_NOTICE_ENTRY is retold after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-refuseentry-a", {
+        gap: true,
+        turn: "streaming",
+        refuseEntry: (customType) => customType === REPLAY_NOTICE_ENTRY,
+      });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(0);
+      await first.stop();
+
+      const second = await bootConsumer("consumer-refuseentry-b", { entries: first.entries() });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a gap notice lost to losesRow is retold after heartbeat and restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-losesrow-beat-a", {
+        gap: true,
+        losesRow: (message) => message.content.includes("no longer holds some messages"),
+      });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(1);
+      await first.tick();
+      await first.stop();
+
+      const second = await bootConsumer("consumer-losesrow-beat-b", { entries: first.entries() });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a gap notice lost to refuseEntry survives heartbeat and retells after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-refuseentry-beat-a", {
+        gap: true,
+        turn: "streaming",
+        refuseEntry: (customType) => customType === REPLAY_NOTICE_ENTRY,
+      });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(0);
+      await first.tick();
+      await first.stop();
+
+      const second = await bootConsumer("consumer-refuseentry-beat-b", {
+        entries: first.entries(),
+      });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a saved gap notice is not duplicated after heartbeat and restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-saved-beat-a", { gap: true });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(1);
+      await first.tick();
+      await first.stop();
+
+      const second = await bootConsumer("consumer-saved-beat-b", { entries: first.entries() });
+      await second.tick();
+
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(0);
+    })
+  );
+
+  test(
+    "a lost new gap after a prior gap card is retold after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-prior-gap-a", { gap: true });
+      expect(gapNotices(first.fixture.deliveries)).toHaveLength(1);
+      await first.stop();
+
+      const second = await bootConsumer("consumer-prior-gap-b", {
+        gap: true,
+        entries: first.entries(),
+        losesRow: (message) => message.content.includes("no longer holds some messages"),
+      });
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+      await second.stop();
+
+      const third = await bootConsumer("consumer-prior-gap-c", { entries: second.entries() });
+      await third.tick();
+
+      expect(gapNotices(third.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a lost new gap after an unrelated localNotice card is retold after restart",
+    inRow(async () => {
+      const gapNotices = (deliveries: readonly { readonly content: string }[]) =>
+        deliveries.filter((delivery) => delivery.content.includes("no longer holds some messages"));
+      const first = await bootConsumer("consumer-unrelated-a", { gap: false });
+      await first.stop();
+      const unrelatedCard = {
+        type: "custom_message",
+        customType: "envoy-message",
+        content: "unrelated notice",
+        details: { localNotice: true, noticeId: "old-id" },
+      };
+
+      const second = await bootConsumer("consumer-unrelated-b", {
+        gap: true,
+        entries: [...first.entries(), unrelatedCard],
+        losesRow: (message) => message.content.includes("no longer holds some messages"),
+      });
+      expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
+      await second.stop();
+
+      const third = await bootConsumer("consumer-unrelated-c", { entries: second.entries() });
+      await third.tick();
+
+      expect(gapNotices(third.fixture.deliveries)).toHaveLength(1);
+    })
+  );
+
   for (const [name, turn, refused, stream] of [
     ["held in a running turn is stored, so the new stream is saved with it", "streaming", "", 2],
     [

@@ -8,9 +8,9 @@ import { browserLocks, onBrowserLocks } from "../../__tests__/browser-locks";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
-import { conversationPage, KEY } from "./tree-fixtures";
+import { conversationPage, KEY, READ_MARK_ANSWERS } from "./tree-fixtures";
 import { resetTreeLineStores } from "./tree-line-store";
 import { keepLines, type Line, type LineKind, readLines } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
@@ -52,6 +52,7 @@ async function withIssue(
   const sent: Sent[] = [];
   let isClosedNow = isClosedAtFirst;
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json([])),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([]))
   );

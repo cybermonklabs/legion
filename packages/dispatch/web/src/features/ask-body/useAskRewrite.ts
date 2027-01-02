@@ -1,9 +1,10 @@
+import type { Ask, TextRewrite, TextWording } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ComponentProps, useState } from "react";
-
-import type { WriteBounds } from "../../api/client";
+import { api, type WriteBounds } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
-import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
+import { sameRead } from "../../api/read-purpose";
 import { armAcceptedPress, armHeldControl } from "../../components/focus-place";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -45,6 +46,15 @@ function closedBox(askId: string): HeldBox {
 
 function startedRunKey(askId: string): readonly [string, string] {
   return ["ask-rewrite-started-run", askId];
+}
+
+async function runGoesOn(askId: string, run: string): Promise<boolean> {
+  const { ask } = await api.getAsk(askId);
+  return (
+    ask.state === "open" &&
+    ask.rewrite?.state === "rewriting" &&
+    compareTimestamps(ask.rewrite.at, run) === 0
+  );
 }
 
 export interface AskRewrite {
@@ -164,12 +174,15 @@ export function useAskRewrite({
     compareTimestamps(shownRewrite.at, startedRun) === 0
       ? `/api/v2/asks/${ask.id}/rewrite?at=${encodeURIComponent(startedRun)}`
       : null;
-  const refreshWording = () => readAgain(ask);
+  const run = typeof startedRun === "string" ? startedRun : undefined;
   const streamed = useModelDraft<{ readonly body: string } | null>(
     draftPath,
-    refreshWording,
-    typeof startedRun === "string" ? startedRun : undefined,
-    refreshWording
+    async (last) => {
+      const asBefore = sameRead();
+      if (!last && run !== undefined && (await runGoesOn(ask.id, run))) return;
+      await asBefore(() => readAgain(ask));
+    },
+    run
   );
   const failed = shownRewrite?.state === "failed";
   const settled =

@@ -86,6 +86,16 @@ func notSent(topic string, status int, err error) error {
 		ErrMessageRefused{Status: status, Message: err.Error()})}
 }
 
+// tooLargeForTheWay is the refusal of a request that the NATS server of the daemon's connection does not take for its
+// length. The role service never sees the request, as a listener never sees one that a proxy on the way answers 413
+// with no reason of the listener's, so it is ErrRequestTooLarge as that 413 is, and a notice is retried on its own
+// (the daemon's noticeFailsForItself). It is also ErrMessageRefused, which ends the other messages that wait for a
+// role: a role message refused for its length frees the role messages queued behind it.
+func tooLargeForTheWay(topic string, err error) error {
+	return refusedPublish{fmt.Errorf("publish notice to %s: the daemon cannot send it to %s: %w: %w", topic, RoleService,
+		ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: err.Error()}, ErrRequestTooLarge)}
+}
+
 func unsettled(topic, answer string, err error) error {
 	return &UndecidedError{Role: roleOf(topic), Answer: answer, Err: fmt.Errorf("publish notice to %s: %s: %w", topic, RoleService, err)}
 }

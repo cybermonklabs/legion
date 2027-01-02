@@ -28,11 +28,15 @@ const measuredSession = "00000000-0000-7000-8000-000000000000"
 
 var measuredContext = strings.Repeat("0", sha256.Size*2)
 
-// A label is as long whatever its record's id is, so any id measures it.
-const measuredID = "measured"
+// A label is as long whatever its record's id is, so any id measures it. Two equal records get one label,
+// so an account that is measured beside a service's name has an id of its own.
+const (
+	measuredID      = "measured"
+	measuredAccount = "measured-account"
+)
 
 var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthwire.TokenRecords{
-	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID,
+	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Account: measuredAccount,
 }}
 
 type answerSubject struct {
@@ -87,6 +91,7 @@ func checkAnswerSize(settings Settings, deps Deps, level int, issuer, xkey nkeys
 // answerSizes makes its labels with a key of its own, since the service starts before the login's
 // database has given it the real one. A label is as long whatever the key is.
 func answerSizes(settings Settings, deps Deps, level int, issuer, xkey nkeys.KeyPair, account string) ([]answerSize, error) {
+	deps = hubDeps(settings, deps)
 	if deps.Label != nil {
 		label, err := NewLabel(make([]byte, labelKeyBytes))
 		if err != nil {

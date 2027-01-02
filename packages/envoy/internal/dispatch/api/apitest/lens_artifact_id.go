@@ -23,7 +23,7 @@ func MovePartOf(t *testing.T, database *store.Store, issue, kind, id, toKind, to
 	}
 	moved := graphstore.Tuple{
 		FromKind: kind, FromID: id, Kind: graphstore.LinkPartOf, ToKind: place[0].ToKind, ToID: place[0].ToID,
-		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
+		At: time.Now().UTC(), Who: model.BrowserActor("alice"), SourceEvent: graphstore.NoEvent,
 	}
 	placed := moved
 	placed.ToKind, placed.ToID, placed.Asserted = toKind, toID, true

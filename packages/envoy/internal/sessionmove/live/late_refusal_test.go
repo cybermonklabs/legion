@@ -701,7 +701,7 @@ func TestARowReadGetsItsAnswerOnAConnectionOfItsOwnWhileTheHubsConnectionLockIsH
 	if _, err := bucket.Put("head", []byte("the head row")); err != nil {
 		t.Fatal(err)
 	}
-	hub, err := connect([]string{url}, clock.Real(), nats.NoEcho())
+	hub, err := connect("the hub", []string{url}, clock.Real(), nats.NoEcho(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,7 +752,7 @@ func TestAReadLeftWaitingForTheHubsConnectionLockSendsTheBytesItWasGiven(t *test
 	if err := admin.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	hub, err := connect([]string{url}, clock.Real(), nats.NoEcho())
+	hub, err := connect("the hub", []string{url}, clock.Real(), nats.NoEcho(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

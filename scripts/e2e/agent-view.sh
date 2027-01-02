@@ -51,9 +51,13 @@ own-turns)
     test=TestOwnTurnsOnCodex
     needs=(LEGION_TEST_CODEX_ACP LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
     ;;
-  *)
-    echo "agent-view.sh: the case own-turns has no test for $program" >&2
-    exit 2
+  omp)
+    test=TestOwnTurnsOnOhMyPi
+    needs=(LEGION_TEST_OMP_ACP LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
+    [[ -n ${LEGION_TEST_PG_DSN:-} ]] || {
+      echo "agent-view.sh: set LEGION_TEST_PG_DSN, a PostgreSQL database for the conversations" >&2
+      exit 2
+    }
     ;;
   esac
   ;;

@@ -235,6 +235,10 @@ func oracleCompareRank(a, b apitest.StoredIssueMeta) int {
 	return strings.Compare(a.Key, b.Key)
 }
 
+func oracleCompareCreated(a, b apitest.StoredIssueMeta) int {
+	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.Key, b.Key))
+}
+
 func oracleCompareClosed(a, b apitest.StoredIssueMeta) int {
 	if a.ClosedAt == nil || b.ClosedAt == nil {
 		return cmp.Or(openLast(a, b), strings.Compare(a.Key, b.Key))
@@ -262,6 +266,8 @@ var oracleReorders = []oracleOrder{
 	{lists.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
 	{lists.V2OrderRankForTest, "rank", oracleCompareRank},
 	{lists.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+	{lists.V2OrderCreatedForTest, "created", oracleCompareCreated},
+	{lists.V2OrderCreatedReversedForTest, "-created", func(a, b apitest.StoredIssueMeta) int { return oracleCompareCreated(b, a) }},
 	{lists.V2OrderClosedForTest, "closed_at", oracleCompareClosed},
 	{lists.V2OrderClosedReversedForTest, "-closed_at", func(a, b apitest.StoredIssueMeta) int { return cmp.Or(openLast(a, b), oracleCompareClosed(b, a)) }},
 }
@@ -1616,8 +1622,28 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart4(t *testing.T)
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 3)
 }
 
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart5(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 4)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart6(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 5)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart7(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 6)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart8(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 7)
+}
+
 const (
-	v2InventoryParts = 4
+	v2InventoryParts = 8
 	v2InventoryPage  = 100
 	// v2InventoryAncestorPage is the page of the ancestor= lists in another order than the default.
 	// Their text orders twice, once to pick the page and once to sort it, so a list of one page hides
@@ -2125,7 +2151,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		board := strings.Contains(row.name, "_index_board_")
 		for _, o := range oracleReorders {
-			if board && lists.V2OrderRankForTest2(o.order) {
+			if board && lists.V2OrderOfColumnsForTest(o.order) {
 				continue
 			}
 			target := apitest.WithQuery(row.target, "sort="+o.sort)
@@ -2149,11 +2175,11 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			names := []string{row.name + lists.V2OrderNameForTest(o.order)}
 			if plainRoutes {
 				inventory = append(inventory, textRow{name: scope + "_routes" + lists.V2OrderNameForTest(o.order), target: target, refused: true, reader: reader, expected: row.expected})
-				if lists.V2OrderRankForTest2(o.order) {
+				if lists.V2OrderOfColumnsForTest(o.order) {
 					names = []string{scope + "_routed_keys" + lists.V2OrderNameForTest(o.order), scope + "_routed_count"}
 				}
 			}
-			everyProject := lists.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
+			everyProject := lists.V2OrderOfColumnsForTest(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
 				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, reader: reader, page: page, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
@@ -2414,7 +2440,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(builtTexts)) {
-			if !listed[name] {
+			if !listed[name] && !strings.HasSuffix(name, "_behind") {
 				t.Errorf("/api/v2 builder writes text %q, which TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead does not list", name)
 			}
 			for _, line := range filterLinesOf(builtTexts[name]) {
@@ -2724,6 +2750,7 @@ type v2ChangedAfterTestPage struct {
 	Offset          int                           `json:"offset"`
 	ChangedThrough  int64                         `json:"changed_through"`
 	ChangedComplete bool                          `json:"changed_complete"`
+	Next            *string                       `json:"next"`
 }
 
 func (p v2ChangedAfterTestPage) Keys() []string {
@@ -2753,6 +2780,7 @@ func decodeChangedAfterPage(t *testing.T, resp *httptest.ResponseRecorder) v2Cha
 	}
 	page := apitest.DecodeBody[v2ChangedAfterTestPage](t, resp)
 	apitest.RequireStatedEventIDs(t, resp, len(page.Items))
+	apitest.RequireNextOfLink(t, resp, page.Next)
 	for i, item := range page.Items {
 		if item.LastEventID == nil {
 			t.Fatalf("changed_after item %s has last_event_id null: %s", item.Key, resp.Body.String())

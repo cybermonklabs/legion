@@ -43,7 +43,12 @@ func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, Te
 	if written == nil || written.Markdown == stored.Markdown {
 		return r, r.reading
 	}
-	return r, written.ReadChanges(stored.Tree, stored.Markdown, stored.Layout, written.RunsTo(stored.Tree), nil)
+	return r, written.ReadChanges(stored, written.RunsTo(stored.Tree), nil)
+}
+
+// Rendering is the rendering that r read back. It is nil in what AsStored answers.
+func (r WrittenReadBack) Rendering() *RenderedDocument {
+	return r.written
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -143,10 +148,11 @@ func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misr
 		return misread{}, err
 	}
 	written := asWritten(after)
-	if err == nil && readDifference(written, backAfter, skip{}) == "" {
-		if kept != nil {
-			kept.proven.readWhole(after, kept)
-		}
+	same := err == nil && readsAlike(written, backAfter, skip{})
+	if kept != nil {
+		kept.proven.readWhole(after, kept, same)
+	}
+	if same {
 		return misread{}, nil
 	}
 	backBefore, beforeErr := readBack(before, spanCells, nil)
@@ -170,7 +176,7 @@ func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misr
 	}
 	for _, found := range misreads(written, backAfter, drift) {
 		if found.id == "" || !known[sameMisread{found.id, found.differs}] {
-			return found, nil
+			return found.withReason(), nil
 		}
 	}
 	return misread{}, nil
@@ -231,6 +237,27 @@ func refuseMisread(found misread, refused, err error) error {
 type misread struct {
 	id, differs, kind, reason string
 	spread                    bool
+	unpaired                  *unpairedReason
+}
+
+func (m misread) withReason() misread {
+	if m.unpaired != nil {
+		m.reason, m.unpaired = m.unpaired.write(), nil
+	}
+	return m
+}
+
+type unpairedReason struct {
+	text          string
+	written, back *Node
+	ignore        skip
+}
+
+func (r *unpairedReason) write() string {
+	if r.back == nil {
+		return r.text
+	}
+	return readDifference(r.written, r.back, r.ignore)
 }
 
 func misreads(want, got *Node, ignore skip) []misread {
@@ -244,9 +271,9 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 		*found = append(*found, misread{id: id, differs: differs, kind: kind, reason: reason})
 	}
 	own := selfDifference(want, got, ignore)
-	if own.kind != "" {
+	if own.kind != nil {
 		kind := want.Type + " as " + got.Type
-		add(want.ID(), kind, kind, own.kind)
+		add(want.ID(), kind, kind, own.kind())
 		return
 	}
 	for _, attribute := range own.attributes {
@@ -260,8 +287,8 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 		})
 	}
 	if isTextblock(want.Type) {
-		if own.text != "" {
-			add(want.ID(), want.Type+" text "+own.textDiffers, want.Type+" text", own.text)
+		if own.text != nil {
+			add(want.ID(), want.Type+" text "+differingSpan(TextContent(want), TextContent(got)), want.Type+" text", own.text())
 		}
 		return
 	}
@@ -278,11 +305,11 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	for _, index := range indexes {
 		child := written[index]
 		kind := child.Type + " unpaired"
-		add(child.ID(), kind, kind, unpaired[index])
+		*found = append(*found, misread{id: child.ID(), differs: kind, kind: kind, unpaired: unpaired[index]})
 	}
 }
 
-func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
+func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]*unpairedReason) {
 	if len(written) != len(back) {
 		return alignChildren(parent, written, back, ignore)
 	}
@@ -294,19 +321,19 @@ func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, 
 }
 
 type ownDifference struct {
-	kind, text, textDiffers string
-	attributes              []attributeDifference
+	kind, text func() string
+	attributes []attributeDifference
 }
 
 func selfDifference(want, got *Node, ignore skip) ownDifference {
 	if want.Type != got.Type {
-		return ownDifference{kind: blockName(want.Type) + " reads back as " + blockName(got.Type)}
+		return ownDifference{kind: func() string { return blockName(want.Type) + " reads back as " + blockName(got.Type) }}
 	}
 	own := ownDifference{attributes: attributeDifferences(want, got, ignore)}
 	if isTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
-		wanted, read := TextContent(want), TextContent(got)
-		own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
-		own.textDiffers = differingSpan(wanted, read)
+		own.text = func() string {
+			return fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), TextContent(got), TextContent(want))
+		}
 	}
 	return own
 }
@@ -350,34 +377,40 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *Wr
 	if !slices.ContainsFunc(out.Children[first:last+1], holdsList) {
 		return out
 	}
-	if kept != nil && kept.proven.agree(before, out, first, last) {
+	held := sync.OnceValue(func() map[string]*Node {
+		blocks := map[string]*Node{}
+		Walk(before, func(node *Node) bool {
+			if id := node.ID(); id != "" {
+				blocks[id] = node
+			}
+			return true
+		})
+		return blocks
+	})
+	stood := func(node *Node) bool {
+		previous, ok := held()[node.ID()]
+		return ok && previous.Equal(node)
+	}
+	if kept != nil && kept.proven.agree(out, first, last, stood) {
 		return out
 	}
 	back, err := readBack(out, maxSpanCells, kept)
 	if err != nil {
 		return out
 	}
-	held := map[string]*Node{}
-	Walk(before, func(node *Node) bool {
-		if id := node.ID(); id != "" {
-			held[id] = node
-		}
-		return true
-	})
 	staleBefore := sync.OnceValues(func() (map[string]bool, bool) { return staleSpreads(before) })
 	settled := false
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
-		id := node.ID()
-		if previous, ok := held[id]; ok && previous.Equal(node) {
-			if stale, known := staleBefore(); !known || stale[id] {
+		if stood(node) {
+			if stale, known := staleBefore(); !known || stale[node.ID()] {
 				return
 			}
 		}
 		settled = true
 		setListSpread(node, listSpread(read))
 	})
-	if kept != nil && !settled && readDifference(asWritten(out), back, skip{}) == "" {
-		kept.proven.readWhole(out, kept)
+	if kept != nil && !settled {
+		kept.proven.readWhole(out, kept, readsAlike(asWritten(out), back, skip{}))
 	}
 	return out
 }
@@ -469,24 +502,13 @@ func writtenIndexes(doc *Node) []int {
 
 const resyncWindow = 8
 
-func alignBlocks(doc, back *Node, ignore skip) ([][2]int, map[int]string) {
-	indexes := writtenIndexes(doc)
-	pairs, unpaired := alignChildren(doc.Type, writtenChildren(doc), back.Children, ignore)
-	misread := make(map[int]string, len(unpaired))
-	for index, reason := range unpaired {
-		misread[indexes[index]] = reason
-	}
-	return pairs, misread
-}
-
-func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
+func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]*unpairedReason) {
 	var pairs [][2]int
-	misread := map[int]string{}
+	unpaired := map[int]*unpairedReason{}
 	ignore.pairing = true
 	i, j := 0, 0
 	for i < len(written) && j < len(back) {
-		reason := readDifference(written[i], back[j], ignore)
-		if reason == "" {
+		if readsAlike(written[i], back[j], ignore) {
 			pairs = append(pairs, [2]int{i, j})
 			i, j = i+1, j+1
 			continue
@@ -495,25 +517,26 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 		if !found {
 			break
 		}
+		reason := &unpairedReason{written: written[i], back: back[j], ignore: ignore}
 		if di == 0 {
-			misread[max(i-1, 0)] = reason
+			unpaired[max(i-1, 0)] = reason
 		}
 		for k := i; k < i+di; k++ {
-			misread[k] = reason
+			unpaired[k] = reason
 		}
 		i, j = i+di, j+dj
 	}
 	for k := i; k < len(written); k++ {
-		reason := blockName(written[k].Type) + " reads back as nothing"
 		if j < len(back) {
-			reason = readDifference(written[k], back[j], ignore)
+			unpaired[k] = &unpairedReason{written: written[k], back: back[j], ignore: ignore}
+		} else {
+			unpaired[k] = &unpairedReason{text: blockName(written[k].Type) + " reads back as nothing"}
 		}
-		misread[k] = reason
 	}
 	if i == len(written) && j < len(back) && len(written) > 0 {
-		misread[len(written)-1] = endOf(parent) + " reads back as " + blockName(back[j].Type)
+		unpaired[len(written)-1] = &unpairedReason{text: endOf(parent) + " reads back as " + blockName(back[j].Type)}
 	}
-	return pairs, misread
+	return pairs, unpaired
 }
 
 func resync(written, back []*Node, i, j int, ignore skip) (int, int, bool) {
@@ -523,7 +546,7 @@ func resync(written, back []*Node, i, j int, ignore skip) (int, int, bool) {
 			if di > resyncWindow || dj > resyncWindow || i+di >= len(written) || j+dj >= len(back) {
 				continue
 			}
-			if readDifference(written[i+di], back[j+dj], ignore) == "" {
+			if readsAlike(written[i+di], back[j+dj], ignore) {
 				return di, dj, true
 			}
 		}
@@ -533,8 +556,8 @@ func resync(written, back []*Node, i, j int, ignore skip) (int, int, bool) {
 
 func attributeDrift(doc, back *Node) map[string]bool {
 	drift := map[string]bool{}
-	pairs, _ := alignBlocks(doc, back, skip{all: true})
 	written := writtenChildren(doc)
+	pairs, _ := alignChildren(doc.Type, written, back.Children, skip{all: true})
 	for _, pair := range pairs {
 		collectDrift(written[pair[0]], back.Children[pair[1]], drift)
 	}
@@ -558,13 +581,28 @@ func collectDrift(node, back *Node, drift map[string]bool) {
 }
 
 func readDifference(want, got *Node, ignore skip) string {
+	if reason := differenceOf(want, got, ignore); reason != nil {
+		return reason()
+	}
+	return ""
+}
+
+func readsAlike(want, got *Node, ignore skip) bool {
+	return differenceOf(want, got, ignore) == nil
+}
+
+func differenceOf(want, got *Node, ignore skip) func() string {
 	own := selfDifference(want, got, ignore)
-	if own.kind != "" {
+	if own.kind != nil {
 		return own.kind
 	}
+	var attribute func() string
+	if len(own.attributes) > 0 {
+		attribute = func() string { return own.attributes[0].reason(want) }
+	}
 	list := want.Type == "bullet_list" || want.Type == "ordered_list"
-	if !list && len(own.attributes) > 0 {
-		return own.attributes[0].reason(want)
+	if !list && attribute != nil {
+		return attribute
 	}
 	if isTextblock(want.Type) {
 		return own.text
@@ -576,21 +614,20 @@ func readDifference(want, got *Node, ignore skip) string {
 	for index := range max(len(written), len(got.Children)) {
 		switch {
 		case index >= len(written):
-			if list && got.Children[index].Type == "list_item" {
-				return blockName(want.Type) + " beside another of its kind reads back as one list"
+			return func() string {
+				if list && got.Children[index].Type == "list_item" {
+					return blockName(want.Type) + " beside another of its kind reads back as one list"
+				}
+				return endOf(want.Type) + " reads back as " + blockName(got.Children[index].Type)
 			}
-			return endOf(want.Type) + " reads back as " + blockName(got.Children[index].Type)
 		case index >= len(got.Children):
-			return blockName(written[index].Type) + " reads back as nothing"
+			return func() string { return blockName(written[index].Type) + " reads back as nothing" }
 		}
-		if reason := readDifference(written[index], got.Children[index], ignore); reason != "" {
+		if reason := differenceOf(written[index], got.Children[index], ignore); reason != nil {
 			return reason
 		}
 	}
-	if len(own.attributes) > 0 {
-		return own.attributes[0].reason(want)
-	}
-	return ""
+	return attribute
 }
 
 type attributeDifference struct {

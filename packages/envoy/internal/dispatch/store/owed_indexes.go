@@ -46,8 +46,7 @@ var ErrOwedIndexBuildHeld = errors.New("another session holds the owed index bui
 // other graph build, a session holds OwedIndexLockKey (for a search index build, by its read
 // before the first drop or build of each index, and for a meaning vector index build, by its read
 // before each build), the index retirement holds its key (for a search or a meaning vector index
-// build), a session holds the key under which a process of the release before this one builds the
-// index migrations it defers (for a search index build), another session builds a partial or expression index, by their
+// build), another session builds a partial or expression index, by their
 // earlier read or their read right before the build's statement, an index waits to be built that
 // goes before the meaning graphs (GraphBuildBudget.OwedFirst), an index build of the owed
 // index's table is in progress, the drop of its leftover was refused or timed out, an index of its
@@ -204,7 +203,6 @@ var (
 	meaningGraphBuildsKey       = indexBuildKey{MeaningGraphBuildsKey, "the meaning graph builds' key (store.MeaningGraphBuildsKey)"}
 	searchIndexBuildKey         = indexBuildKey{SearchIndexLockKey, "the search index build's key (store.SearchIndexLockKey)"}
 	indexRetirementKey          = indexBuildKey{IndexRetirementLockKey, "the index retirement's key (store.IndexRetirementLockKey)"}
-	deferredIndexBuildKey       = indexBuildKey{deferredIndexKey, "the deferred index builds' key of the release before this one (the advisory key INBOXIDX)"}
 )
 
 func indexBuildKeysWhere(ctx context.Context, conn *pgx.Conn, predicate string, keys []indexBuildKey) ([]indexBuildKey, error) {
@@ -279,7 +277,7 @@ var owedIndexOnTable = `left join pg_namespace n on n.nspname = w.schema
 				  and p.relid = t.oid and p.index_relid = i.indexrelid) as building
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = t.oid and c.relname = w.index_name) x on true
-	where not coalesce(x.built, false)`
+	where not coalesce(x.built, false) and t.relkind is distinct from 'v'`
 
 var owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - m.applied_at) * 1000000)::bigint,
 		coalesce(x.building, false)
