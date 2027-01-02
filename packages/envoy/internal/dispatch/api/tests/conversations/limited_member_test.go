@@ -435,7 +435,6 @@ func TestALimitedMemberWritesToAnAgentOfTheirProjectAndReadsItsAnswer(t *testing
 	apitest.SeedExec(t, database, "an agent of alice whose own project is OTHER, with a login for TEST", `
 		insert into agent_sessions (id, person, project_key, placed_by_broker, target_project_keys) values ('s4', 'alice', 'OTHER', true, '{TEST}')`)
 	apitest.SeedExec(t, database, "bob's agent tied to him", `insert into session_owners (session_id, login) values ('s3', $1)`, bob)
-	apitest.SeedExec(t, database, "the agents' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	type thread struct {
 		Message model.Message   `json:"message"`
 		Replies []model.Message `json:"replies"`

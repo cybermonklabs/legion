@@ -398,7 +398,6 @@ func (s *server) background() Background {
 		EventHorizon:              s.Horizon,
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
-		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
 		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  requestkit.Of(s.Server).TimeAuth,
@@ -462,13 +461,6 @@ type Background struct {
 	// head, or at a head an open pull request has left, and of the results or the failed CI runs
 	// that the state names.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
-	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
-	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
-	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
-	// again under the same id writes no second message. Dispatch's outbox posts the message about
-	// the events that an older build noted as undelivered to a role with it
-	// (internal/dispatch/outbox, postUndeliveredNotes).
-	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// Undelivered queues the comment about end, a send to a role that ended undelivered in tx, a
 	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
 	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so

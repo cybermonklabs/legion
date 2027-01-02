@@ -60,7 +60,6 @@ const (
 	jobSearchItemsWorker
 	jobFileTextExtractor
 	jobSearchCounts
-	jobAnchorArtifactSpellingFill
 	jobSearchIndexBuild
 	jobIndexRetirement
 	jobOwedIndexBuild
@@ -165,7 +164,6 @@ var jobs = [...]struct {
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
 	jobSearchCounts:                   {"search counts", workerRole, []string{"search counts"}, []string{search.BM25CountsFillLease, search.SearchWordCountsFillLease}},
-	jobAnchorArtifactSpellingFill:     {"anchor artifact spelling fill", workerRole, []string{"anchor artifact spelling fill"}, []string{"anchor-artifact-spelling-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
 	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},

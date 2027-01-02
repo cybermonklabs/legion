@@ -267,20 +267,11 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 			}
 		}
 	}
-	t.Run("backfill complete", func(t *testing.T) {
-		everyones := []string{public, byStoredOwner}
-		check(t, map[string][]string{
-			apitest.SightControl:  {public, byOwnerLabel, usedHidden, byStoredOwner},
-			apitest.SightOutsider: everyones, foreignOwner: everyones,
-			ownersAgent: everyones, ownersToken: everyones, ownersTokenToSeen: everyones,
-		})
-	})
-	apitest.SeedExec(t, f.Rig.Database, "remove the session-project backfill marker", `delete from session_projects_filled`)
-	t.Run("backfill unfinished", func(t *testing.T) {
-		check(t, map[string][]string{
-			apitest.SightControl:  {byOwnerLabel, byStoredOwner},
-			apitest.SightOutsider: nil, foreignOwner: nil, ownersAgent: nil, ownersToken: nil, ownersTokenToSeen: nil,
-		})
+	everyones := []string{public, byStoredOwner}
+	check(t, map[string][]string{
+		apitest.SightControl:  {public, byOwnerLabel, usedHidden, byStoredOwner},
+		apitest.SightOutsider: everyones, foreignOwner: everyones,
+		ownersAgent: everyones, ownersToken: everyones, ownersTokenToSeen: everyones,
 	})
 }
 
@@ -672,17 +663,6 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		page := apitest.DecodeBody[core.PageForTest[map[string]any]](t, response)
 		if page.Total != row.total || len(page.Items) != 1 || page.Items[0]["session_id"] != row.want {
 			t.Errorf("GET %s as %s answers %s, want session %s of %d", target, row.login, response.Body.String(), row.want, row.total)
-		}
-	}
-	apitest.SeedExec(t, f.Rig.Database, "remove the session-project backfill marker", `delete from session_projects_filled`)
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
-			for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
-				if got := answered(t, prefix+route, login); len(got) != 0 {
-					t.Errorf("GET %s%s as %s without the backfill marker: sessions %v, want none",
-						prefix, route, login, got)
-				}
-			}
 		}
 	}
 	reader.BindingErr = errors.New("Monitoring failed")

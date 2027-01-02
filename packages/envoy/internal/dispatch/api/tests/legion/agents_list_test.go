@@ -325,7 +325,6 @@ func TestTheAgentsListReadsNothingOfSessionsItWasNotAskedFor(t *testing.T) {
 	issue := rig.recordEnded(t, listEnded)
 	apitest.SeedExec(t, rig.database, "a private project, so that the list asks which sessions its caller sees",
 		`insert into projects (key, name, owner, visibility, default_assignee) values ('HIDE', 'Hidden', 'bob', 'private', 'bob')`)
-	apitest.SeedExec(t, rig.database, "the sessions' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, rig.database, "each session's project", `insert into session_projects (session_id, project_key)
 		select session, (select project_key from issues where key = $1) from unnest(array[$2, $3]::text[] || array(select 'ses-crowd-' || lpad(n::text, 3, '0') from generate_series(0, 299) n)) session`,
 		issue, listRunning, listEnded)

@@ -5562,12 +5562,6 @@ The role service keeps its own `too_large` under the message's id for a role tha
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 
-A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
-role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
-build left once their hour has ended (`postUndeliveredNotes`), through the issue message route's own
-writer (`api.Background.PostSystemMessage`), under an id derived from the issue, the role, the
-moment the hour began and the events it names, so a post made again writes no second message.
-
 At `listener` an `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
 session answers or its record passes the gone horizon: a copy kept for it would spend one of
 those three keeps on a session that is still alive. The outbox raises no exception.

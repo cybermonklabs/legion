@@ -46,7 +46,6 @@ const (
 	MessageSite        = "api/core/conversationkit/messages.go#PrepareStoredMessage insert messages"
 	IssueMessageSite   = "api/conversations/messages.go#postIssueMessage CreateStoredMessage"
 	AgentMessageSite   = "api/conversations/messages.go#sendAgentMessage CreateStoredMessage"
-	SystemMessageSite  = "api/conversations/system_message.go#PostSystemMessage CreateStoredMessage"
 	SessionMessageSite = "api/conversations/message_delivery.go#insertSessionReply insert messages"
 	BroadcastSite      = "api/conversations/broadcasts.go#WriteBroadcast insert messages"
 )

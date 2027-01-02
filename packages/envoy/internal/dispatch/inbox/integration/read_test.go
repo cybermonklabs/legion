@@ -218,7 +218,6 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 		from messages m where m.id = $1::uuid`, s.agentRoot, alice)
 	exec(t, s.db, `insert into session_owners (session_id, login) values ('s1', $1)`, alice)
 	exec(t, s.db, `insert into session_projects (session_id, project_key) values ('s1', 'CORE'), ('s1', 'SECRET')`)
-	exec(t, s.db, `insert into session_projects_filled default values`)
 	for _, viewer := range []struct {
 		name       string
 		credential []byte
@@ -259,7 +258,6 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, bob))
-	exec(t, s.db, `insert into session_projects_filled default values`)
 	exec(t, s.db, `insert into session_owners (session_id, login) values ('s1', $1), ('core', $1), ('secret-1', $2), ('secret-2', $2)`, alice, bob)
 	exec(t, s.db, `insert into session_projects (session_id, project_key)
 		values ('s1', 'CORE'), ('core', 'CORE'), ('secret-1', 'SECRET'), ('secret-2', 'SECRET')`)
@@ -376,7 +374,6 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, bob))
 	const carol, dan = "carol@example.com", "dan@example.com"
 	exec(t, s.db, `insert into people (email, member_kind) values ($1, 'full'), ($2, 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`, carol, dan)
-	exec(t, s.db, `insert into session_projects_filled default values`)
 	exec(t, s.db, `insert into session_owners (session_id, login) values ('core', $1), ('core-2', $1), ('secret', $2), ('both', $2), ('of-bob', $2), ('of-dan', $3)`, alice, bob, dan)
 	exec(t, s.db, `insert into session_projects (session_id, project_key) values
 		('core', 'CORE'), ('core-2', 'CORE'), ('secret', 'SECRET'), ('both', 'CORE'), ('both', 'SECRET'), ('of-bob', 'CORE'), ('of-dan', 'CORE')`)

@@ -48,14 +48,9 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	}
 	var peer string
 	if err := database.Pool.QueryRow(ctx, `
-		with peer as (
-			insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
-			values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour', $1)
-			returning instance
-		), upkeep as (
-			insert into server_process_search_upkeep (instance) select instance from peer
-		)
-		select instance::text from peer`, store.OwnerLockProtocol).Scan(&peer); err != nil {
+		insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), array['a-key-neither-process-holds'], now() + interval '1 hour', $1)
+		returning instance::text`, store.OwnerLockProtocol).Scan(&peer); err != nil {
 		t.Fatalf("register the refusing peer: %v", err)
 	}
 
@@ -69,12 +64,7 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	for _, name := range names {
 		named[name].awaitLoggedLine(t, registryRefusalLine)
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		with gone as (
-			delete from server_processes where instance = $1::uuid
-			returning instance
-		)
-		delete from server_process_search_upkeep s using gone where s.instance = gone.instance`, peer); err != nil {
+	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, peer); err != nil {
 		t.Fatalf("deregister the refusing peer: %v", err)
 	}
 

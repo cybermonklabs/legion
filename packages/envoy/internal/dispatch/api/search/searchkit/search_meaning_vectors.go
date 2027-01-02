@@ -34,7 +34,7 @@ var (
 	}
 	meaningVectorCommentArm = meaningVectorArmKind{
 		name: "meaning_comment", kind: refs.ItemComment.WindowKind(), search: searchCommentKind,
-		graph: meaningGraphKind("comment"), relations: []string{"comments", "issues", "artifacts", "projects", "session_projects_filled"},
+		graph: meaningGraphKind("comment"), relations: []string{"comments", "issues", "artifacts", "projects"},
 		selection: `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at`,
 		reads:    meaningVectorCommentReads,

@@ -158,7 +158,6 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	}
 	apitest.SeedExec(t, rig.Database, "place the hidden agent", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		names.session, apitest.PrivateTestProject)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	asked := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+names.owner+"/asks", map[string]any{"question": "Which path?"})
 	apitest.RequireTaken(t, "ask on the visible issue", asked, http.StatusCreated)
 	ask := apitest.DecodeBody[model.Ask](t, asked).ID

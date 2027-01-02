@@ -4,7 +4,6 @@ go_library(
     name = "documents",
     srcs = [
         "agent_artifacts.go",
-        "anchor_artifact_spelling_fill.go",
         "approval_request_replay.go",
         "artifact_changes.go",
         "artifact_changes_nohooks.go",

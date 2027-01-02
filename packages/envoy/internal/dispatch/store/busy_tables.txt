@@ -23,7 +23,6 @@ document_search 37 98
 search_items 38 91
 project_access 43 100
 graph_tuples 44 99
-session_projects_filled 44 100
 document_blocks 46 98
 events 50 99
 artifact_retirements 51 100

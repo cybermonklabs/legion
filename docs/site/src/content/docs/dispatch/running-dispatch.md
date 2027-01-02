@@ -1080,17 +1080,6 @@ role's holder, which logs at INFO (above), a mention of the earlier comment that
 which no log line shows, or a NATS server that refuses the outbox's inbox, while which the outbox
 sends nothing and `/healthz` names the refusal in `outbox_inbox_refused`.
 
-A server process with the role `worker` looks at its start for copies of comments that a build
-without delivery intents still owes. Where it finds any, it logs one ERROR with two counts and goes
-on. `fallback_copies` counts the copies of a mention that such a build held back, which are never
-sent. `comment_events` counts the unpublished events of new comments that go out as ordinary copies,
-so a session that already has the mention can see the comment twice. Nothing settles a held copy any
-more, so each such start logs the ERROR again until this statement gives those copies up:
-
-```sql
-update comment_fallback_copies set settled_at = now() where settled_at is null;
-```
-
 Two counters count writes that met another write in Postgres, labelled `route`, the method and the pattern.
 `envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
 `envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
@@ -2393,18 +2382,13 @@ What most of the release passes leave, and how some of them fail:
   Where one post alone meets it, `migrate` logs that post as `stopped_at` and goes on, the row stays open,
   and there is no receipt until a later release has brought the rest.
   With the receipt, `migrate` logs "the pass has its receipt" and `"pass":"moved-post-writers-copy"`.
-- The workflow step order fill indexes runs stored before the triggers were installed. It commits
-  each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
-  again with the same database. The triggers index writes from serving versions while the fill runs.
-  With the migrate step off, the server runs the fill before it listens.
-  With the step on, the starting server serves only `/livez`, `/readyz`, and `/metrics` while it
-  waits for prerequisites. `/readyz` names `pass workflow-step-order-fill` while the fill is incomplete.
+- Triggers keep the order of the workflow steps in `workflow_step_order`.
 
   If a logical replication subscriber receives both source and projection rows, disable the
   workflow step order triggers on the subscriber before applying rows. The triggers also fire in
   replica sessions and would recreate the projection rows the publisher sends. For a data-only
-  restore that includes the projection, restore the source, projection and `workflow_step_fill`
-  singleton from the same snapshot with the triggers disabled. Restore their `ENABLE ALWAYS`
+  restore that includes the projection, restore the source and the projection
+  from the same snapshot with the triggers disabled. Restore their `ENABLE ALWAYS`
   mode before letting the restored database accept writes.
 
   The step count and first-run views are derived from `workflow_step_order`.

@@ -136,12 +136,6 @@ var itemRowLockTable = []itemRowLockCase{
 		function: "insertSessionReply",
 		ready:    readySessionReply,
 	},
-	{
-		name:     "the anchor artifact spelling fill",
-		file:     "internal/dispatch/docs/anchor_blocks.go",
-		function: "respellAnchorArtifact",
-		ready:    readyAnchorArtifactSpellingFill,
-	},
 }
 
 // TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites holds the owner lock of the
@@ -698,62 +692,6 @@ func readySessionReply(t *testing.T) apitest.LockedItemWrite {
 		}, nil)
 }
 
-func readyAnchorArtifactSpellingFill(t *testing.T) apitest.LockedItemWrite {
-	t.Helper()
-	ctx := context.Background()
-	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{Settle: apitest.PastTheRun}, "Anchor artifact spelling fill", "Introduction.\n\nTarget passage.\n")
-	created := apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues/"+fixture.IssueKey+"/asks", map[string]any{
-		"question": "Is this passage right?",
-		"anchor":   map[string]any{"artifact": "spec", "quote": "Target passage"},
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the anchored ask: status=%d body=%s", created.Code, created.Body.String())
-	}
-	askID := apitest.DecodeBody[model.Ask](t, created).ID
-	other := apitest.UploadVersionsTo(t, fixture.Handler, fixture.IssueKey, "other.md", "Another passage.\n")
-	if _, err := fixture.Database.Pool.Exec(ctx,
-		`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
-		askID, "{"+fixture.ArtifactID+"}"); err != nil {
-		t.Fatalf("store the ask's document in a legacy spelling: %v", err)
-	}
-
-	service, pid := oneConnectionDocs(t, fixture.Deps)
-	var rewritten int64
-	var fillErr error
-	return apitest.LockedItemWrite{
-		Database: fixture.Database,
-		Owner:    store.IssueOwner(fixture.IssueKey),
-		Pid:      pid,
-		Writes:   "the ask anchor it respells",
-		Call: func() string {
-			rewritten, fillErr = service.FillAnchorArtifactSpellings(ctx)
-			return fmt.Sprintf("%d row(s) with error %v", rewritten, fillErr)
-		},
-		Meanwhile: func(t *testing.T, holder pgx.Tx) {
-			if _, err := holder.Exec(ctx,
-				`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
-				askID, "{"+other+"}"); err != nil {
-				t.Fatalf("re-anchor the ask to the other document while the fill waits: %v", err)
-			}
-		},
-		Wrote: func(t *testing.T) {
-			if fillErr != nil {
-				t.Fatalf("run the anchor artifact spelling fill once the lock was released: %v", fillErr)
-			}
-			if rewritten != 1 {
-				t.Fatalf("the fill rewrote %d row(s), want the one ask this fixture spelled in a legacy form", rewritten)
-			}
-			if held := fixture.AskAnchorArtifactID(t, askID); held != other {
-				t.Fatalf("the ask's anchor names %q, want %q, the canonical id of the document the "+
-					"holder re-anchored it to: %q is the spec's, the document the anchor named before "+
-					"the holder moved it, so the fill read the anchor before it took the row's owner "+
-					"lock and moved the ask back. Take the owner's lock (refs.LockItemOwner) first and "+
-					"re-read the anchor under it (respellAnchorArtifact).", held, other, fixture.ArtifactID)
-			}
-		},
-	}
-}
-
 func decodeApprovalAskID(t *testing.T, answer *httptest.ResponseRecorder) string {
 	t.Helper()
 	return apitest.DecodeBody[struct {
@@ -761,21 +699,4 @@ func decodeApprovalAskID(t *testing.T, answer *httptest.ResponseRecorder) string
 			ID string `json:"id"`
 		} `json:"ask"`
 	}](t, answer).Ask.ID
-}
-
-func oneConnectionDocs(t *testing.T, deps core.Deps) (*docs.Service, storetest.CurrentPID) {
-	t.Helper()
-	callStore, pid := testserver.OneConnectionStore(t, deps)
-	service := docs.New(docs.Deps{
-		Store:    callStore,
-		Events:   deps.Events,
-		Identity: deps.Identity,
-		Origins:  deps.Origins,
-	})
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-			t.Errorf("shutdown the command's document service: %v", err)
-		}
-	})
-	return service, pid
 }

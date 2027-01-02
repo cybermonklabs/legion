@@ -1305,11 +1305,6 @@ Run it as the login that owns `search_items`: for a login that may not vacuum th
 
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes the key fill and has the operator's steps.
 
-Before each batch the fill asks whether every row of `server_processes` has its row in `server_process_session_recording`, and stops, with the reason in `stopped_because`, where one has not.
-The reason has that server's `instance`, `commit` and start (`ErrKeyFillOlderServer`).
-A row counts also after its server went away without a goodbye, because that server can come back.
-A step that has ended asks nothing, so an older server that comes after the whole fill stops nothing.
-
 The pause, the watch and the pace of the fill also hold the worker of the session tuple marks (`usecases.RunSessionTuples`) while row security is off and nobody is limited, and the worker takes turns with the fill.
 Once row security is on or a person is limited, the worker goes at once and without the pace, also while the key fill is paused.
 It then takes neither turn nor key, because a mark that waits for a migration would show or hide its rows wrongly for that long.
@@ -1431,7 +1426,6 @@ Keep `meaning_vectors_owner_idx`, without which each hide reads the whole partit
 With it, a hide of 1,000 copies took 33.8 ms to commit and one of 10,000 took 209 ms; production's largest owner held 1,834 windows.
 No route writes a document's deleted mark (`artifact_deletions`); the triggers and the tests of that mark are for one that an earlier build wrote.
 A comment that Dispatch's status rule wrote gets no copy, because its vector is made from its whole text, which can name issues that a reader may not see; a search finds it by its words.
-A background sweep deletes the copies that an earlier release left unreadable (`store.SweepStaleMeaningVectorCopies`).
 
 Each meaning arm tests a graph hit against its live rows inside the walk, before the walk's limit counts it: the row's owner's current `project_key` must be the walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and the arm's access and delete rules must admit it.
 Once a database has switched (`search_upkeep_switched`), a changed text waits in `embedding_queue` alone and its `embeddings` row stays as it was, so each arm also leaves out a vector for which the queue holds the same `kind` and `id` with another `content_hash` (`meaningVectorTextUnchanged`).
@@ -1658,7 +1652,7 @@ The graph pass analyzes a partition before its first graph build where one of it
 The last rows that the fill copies can be too few for an autovacuum to analyze the partition again, and by the older statistics a search would read such a slice exactly in place of walking its graph.
 That `analyze` ends after five minutes (`meaningPartitionAnalyzeBound`), not at the role's default.
 
-Two waits for a lock may outlast that default: a build's wait for its session lock (`readyMeaningGraphBuildSession`), and the stale-copy sweep's wait for its progress row (`lockStaleSweepProgress`).
+One wait for a lock may outlast that default: a build's wait for its session lock (`readyMeaningGraphBuildSession`).
 
 A window that repeats an earlier window of its owner word for word is marked `text_repeat`, which leaves it out of its graph, because a search answers one window for each item, so a repeat only takes a place in the walk.
 The mark is a column because it depends on the owner's other windows, which no index predicate can read.

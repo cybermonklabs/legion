@@ -175,7 +175,7 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
-	table: "comments.author, going_requests.author, comment_deliveries, message_deliveries, comment_fallback_copies," +
+	table: "comments.author, going_requests.author, comment_deliveries, message_deliveries," +
 		" asks.author, ask_followers, block_refs.decided_by, events.payload, graph_nodes.made_by",
 	note: "no table projects a session, so the row side is the sessions those tables name as authors, as reached," +
 		" as askers, as followers and as who wrote a decision or a reading, the author of each run, the author of" +

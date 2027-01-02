@@ -40,6 +40,7 @@ func seedAccessAsReleased(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
+		delete from session_projects_filled;
 		insert into people (email, member_kind) values
 			('alice@example.com', 'full'), ('bob@other.example', 'restricted'), ('carol@example.com', 'full'),
 			('dave@example.com', 'full'), ('olga@example.com', 'full');
@@ -406,7 +407,6 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
 		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub', 'PUB'), ('ses_both', 'PUB'), ('ses_both', 'PRIV'),
 			('ses_priv_other', 'PRIV'), ('ses_priv_other', 'OTHER'), ('ses_pub_carol', 'PUB');
 		insert into agent_sessions (id, person) values ('ses_priv', 'bob@other.example');

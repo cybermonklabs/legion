@@ -277,7 +277,6 @@ func (s *referencesAccessSeeder) seedAccess() {
 		s.exec("tie the session to the first reader", `insert into session_owners (session_id, login) values ($1, $2)`, referencesAccessSession, ReferencesAccessFirstReader)
 	})
 	s.write("session pairs filled", false, func() {
-		s.exec("mark the session pairs filled", `insert into session_projects_filled default values`)
 	})
 
 	s.issue("P1", true, referencesAccessPrivate, "The parent of X", "", "")

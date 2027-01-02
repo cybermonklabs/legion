@@ -712,7 +712,6 @@ func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 		values ('ses_following', 'HIDDEN'), ('ses_leaving', 'HIDDEN'), ('ses_registered', 'HIDDEN'), ('ses_stopped', 'HIDDEN'),
 			('ses_wider', 'HIDDEN'), ('ses_seen', 'TEST')
 	`)
-	apitest.SeedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, rig.database, "make HIDDEN private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`)
 
 	first := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)

@@ -4068,7 +4068,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The one on `events` runs for an act of a session on a project, or on a document that belongs to no issue.
   A pair says that an act named the session, not that a credential proved it.
   An unproved act in a private project can therefore only hide an agent, and one in a public project can show the name of an agent that has no pair in the private one.
-  The row in `session_projects_filled` says that the pairs of the acts before those triggers are written too; without it, a caller finds no session but its own while a project is private.
+  The acts before those triggers have their pairs too: a job that has ended in every database wrote them.
   The table has no unique key, so that a write never waits for another's open insert, and two writes at once can store one pair twice: ask whether a pair exists, and never count them.
 
 - An events view whose reader stops seeing a project ends, and its next start says that the replay is not complete, so the page reads again all that it holds.

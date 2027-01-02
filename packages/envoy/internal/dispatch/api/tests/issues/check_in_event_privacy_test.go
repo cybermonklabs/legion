@@ -47,7 +47,6 @@ func TestACheckInOnAPublicIssueKeepsItsPrivateAgentsDetailsPrivate(t *testing.T)
 	apitest.SeedExec(t, rig.Database, "place the two assigned agents",
 		`insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
 		privateSession, apitest.PrivateTestProject, publicSession, apitest.BrokerTestProject)
-	apitest.SeedExec(t, rig.Database, "the session project pairs are filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, rig.Database, "title the private agent",
 		`insert into session_titles (session_id, title, titled_at) values ($1, $2, now())`, privateSession, privateTitle)
 	answer := apitest.LiveNamedToken(rig.Caller.Jkt)

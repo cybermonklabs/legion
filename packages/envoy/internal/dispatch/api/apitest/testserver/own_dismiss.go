@@ -251,8 +251,6 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 		{Name: "task workflow notice", Site: "api/core/legionkit/task_dependent_notices.go#AppendTaskNoticeMessages insert messages",
 			Route:  "PUT /api/v1/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/runs/{run}/reports, or check-state settlement",
 			Reason: "Dispatch starts a message thread addressed to the affected session as a system actor"},
-		{Name: "system message", Site: apitest.SystemMessageSite, Route: "no HTTP route",
-			Reason: "the internal system-message publisher starts a thread as a system actor"},
 		{Name: "rewrite's side question", Site: "api/asks/ask_rewrite.go#sendRewriteSideQuestion CreateStoredMessage",
 			Route:  "PUT /api/v2/asks/{id}/rewrite, in the background run the route starts",
 			Reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},

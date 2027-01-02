@@ -216,10 +216,8 @@ func TestAnAskOfNoProjectOnAPrivateProjectsSessionAnswersAsIfThatProjectWereNeve
 	apitest.SeedExec(t, f.Database, "place the conversation's session in VAULT and tie it to alice", `
 		with placed as (
 			insert into session_projects (session_id, project_key) values ($1, 'VAULT')
-		), tied as (
-			insert into session_owners (session_id, login) values ($1, 'alice')
 		)
-		insert into session_projects_filled default values on conflict do nothing`, apitest.ConversationSession)
+		insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.ConversationSession)
 	word := url.QueryEscape(apitest.ProjectAccessWord)
 	var targets []string
 	for _, route := range privateProjectRoutes {

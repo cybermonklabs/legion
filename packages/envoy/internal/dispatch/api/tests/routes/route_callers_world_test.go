@@ -43,8 +43,7 @@ func TestASessionThatASweepPlacedIsPutBackWhereItStood(t *testing.T) {
 	apitest.SeedExec(t, w.Database, "place the session", `insert into session_projects (session_id, project_key) values ('placed', 'STOOD')`)
 	state := func() []string {
 		return w.Strings(t, `
-			select 'in ' || project_key from session_projects union all select 'tied to ' || login from session_owners
-			union all select 'the pairs are filled' from session_projects_filled order by 1`)
+			select 'in ' || project_key from session_projects union all select 'tied to ' || login from session_owners order by 1`)
 	}
 	before := state()
 	putBack := w.SessionPlace(t, "placed")

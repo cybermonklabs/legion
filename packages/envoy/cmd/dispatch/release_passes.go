@@ -39,7 +39,6 @@ type releasePassEnv struct {
 
 const (
 	movedPostWritersReleasePass = iota
-	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	personNodesReleasePass
 	parentStatusReleasePass
@@ -66,12 +65,6 @@ var releasePasses = [...]releasePass{
 			slog.Info("dispatch: every comment and attempt has what its message says about its writer, and the pass has its receipt",
 				"pass", readiness.PassMovedPostWritersCopy, "rows", done.Copied)
 			return nil
-		},
-	},
-	workflowStepOrderReleasePass: {
-		Name: readiness.PassWorkflowStepOrderFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			return env.Database.FillWorkflowStepOrder(ctx)
 		},
 	},
 	workflowTaskAttemptKeysReleasePass: {

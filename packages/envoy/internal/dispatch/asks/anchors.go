@@ -3,10 +3,7 @@ package asks
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -95,45 +92,4 @@ type storedAnchor struct {
 	model.Anchor
 	ClearedBlockID string          `json:"cleared_block_id,omitempty"`
 	TornParts      json.RawMessage `json:"torn_parts,omitempty"`
-}
-
-// LegacySpelledAnchorsUnchecked returns the ids of the asks, of every owner, whose anchor names its
-// document in another spelling than the canonical one.
-func LegacySpelledAnchorsUnchecked(ctx context.Context, q store.Queryer) ([]string, error) {
-	found, err := q.Query(ctx, `select id::text from asks where `+store.LegacyAnchorSpelling("anchor")+` order by id`)
-	if err != nil {
-		return nil, fmt.Errorf("list the ask anchors spelled in a legacy form: %w", err)
-	}
-	ids, err := pgx.CollectRows(found, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list the ask anchors spelled in a legacy form: %w", err)
-	}
-	return ids, nil
-}
-
-// RespellAnchor writes the canonical spelling of the document in the anchor of an ask. It says
-// whether the anchor had another spelling.
-func RespellAnchor(ctx context.Context, tx pgx.Tx, lock store.OwnerLock, id string) (bool, error) {
-	var ask Ask
-	var spelling *string
-	switch err := tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text, case when `+store.LegacyAnchorSpelling("anchor")+` then (anchor->>'artifact_id')::uuid::text end
-		from asks where id = $1`, id).Scan(&ask.IssueKey, &ask.ArtifactID, &spelling); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("read ask anchor %s under its owner: %w", id, err)
-	}
-	if err := lock.Covers(tx, ownerOf(ask)); err != nil {
-		return false, fmt.Errorf("respell ask anchor %s: %w", id, err)
-	}
-	if spelling == nil {
-		return false, nil
-	}
-	if _, err := tx.Exec(ctx, `
-		update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))
-		where id = $1`, id, *spelling); err != nil {
-		return false, fmt.Errorf("write the canonical spelling of ask anchor %s: %w", id, err)
-	}
-	return true, nil
 }

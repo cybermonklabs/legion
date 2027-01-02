@@ -182,7 +182,6 @@ interface Written {
 }
 
 async function showSessionBesideAPrivateProject(sessionID: string, project: string): Promise<void> {
-  await sql("insert into session_projects_filled default values on conflict do nothing");
   await sql(
     `insert into session_projects (session_id, project_key) values ('${sessionID}', '${project}')`
   );

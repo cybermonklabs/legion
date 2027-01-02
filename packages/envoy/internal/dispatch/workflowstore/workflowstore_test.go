@@ -856,21 +856,14 @@ func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
 	}
 }
 
-func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testing.T) {
+func TestTheFirstRunReadFollowsLateStartsAndRemovedLinks(t *testing.T) {
 	ctx := t.Context()
-	db := storetest.Open(t)
-	pool := db.Pool
+	pool := storetest.Open(t).Pool
 	late := implementer("00000000-0000-4000-8000-000000000002")
 	first := implementer("00000000-0000-4000-8000-000000000001")
 	first.Task = new("other")
 	put(t, pool, endOf(late, ResultPassed, minute(5)), minute(0))
-	if _, err := pool.Exec(ctx, `truncate workflow_step_order; update workflow_step_fill set after_id = '', done = false`); err != nil {
-		t.Fatal(err)
-	}
 	put(t, pool, startOf(first, minute(1)), minute(1))
-	if err := db.FillWorkflowStepOrder(ctx); err != nil {
-		t.Fatal(err)
-	}
 	want := func(count int, firstID string) {
 		t.Helper()
 		found, err := IssuesFirstStepReads(ctx, pool, []string{late.Issue}, nil, 1, nil, nil)
@@ -911,9 +904,7 @@ func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
 		where kind = 'step' and id = $1`, private.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.FillWorkflowStepOrder(ctx); err != nil {
-		t.Fatal(err)
-	}
+	orderStoredSteps(t, db.Pool)
 	if err := storetest.MigrateThrough(ctx, db, writerProjects); err != nil {
 		t.Fatal(err)
 	}
@@ -946,10 +937,15 @@ func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
 		}
 	}
 	t.Run("before fill", func(t *testing.T) { check(t, 2) })
-	if err := db.FillWorkflowStepOrder(ctx); err != nil {
+	orderStoredSteps(t, db.Pool)
+	t.Run("after fill", func(t *testing.T) { check(t, 0) })
+}
+
+func orderStoredSteps(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `select public.workflow_sync_step(id) from public.workflow_nodes where kind = 'step'`); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("after fill", func(t *testing.T) { check(t, 0) })
 }
 
 func TestTheFirstRunReadCountsConcurrentWritesInItsSnapshot(t *testing.T) {

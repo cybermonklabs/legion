@@ -974,8 +974,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - search-items-fill: the BM25 counts fill (search.RunSearchCounts).
 //   - search-word-counts-fill: the search word counts' walk (search.RunSearchCounts), which
 //     goes before the BM25 counts fill in one job on one caller.
-//   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
-//     (documents.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready and retire-plain-refresh-tokens: the two sequential boot
 //     repairs (bootRepairJobs in cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
@@ -985,7 +983,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each other name has one caller; each intake takes its own durable's name from its own goroutine, so each
 // of them can be inside Exclusive at once.
-// The key, meaning vector and anchor artifact spelling fills are not loops of a cadence: each runs
+// The key and meaning vector fills are not loops of a cadence: each runs
 // until its progress reads done. Each holds a connection for its pass and retries after a failed or
 // skipped pass; an operator can pause the key fill, and the meaning fill can pause while an operator
 // takes a backup. Each connection goes back once its pass is done, so each fill is counted like any

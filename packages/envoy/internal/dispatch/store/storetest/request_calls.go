@@ -708,7 +708,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			catalogueListedSessions, catalogueListedWrites,
 			`insert into public.agent_sessions (id, person) values ('cat-older', 'a')`,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT'), ('cat-older', 'CATUNSEEN')`,
-			`insert into public.session_projects_filled default values on conflict do nothing`,
 			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 				values ('role', 'cat-role', 'held_by', 'session', 'cat-older', now(), '{"kind":"session","id":"cat-older"}', 1),
 					('role', 'cat-role-known', 'held_by', 'session', 'cat-session', now(), '{"kind":"session","id":"cat-session"}', 1),
@@ -790,7 +789,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			catalogueProject, cataloguePrivateProject, catalogueSession, catalogueReachedProject,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
-			`insert into public.session_projects_filled default values on conflict do nothing`,
 			catalogueTiedSession,
 		},
 		Calls: []OwnerFunctionCall{
@@ -885,7 +883,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject,
 			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
 			`insert into public.session_projects (session_id, project_key) values ('cat-token', 'CAT')`,
-			`insert into public.session_projects_filled default values on conflict do nothing`,
 			catalogueUnseenAccess, catalogueTiedSession,
 		},
 		Calls: ownerCalls(
@@ -914,7 +911,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows: []string{
 			catalogueProject, catalogueUnseenProject, catalogueSession,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
-			`insert into public.session_projects_filled default values on conflict do nothing`,
 			`insert into public.session_owners (session_id, login) values ('cat-older', 'a'), ('cat-shared', 'a'), ('cat-shared', 'b'), ('cat-listed', 'a')`,
 			`insert into public.agent_sessions (id, person, target_project_keys) values
 				('cat-older', 'a', '{CAT}'), ('cat-shared', 'a', '{CAT}'), ('cat-listed', 'a', '{CATUNSEEN}') on conflict do nothing`,

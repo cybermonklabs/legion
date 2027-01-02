@@ -165,7 +165,6 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"place the sessions in their projects", `insert into session_projects (session_id, project_key) values
 			('` + accessPrivateSession + `', 'PRIV'), ('` + accessPublicSession + `', 'PUB')`},
 		{"tie the session of PRIV to alice", `insert into session_owners (session_id, login) values ('` + accessPrivateSession + `', 'alice')`},
-		{"mark the session pairs filled", `insert into session_projects_filled default values`},
 	})
 }
 

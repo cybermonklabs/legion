@@ -293,7 +293,6 @@ func TestStepsNameAConversationOnlyToAReaderWhoMayOpenIt(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "record where the sessions worked", `
 		insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3), ($2, $4)
 		on conflict do nothing`, publicWorker, bothWorker, publicProject, privateProject)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 
 	check := func(t *testing.T, login string, want []string) {
 		t.Helper()
@@ -1874,7 +1873,6 @@ func TestStepsNameEachRunsOwnReadableConversation(t *testing.T) {
 			insert into session_projects (session_id, project_key) values ($1, split_part($2, '-', 1))
 			on conflict do nothing`, session, began)
 	}
-	apitest.SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
 
 	read := func(login string, want ...string) {

@@ -59,7 +59,7 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	row := releasePassFixtureFor(t, readiness.PassWorkflowStepOrderFill)
+	row := releasePassFixtureFor(t, readiness.PassPersonNodesFill)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
@@ -103,7 +103,7 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("migrate sent ClickHouse %d requests, want none", n)
 	}
-	row := releasePassFixtureFor(t, readiness.PassWorkflowStepOrderFill)
+	row := releasePassFixtureFor(t, readiness.PassPersonNodesFill)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
@@ -470,8 +470,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 				env["DISPATCH_MIGRATE_STEP"] = mode
 			}
 			seedReleaseFill(t, db, 1)
-			migrateSQL(t, db, `update workflow_step_fill set done = false;
-				drop table pull_request_commit_read_heads;
+			migrateSQL(t, db, `drop table pull_request_commit_read_heads;
 				delete from schema_migrations where version = 20261231073700;`)
 			p := stepProcess(t, db, env)
 			p.awaitLoggedLine(t, p.listeningWant())
@@ -479,8 +478,8 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			requireServedAsset(t, p)
 			releaseWaitSnapshot(t, env, 0, "")
 			migrateEmbeddedVersions(t, db)
-			if !migrateRead[bool](t, db, `select done from workflow_step_fill where singleton`) {
-				t.Error("the server listened before it ended the workflow step order fill")
+			if !migrateRead[bool](t, db, `select exists (select from release_pass_receipts where pass = 'person-nodes-fill')`) {
+				t.Error("the server listened before it ended the person nodes fill")
 			}
 			const message = "dispatch: published dashboard assets"
 			if at := p.logIndex(logLine(message)); at < 0 || at >= p.logIndex(p.listeningWant()) {
@@ -502,7 +501,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = lock.Rollback(context.Background()) }()
-		if _, err := lock.Exec(ctx, `lock table workflow_step_fill in access exclusive mode`); err != nil {
+		if _, err := lock.Exec(ctx, `lock table release_pass_receipts in access exclusive mode`); err != nil {
 			t.Fatal(err)
 		}
 		requireReadyz(t, p.url(""), 2*time.Second, "database")

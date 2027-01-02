@@ -47,7 +47,6 @@ func TestAnOwnerQuestionOfSightGivesBackIdsAlone(t *testing.T) {
 	ctx := t.Context()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
 		insert into session_projects (session_id, project_key) values ('ses_private', 'PRIV'), ('ses_public', 'PUB');
 	`); err != nil {
 		t.Fatalf("place a session in each project: %v", err)

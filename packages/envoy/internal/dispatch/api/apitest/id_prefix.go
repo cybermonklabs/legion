@@ -31,9 +31,7 @@ func SeedExec(t testing.TB, database *store.Store, what, query string, args ...a
 func SeedSession(t testing.TB, database *store.Store, session, project string) {
 	t.Helper()
 	SeedExec(t, database, "session "+session+" in project "+strconv.Quote(project), `
-		with filled as (
-			insert into session_projects_filled default values on conflict do nothing
-		), acted as (
+		with acted as (
 			insert into session_projects (session_id, project_key) select $1::text, $2::text where $2::text <> ''
 		)
 		insert into agent_sessions (id, project_key, target_project_keys)

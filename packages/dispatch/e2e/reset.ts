@@ -444,7 +444,7 @@ const kept: Readonly<Record<string, Kept>> = {
   server_process_search_upkeep: {
     class: "server",
     reason:
-      "each live server process's registration that it does search upkeep after the writer's commit (migration 20261224030139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
+      "that each live server process does search upkeep after the writer's commit (migration 20261224030139), which the trigger server_process_last_facts_kept keeps with its server_processes row for an earlier release: emptied, such a release would take every live process for one before that upkeep",
   },
   search_upkeep_window_slots: {
     class: "restored",
@@ -681,7 +681,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   server_process_session_recording: {
     class: "server",
     reason:
-      "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
+      "that each live server process records session uses (migration 20261229080304), which the trigger server_process_last_facts_kept keeps with its server_processes row for an earlier release: emptied, such a release would take every live process for one that records none, and stop its key fill",
   },
   session_use_state: {
     class: "server",
