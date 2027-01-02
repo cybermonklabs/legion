@@ -73,9 +73,7 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		}
 	case intake.ControllerTick:
 		for _, observed := range fact.Observed {
-			reading := readingOf(observed)
-			reading.Current = true
-			if err := m.put(ctx, tx, reading); err != nil {
+			if err := m.put(ctx, tx, readingOf(observed)); err != nil {
 				return intake.Result{}, fmt.Errorf("mirror the turn's re-read of %s: %w", observed.Key, err)
 			}
 		}
