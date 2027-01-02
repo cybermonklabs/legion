@@ -11,10 +11,11 @@ body: |-
   mounted with `local_lock=flock`. A temporary directory that spans lock domains is not supported:
   earlier versions leak directories there, and this sweep can remove a live server's socket there. A
   sweep removes nothing in a temporary directory it cannot read. A server that fails to start before
-  it locks its new directory leaves that directory to a later sweep, and a server that finds eight new
-  directories in turn locked by another process serves from a `codex-envoy-XXXXXX` directory. The
-  socket's path is no longer than in earlier versions. Where the file system refuses an
-  exclusive lock on the temporary directory, the server makes no `codex-envoy-tools-XXXXXX` directory
+  it locks its new directory leaves that directory to a later sweep, and a server that gets no locked
+  directory in eight attempts, because other processes removed or locked each new one first, serves
+  from a `codex-envoy-XXXXXX` directory. The socket's path is no longer than in earlier versions.
+  Where the file system refuses an exclusive lock on the temporary directory (a lock that another
+  process holds is not a refusal), the server makes no `codex-envoy-tools-XXXXXX` directory
   and serves from a `codex-envoy-XXXXXX` directory, which no sweep removes, not even one that runs at
   the same time, and tries to remove it when it closes; a killed server leaves it, as earlier
   versions do. Where the file system refuses only the lock on the server's new

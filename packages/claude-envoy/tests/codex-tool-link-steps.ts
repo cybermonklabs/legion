@@ -9,6 +9,7 @@ const once = process.env["CODEX_TOOL_LINK_REFUSE_ONCE"] || ""
 const exclusive = process.env["CODEX_TOOL_LINK_REFUSE_EXCLUSIVE"] || ""
 const refusal = new Int32Array([Number(every || once || exclusive || 0)])
 let failOpen = process.env["CODEX_TOOL_LINK_OPEN_FAILS"] === "EMFILE"
+let failRemoval = process.env["CODEX_TOOL_LINK_REMOVE_FAILS"] === "1"
 let forcedName = process.env["CODEX_TOOL_LINK_NAME"] || ""
 const holdSweep = process.env["CODEX_TOOL_LINK_HOLD_SWEEP"] === "1"
 let own = ""
@@ -60,7 +61,7 @@ function withSteps(path: string, symbols: ffi.Symbols) {
   const erred =
     errno === undefined || located === undefined
       ? {}
-      : { [errno]: () => (refusing ? ffi.ptr(refusal) : (located as () => number)()) }
+      : { [errno]: () => (refusing ? ffi.ptr(refusal) : (located as () => unknown)()) }
   return { ...library, symbols: { ...library.symbols, flock: stepped, ...erred } }
 }
 
@@ -86,19 +87,22 @@ Bun.plugin({
           await fs.rename(from, to)
           if (to.endsWith(".socket")) reached("published", to)
         },
-        async rm(path: string, options?: Parameters<typeof fs.rm>[1]) {
+        rm(path: string, options?: Parameters<typeof fs.rm>[1]) {
           const other = basename(String(path)).startsWith("codex-envoy-tools-") && path !== own
-          if (holdSweep && other) {
-            fsSync.writeSync(1, `sweep-held ${path}\n`)
-            const { promise, resolve } = Promise.withResolvers<void>()
-            const alive = setInterval(() => undefined, 60_000)
-            process.once("SIGUSR2", () => {
-              clearInterval(alive)
-              resolve()
-            })
-            await promise
+          if (failRemoval && other) {
+            failRemoval = false
+            fsSync.writeSync(1, `sweep-refused ${path}\n`)
+            throw Object.assign(new Error(`EACCES: could not remove ${path}`), { code: "EACCES" })
           }
-          await fs.rm(path, options)
+          if (!holdSweep || !other) return fs.rm(path, options)
+          fsSync.writeSync(1, `sweep-held ${path}\n`)
+          const { promise, resolve } = Promise.withResolvers<void>()
+          const alive = setInterval(() => undefined, 60_000)
+          process.once("SIGUSR2", () => {
+            clearInterval(alive)
+            resolve()
+          })
+          return promise.then(() => fs.rm(path, options))
         },
       },
     }))

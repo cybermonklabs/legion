@@ -701,18 +701,19 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Once it serves, it sweeps that temporary directory: it tries to remove a `codex-envoy-tools-XXXXXX` directory only after it takes that directory's lock itself and checks that the path still names the directory it locked, and a removal that fails leaves the directory to a later sweep.
   The kernel lets the lock go however the owner ends and in whatever PID namespace it runs, but a lock holds only within one filesystem lock domain.
   Two gVisor Gofer mounts that are set up independently for the same backing directory are separate lock domains, even in one gVisor sandbox, and so are sandboxes or hosts that share a directory through a mount that keeps `flock(2)` locks local to each of them, such as NFS mounted with `local_lock=flock`.
-  The sweep is not supported on a temporary directory that spans lock domains: earlier versions leak directories there, and this sweep can remove a live owner's socket there.
+  The sweep is not supported on a temporary directory that spans lock domains: there it can remove a live owner's socket.
   The sweep keeps a directory that it cannot open or lock, an entry that is not a directory, and each `codex-envoy-XXXXXX` directory, which holds no such lock; in a temporary directory that it cannot read, it removes nothing.
-  An owner whose new directory another owner's sweep took, or another process locked, before it locked it makes another; after eight such directories it serves from a new `codex-envoy-XXXXXX` directory, as below, and leaves the eight to later sweeps.
+  An owner whose new directory another owner's sweep took, or another process locked, before it locked it makes another; after eight attempts that gave it no locked directory it serves from a new `codex-envoy-XXXXXX` directory, as below, and those of its new directories that remain stay for later sweeps.
   An owner that fails to start before it holds the lock leaves its new directory to a later sweep.
-  An owner that closes stops serving and removes its endpoint and its own directory before it waits for its sweep to end, so a slow removal elsewhere does not keep its socket open.
-  The socket is named `sock`, so its path is no longer than the `codex-envoy-XXXXXX/tools.sock` of earlier versions and fits wherever theirs fit.
+  An owner that closes stops serving, removes the endpoint it published, and removes its own directory if the path still names it, before it waits for its sweep to end, so a slow removal elsewhere does not keep its socket open.
+  The socket's path is the temporary directory's path followed by the 30 bytes of `/codex-envoy-tools-XXXXXX/sock`.
   An owner never renames a socket directory, so the directory a sweep holds and removes is never one an owner serves from under another name.
+  A removal follows the path, as a separate step after the check that the path still names the directory, so a directory that another process puts at that path between the two steps is removed in its place, even while that process holds its lock; no owner or sweep puts a directory at a path that it did not make.
   Before it makes its directory, an owner tries, without waiting, the exclusive lock on the temporary directory that owners and sweeps use, and lets it go at once when it gets it; a lock that another process holds does not stop it.
   Where the file system refuses that lock (`EOPNOTSUPP`, `ENOTSUP`, `ENOLCK`, `EINVAL` or `EBADF`), the owner makes no `codex-envoy-tools-XXXXXX` directory: it serves from a new `codex-envoy-XXXXXX` directory, which no sweep removes, even one that runs at the same time, and tries to remove it when it closes.
   An owner that cannot open the temporary directory to read it (`EACCES`) makes its `codex-envoy-tools-XXXXXX` directory all the same, and the lock on that directory decides.
   An owner refused the lock on its new `codex-envoy-tools-XXXXXX` directory alone serves from a new `codex-envoy-XXXXXX` directory too, and that empty `codex-envoy-tools-XXXXXX` directory stays until a sweep can lock it; a sweep that holds it at the same time removes only that empty directory.
-  A killed owner's `codex-envoy-XXXXXX` directory stays, as earlier versions' do.
+  A killed owner's `codex-envoy-XXXXXX` directory stays.
 
 - The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
   From then on `psLater` starts no `ps`, and its answer, `the process is stopping`, is no process gone.

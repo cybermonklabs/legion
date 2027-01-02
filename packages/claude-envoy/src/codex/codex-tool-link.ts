@@ -27,11 +27,31 @@ const DIRECTORY =
   constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 const PARENT = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NONBLOCK
 
+interface DirectoryIdentity {
+  readonly dev: bigint
+  readonly ino: bigint
+}
+
+interface SocketDirectory {
+  readonly path: string
+  readonly identity: DirectoryIdentity
+  readonly lock?: number
+}
+
+interface LockedSocketDirectory extends SocketDirectory {
+  readonly lock: number
+}
+
 function endpoint(directory: string, owner: CodexServerEntry): string {
   return join(directory, `${owner.seq}.${owner.pid}.socket`)
 }
 
-function lockedDirectory(directory: string): number | "refused" | undefined {
+function namesDirectory(path: string, { dev, ino }: DirectoryIdentity): boolean {
+  const named = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  return named?.isDirectory() === true && named.dev === dev && named.ino === ino
+}
+
+function lockedDirectory(directory: string): LockedSocketDirectory | "refused" | undefined {
   const fd = openSync(directory, DIRECTORY)
   let locked = false
   try {
@@ -42,10 +62,9 @@ function lockedDirectory(directory: string): number | "refused" | undefined {
       if (locksRefused(errno)) return "refused"
       throw new Error(`Cannot lock the socket directory ${directory}: errno ${errno}`)
     }
-    const named = lstatSync(directory, { throwIfNoEntry: false })
-    const opened = fstatSync(fd)
-    locked = named?.dev === opened.dev && named.ino === opened.ino
-    return locked ? fd : undefined
+    const identity = fstatSync(fd, { bigint: true })
+    locked = namesDirectory(directory, identity)
+    return locked ? { path: directory, identity, lock: fd } : undefined
   } finally {
     if (!locked) closeSync(fd)
   }
@@ -67,39 +86,44 @@ function locksHold(parent: string): boolean {
   }
 }
 
-async function heldSocketDirectory(
-  parent: string,
-): Promise<{ path: string; lock: number | undefined }> {
+async function heldSocketDirectory(parent: string): Promise<SocketDirectory> {
   if (locksHold(parent)) {
     for (let attempt = 0; attempt < SOCKET_DIRECTORY_ATTEMPTS; attempt++) {
       const path = await mkdtemp(join(parent, SOCKET_DIRECTORY_PREFIX))
-      let lock: number | "refused" | undefined
       try {
-        lock = lockedDirectory(path)
+        const held = lockedDirectory(path)
+        if (held === "refused") break
+        if (held !== undefined) return held
       } catch (error) {
-        if (hasErrnoCode(error, "ENOENT")) continue
+        if (
+          hasErrnoCode(error, "ENOENT") ||
+          hasErrnoCode(error, "ENOTDIR") ||
+          hasErrnoCode(error, "ELOOP")
+        ) {
+          continue
+        }
         throw error
       }
-      if (typeof lock === "number") return { path, lock }
-      if (lock === "refused") break
     }
   }
-  return { path: await mkdtemp(join(parent, UNSWEPT_DIRECTORY_PREFIX)), lock: undefined }
+  const path = await mkdtemp(join(parent, UNSWEPT_DIRECTORY_PREFIX))
+  const identity = lstatSync(path, { bigint: true })
+  if (!identity.isDirectory()) throw new Error(`Socket directory was replaced: ${path}`)
+  return { path, identity }
 }
 
 async function removeUnheldSocketDirectories(parent: string): Promise<void> {
-  const names = await readdir(parent).catch(() => [])
+  const names = await readdir(parent)
   for (const name of names.filter((each) => SOCKET_DIRECTORY.test(each))) {
-    const directory = join(parent, name)
-    let lock: number | "refused" | undefined
     try {
-      lock = lockedDirectory(directory)
-    } catch {
-      continue
-    }
-    if (typeof lock !== "number") continue
-    await rm(directory, { recursive: true, force: true }).catch(() => undefined)
-    closeSync(lock)
+      const held = lockedDirectory(join(parent, name))
+      if (held === undefined || held === "refused") continue
+      try {
+        await rm(held.path, { recursive: true, force: true })
+      } finally {
+        closeSync(held.lock)
+      }
+    } catch {}
   }
 }
 
@@ -113,17 +137,25 @@ export async function serveSharedCodexTools(
   const socketDirectory = await heldSocketDirectory(parent)
   const unix = join(socketDirectory.path, SOCKET)
   let server: ReturnType<typeof Bun.serve> | undefined
+  let published = false
   let swept: Promise<void> | undefined
   let closing: Promise<void> | undefined
   const close = (): Promise<void> => {
     closing ??= (async () => {
       try {
-        await server?.stop(true)
-        await rm(pointer, { force: true })
+        try {
+          await server?.stop(true)
+        } finally {
+          if (published) await rm(pointer, { force: true })
+        }
       } finally {
-        await rm(socketDirectory.path, { recursive: true, force: true }).finally(() => {
+        try {
+          if (namesDirectory(socketDirectory.path, socketDirectory.identity)) {
+            await rm(socketDirectory.path, { recursive: true, force: true })
+          }
+        } finally {
           if (socketDirectory.lock !== undefined) closeSync(socketDirectory.lock)
-        })
+        }
       }
     })().finally(() => swept)
     return closing
@@ -143,6 +175,7 @@ export async function serveSharedCodexTools(
       },
     })
     await writeAtomicStateFile(pointer, unix)
+    published = true
     swept = removeUnheldSocketDirectories(parent).catch(() => undefined)
     return close
   } catch (error) {
