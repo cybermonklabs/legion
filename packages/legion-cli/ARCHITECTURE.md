@@ -9,8 +9,9 @@ This package holds the launcher that the Envoy plugins carry and the guide; the 
 
 - The release list, `.github/legion-cli.json`: the commands under `binaries` and the GitHub-hosted runner of each target under `targets`.
   The root build graph declares the programs in `_RELEASE_PROGRAMS`, and a test compares those names with the release list.
-  Another test runs `legion-cli-release build` over the listed targets and compares the names of the platform packages it builds with `legion_cli.npm` in `.github/release-version-args.json`, the names that the release planner and the publisher read.
-  A third, `//:legion_cli_list_test`, runs `legion-cli-release check-list` on the committed list.
+  `legion_cli.npm` in `.github/release-version-args.json` selects which platform packages go to npm.
+  The package list is empty for a GitHub-only release or matches the complete set the build produces.
+  `//:legion_cli_list_test` runs `legion-cli-release check-list` on the committed command list.
 
 - `legion-cli-release build` produces one platform package and one archive for each target, and a `SHA256SUMS` file for all assets.
   The release builds them in `.github/workflows/release-legion-cli.yaml`, a job with no write scope, and runs both copies of each command on a native runner of its target before any publish step can use them.
@@ -18,8 +19,9 @@ This package holds the launcher that the Envoy plugins carry and the guide; the 
 - The launcher, `launcher.js`: the file a plugin carries as `bin/<command>`.
   It runs the command from the platform package of the host's platform, or from a release archive that it downloads and checks against the checksum that the plugin was packed with.
 
-- `legion-cli-release release-carry` gives each listed plugin the launcher, the optional dependencies that pin the platform packages, and `bin/legion-cli.json`.
-  `legion-cli-release check-packed` verifies the packed launchers, pins and release asset map against that plan.
+- `legion-cli-release release-carry` gives each listed plugin the launcher and `bin/legion-cli.json`.
+  It adds the optional dependencies that pin the platform packages when those packages publish to npm.
+  `legion-cli-release check-packed` verifies the packed launchers, release asset map and the pins for the selected publishing mode.
   Claude Envoy and Codex Envoy have separate plans and build jobs, so a failed CLI build withholds the plugin that carries the command.
 
 - The worker image uses `legion-cli-release image-install` to verify and install the released platform package for the image's architecture.
@@ -29,7 +31,8 @@ This package holds the launcher that the Envoy plugins carry and the guide; the 
 
 - The publisher takes the artifact that passed the ship check and compares its files with the build's `SHA256SUMS` before publication.
 
-- No version is assigned to new bytes twice: the plan bumps past every published npm release version of the platform packages (prereleases excluded) and every tag `legion-cli-v<version>`.
+- No version is assigned to new bytes twice.
+  The planner reads the GitHub release history and reserved tags in both modes, and also checks npm versions in npm mode.
 
 - An empty list changes nothing outside this family: no build, no publish, no plugin change and no image change.
 

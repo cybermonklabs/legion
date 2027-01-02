@@ -1,7 +1,7 @@
 # Legion CLI packages
 
-The four `@sjawhar/legion-cli-<os>-<cpu>` npm packages contain the native Go commands in [.github/legion-cli.json](../../.github/legion-cli.json), one package for each combination of Linux or macOS with x64 or arm64.
-The same build produces GitHub release archives and a `SHA256SUMS` file, published as the release `legion-cli-v<version>`.
+The Legion CLI release contains the native Go commands in [.github/legion-cli.json](../../.github/legion-cli.json).
+GitHub release `legion-cli-v<version>` holds an archive and a platform package for each combination of Linux or macOS with x64 or arm64, plus `SHA256SUMS`.
 
 ## The release list
 
@@ -14,7 +14,7 @@ Each command has five fields:
 
 - `plugins`: the plugins that carry the command as `bin/<command>`.
   Each must be a plugin that a release step carries: `claude-envoy`, `codex-envoy` or `pi-envoy`.
-  An empty list publishes the command in the release and the platform packages, and changes no plugin.
+  An empty list ships the command in the release without adding a launcher to any plugin.
 
 - `image`: `true` puts the command at `/opt/legion/bin/<command>` on the worker image's `PATH`.
   The image holds the platform package of every listed command, which the launchers of the image's plugins use, whatever this field says.
@@ -30,15 +30,16 @@ The workflow and worker Dockerfile steps that read the list with `jq` have no ch
 
 ## The launcher
 
-When the release list names a plugin for a command, packing gives that plugin a Bun launcher at `bin/<command>` and pins the platform packages as optional dependencies.
+When the release list names a plugin for a command, packing gives that plugin a Bun launcher at `bin/<command>`.
+In npm mode the plugin also pins the platform packages as optional dependencies.
 Claude Envoy and Codex Envoy release independently, so list both names for a command that both plugins should carry.
 The launcher follows its own real path to find the command name, then looks for the platform package's `package.json` in each `node_modules` directory from there up, the way Node resolves a module.
 It can find a package nested inside the plugin or installed above it in `node_modules`.
 It never asks Bun to resolve the package: where no `node_modules` directory is above the session's directory, as with Claude Code and Codex plugins, Bun would install the package from the npm registry at first launch, which bypasses the pinned checksum.
 The archive URLs and checksums come from the `SHA256SUMS` of the same release run, or, when the command did not change, from the published release's `SHA256SUMS`, which the release plan reads.
-After packing, `legion-cli-release check-packed` verifies the launchers, version, asset URLs and checksums, platform package pins, npm dist-tag and any `bin` entries for the listed commands.
+After packing, `legion-cli-release check-packed` verifies the launchers, version, asset URLs and checksums, the platform pins required by the publishing mode, the plugin's npm dist-tag, and any `bin` entries for the listed commands.
 
-If the installer omits the platform package, the launcher reads `bin/legion-cli.json` for the version, release archive URL and SHA-256 checksum.
+If the matching platform package is absent, the launcher reads `bin/legion-cli.json` for the version, release archive URL and SHA-256 checksum.
 It verifies the download before extracting it with `tar`, then installs it in the cache.
 Later runs use the cached command at `$XDG_CACHE_HOME/legion-cli/<version>/<os>-<cpu>/bin/<command>`, with `$HOME/.cache` as the default cache root.
 A checksum mismatch exits with status 1 and discards the download.
@@ -90,10 +91,19 @@ On a runner for a release target, `legion-cli-release ship-check --target <goos>
 
 ## Publishing
 
-`release.yaml` publishes the packages and the GitHub release from a push to `main` that changes the family's paths in `.github/release-version-args.json`, in the job of `worker-image.yaml` that publishes the plugins, before it publishes them.
-It publishes through npm trusted publishing, with no npm token, and npm adds a trusted publisher only to a package that exists.
+`release.yaml` builds the Legion CLI after a push to `main` changes the family's release paths.
+The publisher in `worker-image.yaml` verifies and attests the archives, platform `.tgz` files and `SHA256SUMS`, then publishes them on GitHub before publishing any plugin that carries the CLI.
 
-Before the first push that lists a command:
+The `legion_cli.npm` array in [`.github/release-version-args.json`](../../.github/release-version-args.json) sets the publishing mode.
+The current setting, `"npm": [],`, uses GitHub release history for CLI versions and ships plugins without optional platform package pins.
+After the npm setup below, replace that line with the following to publish the platform packages to npm as well and pin them in the carried plugins.
+
+```json
+"npm": ["@sjawhar/legion-cli-linux-x64", "@sjawhar/legion-cli-linux-arm64", "@sjawhar/legion-cli-darwin-x64", "@sjawhar/legion-cli-darwin-arm64"],
+```
+
+npm trusted publishing uses the release workflow's identity.
+Before enabling npm mode, create the four package names and authorize that workflow.
 
 1. Publish a placeholder `0.0.0` of each of the four packages, with a `package.json` and a README that points to the GitHub releases, from an account that can publish to the `@sjawhar` scope:
 
@@ -117,5 +127,5 @@ Before the first push that lists a command:
 
    npm drops a trusted publisher that has published nothing 48 hours after it was added: add it at most 48 hours before that push, or add it again.
 
-If a package is still missing on npm, the run's "Check the Legion CLI release inputs" step fails and names it, and that run publishes no platform package, no plugin that carries a command, no worker image and no `legion` release (it needs the worker image).
-The other release families still publish.
+In npm mode, "Check the Legion CLI release inputs" fails if a package is missing on npm.
+The CLI release, carrying plugin releases, worker image publication and `legion` release then wait for a successful run.

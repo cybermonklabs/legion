@@ -107,7 +107,14 @@ func (a *application) checkPacked(_ context.Context, args []string) (err error) 
 	if err != nil {
 		return fmt.Errorf("%s: %w", stampFile, err)
 	}
-	if err := checkPackedAssets(list, expect, version, stamp, pins); err != nil {
+	if err := checkPackedAssets(list, expect, version, stamp); err != nil {
+		return err
+	}
+	packages, err := a.npmPackages()
+	if err != nil {
+		return err
+	}
+	if err := checkPackedPins(packages, version, pins); err != nil {
 		return err
 	}
 	tag := object(manifest["publishConfig"])["tag"]
@@ -141,7 +148,7 @@ func (a *application) checkPacked(_ context.Context, args []string) (err error) 
 	return err
 }
 
-func checkPackedAssets(list releaseList, expect, version string, stamp manifest, pins map[string]any) error {
+func checkPackedAssets(list releaseList, expect, version string, stamp manifest) error {
 	sums, err := readSums(filepath.Join(expect, sha256sums))
 	if err != nil {
 		return err
@@ -164,18 +171,23 @@ func checkPackedAssets(list releaseList, expect, version string, stamp manifest,
 		if len(entry) != 2 || entry["url"] != want.URL || entry["sha256"] != want.SHA256 {
 			return fmt.Errorf("%s does not name %s of the Legion CLI %s with its checksum", stampFile, name, version)
 		}
-		pin := cliPinPrefix + platform
-		if pins[pin] != version {
-			return fmt.Errorf("package.json does not pin %s at %s", pin, version)
-		}
 	}
 	for _, platform := range slices.Sorted(maps.Keys(assets)) {
 		if !expected[platform] {
 			return fmt.Errorf("%s holds an unexpected asset for %s", stampFile, platform)
 		}
 	}
+	return nil
+}
+
+func checkPackedPins(packages []string, version string, pins map[string]any) error {
+	for _, pin := range packages {
+		if pins[pin] != version {
+			return fmt.Errorf("package.json does not pin %s at %s", pin, version)
+		}
+	}
 	for _, pin := range slices.Sorted(maps.Keys(pins)) {
-		if platform, ok := strings.CutPrefix(pin, cliPinPrefix); ok && !expected[platform] {
+		if strings.HasPrefix(pin, cliPinPrefix) && !slices.Contains(packages, pin) {
 			return fmt.Errorf("package.json pins unexpected platform package %s", pin)
 		}
 	}

@@ -152,6 +152,11 @@ jobs:
           check codex_cipher codex-cipher-v codex_cipher
           check claude_code_dispatch claude-code-dispatch-v claude_code_dispatch
           check codex_dispatch codex-dispatch-v codex_dispatch
+      - id: legion_cli_distribution
+        if: steps.source.outputs.legion_cli == 'true' && env.LEGION_CLI_STATE == 'reserved'
+        run: |
+          packages=$(jq -ce '.legion_cli.npm | arrays' "$GITHUB_WORKSPACE/.github/release-version-args.json")
+          printf 'npm=%s\n' "$packages" >> "$GITHUB_OUTPUT"
       - id: npm
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: >-
@@ -166,7 +171,7 @@ jobs:
            (env.CODEX_CIPHER_STATE == 'reserved' && steps.source.outputs.codex_cipher == 'true') ||
            (env.CLAUDE_CODE_DISPATCH_STATE == 'reserved' && steps.source.outputs.claude_code_dispatch == 'true') ||
            (env.CODEX_DISPATCH_STATE == 'reserved' && steps.source.outputs.codex_dispatch == 'true') ||
-           (env.LEGION_CLI_STATE == 'reserved' && steps.source.outputs.legion_cli == 'true' &&
+           (steps.legion_cli_distribution.outcome == 'success' && steps.legion_cli_distribution.outputs.npm != '[]' &&
              fromJSON(inputs.builds).legion_cli_build.result == 'success'))
         with:
           node-version: '24'
@@ -175,7 +180,8 @@ jobs:
       - id: legion_cli_assets
         if: >-
           !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' &&
-          steps.source.outputs.legion_cli == 'true' && steps.npm.outcome == 'success' &&
+          steps.source.outputs.legion_cli == 'true' && steps.legion_cli_distribution.outcome == 'success' &&
+          (steps.legion_cli_distribution.outputs.npm == '[]' || steps.npm.outcome == 'success') &&
           env.LEGION_CLI_STATE == 'reserved' && fromJSON(inputs.builds).legion_cli_build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -195,15 +201,16 @@ jobs:
         working-directory: ${{ runner.temp }}/legion-cli-assets
         env:
           LEGION_CLI_BUILD_SUMS: ${{ fromJSON(inputs.builds).legion_cli_build.outputs.sums }}
+          LEGION_CLI_NPM: ${{ steps.legion_cli_distribution.outputs.npm }}
         run: |
-          packages=$(jq -er '.legion_cli.npm[]' "$GITHUB_WORKSPACE/.github/release-version-args.json")
+          packages=$(jq -er 'arrays | join("\n")' <<< "$LEGION_CLI_NPM")
           targets=$(jq -er '.targets | keys[] | sub("/"; "-")' "$GITHUB_WORKSPACE/.github/legion-cli.json")
           archives=()
-          while IFS= read -r target; do archives+=("legion-cli-$target.tar.gz"); done <<< "$targets"
+          while IFS= read -r target; do
+            archives+=("legion-cli-$target.tar.gz" "sjawhar-legion-cli-${target/%-amd64/-x64}-$LEGION_CLI.tgz")
+          done <<< "$targets"
           missing=()
-          while IFS= read -r package; do
-            archive=${package#@}
-            archives+=("${archive//\//-}-$LEGION_CLI.tgz")
+          while IFS= read -r package && [ -n "$package" ]; do
             exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" "$package")
             if [ "$exists" != true ]; then missing+=("$package"); fi
           done <<< "$packages"
@@ -233,14 +240,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           LEGION_CLI_NOTES: ${{ fromJSON(inputs.builds).legion_cli_build.outputs.notes }}
+          LEGION_CLI_NPM: ${{ steps.legion_cli_distribution.outputs.npm }}
         working-directory: ${{ runner.temp }}/legion-cli-assets
         run: |
           mkdir -p "$RUNNER_TEMP/notes/legion-cli-notes"
           notes="$RUNNER_TEMP/notes/legion-cli-notes/release-notes.md"
           echo >> "$notes"
           jq -erj 'strings | select(length > 0)' <<< "$LEGION_CLI_NOTES" >> "$notes"
-          packages=$(jq -er '.legion_cli.npm[]' "$GITHUB_WORKSPACE/.github/release-version-args.json")
-          while IFS= read -r package; do
+          packages=$(jq -er 'arrays | join("\n")' <<< "$LEGION_CLI_NPM")
+          while IFS= read -r package && [ -n "$package" ]; do
             archive=${package#@}
             "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" "$package" "$LEGION_CLI" "${archive//\//-}-$LEGION_CLI.tgz"
           done <<< "$packages"

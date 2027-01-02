@@ -78,6 +78,22 @@ func (m manifest) object(name string) map[string]any {
 	return fields
 }
 
+func (a *application) npmPackages() ([]string, error) {
+	const file = ".github/release-version-args.json"
+	config, err := readJSON[struct {
+		CLI struct {
+			NPM []string `json:"npm"`
+		} `json:"legion_cli"`
+	}](filepath.Join(a.repo, file))
+	if err != nil {
+		return nil, err
+	}
+	if config.CLI.NPM == nil {
+		return nil, fmt.Errorf("%s must list legion_cli.npm as an array", file)
+	}
+	return config.CLI.NPM, nil
+}
+
 func (a *application) carry(dir string, version *string, sumsFile string, names []string, held bool, list releaseList, m manifest) error {
 	if len(names) == 0 {
 		return nil
@@ -119,14 +135,26 @@ func (a *application) carry(dir string, version *string, sumsFile string, names 
 				return err
 			}
 		}
-		deps := m.object("optionalDependencies")
+		packages, err := a.npmPackages()
+		if err != nil {
+			return err
+		}
+		deps := object(m["optionalDependencies"])
 		for name := range deps {
 			if strings.HasPrefix(name, cliPinPrefix) {
 				delete(deps, name)
 			}
 		}
+		if len(packages) != 0 {
+			deps = m.object("optionalDependencies")
+			for _, name := range packages {
+				deps[name] = *version
+			}
+		}
+		if len(deps) == 0 {
+			delete(m, "optionalDependencies")
+		}
 		for _, platform := range list.targetOrder {
-			deps[cliPinPrefix+platform.platform()] = *version
 			if sums != nil {
 				sha := sums[platform.archive()]
 				if sha == "" {

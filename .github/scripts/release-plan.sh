@@ -101,7 +101,7 @@ read_release() {
 skip_release() {
   local superseded=$1
   printf 'skip=true\nsuperseded=%s\nversion=\nprevious=%s\nnotes=false\n' "$superseded" "$previous"
-  if (( plugin_count )); then
+  if (( plugin_count )) || $resolve_public_only; then
     if [ "$superseded" = true ] || { $resolve_public_only && [ -z "${base:-}" ]; }; then
       printf 'resolved_version=\n'
     else
@@ -401,4 +401,4 @@ if [ "$fragment_count" -gt 0 ]; then
 fi
 printf 'skip=false\nsuperseded=false\nversion=%s\nprevious=%s\ntag=%s\nnotes=%s\n' \
   "$version" "$previous" "$prefix$version" "$has_notes"
-if (( plugin_count )); then printf 'resolved_version=%s\n' "$version"; fi
+if (( plugin_count )) || $resolve_public_only; then printf 'resolved_version=%s\n' "$version"; fi
