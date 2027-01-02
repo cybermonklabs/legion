@@ -1487,6 +1487,15 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 			return decoded, duplicateOutcome(), true
 		}
 	}
+	switch decoded.Fact.(type) {
+	case ProjectUpdated, RankOrder, ForeignIssue:
+		if err := store.Transact(work, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := record.NewStore().MarkProcessed(ctx, tx, decoded.Source, decoded.EventID)
+			return err
+		}); err != nil {
+			return decoded, nakOutcome("record the rank cue before its read-back", "nak the rank cue recorded early", err), true
+		}
+	}
 	read, cancel := context.WithTimeout(work, spec.AckWait)
 	defer cancel()
 	var event json.RawMessage
