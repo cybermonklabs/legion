@@ -1546,14 +1546,47 @@ func TestStep3Equal(t *testing.T) {
 // TestStep3Explain shows where a form reads more than today's: while the statement is planned, or in which table or index while
 // it runs. It measures nothing else.
 func TestStep3Explain(t *testing.T) {
-	t.Setenv("STEP3_EXPLAIN", "8")
+	t.Setenv("STEP3_EXPLAIN", "24")
 	step3Measure(t)
 }
 
 // step3Sent keeps the statements that the server sends, with what it sends them with.
 type step3Sent struct {
-	mu  sync.Mutex
-	all []storetest.RecordedStatement
+	mu   sync.Mutex
+	all  []storetest.RecordedStatement
+	took map[string][]float64
+}
+
+type step3Began struct {
+	at   time.Time
+	name string
+}
+
+// step3BeganKey is the place in a context where a statement's start is kept until its end.
+type step3BeganKey struct{}
+
+func step3Begin(ctx context.Context, name string) context.Context {
+	words := strings.Join(strings.Fields(name), " ")
+	return context.WithValue(ctx, step3BeganKey{}, step3Began{time.Now(), words[:min(70, len(words))]})
+}
+
+func (r *step3Sent) end(ctx context.Context) {
+	if began, is := ctx.Value(step3BeganKey{}).(step3Began); is {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.took != nil {
+			r.took[began.name] = append(r.took[began.name], float64(time.Since(began.at).Microseconds())/1000)
+		}
+	}
+}
+
+// timed starts a new list of times, and gives the one before.
+func (r *step3Sent) timed() map[string][]float64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	before := r.took
+	r.took = map[string][]float64{}
+	return before
 }
 
 func (r *step3Sent) keep(sql string, args []any) {
@@ -1564,15 +1597,20 @@ func (r *step3Sent) keep(sql string, args []any) {
 
 func (r *step3Sent) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.keep(data.SQL, data.Args)
-	return ctx
+	return step3Begin(ctx, data.SQL)
 }
 
-func (r *step3Sent) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (r *step3Sent) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	r.end(ctx)
+}
 
 func (r *step3Sent) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if data.Batch != nil {
 		for _, queued := range data.Batch.QueuedQueries {
 			r.keep(queued.SQL, queued.Arguments)
+		}
+		if len(data.Batch.QueuedQueries) > 0 {
+			return step3Begin(ctx, fmt.Sprintf("batch of %d, last: %s", len(data.Batch.QueuedQueries), data.Batch.QueuedQueries[len(data.Batch.QueuedQueries)-1].SQL))
 		}
 	}
 	return ctx
@@ -1580,7 +1618,9 @@ func (r *step3Sent) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 
 func (r *step3Sent) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (r *step3Sent) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (r *step3Sent) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	r.end(ctx)
+}
 
 // largest is the longest statement over the documents since the last call: the search itself.
 func (r *step3Sent) largest() (found storetest.RecordedStatement) {
@@ -1633,6 +1673,50 @@ func step3Explained(raw []byte) (planning, running float64, pages map[string]flo
 	return plans[0].PlanningTime, plans[0].ExecutionTime, pages, nil
 }
 
+// explained runs a statement two times as the server would, and gives what EXPLAIN says of the second time, and how long the server
+// took to read the statement before. It writes the arguments into the statement, so it is for made-up data alone.
+func (b *step3Bench) explained(conn *pgxpool.Conn, statement storetest.RecordedStatement, cold bool) (raw []byte, prepared float64, err error) {
+	b.t.Helper()
+	ctx := b.t.Context()
+	arguments := slices.DeleteFunc(slices.Clone(statement.Args), func(one any) bool {
+		switch one.(type) {
+		case pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID:
+			return true
+		}
+		return false
+	})
+	types, literals := apitest.StatementLiterals(b.t, conn, statement.SQL, arguments)
+	prepare, execute := "prepare step3_explained", "execute step3_explained"
+	if len(types) > 0 {
+		prepare, execute = prepare+"("+strings.Join(types, ", ")+")", execute+"("+strings.Join(literals, ", ")+")"
+	}
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		for _, setting := range searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, time.Minute) {
+			if _, err := tx.Exec(ctx, setting); err != nil {
+				return err
+			}
+		}
+		for _, last := range []bool{false, true} {
+			if last && cold {
+				b.empty()
+			}
+			started := time.Now()
+			if _, err := tx.Exec(ctx, prepare+" as "+statement.SQL, pgx.QueryExecModeSimpleProtocol); err != nil {
+				return err
+			}
+			prepared = float64(time.Since(started).Microseconds()) / 1000
+			if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+execute, pgx.QueryExecModeExec).Scan(&raw); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "deallocate step3_explained", pgx.QueryExecModeSimpleProtocol); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return raw, prepared, err
+}
+
 func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
 	b.t.Helper()
 	seen := &step3Sent{}
@@ -1646,8 +1730,24 @@ func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
 		b.t.Fatal(step3Told(err))
 	}
 	defer conn.Release()
+	for range 2 {
+		for _, form := range step3Forms {
+			searchkit.UseStep3Form(form.form)
+			seen.timed()
+			for range 3 {
+				for _, search := range searches {
+					b.at = search.in(form)
+					b.ask(search, form)
+				}
+			}
+			took := seen.timed()
+			for _, name := range slices.Sorted(maps.Keys(took)) {
+				b.t.Logf("  warm, %s: %d times, half within %.2f ms: %s", form.name, len(took[name]), step3Nearest(took[name], 50), name)
+			}
+		}
+	}
 	for _, cold := range []bool{true, false} {
-		planning, running, sums := map[string][]float64{}, map[string][]float64{}, map[string]map[string][]float64{}
+		preparing, planning, running, sums := map[string][]float64{}, map[string][]float64{}, map[string][]float64{}, map[string]map[string][]float64{}
 		for _, search := range searches {
 			for _, form := range step3Forms {
 				b.at = search.in(form)
@@ -1658,15 +1758,11 @@ func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
 				if statement.SQL == "" {
 					b.t.Fatalf("%s: the server sent no search over the documents", b.at)
 				}
-				var raw []byte
-				for _, last := range []bool{false, true} {
-					if last && cold {
-						b.empty()
-					}
-					if err := conn.QueryRow(b.t.Context(), "explain (analyze, buffers, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
-						b.t.Fatalf("%s: explain: %v", b.at, step3Told(err))
-					}
+				raw, prepared, err := b.explained(conn, statement, cold)
+				if err != nil {
+					b.t.Fatalf("%s: explain a statement of %d characters with %d arguments: %v, on made-up data: %v", b.at, len(statement.SQL), len(statement.Args), step3Told(err), err)
 				}
+				preparing[form.name] = append(preparing[form.name], prepared)
 				plan, run, pages, err := step3Explained(raw)
 				if err != nil {
 					b.t.Fatal(err)
@@ -1681,7 +1777,7 @@ func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
 			}
 		}
 		for _, form := range step3Forms {
-			b.t.Logf("cold=%t, %s: planning half within %.2f ms, running half within %.1f ms", cold, form.name, step3Nearest(planning[form.name], 50), step3Nearest(running[form.name], 50))
+			b.t.Logf("cold=%t, %s: reading the statement half within %.2f ms, planning %.2f ms, running %.2f ms", cold, form.name, step3Nearest(preparing[form.name], 50), step3Nearest(planning[form.name], 50), step3Nearest(running[form.name], 50))
 		}
 		for _, name := range slices.Sorted(maps.Keys(sums)) {
 			line := []string{}
@@ -1827,6 +1923,9 @@ func step3Measure(t *testing.T) (address string) {
 		b.build(workers)
 	}
 	if most := setting("STEP3_EXPLAIN", 0); most > 0 {
+		if address != "" {
+			t.Fatal("STEP3_EXPLAIN writes the words of a search into its statement and its errors: it is for made-up data alone")
+		}
 		round("where the forms read", func() { b.explain(database, searches[:min(most, len(searches))]) })
 		return address
 	}
