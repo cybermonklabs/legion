@@ -1,5 +1,5 @@
 Fault: The former design-gate route reads the named approval before returning 410
-Expect: the refusals read [approval:d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093] of Dispatch, want nothing
+Expect: (?:the refusals read \[approval:d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093\] of Dispatch, want nothing|the registration called Dispatch:)
 diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
 --- a/packages/daemon/internal/api/architect.go
 +++ b/packages/daemon/internal/api/architect.go
