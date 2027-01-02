@@ -94,7 +94,7 @@ func runReplaySeed(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	if err := checkStack(ctx, ep); err != nil {
+	if err := checkStackAt(ctx, ep, "/api/v1/projects"); err != nil {
 		return err
 	}
 	pool, err := workerPool(ctx, pgURL, *workers)
@@ -175,7 +175,7 @@ func (s *replaySeeder) run(ctx context.Context, plans []seedIssuePlan) error {
 	if err != nil {
 		return err
 	}
-	s.versionRead = `select ` + form.SizeOf("") + `, coalesce(` + form.TextOf("") + `, '')
+	s.versionRead = `select ` + sizeOf(form) + `, coalesce(` + form.TextOf("") + `, '')
 		from public.artifact_versions where artifact_id = $1 and number = $2`
 	seeded := 0
 	for _, p := range plans {

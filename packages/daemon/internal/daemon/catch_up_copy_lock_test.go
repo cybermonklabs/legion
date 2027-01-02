@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -32,10 +31,21 @@ var longPasses = map[string]longPass{
 	"of admission": store.TransactAdmission,
 }
 
+func settledRows(t *testing.T, pool *store.Pool) (rows [2]int64) {
+	t.Helper()
+	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(written::text::bigint), 0) from (
+		select xmin from parked_decisions union all select xmin from readmitted_approvals union all select xmin from processed_events
+		where source <> 'outbox-notice-published') settled (written)`).Scan(&rows[0], &rows[1]); err != nil {
+		t.Fatalf("read which transactions wrote what a settlement writes: %v", err)
+	}
+	return rows
+}
+
 func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() error) error {
 	t.Helper()
 	ended := make(chan error, 1)
-	if err := pass(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	before := settledRows(t, pool)
+	if err := pass(t.Context(), pool, func(context.Context, pgx.Tx) error {
 		go func() { ended <- write() }()
 		testwait.Eventually(t, "the write to wait for the pass, or to end", func() bool {
 			var waiting int
@@ -51,10 +61,8 @@ func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() err
 			where datname = current_database() and backend_type = 'client backend' and mode in ('RowShareLock', 'RowExclusiveLock')`).Scan(&writers); err != nil || writers != 0 {
 			t.Errorf("%d transactions had written or locked a row while the write waited for the pass (%v), want none", writers, err)
 		}
-		for _, table := range []string{"outbox", "parked_decisions", "readmitted_approvals"} {
-			if _, err := tx.Exec(ctx, "select from "+table+" for update nowait"); err != nil {
-				return fmt.Errorf("the write holds a row of %s while it waits for the pass: %w", table, err)
-			}
+		if after := settledRows(t, pool); after != before {
+			t.Errorf("the rows a settlement writes and their newest writer went from %v to %v before the write waited for the pass, want no write", before, after)
 		}
 		return nil
 	}); err != nil {
@@ -66,13 +74,6 @@ func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() err
 func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 	t.Parallel()
 	for name, write := range map[string]func(c *publishedCatchUp) func() error{
-		"the copy that a receipt timeout asks for": func(c *publishedCatchUp) func() error {
-			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
-			return func() error {
-				return c.runner.noticeAnswered(c.t.Context(), row, notice, treeSnapshot{}, storedArchitect(c.t, "INFRA-12"), c.sent.key,
-					notify.Published{}, confirmedAnswer(notify.ReasonReceiptTimeout, "ses_infra_architect"))
-			}
-		},
 		"the answer that nobody read it": func(c *publishedCatchUp) func() error {
 			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
 			c.runner.notices = &answeredSend{answer: func(outboxPublish) (notify.Published, error) {

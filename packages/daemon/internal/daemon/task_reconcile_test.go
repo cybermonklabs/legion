@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -164,7 +165,7 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 	seen := make(chan dispatch.WorkflowSnapshot, 1)
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues":
 			close(listed)
 			select {
 			case <-releaseList:
@@ -172,7 +173,7 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 				return true
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte("[]"))
+			_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 			return true
 		case cutoverSnapshot(req, issue):
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, 6)
@@ -411,9 +412,9 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	var historyReads atomic.Int64
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && !visible.Load():
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && !visible.Load():
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte("[]"))
+			_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 			select {
 			case initialRoster <- struct{}{}:
 			default:
@@ -456,7 +457,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	consumers, err := intake.OpenConsumers(ctx, receiving, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
 		HandoffIssue: func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
 			t.Errorf("the deleted stream notification reached the queue as %+v", hint)
@@ -713,7 +714,7 @@ func expectTaskQueueHint(t *testing.T, want ...intake.IssueHint) func(*intake.Co
 func startTaskQueueReceiver(t *testing.T, ctx context.Context, r *busRig, client *dispatch.HTTPClient, handoff func(context.Context, intake.IssueHint, func(error)) bool, tune ...func(*intake.ConsumerSpec)) *intake.Consumers {
 	t.Helper()
 	spec := intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent, HandoffIssue: handoff,
 	}
 	for _, change := range tune {
@@ -735,7 +736,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	const project, task = "LEGION", "check"
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "Stop-source proof"}, nil, asPerson)
 	create := func(title, parent string) string {
 		t.Helper()
@@ -920,6 +921,22 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 		t.Fatalf("local custody after stored stop: nested %q and sibling %q, want both attempts released (originals %q and %q)",
 			nestedAfterStop, siblingAfterStop, oldNested, oldSibling)
 	}
+	// Each stopped child's agents have ended (it had no launch), so its grant is open again while
+	// it stays stopped (R57), and nothing starts it (R36).
+	opened := func(issue, original, team string) {
+		t.Helper()
+		snapshot, slot := read(issue)
+		if slot.ClosedAt != nil || slot.Attempt != "" {
+			t.Fatalf("%s's grant is not open again after its agents ended: closed at %v, held attempt %q", issue, slot.ClosedAt, slot.Attempt)
+		}
+		if !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+			return a.ID == original && a.TeamRun == team && !a.Current
+		}) {
+			t.Fatalf("%s's open grant lost its original attempt %s of team %s", issue, original, team)
+		}
+	}
+	opened(nested, oldNested, nestedTeam)
+	opened(sibling, oldSibling, siblingTeam)
 
 	receive(rootResume)
 	if err := queue.reconcile(ctx, rootStop); err != nil {
@@ -937,23 +954,23 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	}
 	receive(write(sibling, map[string]any{"status": "backlog"}, "issue.updated"))
 	source(sibling, root)
-	receive(write(sibling, map[string]any{"status": "todo"}, "issue.updated"))
+	siblingTodo := write(sibling, map[string]any{"status": "todo"}, "issue.updated")
+	receive(siblingTodo)
 	source(sibling, "")
 	write(sibling, map[string]any{"status": "in_progress"}, "issue.updated")
-	reconcile(sibling)
-	_, closed := read(sibling)
-	if closed.ClosedAt == nil || closed.ReleaseID == "" || closed.Attempt != oldSibling || closed.TeamRun != siblingTeam {
-		t.Fatalf("the separately resumed child did not retain its closed task grant: %+v", closed)
-	}
-	if _, err := client.OpenTaskRelease(ctx, sibling, closed.Key, dispatch.TaskReleaseOpen{
-		ReleaseID: closed.ReleaseID, TeamRun: closed.TeamRun, Ended: []dispatch.TaskLaunchEnd{},
-	}); err != nil {
-		t.Fatalf("authorize Open of the separately resumed child's exact grant: %v", err)
+	_, reopened := read(sibling)
+	stop := stopTaskReleaseID(sibling, dispatch.WorkflowTaskSlot{Key: reopened.Key, TeamRun: siblingTeam, Attempt: oldSibling})
+	if reopened.ClosedAt != nil || reopened.ReleaseID != stop {
+		t.Fatalf("the separately resumed child's task is %+v, want the grant its stop closed, release %s, open again before its todo", reopened, stop)
 	}
 	reconcile(sibling)
 	newSibling, newSiblingTeam = custody(sibling)
 	if newSibling == "" || newSibling == oldSibling || newSiblingTeam != siblingTeam {
 		t.Fatalf("the sibling's own resume left %q/%q, want a new attempt under team %q", newSibling, newSiblingTeam, siblingTeam)
+	}
+	receive(siblingTodo)
+	if again, team := custody(sibling); again != newSibling || team != siblingTeam {
+		t.Fatalf("a second delivery of the sibling's todo left %q/%q, want its one new attempt %q", again, team, newSibling)
 	}
 	source(nested, ancestor)
 	receive(write(root, map[string]any{"status": "done"}, "issue.closed"))
@@ -989,7 +1006,6 @@ func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := openOutboxStore(t, isolatedOutboxPool(t))
-			// Each issue holds itself through its own backlog at its own 14, the event stop_seq records.
 			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_seq)
 				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'backlog', 'B', 14, $1, 14)`, root); err != nil {
 				t.Fatal(err)

@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -38,7 +40,7 @@ func TestRetireDocument(t *testing.T) {
 	if approval.Version != 2 || apitest.ApprovalStateOf(t, handler, verification.ID) != "approved" {
 		t.Fatalf("the person's approval is of version %d and reads %q, want version 2 approved", approval.Version, apitest.ApprovalStateOf(t, handler, verification.ID))
 	}
-	if got := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != verification.ID {
+	if got := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != verification.ID {
 		t.Fatalf("before the retirement the issue names Verification document %q, want %q", got, verification.ID)
 	}
 
@@ -56,22 +58,22 @@ func TestRetireDocument(t *testing.T) {
 	if role != nil || !retired {
 		t.Fatalf("the retired document's row reads role %v and retired %t, want no role and retired", role, retired)
 	}
-	if got := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != "" {
+	if got := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != "" {
 		t.Fatalf("after the retirement the issue names Verification document %q, want none: its slug gives it the role back", got)
 	}
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, verification.RefKey)
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("the retired document's node is held %t in state %q (%v), want it gone", held, node.State, err)
 	}
-	if state, stated, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindArtifact, verification.RefKey, graphstore.AttributeState); err != nil || !stated || state != graphstore.StateGone {
+	if state, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindArtifact, verification.RefKey, graphstore.AttributeState); err != nil || !stated || state != graphstore.StateGone {
 		t.Fatalf("the retired document's node states %q (%t, %v), want gone", state, stated, err)
 	}
 
-	var events int
+	var retirements int
 	var payload []byte
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), max(payload::text) from events where type = $1 and payload->>'artifact_id' = $2
-	`, model.DocumentRetiredEventType, verification.ID).Scan(&events, &payload); err != nil {
+	`, model.DocumentRetiredEventType, verification.ID).Scan(&retirements, &payload); err != nil {
 		t.Fatalf("read the retirement's events: %v", err)
 	}
 	var written model.DocumentRetiredEventPayload
@@ -85,11 +87,11 @@ func TestRetireDocument(t *testing.T) {
 	`, verification.ID).Scan(&mark, &newest); err != nil {
 		t.Fatalf("read the retirement's version mark: %v", err)
 	}
-	if events != 1 || written.Reason != "The test retires it." || written.Role != model.ArtifactRoleVerification ||
+	if retirements != 1 || written.Reason != "The test retires it." || written.Role != model.ArtifactRoleVerification ||
 		written.SupersededApproval == nil || written.SupersededApproval.ReviewID != approval.ID || retirement.Event.Type != model.DocumentRetiredEventType ||
 		written.VersionsThrough != mark || mark != newest {
 		t.Fatalf("the retirement appended %d document.retired event(s) with %+v (returned %s), want one naming the reason, the role, alice's approval and the version mark %d of the row, its newest version %d",
-			events, written, retirement.Event.Type, mark, newest)
+			retirements, written, retirement.Event.Type, mark, newest)
 	}
 
 	if state := apitest.ApprovalStateOf(t, handler, verification.ID); state == "approved" || state != "stale" {
@@ -114,7 +116,7 @@ func TestRetireDocument(t *testing.T) {
 		t.Fatalf("begin the second retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := docs.RetireDocument(ctx, tx, verification.ID, model.Actor{Kind: "user", ID: "alice"}, "Again."); !errors.Is(err, docs.ErrDocumentRetired) {
+	if _, err := docs.RetireDocument(ctx, tx, events.NewBroker(), verification.ID, model.Actor{Kind: "user", ID: "alice"}, "Again."); !errors.Is(err, docs.ErrDocumentRetired) {
 		t.Fatalf("a second retirement answers %v, want docs.ErrDocumentRetired", err)
 	}
 }

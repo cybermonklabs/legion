@@ -525,7 +525,7 @@ func laneRelayRig(t *testing.T, srv *laneServer) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, srv.admin), srv.admin, relayPauseFirst, relayPauseMax)
 	rig.relays.receiptWait = math.MaxInt64
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	captureLaneSubjects(t, rig.harness.client.JS())
 	return rig
 }
@@ -928,9 +928,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		frames := standIn.receive(t, 1)
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, session)
 		before := rig.sessionConsumer(t, session)
-		expireReceiptWait(t, fake)
-		backoff := fake.Now().Add(relayPauseFirst)
-		fake.AwaitArmedAt(t, "the first pause backoff", backoff)
+		backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 		fake.Set(backoff)
 		probe := standIn.receive(t, 1)[0]
 		frames = append(frames, probe)

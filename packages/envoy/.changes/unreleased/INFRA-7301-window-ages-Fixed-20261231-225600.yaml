@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When the search upkeep starts for the first time, it now comes back to a queued text that another write holds at that moment. Before, it passed over that text, and the coverage report could give a wrong age for the longest wait until the next daily recount.
+time: 2026-12-31T22:56:00Z
+custom:
+  Issue: INFRA-7301

@@ -49,13 +49,9 @@ func SearchResultOf(body displaymodel.SearchResponse, kind, id string) *displaym
 
 func CreateSearchIssue(t testing.TB, handler http.Handler, project, title, spec string) string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	return CreateIssue(t, handler, map[string]any{
 		"project": project, "title": title, "spec": spec, "force": true,
-	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response).Key
+	}, "alice").Key
 }
 
 func SearchWordsListed(t *testing.T, database *store.Store, project string) bool {

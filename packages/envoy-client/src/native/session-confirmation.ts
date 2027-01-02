@@ -1,5 +1,6 @@
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import { confirmedAt, type Follows } from "./follows";
+import { lacksDropped } from "./mailbox";
 import { type HeartbeatFence, type Session, type Turn, update } from "./session-state";
 
 type KnownMail = Extract<HeartbeatMail, { readonly state: "known" }>;
@@ -14,11 +15,11 @@ function isListWaiting({ hostQuestion, projects, news }: Follows): boolean {
   );
 }
 
-function isConfirmed(follows: Follows, answeredCall: number, mail: KnownMail): boolean {
+function isConfirmed(follows: Follows, changedCall: number, mail: KnownMail): boolean {
   return (
     mail.list_read &&
     !mail.gaps &&
-    answeredCall === follows.answeredCall &&
+    changedCall === follows.changedCall &&
     follows.base?.log_id === mail.log_id &&
     follows.base.list_seq === mail.list_seq &&
     follows.base.write === mail.list_write &&
@@ -26,26 +27,31 @@ function isConfirmed(follows: Follows, answeredCall: number, mail: KnownMail): b
   );
 }
 
-function hostHasAll({ mailbox, row, name }: Session, mail: KnownMail): boolean {
+function hostHasAll({ mailbox, row, name }: Session, pages: number, mail: KnownMail): boolean {
   return (
     mailbox.store === mail.mailbox_id &&
     mailbox.reading === "stands" &&
     !mailbox.hasMore &&
-    !mailbox.dropped.some(({ store }) => store === mailbox.store) &&
+    !lacksDropped(mailbox, pages) &&
     mailbox.number.seq >= (mail.newest.get(name) ?? 0n) &&
+    mailbox.number.seq >= mailbox.reach &&
     row.entries.every(({ place }) => place.kind === "open")
   );
 }
 
-export function confirm(turn: Turn, { list, sentAt }: HeartbeatFence, mail: KnownMail): void {
+export function confirm(
+  turn: Turn,
+  { list, pages, sentAt }: HeartbeatFence,
+  mail: KnownMail
+): void {
   const { follows, listConfirmedAt = -Infinity, nothingMissingAt, name } = turn.state;
-  if (!isConfirmed(follows, list.answeredCall, mail)) return;
+  if (!isConfirmed(follows, list.changedCall, mail)) return;
   const at = Math.max(listConfirmedAt, sentAt);
   const nothingAt = Math.max(nothingMissingAt.get(name) ?? -Infinity, sentAt);
   update(turn, {
     listConfirmedAt: at,
     follows: confirmedAt(follows, at),
-    ...(hostHasAll(turn.state, mail)
+    ...(hostHasAll(turn.state, pages, mail)
       ? { nothingMissingAt: new Map([...nothingMissingAt, [name, nothingAt]]) }
       : {}),
   });

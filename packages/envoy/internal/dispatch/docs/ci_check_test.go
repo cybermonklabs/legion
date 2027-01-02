@@ -23,6 +23,30 @@ func ciCheckOf(id, attributes string) string {
 	return ":::check{#" + id + " " + attributes + "}\nThe server builds at the head.\n:::\n"
 }
 
+func TestCICheckPreservesBazelJobNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		valid bool
+	}{
+		{name: "bazel: lint", valid: true},
+		{name: "bazel://pkg:test#TestCase", valid: true},
+		{name: "bazel:///pkg:test", valid: false},
+		{name: "bazel://pkg/../other:test", valid: false},
+		{name: "bazel://café:test", valid: false},
+		{name: "bazel://pkg/...:test", valid: false},
+		{name: "bazel://pkg:test\u0001name", valid: false},
+		{name: "bazel://pkg/name.with-dots:foo/sub_test#pkg.TestCase", valid: true},
+		{name: "bazel://:root_test", valid: true},
+		{name: "bazel://pkg", valid: false},
+	} {
+		check := CheckAttributes{When: CheckWhenBeforeMerge, CICheck: row.name, NegativeControl: "Break the job."}
+		if rule := CICheckRule(check); (rule == "") != row.valid {
+			t.Errorf("ci_check %q gives rule %q, want valid=%t", row.name, rule, row.valid)
+		}
+	}
+}
+
 // A Verification check cannot take as its CI proof any check that Dispatch's or Legion's own
 // processes post (checknames.DispatchWritten, spec R32): each of the six names gives the
 // self-dependent rule. ci-ok, and merge-bot-check, a CI job whose name starts like the bot's

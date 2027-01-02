@@ -537,13 +537,14 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	recorder := httptest.NewRecorder()
 	record := &requestRecord{logger: rig.harness.config.logger, line: "listener publish", laneKey: "topic"}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-in-process")
-	sender := senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item)
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil)
+	sender := senderOf(request, item)
 	keep := false
 	arrived := time.Now()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		sendToRole(ctx, recorder, scope, nil, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, bus.Keep{}, "", nil)
+		sendToRole(ctx, recorder, request, scope, nil, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, bus.Keep{}, "", nil)
 	}()
 	if movedTo == "" {
 		testwait.Next(t, "the send's third forward, which its third pass makes", forwarded, func(n int32) bool { return n == 3 })

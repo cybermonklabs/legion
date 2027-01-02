@@ -100,7 +100,7 @@ func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t 
 	t.Parallel()
 	const follow, other = "notifications.dispatch.record.PRIV.PRIV-1.>", "notifications.dispatch.record.PRIV.PRIV-2.>"
 	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
-	access.relays.setOwned(false)
+	access.relays.clearOwned(nil)
 	rig := expiryRigOn(t, access.relayRig)
 	follower, elsewhere, tokenless := rig.as(expiryFollower), rig.as(expiryNamed), rig.as("ses_expiry_tokenless")
 	for _, member := range []*expiryRig{follower, elsewhere} {
@@ -117,7 +117,7 @@ func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t 
 	follower.join(t, follower.sessionID, follow)
 	elsewhere.join(t, elsewhere.sessionID, other)
 	tokenless.join(t, tokenless.sessionID, follow)
-	event := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), privateRecord, "")
+	event := dispatchEventFrame(t, "PRIV", "plan.recorded", map[string]string{"body": "private"}, privateRecord, "")
 	bustest.CarryPrivateRecords(t, rig.harness.client.JS())
 	sequence := rig.storeRaw(t, privateRecord, event)
 	rig.pass(t, walkedAge)
@@ -149,7 +149,7 @@ func TestMailThatNamesAnotherSessionIsNoLossToOneThatHasCaughtUp(t *testing.T) {
 	if record := rig.readExpiry(t, expiryFollower); len(record.Open)+len(record.Owed) != 0 {
 		t.Fatalf("with its one message answered and no older mail waiting, the session's record holds the open sets %+v and owes %+v, want neither", record.Open, record.Owed)
 	}
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	rig.ageOut(t, other)
 	rig.leave(t)
 	rig.requireNoLoss(t, "once the other session's message has left", expiryReturn{topics: []string{follow}, resume: &rig.resume})

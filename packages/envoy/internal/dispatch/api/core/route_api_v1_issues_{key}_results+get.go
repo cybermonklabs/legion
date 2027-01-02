@@ -10,5 +10,4 @@ var SelfPostedCICheckText = "A ci_check may not name a check that Dispatch's or 
 	"repository's .dispatch/ci-checks.yaml that names one as a mapped name, an apps name or a workflows name. "
 
 var DispatchWrittenRunsText = "In event mode a run Dispatch writes itself is never CI evidence: a run of one of those " +
-	"checks, whichever App posted it, and a run of the merge window's approval check by its App where the server names " +
-	"both. "
+	"checks, whichever App posted it. "

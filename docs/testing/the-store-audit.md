@@ -15,6 +15,8 @@ The audit reads what the servers recorded and what each process printed, and non
 | Dispatch with the role `worker` | `storeaudit_test_dispatch_worker` | `TestReleaseCheckOfDispatchsWorker` |
 | Dispatch with the roles `api,rooms` | `storeaudit_test_dispatch_api` | `TestReleaseCheckOfDispatchsAPI` |
 
+Each process signs in under an entry of its own kind, `dispatch-listener` for the listener beside Dispatch, and holds the grant that the auth service makes for that entry (`natsgrant.ListenerEntry`).
+
 Of the two release checks of the listener beside Dispatch, a release needs the one whose setting is that of the container it runs in.
 Once every deployment sets it, delete the process `dispatch-listener-consumer-calls`, its run and its test.
 
@@ -26,9 +28,11 @@ Each target starts two hubs.
 - **The full hub** holds what the three makers made: `envoy-infra buckets create`, the topology table and a start of the hub's session listener.
   There the process must ask for at least its floor of stores and name none as missing.
   The webhook listener also runs with `ENVOY_CI_EVENTS` taken from that hub, where it must make nothing, and must name the stream if it stops or does not serve.
+  The listener beside Dispatch is also started there under a `dispatch` entry, where it must end at its start and say that it may not read who serves a group of roles.
 
 - **The start hub** holds only the eight stores that may hold up a start, one of them `KV_envoy_listener`, for a listener's delivery lease.
-  There the process must serve and do its work, also with a grant that names no other store.
+  There the process must serve and do its work, also with a grant that names no other store but those of the role service (`natsgrant.RoleServiceStores`).
+  A listener asks those whether the hub has a role service: it serves in full where the hub lacks them, and not where it may not ask.
 
 Run one target on the build cluster, at a pushed commit:
 
@@ -159,13 +163,14 @@ A store that the process needs and does not name fails the check, though the tes
 
 5. Show that the runs started the release's programs: build them at `$release` itself, and compare each SHA-256 with `program_sha256` in the report, by its `program_build_tags`.
    Build in a Job, because the hash holds the paths of the checkout and of Go.
+   Where `$release` has no `packages/envoy/scripts/nats-server-stamp.sh`, its audit builds without the script's linker flag, and so do these lines: the error that names the missing script is expected there.
 
    ```sh
    "$LEGION_REMOTE_TEST" --ref "$release" --class build-nosandbox-spot --out "$hashes" \
      --sh 'cd packages/envoy &&
-       go build -buildvcs=false -o "$RUNNER_TEMP/envoy-listener" ./cmd/listener &&
-       go build -buildvcs=false -o "$RUNNER_TEMP/envoy-dispatch" ./cmd/dispatch &&
-       go build -buildvcs=false -o "$RUNNER_TEMP/envoy-dispatch-testhooks" -tags testhooks ./cmd/dispatch &&
+       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-listener" ./cmd/listener &&
+       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-dispatch" ./cmd/dispatch &&
+       go build -buildvcs=false $(scripts/nats-server-stamp.sh) -o "$RUNNER_TEMP/envoy-dispatch-testhooks" -tags testhooks ./cmd/dispatch &&
        sha256sum "$RUNNER_TEMP"/envoy-*'
    sed -n 's/.*storeaudit report //p' "$log" | jq -r '.runs[] | "\(.program_sha256) \(.program_build_tags)"' | sort -u
    ```
@@ -193,7 +198,7 @@ Before a deployment gives a process such a value:
   Only an alert on the hub's own answers finds it.
 
 - A difference between a row of the topology table and the settings of the code that owns the store.
-  `envoy-infra topology check` against the deployment's hub shows it.
+  `envoy-infra topology check` against the deployment's hub shows it, with the `--set` that names the hub's servers.
 
 - A store that the hub's session listener makes after it serves and that `bus.ListenerBuckets()` does not list.
   The full hub can lack it, since its fill waits for that list and for the listener to serve.

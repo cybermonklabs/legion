@@ -12,26 +12,21 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type sendLimitIdentity struct {
 	before func()
 }
 
-func (i sendLimitIdentity) read(context.Context) (string, error) {
+func (i sendLimitIdentity) ReadContext(context.Context) (string, error) {
 	if i.before != nil {
 		i.before()
 	}
 	return testAccountToken, nil
 }
 
-func (sendLimitIdentity) forget() {}
-
-type sendLimitTransport func(*http.Request) (*http.Response, error)
-
-func (f sendLimitTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
-}
+func (sendLimitIdentity) Forget() {}
 
 type limitedClientCall struct {
 	name, route string
@@ -79,7 +74,7 @@ func TestAListenerSendLimitIsCheckedAfterIdentity(t *testing.T) {
 			fake := clocktest.New(start)
 			limit := start.Add(time.Second)
 			calls, tokens := 0, 0
-			transport := sendLimitTransport(func(request *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				calls++
 				answer := httptest.NewRecorder()
 				_, _ = answer.WriteString(`{"event_id":"too-late","recipient":"s1"}`)
@@ -107,7 +102,7 @@ func TestAListenerSendLimitIsCheckedAfterAnIdentityRefusal(t *testing.T) {
 			fake := clocktest.New(start)
 			limit := start.Add(time.Second)
 			calls, tokens := 0, 0
-			transport := sendLimitTransport(func(request *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				calls++
 				answer := httptest.NewRecorder()
 				if calls == 1 {
@@ -142,7 +137,7 @@ func TestAListenerSendLimitIsCheckedBeforeTheSmallCopy(t *testing.T) {
 			fake := clocktest.New(start)
 			limit := start.Add(time.Second)
 			calls := 0
-			transport := sendLimitTransport(func(*http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				calls++
 				fake.Set(limit)
 				answer := httptest.NewRecorder()
@@ -169,7 +164,7 @@ func TestAListenerSendLimitIsCheckedAfterRetryAfter(t *testing.T) {
 			fake := clocktest.New(start)
 			limit := start.Add(time.Second / 2)
 			calls := 0
-			transport := sendLimitTransport(func(request *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				calls++
 				answer := httptest.NewRecorder()
 				if calls == 1 {
@@ -208,7 +203,7 @@ func TestAListenerSendLimitKeepsAnAlreadyStartedAnswer(t *testing.T) {
 			started, release := make(chan struct{}), make(chan struct{})
 			open := sync.OnceFunc(func() { close(release) })
 			t.Cleanup(open)
-			transport := sendLimitTransport(func(request *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				close(started)
 				select {
 				case <-release:
@@ -250,7 +245,7 @@ func TestAListenerSendWithoutALimitStillSendsAfterIdentity(t *testing.T) {
 			start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 			fake := clocktest.New(start)
 			calls := 0
-			transport := sendLimitTransport(func(request *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				calls++
 				if request.URL.Path != call.route || request.Header.Get("Authorization") != "Bearer "+testAccountToken {
 					t.Errorf("request = %s with %q, want %s on Dispatch's identity", request.URL.Path, request.Header.Get("Authorization"), call.route)

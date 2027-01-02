@@ -51,6 +51,11 @@ const orders = [
     order:
       "a message gets a second number → the host ends the session → the mailboxes are restored → all is healed",
   },
+  ...["the program stops", "the host ends the session"].map((end) => ({
+    name: `a place that an answer has shown lower is named once the next mailbox has a page: ${end}`,
+    start: "reads without an answer beside a place that is answered lower" as const,
+    order: `mail is answered by another copy of the service → ${end}`,
+  })),
   {
     name: "the end waits for a receipt that names a second number of a handled message",
     start: "a removal on its way to the host",
@@ -80,6 +85,17 @@ const orders = [
     start: "a handled copy beside two open ones",
     order:
       "a new connection takes the place of the old one → the log and the records are restored → the host ends the session → heartbeat is answered → all is healed",
+  },
+  {
+    name: "the end waits for a refusal by the library itself whose wait is over before the bound",
+    start: "a refusal by the library itself that has to wait for a second",
+    order: "the host ends the session → all is healed",
+  },
+  {
+    name: "the end does not wait for a new place whose receipt has to wait beyond the bound",
+    start: "a receipt that has to wait for a minute",
+    order:
+      "a copy is stored, and its live copy is lost → heartbeat is answered → mail is answered → the host handles the oldest → the host ends the session → all is healed",
   },
 ];
 

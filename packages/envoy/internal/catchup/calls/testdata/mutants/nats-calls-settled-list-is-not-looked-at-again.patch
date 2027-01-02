@@ -1,0 +1,14 @@
+# nats-calls-settled-list-is-not-looked-at-again: a list that begins to lead elsewhere right after it was settled counts by its finished form.
+# package: ./internal/catchup/calls/
+# must fail: TestASettledListThatBeginsToLeadElsewhereCountsForNothing
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -131,7 +131,7 @@
+ 	if err != nil {
+ 		return at, err
+ 	}
+-	if at, err = read(); err == nil && (ofAnotherLog(at.State) || at.State.Turning()) {
++	if at, err = read(); err == nil && ofAnotherLog(at.State) {
+ 		err = fmt.Errorf("%w: a replaced session's list has changed again since it was settled", lists.ErrChanged)
+ 	}
+ 	at.Gap = settled.Gap

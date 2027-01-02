@@ -69,9 +69,14 @@ func startsOfForProject(t *testing.T, pool *pgxpool.Pool, project, issue string)
 
 func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, status string) claim.Token {
 	t.Helper()
+	return midPhaseChildAt(t, pool, root, key, stands, status, 1)
+}
+
+func midPhaseChildAt(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, status string, seq int64) claim.Token {
+	t.Helper()
 	parent := root
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-		Title: key, Tree: root, Parent: &parent, Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: key, LastDispatchSeq: 1})
+		Title: key, Tree: root, Parent: &parent, Phase: stands, Generation: 1, Status: status, DispatchStatus: status, Rank: key, LastDispatchSeq: seq})
 	role := recordtest.LineRole(stands)
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
@@ -98,12 +103,12 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
 		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
+		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: handed, LastDispatchSeq: 4})
 	confirmNeverMerged(t, pool, root)
-	midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
-	midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
+	midPhaseChildAt(t, pool, root, testing_, phase.Testing, "in_progress", 4)
+	midPhaseChildAt(t, pool, root, retro, phase.Retro, "retro", 4)
 
-	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: handed}, engine)
 
 	if again := issue(t, pool, root); again.Generation != 2 || again.Phase != phase.Admitted || again.Status != "in_progress" {

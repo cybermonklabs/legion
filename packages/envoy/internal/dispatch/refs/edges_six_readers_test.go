@@ -105,9 +105,8 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 				case when artifact_id = md5('edges-six-citing-reserved')::uuid then '{"kind":"user","id":"other-author"}'::jsonb else '{"kind":"user","id":"bob"}'::jsonb end,
 				0
 			from six_blocks`},
-		{"store the reserved comment's node", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('comment', md5('edges-six-reserved-comment')::uuid::text, 'comment', 'author', 'live', now(), '{"kind":"user","id":"other-author"}', 0)`},
+		{"reserve the reserved comment for its author", `
+			update graph_nodes set visibility = 'author' where kind = 'comment' and id = md5('edges-six-reserved-comment')::uuid::text`},
 		{"index the blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', node_id from six_blocks`},
@@ -179,9 +178,9 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 	ctx := context.Background()
 	database := storetest.Open(t)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
-	restatement := graphEdgesStatement + viewText(t, kindsRestatement)
+	restatement := graphEdgesStatement + viewText(t, newestRestatement)
 	if count := strings.Count(restatement, blockRefProbeKindTest); count != 1 {
-		t.Fatalf("%s holds %q %d times, not once", kindsRestatement, blockRefProbeKindTest, count)
+		t.Fatalf("%s holds %q %d times, not once", newestRestatement, blockRefProbeKindTest, count)
 	}
 	readers := []model.Actor{model.ServerReader}
 	for _, who := range append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor) {

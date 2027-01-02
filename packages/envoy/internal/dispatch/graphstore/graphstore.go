@@ -22,8 +22,6 @@ var (
 	visibilities = [...]string{VisibilityProject, VisibilityAuthor}
 )
 
-func NodeStates() []string { return slices.Clone(nodeStates[:]) }
-
 func Visibilities() []string { return slices.Clone(visibilities[:]) }
 
 const KindValue = "value"
@@ -45,6 +43,14 @@ type Node struct {
 	Restates                              bool
 	KeepsCause                            bool
 	Changed                               bool
+}
+
+// Link is a current tuple without its writer, which a login that holds dispatch_reader alone may
+// not look up.
+type Link struct {
+	FromKind, FromID string
+	Kind             string
+	ToKind, ToID     string
 }
 
 type Tuple struct {

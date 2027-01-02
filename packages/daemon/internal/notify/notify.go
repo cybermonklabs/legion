@@ -39,10 +39,7 @@ const (
 	StateUnresponsive  = fault.EnvoyUnresponsive
 )
 
-const (
-	ReasonReceiptTimeout = fault.EnvoyReceiptTimeout
-	ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
-)
+const ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
 
 // EndedError is the answer to a send whose first attempt the side kept, and which ended before a session read it.
 // The send is over: it goes out again under no key.
@@ -267,7 +264,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	answer := publishRefusal(op, response.StatusCode, answered,
 		fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut)))
-	if errors.Is(answer, ErrPublishRefused) {
+	if errors.Is(answer, ErrPublishRefused) || errors.As(answer, new(*EndedError)) {
 		return Published{}, answer
 	}
 	word := errorAnswer(response.StatusCode)
@@ -301,6 +298,9 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) error {
 	switch failure.Class {
 	case fault.Gone:
+		if failure.Code == fault.EnvoyMessageEndedCode {
+			return fmt.Errorf("%w: %w", refusal, &EndedError{Reason: failure.Message})
+		}
 		return fmt.Errorf("%w: %w", refusal, ErrNoHolder)
 	case fault.CallerFault:
 		return fmt.Errorf("%w: %w", refusal, ErrRefusedByHolder{Holder: failure.Holder})
