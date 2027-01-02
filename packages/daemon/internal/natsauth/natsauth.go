@@ -191,7 +191,6 @@ func LogEvents(log *slog.Logger) nats.Option {
 				log.Warn("workflow: repository cache events unavailable; recheck on demand", "subject", subject, "error", natsconn.ConnectionClass(err))
 				return
 			}
-			log.Error("NATS refused the daemon a permission: its NATS user lacks that grant", "operation", operation, "subject", subject, "error", natsconn.ConnectionClass(err))
 		}
 		o.DisconnectedErrCB = func(_ *nats.Conn, err error) {
 			if err != nil {
