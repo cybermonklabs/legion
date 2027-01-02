@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/docref"
-	"github.com/sjawhar/envoy/internal/dispatchcli/ownertopic"
+	"github.com/sjawhar/envoy/internal/dispatchcli/subscribe"
 )
 
 const (
@@ -20,11 +20,11 @@ const (
 
 var refArgument = clikit.Argument{Name: "REF", Binding: "artifact", Required: true, Description: refHelp}
 
-func ownerOf(t docref.Target) ownertopic.Owner {
+func ownerOf(t docref.Target) subscribe.Owner {
 	if t.Issue != "" {
-		return ownertopic.Issue(t.Issue)
+		return subscribe.IssueTopic(t.Issue)
 	}
-	return ownertopic.Document(t.Project, t.Slug)
+	return subscribe.DocumentTopic(t.Project, t.Slug)
 }
 
 func documentNames(t docref.Target, name, slug string) string {

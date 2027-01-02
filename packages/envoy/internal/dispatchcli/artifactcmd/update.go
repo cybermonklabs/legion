@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/docref"
-	"github.com/sjawhar/envoy/internal/dispatchcli/ownertopic"
 	"github.com/sjawhar/envoy/internal/dispatchcli/recipients"
+	"github.com/sjawhar/envoy/internal/dispatchcli/subscribe"
 	"github.com/spf13/cobra"
 )
 
@@ -70,6 +70,6 @@ func runUpdate(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	owner := ownerOf(t)
 	text := "Renamed " + t.Name + " (document id " + cmp.Or(renamed.ID, t.ID) + ") to " + cmp.Or(renamed.Name, name) +
 		" on " + owner.Label + "; its slug stays " + cmp.Or(renamed.Slug, t.Slug) + ", so every reference to it still reads it." +
-		ownertopic.NotSubscribed(ctx, x, owner)
+		subscribe.NotSubscribed(ctx, x, owner)
 	return x.Print(clikit.Resource, answer.Body, recipients.Append(text, answer.Body))
 }

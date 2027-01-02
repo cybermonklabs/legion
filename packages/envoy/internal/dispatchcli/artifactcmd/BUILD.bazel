@@ -17,8 +17,8 @@ go_library(
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/docref",
-        "//packages/envoy/internal/dispatchcli/ownertopic",
         "//packages/envoy/internal/dispatchcli/recipients",
+        "//packages/envoy/internal/dispatchcli/subscribe",
         "@com_github_spf13_cobra//:cobra",
     ],
 )
