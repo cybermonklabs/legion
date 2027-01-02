@@ -18,6 +18,7 @@ import {
   forwardedRoleEnvelope,
   onPassClock,
   type PassClock,
+  type PiFixture,
   routePlainIntervals,
   rowLogSink,
   rowProbe,
@@ -39,7 +40,7 @@ import {
   standInFetch,
   stillOn,
 } from "../test/listener-stand-in";
-import type { SessionContext } from "../test/stand-in-host";
+import type { EventHandler, SessionContext, TestPi } from "../test/stand-in-host";
 
 useExtensionHarness();
 
@@ -220,6 +221,244 @@ describe("envoy OMP extension", () => {
     };
     return { context, notifications };
   }
+
+  function countedPod(registrationHeld?: Promise<void>): {
+    readonly trades: () => number;
+    readonly registrations: () => number;
+    readonly listenerCalls: () => number;
+    readonly dispatchCalls: () => readonly string[];
+  } {
+    const { trades } = brokerPod(() => "grant");
+    process.env.DISPATCH_URL = "http://dispatch.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dispatch");
+    const pod = rowFetch();
+    let registrations = 0;
+    let listenerCalls = 0;
+    const dispatchCalls: string[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.host === "envoy.test") {
+        listenerCalls += 1;
+        if (url.pathname === "/v1/interests/subscribe") {
+          registrations += 1;
+          await registrationHeld;
+        }
+      }
+      if (url.host === "dispatch.test") dispatchCalls.push(`${url.pathname}${url.search}`);
+      return pod(input, init);
+    });
+    return {
+      trades,
+      registrations: () => registrations,
+      listenerCalls: () => listenerCalls,
+      dispatchCalls: () => dispatchCalls,
+    };
+  }
+
+  function keptIn(directory: string, context: SessionContext): SessionContext {
+    const file =
+      directory === ""
+        ? undefined
+        : join(directory, `${context.sessionManager.getSessionId()}.jsonl`);
+    return {
+      ...context,
+      sessionManager: {
+        ...context.sessionManager,
+        getSessionDir: () => directory,
+        getSessionFile: () => file,
+      },
+    };
+  }
+
+  test(
+    "a session that Oh My Pi keeps on disk trades for its token, registers and lists its check-ins at its start",
+    inRow(async () => {
+      const pod = countedPod();
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?file-at-start");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = keptIn(
+        "/envoy-omp-test/sessions",
+        noticeContext("ses_file_at_start").context
+      );
+      const stop = rowSessionShutdown(fixture, context);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await settle();
+      expect(natsState.controls.has("notifications.agent.ses_file_at_start")).toBe(true);
+      expect({ trades: pod.trades(), registrations: pod.registrations() }).toEqual({
+        trades: 1,
+        registrations: 1,
+      });
+      expect(pod.dispatchCalls().length).toBeGreaterThan(0);
+      await stop();
+    })
+  );
+
+  test(
+    "a session that Oh My Pi keeps only in memory asks the broker for nothing and calls neither the listener nor Dispatch from its start to its stop",
+    inRow(async () => {
+      const pod = countedPod();
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?no-file-unused");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = keptIn("", noticeContext("ses_no_file_unused").context);
+      const stop = rowSessionShutdown(fixture, context);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await settle();
+      await stop();
+      await settle();
+      expect({
+        trades: pod.trades(),
+        listenerCalls: pod.listenerCalls(),
+        dispatchCalls: pod.dispatchCalls(),
+      }).toEqual({ trades: 0, listenerCalls: 0, dispatchCalls: [] });
+      expect(natsState.controls.has("notifications.agent.ses_no_file_unused")).toBe(false);
+    })
+  );
+
+  test(
+    "a session that Oh My Pi keeps only in memory registers at its first Envoy tool call, once for two calls that come together, and not again",
+    inRow(async () => {
+      const pod = countedPod();
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?no-file-used");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = keptIn("", noticeContext("ses_no_file_used").context);
+      const stop = rowSessionShutdown(fixture, context);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await settle();
+      const counts = () => ({ trades: pod.trades(), registrations: pod.registrations() });
+      expect(counts()).toEqual({ trades: 0, registrations: 0 });
+      const inbox = fixture.tools.find((tool) => tool.name === "envoy_inbox");
+      if (inbox === undefined) throw new Error("envoy_inbox was not registered");
+      await Promise.all([
+        inbox.execute("first", {}, undefined, undefined, context),
+        inbox.execute("second", {}, undefined, undefined, context),
+      ]);
+      await settle();
+      expect(natsState.controls.has("notifications.agent.ses_no_file_used")).toBe(true);
+      expect(counts()).toEqual({ trades: 1, registrations: 1 });
+      expect(pod.dispatchCalls().length).toBeGreaterThan(0);
+      await inbox.execute("third", {}, undefined, undefined, context);
+      await settle();
+      expect(counts()).toEqual({ trades: 1, registrations: 1 });
+      await stop();
+    })
+  );
+
+  test(
+    "the first Envoy tool call of a session kept only in memory returns only once the listener has answered its registration",
+    inRow(async () => {
+      const held = Promise.withResolvers<void>();
+      const pod = countedPod(held.promise);
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?no-file-held");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = keptIn("", noticeContext("ses_no_file_held").context);
+      const stop = rowSessionShutdown(fixture, context);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await settle();
+      const inbox = fixture.tools.find((tool) => tool.name === "envoy_inbox");
+      if (inbox === undefined) throw new Error("envoy_inbox was not registered");
+      let returned = false;
+      const call = inbox.execute("first", {}, undefined, undefined, context).finally(() => {
+        returned = true;
+      });
+      await until(
+        "the held registration",
+        rowProbe(() => pod.registrations() === 1)
+      );
+      await settle();
+      expect(returned).toBe(false);
+      held.resolve();
+      await call;
+      expect({ trades: pod.trades(), registrations: pod.registrations() }).toEqual({
+        trades: 1,
+        registrations: 1,
+      });
+      await stop();
+    })
+  );
+
+  function everyHandler(fixture: PiFixture) {
+    const handlers = new Map<string, EventHandler[]>();
+    const host: TestPi = {
+      ...fixture.pi,
+      on: (event, handler) => {
+        handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+        fixture.pi.on(event, handler);
+      },
+    };
+    const emit = async (event: string, payload: unknown, context: SessionContext) => {
+      for (const handler of handlers.get(event) ?? []) await handler(payload, context);
+    };
+    return { host, emit };
+  }
+
+  test.each([
+    ["omp --print --no-session", false],
+    ["an interactive omp --no-session", true],
+  ] as const)(
+    "a session kept only in memory, as in %s, runs a whole turn with no Envoy tool and asks nothing of the broker, the listener, Dispatch or NATS",
+    (_run, hasUI) =>
+      inRow(async () => {
+        const pod = countedPod();
+        const dials = natsState.connects.length;
+        const publishes = natsState.published.length;
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?no-file-turn-${hasUI}`
+        );
+        const fixture = createPi();
+        const { host, emit } = everyHandler(fixture);
+        await envoyExtension(host);
+        const context: SessionContext & { readonly mode: "tui" | "print" } = {
+          ...keptIn("", sessionContext(`ses_no_file_turn_${hasUI}`, hasUI)),
+          mode: hasUI ? "tui" : "print",
+          runEphemeralTurn: async () => ({ replyText: "" }),
+        };
+        const stop = rowSessionShutdown(fixture, context);
+        const words = "Sum the numbers in list.txt.";
+        const prompt = { role: "user", content: [{ type: "text", text: words }], timestamp: 1 };
+        const reply = {
+          role: "assistant",
+          content: [{ type: "text", text: "The sum is 12." }],
+          stopReason: "stop",
+          timestamp: 2,
+        };
+        await emit("session_start", {}, context);
+        await settle();
+        await emit("input", { text: words, source: hasUI ? "interactive" : "rpc" }, context);
+        await emit("before_agent_start", { prompt: words, systemPrompt: "" }, context);
+        await emit("agent_start", {}, context);
+        await emit("turn_start", { turnIndex: 0, timestamp: 1 }, context);
+        await emit("context", { messages: [prompt] }, context);
+        await emit("message_start", { message: reply }, context);
+        await emit("message_end", { message: reply }, context);
+        await emit("turn_end", { turnIndex: 0, message: reply, toolResults: [] }, context);
+        await emit("agent_end", { messages: [prompt, reply] }, context);
+        await emit(
+          "session_stop",
+          { signal: new AbortController().signal, last_assistant_message: reply },
+          context
+        );
+        await settle();
+        await stop();
+        await settle();
+        expect({
+          trades: pod.trades(),
+          listenerCalls: pod.listenerCalls(),
+          dispatchCalls: pod.dispatchCalls(),
+          natsDials: natsState.connects.length - dials,
+          natsPublishes: natsState.published.length - publishes,
+        }).toEqual({
+          trades: 0,
+          listenerCalls: 0,
+          dispatchCalls: [],
+          natsDials: 0,
+          natsPublishes: 0,
+        });
+      })()
+  );
 
   async function readPass(
     clock: PassClock,

@@ -44,6 +44,7 @@ export type SessionContext = {
     readonly getBranch?: () => readonly unknown[];
     readonly getEntries: () => readonly unknown[];
     readonly getSessionFile: () => string | undefined;
+    readonly getSessionDir?: () => string;
     readonly ensureOnDisk: () => Promise<void>;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;

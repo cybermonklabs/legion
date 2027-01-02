@@ -158,6 +158,11 @@ claude-envoy is the same design for Claude Code.
   A switch of the host that keeps the session id waits behind a pass that still reads the records, since the queue runs one pass at a time.
   A switch to another session id closes the records that are still read for the session it leaves, so its pass does not wait behind that read.
 
+- A session that Oh My Pi keeps only in memory, with no session file and no session directory, as `omp --no-session` does, registers nothing and asks the broker for no token until an Envoy tool is called.
+  Its id is new at each run, and in a session pod the broker refuses a token for such an id, so its start, its turns, a switch to another session kept in memory, and its stop send nothing to the listener, read no open Dispatch asks for the ask reminders, and start no check-in timer, which only a terminal runs.
+  The first Envoy tool call, its own or one that a task subagent makes through it, runs the registration that the start of any other session runs, with the same release and the same retry, and starts a terminal's check-in timer; the tool goes on once that registration ends or its pass releases it, and a call that comes meanwhile waits for the same registration.
+  From that call on, and after a switch to a session that has a file, the process acts as it does for any other session.
+
 - While the records of a session are read, the plugin takes in no mail for it: the relay, or the session's way to Envoy where the start names the native path, is made only after the read.
   An Envoy tool called once the read has released a start or a switch waits for the read, ends with the call's abort signal, and refuses where the read fails or has not ended after 30 s, since a tool can change the follows that the takeover writes.
   On a start that names the native path that tool waits for the start of the session's way too, under the same limit, and answers that there is no path yet where the read has ended and the way has not started by then.
