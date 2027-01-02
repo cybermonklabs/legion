@@ -70,7 +70,6 @@ type orderWorld struct {
 	atWay map[bool]Deps
 	// serves is the API at each value of the setting.
 	serves   map[bool]http.Handler
-	root     string
 	role     string
 	route    string
 	sessions int
@@ -546,20 +545,23 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 
 	w.exec(t, `update event_delivery_state set published_at = now() where published_at is null`)
 	w.exec(t, `update delivery_intents set state = 'failed', settled_at = now() where state = 'pending'`)
-	// A comment also goes to each session that has written in its thread, so orders that shared one would each
-	// send to the sessions of all orders before them.
-	w.root = uuid.NewString()
-	w.exec(t, `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'The thread.')`, w.root, relayIssue)
-	follows := []storetest.ThreadFollow{{Root: w.root, Session: w.f, Follows: true}}
-	if o.reader == aFollows {
-		follows = append(follows, storetest.ThreadFollow{Root: w.root, Session: w.a, Follows: true})
-	}
-	storetest.FollowThreads(t, w.database, follows...)
-	w.exec(t, `update issues set route = case when $1 then $2 end where key = $3`, o.reader == aHoldsRoute, "role:"+w.route, relayIssue)
-	path, body := "/comments", map[string]any{"body": "For the role.", "reply_to": w.root, "mentions": []map[string]any{{"target": "role:" + w.role}}}
+	var path string
+	var body map[string]any
 	if o.reader == noCopies {
 		path, body = "/messages", map[string]any{"body": "For the role.", "target": "role:" + w.role, "delivery": "steer"}
+	} else {
+		// A comment goes to sessions that have written in its thread. Each order needs its own
+		// thread so its reply does not reach sessions from earlier orders.
+		root := uuid.NewString()
+		w.exec(t, `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'The thread.')`, root, relayIssue)
+		follows := []storetest.ThreadFollow{{Root: root, Session: w.f, Follows: true}}
+		if o.reader == aFollows {
+			follows = append(follows, storetest.ThreadFollow{Root: root, Session: w.a, Follows: true})
+		}
+		storetest.FollowThreads(t, w.database, follows...)
+		path, body = "/comments", map[string]any{"body": "For the role.", "reply_to": root, "mentions": []map[string]any{{"target": "role:" + w.role}}}
 	}
+	w.exec(t, `update issues set route = case when $1 then $2 end where key = $3`, o.reader == aHoldsRoute, "role:"+w.route, relayIssue)
 	post := createdID(t, o.String(), dispatchAs(t, w.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+path, body))
 	event := eventOfPost(t, w.database, o.kind()+".created", post)
 	w.mu.Lock()
