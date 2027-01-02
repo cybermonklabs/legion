@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // step3Unit is what the forms have in common when they are compared: one search alone, or one group eight at a time, in one
@@ -71,6 +72,7 @@ func (b *step3Bench) goOn(name, sum string, batches [][]step3Search) {
 		b.t.Fatalf("the run %q began with another draw, %s, and this is %s", name, before, sum)
 	}
 	b.kept, b.done = name, map[step3Unit]bool{}
+	b.server = step3One[string](b, "since when the server runs", step3Server)
 	for _, why := range step3List[string](b, "why the run is not over", `select why from kept.now where run = $1`, name) {
 		b.stop(why)
 	}
@@ -178,11 +180,27 @@ func (b *step3Bench) left(searches []step3Search, together int, cold bool, round
 	return false
 }
 
+// step3Server changes when the server is started again, and also when it starts itself again after one of its processes died:
+// that leaves pg_postmaster_start_time as it was, but not the checkpointer.
+const step3Server = `select pg_postmaster_start_time() || ' ' || coalesce((select max(backend_start)::text from pg_stat_activity where backend_type = 'checkpointer'), '')`
+
+func (b *step3Bench) restarted() bool {
+	now := ""
+	return b.pool.QueryRow(b.t.Context(), step3Server).Scan(&now) != nil || now != b.server
+}
+
 // save copies the runs since the last copy into the database itself, because the file goes with the machine it lies on. It is
-// called between two units, so no search is timed meanwhile.
+// called between two units, so no search is timed meanwhile. The unit during which the server was started again is not copied.
 func (b *step3Bench) save() {
 	b.t.Helper()
-	if b.kept == "" || len(b.unsaved) == 0 {
+	if b.kept == "" || b.gone {
+		return
+	}
+	if b.restarted() {
+		b.gone, b.unsaved = true, nil
+		b.t.Fatal("the database was started again during this round")
+	}
+	if len(b.unsaved) == 0 {
 		return
 	}
 	if _, err := b.pool.Exec(b.t.Context(), `insert into kept.runs (run, line) select $1, line from unnest($2::text[]) with ordinality l(line, at) order by at`, b.kept, b.unsaved); err != nil {
@@ -223,6 +241,29 @@ func step3On(t *testing.T, address, sql string) {
 	defer conn.Close(t.Context())
 	if _, err := conn.Exec(t.Context(), sql); err != nil {
 		t.Fatal(step3Told(err))
+	}
+}
+
+// step3Restarts is the control for restarted: the same server is none that was started again, another one is, and one that
+// doesn't answer is too.
+func step3Restarts(t *testing.T, address string) {
+	t.Helper()
+	pool, err := pgxpool.New(t.Context(), address)
+	if err != nil {
+		t.Fatal(step3Told(err))
+	}
+	defer pool.Close()
+	b := &step3Bench{t: t, pool: pool}
+	b.server = step3One[string](b, "since when the server runs", step3Server)
+	same := b.restarted()
+	b.server += " before"
+	other := b.restarted()
+	b.server = strings.TrimSuffix(b.server, " before")
+	pool.Close()
+	silent := b.restarted()
+	t.Logf("started again: the same server %t, another %t, one that doesn't answer %t", same, other, silent)
+	if same || !other || !silent {
+		t.Error("a run must end when the server was started again, and only then")
 	}
 }
 

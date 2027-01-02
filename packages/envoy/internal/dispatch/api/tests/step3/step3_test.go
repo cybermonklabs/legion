@@ -161,6 +161,8 @@ type step3Bench struct {
 	kept     string
 	done     map[step3Unit]bool
 	unsaved  []string
+	server   string
+	gone     bool
 }
 
 func (b *step3Bench) exec(what, sql string, args ...any) {
@@ -1844,6 +1846,7 @@ func TestStep3(t *testing.T) {
 			step3On(t, address, step3BreakTables)
 			step3Measure(t)
 			step3Mended(t, address)
+			step3Restarts(t, address)
 		})
 	}
 	t.Run("as a given database, the rest", func(t *testing.T) {
@@ -2321,6 +2324,10 @@ func step3Measure(t *testing.T) (address string) {
 			b.stopped = append(b.stopped, name+", at "+b.at)
 			b.stop("a round stopped: " + name)
 			b.stops()
+		}
+		if b.gone {
+			b.over()
+			t.Fatal("the database was started again, so its cache is empty; the next start of this run warms it")
 		}
 		t.Logf("after %s, %.0f s; stopped so far: %q", name, time.Since(started).Seconds(), b.stopped)
 	}
