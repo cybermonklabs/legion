@@ -14,6 +14,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -413,29 +414,33 @@ func issueFilteredTermsV2(f v2IssueFilterSet, pinned, routes bool) (terms string
 const issueFilterChainGate = `cardinality($7::smallint[]) > 0 or $8::boolean or cardinality($11::text[]) > 0 or $12::boolean or $13::boolean`
 
 type v2IssueListRead struct {
-	filters       v2IssueFilterSet
-	order         v2Order
-	continued     v2IssueListTextKey
-	common        []any
-	anchor        string
-	keys          []string
-	ref           *string
-	projects      []string
-	statuses      []string
-	viewer        []byte
-	moved         bool
-	pinned        bool
-	login         string
-	routeStatus   string
-	page          core.PageQuery
-	window        keyset.Page
-	noProjectSeen bool
-	known         *core.RouteRoster
-	include       apiissues.IssueListIncludes
+	filters     v2IssueFilterSet
+	order       v2Order
+	continued   v2IssueListTextKey
+	common      []any
+	anchor      string
+	keys        []string
+	ref         *string
+	projects    []string
+	statuses    []string
+	viewer      []byte
+	moved       bool
+	pinned      bool
+	login       string
+	routeStatus string
+	page        core.PageQuery
+	window      keyset.Page
+	known       *core.RouteRoster
+	include     apiissues.IssueListIncludes
 }
 
 func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.include, read.common, &read.viewer)
+	_, atCut := asof.CutFrom(r.Context())
+	emptyProjectPage := r.PathValue("key") != "" && read.filters.Key && len(read.keys) == 0
+	if !atCut && !read.include.InSnapshot() && !read.filters.ChangedAfter && read.routeStatus == "" && !emptyProjectPage {
+		return r.Context(), model.Viewer{}, nil
+	}
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer)
 	if err != nil || read.ref == nil {
 		return ctx, viewer, err
 	}
@@ -446,6 +451,9 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 	keys = slices.DeleteFunc(keys, func(key string) bool { return !viewer.Reads(core.LegionProjectOf(key)) })
 	if read.keys != nil {
 		keys = intersectKeySlices(read.keys, keys)
+	}
+	if keys == nil {
+		keys = []string{}
 	}
 	read.keys = keys
 	return ctx, viewer, nil
@@ -558,12 +566,12 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 
 	var total int
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
-		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+		func(tx pgx.Tx) (context.Context, error) {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
-			if err != nil {
-				return nil, err
-			}
+			return ctx, err
+		},
+		func(tx pgx.Tx, _ core.RouteRoster, _ bool) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {
 				return nil, err

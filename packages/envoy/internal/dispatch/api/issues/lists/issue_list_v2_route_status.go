@@ -57,6 +57,22 @@ func (s *Server) ReadListingRoster(ctx context.Context, routeStatus string) (cor
 	if err == nil {
 		roster, err = s.SeeEveryAgent(ctx, roster)
 	}
+	return listingRosterOrUnknown(ctx, roster, err, routeStatus)
+}
+
+func (s *Server) readListingRosterOnArrival(ctx context.Context, routeStatus string) (core.RouteRoster, error) {
+	roster, err := s.ReadRouteRosterOnArrival(ctx)
+	return listingRosterOrUnknown(ctx, roster, err, routeStatus)
+}
+
+func (s *Server) listingRosterIn(ctx context.Context, tx pgx.Tx, roster core.RouteRoster, err error, routeStatus string) (core.RouteRoster, error) {
+	if err == nil && roster.Answered {
+		roster, err = s.SeeEveryAgentIn(ctx, tx, roster)
+	}
+	return listingRosterOrUnknown(ctx, roster, err, routeStatus)
+}
+
+func listingRosterOrUnknown(ctx context.Context, roster core.RouteRoster, err error, routeStatus string) (core.RouteRoster, error) {
 	if routeStatus == "" || routeStatus == model.RouteUnknown {
 		return core.RouteRosterOrUnknown(ctx, roster, err), nil
 	}
@@ -120,7 +136,8 @@ func routeCandidateKeys(candidates []v2IssueRouteCandidate) []string {
 func (s *Server) readRouteStatusPage(
 	w http.ResponseWriter, r *http.Request, routeStatus string, fetched *core.RouteRoster, fetchErr error,
 	inSnapshot func(ctx context.Context, read func(tx pgx.Tx) error) error,
-	candidatesOf func(tx pgx.Tx) ([]v2IssueRouteCandidate, error),
+	snapshotViewer func(tx pgx.Tx) (context.Context, error),
+	candidatesOf func(tx pgx.Tx, roster core.RouteRoster, judges bool) ([]v2IssueRouteCandidate, error),
 	page func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster core.RouteRoster) ([]issueListItemV2, error),
 ) ([]issueListItemV2, bool) {
 	ctx := r.Context()
@@ -129,17 +146,22 @@ func (s *Server) readRouteStatusPage(
 	if fetched != nil {
 		roster, rosterErr = *fetched, fetchErr
 	} else {
-		roster, rosterErr = s.ReadListingRoster(ctx, routeStatus)
+		roster, rosterErr = s.readListingRosterOnArrival(ctx, routeStatus)
 	}
-	judges := ListingRosterJudges(roster, rosterErr, routeStatus)
-	if !judges && ctx.Err() != nil {
+	if !ListingRosterJudges(roster, rosterErr, routeStatus) && ctx.Err() != nil {
 		s.AdmitListingRoster(w, r, roster, rosterErr, routeStatus)
 		return nil, false
 	}
 	var items []issueListItemV2
 	unjudged := false
 	err := inSnapshot(ctx, func(tx pgx.Tx) error {
-		candidates, err := candidatesOf(tx)
+		snapshotCtx, err := snapshotViewer(tx)
+		if err != nil {
+			return err
+		}
+		roster, rosterErr = s.listingRosterIn(snapshotCtx, tx, roster, rosterErr, routeStatus)
+		judges := ListingRosterJudges(roster, rosterErr, routeStatus)
+		candidates, err := candidatesOf(tx, roster, judges)
 		if err != nil {
 			return err
 		}

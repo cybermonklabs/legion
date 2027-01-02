@@ -299,11 +299,15 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 }
 
 func (s *Server) QueryListingAtCut(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
+	return s.Deps.Store.Pool.SendBatch(ctx, listingAtCutBatch(listQuery, arguments, scan)).Close()
+}
+
+func listingAtCutBatch(listQuery string, arguments []any, scan func(pgx.Rows) error) *pgx.Batch {
 	batch := &pgx.Batch{}
 	store.QueueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
 	store.QueueLocalSetting(batch, "enable_material", "off")
 	batch.Queue(listQuery, arguments...).Query(scan)
-	return s.Deps.Store.Pool.SendBatch(ctx, batch).Close()
+	return batch
 }
 
 func (s *Server) ScanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, error) {

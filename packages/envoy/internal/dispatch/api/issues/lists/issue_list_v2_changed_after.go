@@ -235,10 +235,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) || read.noProjectSeen {
-		s.writeChangedAfterPageV2(w, r, read, nil, horizon, true)
-		return
-	}
+	empty := func() bool { return cursor >= horizon || read.filters.Key && len(read.keys) == 0 }
 	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
 		read.filters.ProjectScan = true
 	}
@@ -248,6 +245,9 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		return
 	}
 	readExamined := func(tx pgx.Tx) (through int64, complete bool, err error) {
+		if empty() {
+			return horizon, true, nil
+		}
 		var examined, largest int64
 		if err := tx.QueryRow(ctx, examinedText, read.examinedArguments(cursor, horizon)...).Scan(&examined, &largest); err != nil {
 			return 0, false, err
@@ -256,7 +256,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		return through, complete, nil
 	}
 
-	if read.routeStatus == "" {
+	if read.routeStatus == "" || cursor >= horizon {
 		var items []issueListItemV2
 		var through int64
 		var complete bool
@@ -264,6 +264,10 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			var err error
 			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
 				return err
+			}
+			if empty() {
+				through, complete = horizon, true
+				return nil
 			}
 			text, err := read.text(false)
 			if err != nil {
@@ -290,17 +294,21 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.writeChangedAfterPageV2(w, r, read, items, through, complete)
+		s.writeChangedAfterPageV2(w, r.WithContext(ctx), read, items, through, complete)
 		return
 	}
 
 	var through int64
 	var complete bool
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
-		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+		func(tx pgx.Tx) (context.Context, error) {
 			var err error
-			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
-				return nil, err
+			ctx, _, err = read.snapshotViewer(r, tx)
+			return ctx, err
+		},
+		func(tx pgx.Tx, _ core.RouteRoster, _ bool) ([]v2IssueRouteCandidate, error) {
+			if empty() {
+				return nil, nil
 			}
 			routesText, err := read.text(true)
 			if err != nil {
@@ -334,5 +342,5 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	s.writeChangedAfterPageV2(w, r, read, items, through, complete)
+	s.writeChangedAfterPageV2(w, r.WithContext(ctx), read, items, through, complete)
 }

@@ -103,11 +103,12 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	} else {
 		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
-			func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			func(tx pgx.Tx) (context.Context, error) {
 				var err error
-				if ctx, err = read.continuedSnapshotViewer(r, tx, &row); err != nil {
-					return nil, err
-				}
+				ctx, err = read.continuedSnapshotViewer(r, tx, &row)
+				return ctx, err
+			},
+			func(tx pgx.Tx, _ core.RouteRoster, _ bool) ([]v2IssueRouteCandidate, error) {
 				return readContinuedRouteCandidates(ctx, tx, read)
 			},
 			func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster core.RouteRoster) ([]issueListItemV2, error) {
@@ -130,8 +131,8 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 }
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
-	ctx, viewer, err := read.snapshotViewer(r, tx)
-	if err == nil && read.include.InSnapshot() {
+	ctx, _, err := read.snapshotViewer(r, tx)
+	if viewer, ok := core.ViewerFrom(ctx); err == nil && ok {
 		row.projects = viewer.Sees
 	}
 	return ctx, err

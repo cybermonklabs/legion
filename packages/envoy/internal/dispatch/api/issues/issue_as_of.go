@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -60,12 +61,12 @@ var tasksAtTheCutStatement = `
 		from issues i
 		where i.key = any($1::text[]) and ` + docs.TaskProgressDrift
 
-func (s *Server) TasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
+func TasksAtTheCut(ctx context.Context, q store.Queryer, keys []string) (map[string]*model.ProgressCount, error) {
 	tasks := map[string]*model.ProgressCount{}
 	if len(keys) == 0 {
 		return tasks, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, tasksAtTheCutStatement, keys)
+	rows, err := q.Query(ctx, tasksAtTheCutStatement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the primary documents' versions at the cut: %w", err)
 	}

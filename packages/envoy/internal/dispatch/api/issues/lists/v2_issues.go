@@ -289,8 +289,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	include := apiissues.IssueListIncludesOf(filters.Include)
+	cut, atCut := asof.CutFrom(r.Context())
+	refInSnapshot := atCut || filters.ChangedAfter != nil
 	var refKeys []string
-	if ref != nil && !include.InSnapshot() {
+	if ref != nil && !include.InSnapshot() && !refInSnapshot {
 		named, err := apiissues.Of(s.Server).IssueRefKeys(r.Context(), *ref)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -372,7 +374,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	var claimRoster *core.RouteRoster
 	var blockingClaimHolders []string
 	if takeable {
-		roster, ok := s.boardClaimRoster(w, r, routeStatus != "")
+		roster, ok := s.boardClaimRoster(w, r)
 		if !ok {
 			return
 		}
@@ -422,7 +424,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		keySet = checkIns
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if !include.InSnapshot() && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if !include.InSnapshot() && filterSet.Key && len(keySet) == 0 && ref == nil && !filterSet.ChangedAfter && r.PathValue("key") == "" {
 		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery, nil))
 		return
 	}
@@ -438,14 +440,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			viewerArg,
 		}
 	}
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery, window)
+	if atCut {
+		read := v2IssueListRead{order: order, common: shared(), keys: keySet, ref: ref, page: filters.PageQuery, window: window}
+		s.answerIssueListV2AtCut(w, r, cut, read)
 		return
-	}
-	noProjectSeen := false
-	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
-		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
-		noProjectSeen = len(projects) == 0
 	}
 	if filters.Continuation {
 		if noAdvances && anyAdvances && !filters.Own {
@@ -466,7 +464,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		filters: filterSet, order: order, common: common,
 		anchor: anchor, keys: keySet, ref: ref, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
-		routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
+		routeStatus: routeStatus, page: filters.PageQuery,
 		known: claimRoster, include: include, window: window,
 	}
 	switch {
@@ -491,7 +489,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && apiissues.Of(s.Server).PrioritySideDrops(r.Context(), priorities, unsetPriority)
-	if !include.InSnapshot() && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	if routeStatus == "" && !include.InSnapshot() && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}
@@ -515,20 +513,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		if claimRoster != nil {
 			roster = *claimRoster
 		} else {
-			roster, rosterErr = s.ReadListingRoster(r.Context(), routeStatus)
+			roster, rosterErr = s.readListingRosterOnArrival(r.Context(), routeStatus)
 		}
 		plain.fetched, plain.fetchErr = &roster, rosterErr
-		if ListingRosterJudges(roster, rosterErr, routeStatus) {
-			argument, err := RouteStatusArgumentOf(roster, routeStatus)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			plain.texts.routed, plain.listed, plain.roster = true, &roster, argument
-			if order.ofColumns() {
-				plain.routeStatus = ""
-			}
-		}
+		plain.texts.routed = ListingRosterJudges(roster, rosterErr, routeStatus)
 	}
 	s.answerPlainIssueListV2(w, r, plain)
 }
