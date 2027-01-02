@@ -287,7 +287,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 				return err
 			}
 		}
-		if tree.childFailure != nil {
+		if tree.childFailure != nil || payload.Kind == "worker-died" && payload.Role == claim.RoleArchitect && payload.Claim == "" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			if err := r.childArchitectFailureHolds(ctx, tx, issue, tree.root, tree.childFailure); err != nil {
 				return err
 			}
@@ -395,7 +395,7 @@ func (r *outbox) readLegacyChildArchitectFailure(ctx context.Context, tx pgx.Tx,
 }
 
 func (r *outbox) childArchitectFailureHolds(ctx context.Context, tx pgx.Tx, child, root record.Issue, failure *record.ChildArchitectFailure) error {
-	if failure.Generation != child.Generation || !record.WantsChildArchitect(child) ||
+	if failure == nil || failure.Generation != child.Generation || !record.WantsChildArchitect(child) ||
 		record.Stopped(root) || root.StoppedBy != "" {
 		return errChildArchitectFailureEnded
 	}
