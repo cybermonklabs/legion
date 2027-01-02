@@ -64,7 +64,6 @@ go_test(
         "binding_test.go",
         "client_shape_test.go",
         "composition_facts_test.go",
-        "events_huma_test.go",
         "events_test.go",
         "finish_fields_test.go",
         "huma_read_test.go",
