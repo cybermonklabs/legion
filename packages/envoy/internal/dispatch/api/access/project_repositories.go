@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -20,29 +21,29 @@ type projectRepositories struct {
 var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerReadsNoProjectRepositories, Code: apicode.ProjectRepositoryReaderRequired}
 
 func (s *Server) getProjectRepositories(w http.ResponseWriter, r *http.Request) {
+	answer, err := s.readProjectRepositories(r.Context(), r.PathValue("key"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) readProjectRepositories(ctx context.Context, key string) (projectRepositories, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return projectRepositories{}, err
 	}
-	ctx := r.Context()
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return projectRepositories{}, err
 	}
 	defer tx.Rollback(ctx)
-	key := r.PathValue("key")
 	if _, err := s.LoadProject(ctx, tx, key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return projectRepositories{}, err
 	}
 	repositories, err := refs.ProjectRepositories(ctx, tx, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
+	return projectRepositories{Project: key, Repositories: repositories}, err
 }
 
 func ListsServiceAccount(caller model.Actor, subjects []core.ServiceSubject) bool {

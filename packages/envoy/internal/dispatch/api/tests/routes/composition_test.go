@@ -144,9 +144,28 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 		{"no sight class", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.Sight = routing.SightUnset
 		}), testserver.Paints, routing.Hooks{})), path + ": no sight class"},
-		{"an internal address alone", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		{"an internal address for no program", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.Versions = routing.OnlyInternal
-		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints is served under /api/internal alone (OnlyInternal), where no operation has an address"},
+		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints is served under /api/internal and names no program that it is for"},
+		{"an internal address beside a public one", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Internal.Programs = []routing.Program{routing.WebPage}
+		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints states an address under /api/internal beside its public one, and no operation has two"},
+		{"another path for an internal address alone", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions = routing.OnlyInternal
+			operation.Policy.Internal = routing.InternalAddress{Programs: []routing.Program{routing.WebPage}, Pattern: "/paints/{key}"}
+		}), testserver.Paints, routing.Hooks{})), "scratch: POST /projects/{key}/paints is served under /api/internal alone, and states another method or path for it"},
+		{"the keys of an address that nobody served", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.SharedKeysOf = "PUT /api/v2/projects/{key}/rusts"
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of PUT /api/v2/projects/{key}/rusts, which is no address of /api/v2 that holds keys of its own or has ended"},
+		{"the keys of an address of /api/internal", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.SharedKeysOf = "PUT /api/internal/projects/{key}/fence"
+		}), testserver.Paints, routing.Hooks{})), "PUT /api/internal/projects/{key}/fence, which is no address of /api/v2 that holds keys of its own or has ended"},
+		{"the keys of an address that shares another's", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.SharedKeysOf = path
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of " + path + ", which is no address of /api/v2 that holds keys of its own or has ended"},
+		{"the keys of an address with other path values", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.SharedKeysOf = "POST /api/v2/issues"
+		}), testserver.Paints, routing.Hooks{})), "scratch: " + path + " shares the Idempotency-Keys of POST /api/v2/issues, and holds the path values [key] where that address holds []"},
 		{"a served address that none of its operations has", app.Module{Name: "scratch", Served: []string{"GET /rusts"}, Build: func(core.Deps) app.Built {
 			return app.Built{Operations: []routing.Binding{bound}}
 		}}, "scratch: its line says that GET /rusts was served before, and it binds no such operation"},
