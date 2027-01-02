@@ -327,7 +327,7 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 		_ = l.Close()
 		return nil, fmt.Errorf("reaper: socket mode: %w", err)
 	}
-	repinLeaves(pinned, held)
+	repinLeaves(pinned, held, Pin)
 	return &Supervisor{
 		generation:       generation,
 		listener:         l,
