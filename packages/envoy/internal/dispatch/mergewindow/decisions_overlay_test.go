@@ -2234,3 +2234,53 @@ func TestTheMergeBotAndTheWindowShareTheBotsRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestReReviewQueueWaitWhenSubjectIsNotReady(t *testing.T) {
+	const middle = "the queue of #3"
+	for _, row := range []struct {
+		name                   string
+		notReady, read, queued bool
+		kind                   mergewindow.VerdictKind
+	}{
+		{name: "ready subject control", kind: mergewindow.NotJudged},
+		{name: "changes requested and middle unread", notReady: true, kind: mergewindow.NotJudged},
+		{name: "changes requested and middle outside control", notReady: true, read: true, kind: mergewindow.Free},
+		{name: "changes requested and middle queued control", notReady: true, read: true, queued: true, kind: mergewindow.Held},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := window(
+				pull(1, issueAt("ACME", 30)),
+				pull(2, issueAt("ACME", 10), layerOf(7, "b3")),
+				pull(3, issueAt("ACME", 20), layerOf(7, "b4")),
+				pull(4, issueAt("ACME", 50), layerOf(7, "main")),
+			)
+			p1, p3, p4 := &s.PullRequests[0], &s.PullRequests[2], &s.PullRequests[3]
+			p3.Queued = row.queued
+			if !row.read {
+				p3.Unread = []string{mergewindow.UnreadQueue}
+			}
+			p4.Queued, p4.QueueHead = true, "old-bottom"
+			s.Bot = &mergewindow.BotFacts{
+				Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}},
+				Excluded: []mergewindow.HeadRef{{Number: 3, Head: headOf(3)}, {Number: 4, Head: headOf(4)}},
+			}
+			if row.notReady {
+				changesRequested(p1)
+				delete(s.Bot.Takes, 1)
+			}
+			edges := append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(3))...)
+			a := answer(s, edges...)
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
+			t.Logf("title=%q line=%q unread=%v asked=%v kind=%d", h.Title, v.Line, v.Unread, v.Asked, v.Kind)
+			if v.Kind != row.kind {
+				t.Fatalf("got kind %d, want %d", v.Kind, row.kind)
+			}
+			if row.kind == mergewindow.NotJudged && (!slices.Equal(v.Unread, []string{middle}) || v.Asked[middle] != 3) {
+				t.Errorf("only the middle queue place decides whether #1 is held")
+			}
+			if row.kind == mergewindow.Held && (len(v.Holders) != 1 || v.Holders[0].Number != 3) {
+				t.Errorf("the middle layer alone holds #1: %v", v.Holders)
+			}
+		})
+	}
+}
