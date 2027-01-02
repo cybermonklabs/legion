@@ -54,10 +54,15 @@ func (s *Server) SeenNewIssue(ctx context.Context) (core.NewIssueSettings, error
 	var seen core.NewIssueSettings
 	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		set, err := s.configuredNewIssue(ctx, tx)
+		if err != nil || set.Session == "" {
+			seen = set
+			return err
+		}
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
-		seen, err = s.withholdNewIssueSession(ctx, tx, set)
+		seen, err = s.withholdNewIssueSession(ctx, tx, viewer, set)
 		return err
 	})
 	return seen, err
@@ -81,17 +86,13 @@ func (s *Server) storedNewIssueSettings(ctx context.Context, q store.Queryer) (c
 // withholdNewIssueSession reads as the tables' owner whether the caller sees the session: the policy of agent_sessions hides
 // from a limited member the row of an agent that also works in a project they do not see, and the rule of a session's logins
 // (access.SessionLoginClause) reads that row.
-func (s *Server) withholdNewIssueSession(ctx context.Context, q store.Queryer, set core.NewIssueSettings) (core.NewIssueSettings, error) {
-	if set.Session == "" {
+func (s *Server) withholdNewIssueSession(ctx context.Context, q store.Queryer, viewer model.Viewer, set core.NewIssueSettings) (core.NewIssueSettings, error) {
+	if access.SeesEveryRow(viewer) {
 		return set, nil
-	}
-	ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
-	if err != nil || access.SeesEveryRow(viewer) {
-		return set, err
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"),
 			set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
 	})
@@ -106,7 +107,18 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, q store.Queryer, s
 }
 
 func (s *Server) GetNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	set, err := s.SeenNewIssue(r.Context())
+	if _, err := s.ReadyPool(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	pool := s.StoreOf(r.Context()).Pool
+	set, err := s.configuredNewIssue(r.Context(), pool)
+	if err == nil && set.Session != "" {
+		var viewer model.Viewer
+		if viewer, err = s.RequestViewer(r.Context()); err == nil {
+			set, err = s.withholdNewIssueSession(r.Context(), pool, viewer, set)
+		}
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

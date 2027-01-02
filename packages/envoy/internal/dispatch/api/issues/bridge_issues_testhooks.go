@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	apicontext "context"
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -102,12 +101,8 @@ var PrioritySummaryQueryForTest = prioritySummaryQuery
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
 
-func ServerConfiguredNewIssueForTest(s *Server, r *http.Request) (set core.NewIssueSettings, err error) {
-	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
-		set, err = s.configuredNewIssue(r.Context(), tx)
-		return err
-	})
-	return set, err
+func ServerConfiguredNewIssueForTest(s *Server, r *http.Request) (core.NewIssueSettings, error) {
+	return s.configuredNewIssue(r.Context(), s.StoreOf(r.Context()).Pool)
 }
 
 func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWriter, r *http.Request) {
