@@ -31,9 +31,17 @@ MOVE_CASES = {
         "server_group_move_small_test": "the_small_group",
         "server_group_moves_test": "all_other_roles",
     },
+    "TestAMoveBackHoldsWhenAMoverStandsStill": {
+        "server_group_move_back_mover_stands_still_early_test": "before_the_last_copy",
+        "server_group_move_back_mover_stands_still_late_test": "from_the_last_copy_on",
+    },
     "TestAMoveBackIsKilledAtEachStep": {
         "server_group_move_back_killed_early_test": "before_the_last_copy",
         "server_group_move_back_killed_late_test": "from_the_last_copy_on",
+    },
+    "TestAMoveHoldsWhenAMoverStandsStill": {
+        "server_group_move_mover_stands_still_early_test": "before_the_last_copy",
+        "server_group_move_mover_stands_still_late_test": "from_the_last_copy_on",
     },
     "TestAMoveIsKilledAtEachStep": {
         "server_group_move_killed_early_test": "before_the_last_copy",
@@ -52,8 +60,23 @@ OUTAGE_CASES = {
 }
 
 # keep
+OUTAGE_PARTS = {
+    "TestAMoveHoldsWhenTheLeaderOfAStoreStandsStill": {
+        "server_group_move_leader_stands_still_ahead_test": "during_the_copying",
+        "server_group_move_leader_stands_still_in_the_stop_test": "inside_the_stop",
+    },
+}
+
+# keep
+SERVER_PROCESSES = {
+    name: {"hubprocess": "//packages/envoy/internal/testnats/cmd/hubprocess"}
+    for name in OUTAGE_PARTS["TestAMoveHoldsWhenTheLeaderOfAStoreStandsStill"]
+}
+
+# keep
 LISTENERS = {
-    "server_group_move_leader_stops_test": "//packages/envoy/cmd/listener:listener_test_short_session_ack",
+    name: "//packages/envoy/cmd/listener:listener_test_short_session_ack"
+    for name in ["server_group_move_leader_stops_test"] + SERVER_PROCESSES.keys()
 }
 
 # keep
@@ -132,7 +155,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values() + OUTAGE_CASES.values() + MOVE_CASES.keys()),
+        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values() + OUTAGE_CASES.values() + OUTAGE_PARTS.keys() + MOVE_CASES.keys()),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
@@ -293,7 +316,7 @@ exports_files(
     go_test_part(
         name = name,
         size = "small",
-        timeout = "moderate" if name in OUTAGE_CASES else "short",
+        timeout = "moderate" if name in OUTAGE_CASES or name in SERVER_PROCESSES else "short",
         of = "server_test",
         args = [
             "-test.run",
@@ -304,7 +327,7 @@ exports_files(
             LISTENERS.get(name, "//packages/envoy/cmd/listener"),
             "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",
             "//packages/envoy/cmd/role-service",
-        ],
+        ] + SERVER_PROCESSES.get(name, {}).values(),
         env = {"ENVOY_TEST_BINARIES": json.encode([
             {
                 "command": command,
@@ -313,11 +336,11 @@ exports_files(
                     "path": "$(rlocationpath %s)" % label,
                 }],
             }
-            for command, label in {
+            for command, label in ({
                 "broker": "//packages/envoy/cmd/cipherd",
                 "envoy-listener": LISTENERS.get(name, "//packages/envoy/cmd/listener"),
                 "envoy-role-service": "//packages/envoy/cmd/role-service",
-            }.items()
+            } | SERVER_PROCESSES.get(name, {})).items()
         ])},
         services = ["postgres"],
         tags = [] if name in SIDES_CASES else ["cpu:4"],
@@ -325,7 +348,7 @@ exports_files(
     for name, pattern in (
         {name: anchored([test]) for name, test in (OUTAGE_CASES | SIDES_CASES).items()} | {
             name: anchored([test]) + "/" + anchored([part])
-            for test, parts in MOVE_CASES.items()
+            for test, parts in (MOVE_CASES | OUTAGE_PARTS).items()
             for name, part in parts.items()
         }
     ).items()

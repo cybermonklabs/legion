@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -93,15 +95,50 @@ func TestAMoveHoldsWhenAReplicaStandsStill(t *testing.T) {
 	}, duringTheCopying, rightBeforeTheStop)
 }
 
-// TestAMoveHoldsWhenTheLeaderOfAStoreStops alone lets a message come after a later one of the same sender, where a server
-// was away on its way. The session relay causes that also without a move: it goes on with newer messages while an older one
-// has no answer, and sends the older one again later. Once no session gets its messages over the relay, take partIsAServer
-// and the exception that rests on it out.
+// TestAMoveHoldsWhenTheLeaderOfAStoreStops and TestAMoveHoldsWhenTheLeaderOfAStoreStandsStill alone let a message come
+// after a later one of the same sender, where a server was away on its way. The session relay causes that also without a
+// move: it goes on with newer messages while an older one has no answer, and sends the older one again later. Once no
+// session gets its messages over the relay, take partIsAServer and the exception that rests on it out.
 func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
 	t.Parallel()
-	p := startHubOn(t, roles.GroupListener, hubServers, hubServers, func(servers []string) string { return strings.Join(servers, ",") })
+	p := startHubOn(t, roles.GroupListener, hubServers, hubServers, everyServer)
+	p.movesWithoutALeader(t, func(leader string, awaitNext func(nats.JetStreamContext)) (comesBack func()) {
+		server := p.cluster.Servers[p.cluster.Member(leader)]
+		server.Stop(t)
+		return func() {
+			awaitNext(p.stream)
+			server.Start(t)
+		}
+	}, duringTheCopying, insideTheStop)
+}
+
+func TestAMoveHoldsWhenTheLeaderOfAStoreStandsStill(t *testing.T) {
+	t.Parallel()
+	for _, place := range []placeOfAnOutage{duringTheCopying, insideTheStop} {
+		t.Run(place.name, func(t *testing.T) {
+			t.Parallel()
+			p, servers := startHubOfProcesses(t)
+			p.movesWithoutALeader(t, func(leader string, awaitNext func(nats.JetStreamContext)) (comesBack func()) {
+				at := slices.IndexFunc(servers, func(server *testnats.HubProcess) bool { return server.Name() == leader })
+				admin, err := testnats.ConnectSeed(t, servers[(at+1)%len(servers)].URL(), p.adminSeed)
+				require.NoError(t, err)
+				stream, err := admin.JetStream()
+				require.NoError(t, err)
+				goesOn := servers[at].Freeze(t)
+				return func() {
+					defer admin.Close()
+					awaitNext(stream)
+					goesOn()
+				}
+			}, place)
+		})
+	}
+}
+
+func (p *programs) movesWithoutALeader(t *testing.T, stops func(leader string, awaitNext func(nats.JetStreamContext)) (comesBack func()), at ...placeOfAnOutage) {
+	t.Helper()
 	p.awaitEveryCopy(t)
-	p.reconnects = true
+	p.reconnects, p.canStop = true, true
 	admin, err := testnats.ConnectSeed(t, p.hub, p.adminSeed, keepsTrying)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -113,18 +150,28 @@ func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
 	b.outlives(t, b.helper.listeners, func(at rolemove.Decision) func() {
 		stream := streamOf(at.Actions[0])
 		leader := testnats.AwaitStreamLeader(t, p.stream, stream, "").Cluster.Leader
-		server := p.cluster.Servers[p.cluster.Member(leader)]
 		t.Logf("%s leads %s and stops", leader, stream)
-		server.Stop(t)
+		comesBack := stops(leader, func(asks nats.JetStreamContext) {
+			next := testnats.AwaitStreamLeader(t, asks, stream, leader).Cluster.Leader
+			t.Logf("%s leads %s in its place", next, stream)
+		})
 		return func() {
-			testnats.AwaitStreamLeader(t, p.stream, stream, leader)
-			server.Start(t)
+			comesBack()
 			p.awaitEveryCopy(t)
 			p.awaitReady(t, "the role service", p.serviceURL)
+			p.awaitStores(t, b.here.role)
 			p.awaitReady(t, "the listener", p.listener.URL)
 			p.awaitReady(t, "the second listener", b.second.listener.URL)
+			for _, listener := range []*programs{p, b.second} {
+				for _, role := range []string{b.here.role, b.there.role} {
+					testwait.Until(t, "a listener to say again who holds "+role, func() (string, bool) {
+						status, body := listener.lookup(t, role)
+						return fmt.Sprintf("%d %s", status, body), status == http.StatusOK
+					})
+				}
+			}
 		}
-	}, duringTheCopying, insideTheStop)
+	}, at...)
 }
 
 // TestAGroupServesAgainWhenItsMoverDiesInTheStop starts no other mover until the group serves again. The replicas of the
@@ -353,6 +400,19 @@ var (
 	}}
 )
 
+func (p *programs) awaitStores(t *testing.T, role string) {
+	t.Helper()
+	asks := p.newDispatch(t)
+	testwait.Until(t, "the role service to have its stores again", func() (string, bool) {
+		message, err := asks.ask(t, asks.question(t, role))
+		if err != nil {
+			return err.Error(), false
+		}
+		answer, err := native.DecodeRoleLeaseRead(message.Data)
+		return fmt.Sprintf("%+v %v", answer, err), err == nil && answer.Result != native.LeaseResultUnavailable
+	})
+}
+
 func beginsTheStop(d rolemove.Decision) bool {
 	return d.Actions[0].Kind == rolemove.ActionNote && d.Actions[0].Note.Record.Side == roles.GroupMoving
 }
@@ -380,7 +440,7 @@ func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(at rol
 				}
 				return false
 			})
-			t.Logf("the mover to the %s ends: %q %s", goal, end.End, end.Cause)
+			t.Logf("the mover to the %s ends at %s: %q %s", goal, time.Now().UTC().Format("05.000"), end.End, end.Cause)
 			require.Contains(t, []rolemove.EndReason{"", rolemove.EndDone, rolemove.EndStops, rolemove.EndUnanswered, rolemove.EndHolderLost}, end.End, "%s", end.Cause)
 			require.False(t, end.End == rolemove.EndDone && end.Alarm, "%s", end.Cause)
 		}

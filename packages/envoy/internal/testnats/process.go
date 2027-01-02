@@ -342,9 +342,9 @@ func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, stati
 // tells the others of each new route, and they dial the address that it gives: each gives one where
 // nothing listens, since a route made that way would pass by the relay. Each also has a route to itself,
 // which it drops: JetStream starts in no cluster whose server has none.
-func StartCalloutHubProcesses(t testing.TB, binary string, keys CalloutKeys, through func(server, address string) string, static ...StaticUser) []*HubProcess {
+func StartCalloutHubProcesses(t testing.TB, binary string, keys CalloutKeys, through func(server, address string) string, static ...StaticUser) HubProcesses {
 	t.Helper()
-	hubs := make([]*HubProcess, 3)
+	hubs := make(HubProcesses, 3)
 	listens, routes := make([]string, len(hubs)), make([]string, len(hubs))
 	for i := range hubs {
 		hubs[i] = newHubProcess(t, binary)
@@ -361,6 +361,34 @@ func StartCalloutHubProcesses(t testing.TB, binary string, keys CalloutKeys, thr
 		awaitSeed(t, h.url, keys.ServiceSeed)
 	}
 	return hubs
+}
+
+// HubProcesses is a hub whose servers are processes of their own.
+type HubProcesses []*HubProcess
+
+// Size is how many servers the hub has.
+func (hubs HubProcesses) Size() int { return len(hubs) }
+
+// AwaitInterest returns once each server passes a message on subject on.
+func (hubs HubProcesses) AwaitInterest(t testing.TB, subject string) {
+	t.Helper()
+	for _, h := range hubs {
+		testwait.Eventually(t, h.name+" to hold interest in "+subject, func() bool { return h.holdsInterest(t, subject) })
+	}
+}
+
+func (h *HubProcess) holdsInterest(t testing.TB, subject string) bool {
+	t.Helper()
+	var own natsserver.Subsz
+	h.readMonitor(t, "/subsz?subs=1&limit=100000", &own)
+	if slices.ContainsFunc(own.Subs, func(sub natsserver.SubDetail) bool { return natsserver.SubjectsCollide(sub.Subject, subject) }) {
+		return true
+	}
+	var list natsserver.Routez
+	h.readMonitor(t, "/routez?subs=1", &list)
+	return slices.ContainsFunc(list.Routes, func(route *natsserver.RouteInfo) bool {
+		return slices.ContainsFunc(route.Subs, func(sub string) bool { return natsserver.SubjectsCollide(sub, subject) })
+	})
 }
 
 func (h *HubProcess) Name() string { return h.name }
