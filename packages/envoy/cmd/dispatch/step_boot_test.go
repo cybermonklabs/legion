@@ -550,6 +550,9 @@ func TestAPassReceiptForAnotherBuildReleasesNoWait(t *testing.T) {
 	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassPersonNodesFromRecords, bID); err != nil {
 		t.Fatal(err)
 	}
+	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassDeliveredLinksRemoval, bID); err != nil {
+		t.Fatal(err)
+	}
 
 	unlock := holdServingRegistry(t, db)
 	const waiterName = "receipt-build-b-waiter"

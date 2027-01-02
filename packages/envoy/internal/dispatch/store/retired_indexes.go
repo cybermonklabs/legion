@@ -100,6 +100,14 @@ var retiredIndexes = []retiredIndex{{
 }, {
 	schema:                "public",
 	table:                 "graph_tuples",
+	name:                  "graph_tuples_person_nodes_in",
+	replacement:           "graph_tuples_person_ties_in",
+	replacementDefinition: "CREATE INDEX %I ON public.graph_tuples USING btree (to_kind, to_id, kind, from_kind, from_id, seq DESC) INCLUDE (asserted) WHERE ((to_kind = 'person'::text) AND (kind = ANY (ARRAY['alias_of'::text, 'authored_by'::text])))",
+	definition:            "CREATE INDEX %I ON public.graph_tuples USING btree (to_kind, to_id, kind, from_kind, from_id, seq DESC) INCLUDE (asserted) WHERE (((to_kind = 'session'::text) AND (kind = 'delivered_to'::text)) OR ((to_kind = 'person'::text) AND (kind = ANY (ARRAY['alias_of'::text, 'authored_by'::text]))))",
+	build:                 "(to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted) where (to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
+}, {
+	schema:                "public",
+	table:                 "graph_tuples",
 	name:                  "graph_tuples_once",
 	replacement:           "graph_tuples_repeat_key",
 	replacementDefinition: graphTuplesRepeatKey,

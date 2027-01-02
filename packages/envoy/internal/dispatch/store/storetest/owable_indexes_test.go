@@ -71,7 +71,7 @@ func TestDropOwableIndexesDropsEachOwableIndex(t *testing.T) {
 func TestAnOwableIndexThatStandsFailsTheOpenUnderTheVariable(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	const standingIndex = "public.graph_tuples_person_nodes_in"
+	const standingIndex = "public.graph_tuples_person_ties_in"
 	withTheIndex := func() *store.Store {
 		t.Helper()
 		database := Open(t)

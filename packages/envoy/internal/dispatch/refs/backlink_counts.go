@@ -376,7 +376,7 @@ func TupleKinds() []string {
 // one node, in one read of an index that leads with the far end and one sort of what that read
 // reaches. Four indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
 // graph_tuples_current_in and graph_tuples_requirement_check_in key the far end, then the near
-// end, for the graph's own reads into a node, and graph_tuples_person_nodes_in for a person's list
+// end, for the graph's own reads into a node, and graph_tuples_person_ties_in for a person's list
 // of nodes, under predicates of literals: kinds of node and those reads' own tests of kinds; this
 // read writes toKind as a literal, so the planner reads through one of those where its callers'
 // narrow proves its test and it costs less. Its rows

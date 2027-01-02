@@ -20,6 +20,7 @@ const (
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
 	PassPersonNodesFromRecords      = "person-nodes-from-records"
+	PassDeliveredLinksRemoval       = "delivered-links-removal"
 	PassParentStatusRepair          = "parent-status-repair"
 	PassProjectOwners               = "project-owners"
 	PassDashboardAssets             = "dashboard-assets"
@@ -147,6 +148,9 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		{name: PassPersonNodesFromRecords, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
 			args:  []any{PassPersonNodesFromRecords, build.ReleaseBuild}},
+		{name: PassDeliveredLinksRemoval, table: "release_pass_receipts",
+			query: releasePassReceiptQuery,
+			args:  []any{PassDeliveredLinksRemoval, build.ReleaseBuild}},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},

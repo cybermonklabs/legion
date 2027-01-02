@@ -1314,9 +1314,9 @@ var laterGraphTuplesIndexes = []requiredGraphIndex{
 		keys: "source_event, " + repeatDigest(""), predicate: "source_event <> 0",
 	},
 	{
-		name: "graph_tuples_person_nodes_in", table: "graph_tuples",
+		name: "graph_tuples_person_ties_in", table: "graph_tuples",
 		keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted",
-		predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
+		predicate: "to_kind = 'person' and kind in ('alias_of', 'authored_by')",
 	},
 	{
 		name: "graph_tuples_placed_in", table: "graph_tuples",

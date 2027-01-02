@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const graphTuplesPersonNodesInVersion = 20261231110458
+const graphTuplesPersonTiesInVersion = 20270102235000
 
 const owedByALeftoverLine = "dispatch: recorded an index build as owed: an invalid index of its name stands; the background job drops it and builds it"
 
@@ -36,7 +36,7 @@ const (
 const indexBuildJobOffSetting = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
 
 // An operator's command migrates under the index build budget (openMigratedWithoutBlockSchema): on
-// a clone of the migrated template whose record of graph_tuples_person_nodes_in's marked build is
+// a clone of the migrated template whose record of graph_tuples_person_ties_in's marked build is
 // deleted, on which an INVALID index of that name stands in place of the built one, as a build
 // cancelled in mid-build leaves one, and no transaction is open, envoy-dispatch rebuild-refs,
 // which opens through openMigrated and writes nothing there, exits 0 with that build's version
@@ -52,16 +52,16 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	migrations := loadStoreMigrations(t)
-	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == graphTuplesPersonNodesInVersion })
+	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == graphTuplesPersonTiesInVersion })
 	if at < 0 {
-		t.Fatalf("the store's migrations hold no version %d", graphTuplesPersonNodesInVersion)
+		t.Fatalf("the store's migrations hold no version %d", graphTuplesPersonTiesInVersion)
 	}
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, "drop index graph_tuples_person_nodes_in"); err != nil {
-		t.Fatalf("drop graph_tuples_person_nodes_in, which the template built: %v", err)
+	if _, err := database.Pool.Exec(ctx, "drop index graph_tuples_person_ties_in"); err != nil {
+		t.Fatalf("drop graph_tuples_person_ties_in, which the template built: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "delete from schema_migrations where version = $1", graphTuplesPersonNodesInVersion); err != nil {
-		t.Fatalf("delete the record of %d: %v", graphTuplesPersonNodesInVersion, err)
+	if _, err := database.Pool.Exec(ctx, "delete from schema_migrations where version = $1", graphTuplesPersonTiesInVersion); err != nil {
+		t.Fatalf("delete the record of %d: %v", graphTuplesPersonTiesInVersion, err)
 	}
 	databaseURL := databaseURLOf(t, database)
 	pending, err := store.CheckVersions(ctx, databaseURL)
@@ -71,7 +71,7 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	if want := migrations[at].Name; !slices.Equal(pending.Pending, []string{want}) {
 		t.Fatalf("the database has %v still to apply, want %s alone", pending.Pending, want)
 	}
-	leftover := leaveAnInvalidIndex(t, database, "graph_tuples_person_nodes_in", "create index concurrently graph_tuples_person_nodes_in on graph_tuples (to_kind, to_id)")
+	leftover := leaveAnInvalidIndex(t, database, "graph_tuples_person_ties_in", "create index concurrently graph_tuples_person_ties_in on graph_tuples (to_kind, to_id)")
 
 	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "rebuild-refs")
 	t.Logf("rebuild-refs:\n%s", out)
@@ -83,16 +83,16 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 		t.Fatalf("read the versions the database has still to apply after the command: %v", err)
 	}
 	if len(check.Pending) != 0 {
-		t.Errorf("after rebuild-refs the database has %v still to apply, want %d recorded and none", check.Pending, graphTuplesPersonNodesInVersion)
+		t.Errorf("after rebuild-refs the database has %v still to apply, want %d recorded and none", check.Pending, graphTuplesPersonTiesInVersion)
 	}
 	var oid uint32
 	var valid bool
 	if err := database.Pool.QueryRow(ctx, `select i.indexrelid, i.indisvalid from pg_index i
-		where i.indexrelid = to_regclass('public.graph_tuples_person_nodes_in') and i.indrelid = 'public.graph_tuples'::regclass`).Scan(&oid, &valid); err != nil {
-		t.Fatalf("read graph_tuples_person_nodes_in on graph_tuples from pg_index: %v", err)
+		where i.indexrelid = to_regclass('public.graph_tuples_person_ties_in') and i.indrelid = 'public.graph_tuples'::regclass`).Scan(&oid, &valid); err != nil {
+		t.Fatalf("read graph_tuples_person_ties_in on graph_tuples from pg_index: %v", err)
 	}
 	if oid != leftover || valid {
-		t.Errorf("graph_tuples_person_nodes_in is oid %d, valid %t; want the INVALID leftover %d still standing, the build owed", oid, valid, leftover)
+		t.Errorf("graph_tuples_person_ties_in is oid %d, valid %t; want the INVALID leftover %d still standing, the build owed", oid, valid, leftover)
 	}
 	var lines []dispatchlog.Line
 	for _, line := range dispatchlog.ServerLines(out) {
@@ -100,7 +100,7 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 			lines = append(lines, line)
 		}
 	}
-	if want := logLine(owedByALeftoverLine, "index", "public.graph_tuples_person_nodes_in", "table", "public.graph_tuples"); len(lines) != 1 || !want.holds(lines[0]) {
+	if want := logLine(owedByALeftoverLine, "index", "public.graph_tuples_person_ties_in", "table", "public.graph_tuples"); len(lines) != 1 || !want.holds(lines[0]) {
 		t.Errorf("rebuild-refs logged %q; want one line of %s", rawLines(lines), want)
 	}
 }

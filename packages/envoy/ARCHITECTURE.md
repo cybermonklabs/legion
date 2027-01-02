@@ -2520,8 +2520,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A comment reached a session where `event_recipients` holds the session for an event about the comment and `published_destinations` of that event names it, or where an attempt in `comment_deliveries` says that it reached the session.
   A sent or a queued attempt says so by its state, and `reached_at` says it of an attempt that failed after it had reached its session.
   A trigger of the database sets `reached_at` at each write of an attempt and never takes it back, so nothing that fails later takes a comment off a list.
-  No program reads the graph's link `delivered_to`.
-  The server still writes it, because the release before this one reads it.
+  The graph holds no link of a delivery: the release pass `delivered-links-removal` deletes each `delivered_to` of an earlier release before the server serves.
+  In an answer, `delivered_to` is only the name of the relation between a person and a node that they received.
 
 - Only `person_nodes_bring` writes the rows and the counts: the triggers on `graph_tuples`, `comments`, `artifacts`, `event_recipients`, `event_delivery_state` and `comment_deliveries` note what it has to read again, for the commit of the writing transaction, and the release pass `person-nodes-from-records` calls it for what was stored before the triggers.
   Each of the two records of a copy, its row of `event_recipients` and its name in `published_destinations`, can come first, in a transaction of its own.
@@ -2541,7 +2541,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Only a delivery to a session that the reader sees puts a node on the list, in its rows, its total and the relations of a row: otherwise the list would say that the person has an agent that the reader may not see.
   Such a reader sees no session that has neither an owner nor a project on record, so its tie does not count for them.
   Each page reads the whole list, so a person's longest list takes such a reader seconds, on every page.
-  The sessions and what the person wrote come from `graph_tuples_person_nodes_in` alone, because a person has hundreds of thousands of such ties and a visit to the table for each takes longer from disk than a statement may run.
+  The sessions and what the person wrote come from `graph_tuples_person_ties_in` alone, because a person has hundreds of thousands of such ties and a visit to the table for each takes longer from disk than a statement may run.
   A column that this read needs and the index lacks brings those visits back.
   While the index is missing, a step can read every tie of the person: a person with a few hundred sessions waits a little longer, and the longest list runs past the limit of a statement.
 

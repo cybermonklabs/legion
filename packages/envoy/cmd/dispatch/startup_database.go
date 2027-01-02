@@ -187,6 +187,7 @@ func (startup *startupState) openDatabase() {
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
 			{personNodesReleasePass, "dispatch: bring person_nodes to what the records of deliveries say"},
+			{deliveredLinksReleasePass, "dispatch: remove the links of deliveries from the graph"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)

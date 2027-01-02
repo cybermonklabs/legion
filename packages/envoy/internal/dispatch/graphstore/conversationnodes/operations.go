@@ -54,8 +54,8 @@ const (
 // same write placed under that parent, and a move without it after every node under the parent, but
 // a move to the parent the node already has, without it, changes nothing.
 // Every op but create may take the node's revision, and a revision that is not the node's current
-// one refuses the write. For a comment each revision from its last change on is taken, because a
-// delivery of it or a follower of its thread gives it a later revision and changes nothing a move
+// one refuses the write. For a comment each revision from its last change on is taken, because the
+// release before gave a comment a later revision for a delivery of it, which changes nothing a move
 // reads. A text or set by a writer without approve that names none, where no
 // earlier op of the write named the node's revision, is refused the same way when it would replace
 // a value whose newest tuple a person's act that held approve wrote: an agent never replaces a
@@ -298,9 +298,9 @@ type nodeRevision struct {
 	changed *int64
 }
 
-// named says whether an op that names revision may write the node. A delivery of a comment and a follower of its thread are
-// no change of the comment, and a tuple that recorded one can be deleted, so a comment takes each revision from its last
-// change on.
+// named says whether an op that names revision may write the node. A reader can hold a revision that the release before took
+// from a delivery of the comment. That was no change of the comment, and its tuple is deleted, so a comment takes each revision
+// from its last change on.
 func (r nodeRevision) named(revision string) bool {
 	if r.changed == nil {
 		return revision == r.current

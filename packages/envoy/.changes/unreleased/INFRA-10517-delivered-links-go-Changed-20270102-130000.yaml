@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The graph no longer holds a link `delivered_to` for a delivery of a comment. The release pass
+  `delivered-links-removal` of `envoy-dispatch migrate` deletes the stored ones in batches while the
+  release before still serves, and `/readyz` names `pass delivered-links-removal` until it has ended.
+  The records of each delivery stay in `event_recipients` and `comment_deliveries`. The answers of a
+  person's list still name the relation `delivered_to`. The revision of a comment is the one of its
+  last change, and a delivery gives it no later one. The index `graph_tuples_person_ties_in` takes
+  the place of `graph_tuples_person_nodes_in`, which a worker drops once the new one is built.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10517

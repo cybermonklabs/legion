@@ -122,13 +122,13 @@ func TestThePersonNodesVisitNoRepeatedTie(t *testing.T) {
 }
 
 // TestThePersonNodesReadTheirTiesFromOneIndex holds a person's sessions and what the person wrote to
-// graph_tuples_person_nodes_in alone, with no visit to the table, in the plan
+// graph_tuples_person_ties_in alone, with no visit to the table, in the plan
 // that PostgreSQL makes under the server's own settings: a visit for each of them is most of what the
 // longest list costs from disk. Without the index each is visited, which is the test's control.
 func TestThePersonNodesReadTheirTiesFromOneIndex(t *testing.T) {
 	t.Parallel()
 	const sessions, deliveries, written, others = 20, 50, 200, 10_000
-	const index = "graph_tuples_person_nodes_in"
+	const index = "graph_tuples_person_ties_in"
 	person := newTiedPerson(t, sessions, deliveries, written)
 	apitest.SeedExec(t, person.database, "the ties of other people", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)

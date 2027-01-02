@@ -301,6 +301,7 @@ var releasePassFixtures = []releasePassFixture{
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
 	{"person-nodes-from-records", `update release_pass_receipts set pass = 'person-nodes-fill' where pass = 'person-nodes-from-records'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-from-records'", "pass person-nodes-from-records"},
+	{"delivered-links-removal", `delete from release_pass_receipts where pass = 'delivered-links-removal'`, "release_pass_receipts", "insert", "new.pass = 'delivered-links-removal'", "pass delivered-links-removal"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},
@@ -819,6 +820,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`:   true,
 				`select done from workflow_step_fill where singleton`:                                     true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'person-nodes-from-records'`: true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'delivered-links-removal'`:   true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:      seeded,
 				`select not exists(select 1 from projects where owner is null)`:                           true,
 			} {

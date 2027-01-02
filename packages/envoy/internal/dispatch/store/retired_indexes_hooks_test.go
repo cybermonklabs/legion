@@ -72,7 +72,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		store := openTestStore(t)
 		ctx := t.Context()
 		wantDropped := withReplacedIndexes(retiredGraph)
-		replacements := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.comments_artifact_created", "public.user_threads_login_thread_part", "public.graph_tuples_repeat_key"}
+		replacements := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.comments_artifact_created", "public.user_threads_login_thread_part", "public.graph_tuples_person_ties_in", "public.graph_tuples_repeat_key"}
 		checkReplacedIndexes := func(wantReplaced bool) {
 			t.Helper()
 			for _, name := range withReplacedIndexes() {
@@ -135,6 +135,8 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 			allBut("public.comments_artifact_id"), []string{"public.comments_artifact_id"}},
 		{"marks of a thread", "user_threads", "public.user_threads_login_thread_project", "user_threads_login_thread_part", "public.comments_artifact_id", "public.comments_artifact_created", "thread_id",
 			allBut("public.user_threads_login_thread_project"), []string{"public.user_threads_login_thread_project"}},
+		{"ties of a person", "graph_tuples", "public.graph_tuples_person_nodes_in", "graph_tuples_person_ties_in", "public.user_threads_login_thread_project", "public.user_threads_login_thread_part", "seq",
+			allBut("public.graph_tuples_person_nodes_in"), []string{"public.graph_tuples_person_nodes_in"}},
 		{"once", "graph_tuples", "public.graph_tuples_once", "graph_tuples_repeat_key", "public.graph_tuples_value_once", "public.user_threads_unread_covering", "source_event, seq",
 			slices.Concat([]string{retiredGraph}, narrowIndexes), repeatKeyIndexes},
 		{"value once", "graph_tuples", "public.graph_tuples_value_once", "graph_tuples_repeat_key", "public.graph_tuples_once", "public.user_threads_unread_covering", "source_event, seq",

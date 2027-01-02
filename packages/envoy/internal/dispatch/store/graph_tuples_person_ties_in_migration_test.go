@@ -11,23 +11,22 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-const personNodesInIndexVersion = 20261231110458
+const personTiesInIndexVersion = 20270102235000
 
-func TestThePersonNodesInIndexBuildHoldsOffNoWriteOfGraphTuples(t *testing.T) {
+func TestThePersonTiesInIndexBuildHoldsOffNoWriteOfGraphTuples(t *testing.T) {
 	t.Parallel()
-	tie := func(comment, kind, toKind, to string) string {
+	tie := func(comment, kind string) string {
 		return fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ('comment', '%s', '%s', '%s', '%s', now(), '{"kind":"user","id":"alice"}', 0)`, comment, kind, toKind, to)
+			values ('comment', '%s', '%s', 'person', 'alice', now(), '{"kind":"user","id":"alice"}', 0)`, comment, kind)
 	}
 	requireTheConcurrentBuildHoldsOffNoWrite(t, concurrentBuild{
-		version: personNodesInIndexVersion, index: "graph_tuples_person_nodes_in", table: "graph_tuples",
+		version: personTiesInIndexVersion, index: "graph_tuples_person_ties_in", table: "graph_tuples",
 		seed: []string{
-			tie("comment-1", "delivered_to", "session", "session-1"),
-			tie("comment-1", "authored_by", "person", "alice"),
-			tie("comment-1", "alias_of", "person", "alice"),
+			tie("comment-1", "authored_by"),
+			tie("comment-1", "alias_of"),
 		},
-		older:  []string{tie("comment-2", "delivered_to", "session", "session-1")},
-		beside: tie("comment-3", "authored_by", "person", "alice"),
+		older:  []string{tie("comment-2", "authored_by")},
+		beside: tie("comment-3", "authored_by"),
 	})
 }
 

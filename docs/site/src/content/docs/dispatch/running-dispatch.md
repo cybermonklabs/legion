@@ -630,6 +630,7 @@ order:
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass person-nodes-from-records` (while this build's receipt is missing),
+  `pass delivered-links-removal` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -2035,7 +2036,7 @@ files and configuration that its servers will use:
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the copy of what messages say about their writers,
    the workflow step order fill, the workflow task attempt keys fill,
-   the `person_nodes` fill,
+   the `person_nodes` fill, the removal of the graph's links of deliveries,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
    are outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -2466,6 +2467,10 @@ What most of the release passes leave, and how some of them fail:
   A `removed` above `removed_direct_posts` means that a comment left the list of a person who had received it: compare that person's rows with `comment_reached_sessions` before you go on.
   The fill ends with a vacuum of the tables and records a receipt in `release_pass_receipts` for this build.
   Where an earlier build has a receipt, the pass writes no row and records this build's receipt alone.
+- The pass `delivered-links-removal` deletes each link `delivered_to` of the graph, which earlier releases wrote for each delivery of a comment.
+  The records of the deliveries, `event_recipients` and `comment_deliveries`, stay, and a person's list comes from them.
+  It deletes 1,000 links at a time, each batch in a transaction of its own, and passes over a link that another transaction holds until that one has ended.
+  A run that stops halfway goes on with the links that are left.
 - The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) is no release pass, but a data-only restore with the triggers on needs it once more.
   Such a restore can store a row before the item whose project the row takes.
   Most such rows stay closed, and the fill repairs them.

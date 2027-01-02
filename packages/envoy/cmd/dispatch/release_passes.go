@@ -43,6 +43,7 @@ const (
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	personNodesReleasePass
+	deliveredLinksReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
@@ -111,6 +112,17 @@ var releasePasses = [...]releasePass{
 				}
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFromRecords, env.Build)
+		},
+	},
+	deliveredLinksReleasePass: {
+		Name: readiness.PassDeliveredLinksRemoval,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			removed, err := store.RemoveDeliveredLinks(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			slog.Info("dispatch: removed the links of deliveries from the graph", "pass", readiness.PassDeliveredLinksRemoval, "links", removed)
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDeliveredLinksRemoval, env.Build)
 		},
 	},
 	parentStatusReleasePass: {
