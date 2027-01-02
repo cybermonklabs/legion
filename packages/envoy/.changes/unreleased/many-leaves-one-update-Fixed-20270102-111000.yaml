@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When many readers of a document leave another server process at once, a page no longer loses its connection.
+  Each reader that left used to reach every page as a message of its own, and a page whose queue was full was closed.
+  All the readers that leave together now reach a page as one message.
+time: 2027-01-02T11:10:00Z
+custom:
+  Issue: INFRA-6469
