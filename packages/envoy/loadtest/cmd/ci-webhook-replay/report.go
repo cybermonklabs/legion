@@ -23,15 +23,30 @@ func report(args []string, stdout io.Writer) int {
 	phasesPath := flags.String("phases", "", "the run's marks: name, event and time, tab separated")
 	backlogPath := flags.String("backlog", "", "the offline backlog's JSON: messages, by_kind, last_sequence")
 	limit := flags.Int64("stream-max-bytes", 0, "the stream's byte limit")
+	headsPath := flags.String("heads", "", "the heads that each phase sends, as window writes them")
+	viewsPath := flags.String("views", "", "the merge window's views at the end: the pull request's number and the time of its last write, tab separated")
+	ordinary := flags.Int64("ordinary-per-second", 0, "how many CI events a second the 1x phase sends")
+	tripPath := flags.String("round-trips", "", "the round trips that trip measured")
 	out := flags.String("out", "", "where the report's JSON goes")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if *samplesPath == "" || *phasesPath == "" || *backlogPath == "" || *limit <= 0 || *out == "" {
-		fmt.Fprintln(stdout, "UNKNOWN: report needs -samples, -phases, -backlog, -stream-max-bytes and -out")
+	if *samplesPath == "" || *phasesPath == "" || *backlogPath == "" || *limit <= 0 || *headsPath == "" || *viewsPath == "" || *ordinary <= 0 || *tripPath == "" || *out == "" {
+		fmt.Fprintln(stdout, "UNKNOWN: report needs -samples, -phases, -backlog, -stream-max-bytes, -heads, -views, -ordinary-per-second, -round-trips and -out")
 		return 2
 	}
-	result, err := reduce(*samplesPath, *phasesPath, *backlogPath, *limit)
+	var result reportResult
+	load := loadSent{ordinary: *ordinary}
+	var err error
+	if load.runs, err = readHeads(*headsPath); err == nil {
+		load.views, err = readViews(*viewsPath)
+	}
+	if err == nil {
+		result, err = reduce(*samplesPath, *phasesPath, *backlogPath, *limit, load)
+	}
+	if err == nil {
+		result.RoundTrips, err = readRoundTrips(*tripPath)
+	}
 	var unknown unknownError
 	if errors.As(err, &unknown) {
 		fmt.Fprintln(stdout, "UNKNOWN: "+string(unknown))
@@ -78,7 +93,8 @@ type sample struct {
 		} `json:"ack_floor"`
 	} `json:"consumer"`
 	Stream struct {
-		Bytes *int64 `json:"bytes"`
+		Bytes   *int64 `json:"bytes"`
+		LastSeq *int64 `json:"last_seq"`
 	} `json:"stream"`
 	Live *liveSnapshot `json:"live"`
 	at   time.Time
@@ -101,6 +117,17 @@ type phaseFigures struct {
 	AppliedPerSecond float64        `json:"applied_per_second"`
 	ParkedPerSecond  float64        `json:"parked_per_second"`
 	BatchP99         map[string]any `json:"batch_p99"`
+	HeadsSent        int64          `json:"heads_sent"`
+	LeastViews       int64          `json:"least_views"`
+	ViewsWritten     int64          `json:"views_written"`
+	ViewWaits        *viewWaits     `json:"view_waits"`
+	MostWaiting      int64          `json:"most_waiting"`
+}
+
+type viewWaits struct {
+	Noted   float64 `json:"noted"`
+	Counted float64 `json:"counted"`
+	Over10s float64 `json:"over_10s"`
 }
 
 type lagPoint struct {
@@ -129,12 +156,155 @@ type reportResult struct {
 	StreamBytesMax     int64                   `json:"stream_bytes_max"`
 	StreamFillMax      float64                 `json:"stream_fill_max"`
 	PeakCatchupSeconds *float64                `json:"peak_catchup_seconds"`
+	MostWaitingAfter   *int64                  `json:"most_waiting_after_catchup"`
 	Rebind             rebind                  `json:"rebind"`
+	RoundTrips         []roundTrip             `json:"round_trips"`
+	NotedHeads         *notedHeads             `json:"noted_heads"`
+}
+
+type noted struct {
+	Heads         float64 `json:"heads"`
+	OldestSeconds float64 `json:"oldest_seconds"`
+}
+
+type notedHeads struct {
+	Peak noted `json:"peak"`
+	End  noted `json:"end"`
+}
+
+func leastViews(heads int64) int64 { return (7*heads + 9) / 10 }
+
+type loadSent struct {
+	runs     map[string]sentRun
+	views    []viewWritten
+	ordinary int64
+}
+
+type sentRun struct{ first, heads, pulls int64 }
+
+type viewWritten struct {
+	number int64
+	at     time.Time
+}
+
+func readHeads(path string) (map[string]sentRun, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, unknownError("the heads that each phase sends cannot be read: " + err.Error())
+	}
+	sent := map[string]sentRun{}
+	for line := range strings.Lines(string(body)) {
+		var phase string
+		var run sentRun
+		if n, err := fmt.Sscanf(line, "%s\t%d\t%d\t%d", &phase, &run.first, &run.heads, &run.pulls); err != nil || n != 4 {
+			return nil, unknownError(fmt.Sprintf("%q names no phase with its first head, its heads and those with a pull request", line))
+		}
+		sent[phase] = run
+	}
+	return sent, nil
+}
+
+func readViews(path string) ([]viewWritten, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, unknownError("the merge window's views cannot be read: " + err.Error())
+	}
+	var views []viewWritten
+	for line := range strings.Lines(string(body)) {
+		number, stamp, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		view := viewWritten{}
+		if view.number, err = strconv.ParseInt(number, 10, 64); err == nil {
+			view.at, err = stampOf(stamp)
+		}
+		if err != nil {
+			return nil, unknownError(fmt.Sprintf("%q is no pull request's number with the time of its view: %v", line, err))
+		}
+		views = append(views, view)
+	}
+	return views, nil
+}
+
+func (l loadSent) viewsWritten(run sentRun, start, end time.Time) (written int64) {
+	for _, view := range l.views {
+		if head := view.number - 1; head >= run.first && head < run.first+run.heads && !view.at.Before(start) && !view.at.After(end) {
+			written++
+		}
+	}
+	return written
+}
+
+func readRoundTrips(path string) ([]roundTrip, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, unknownError("the measured round trips cannot be read: " + err.Error())
+	}
+	defer file.Close()
+	var measured []roundTrip
+	for lines := json.NewDecoder(file); ; {
+		var one roundTrip
+		if err := lines.Decode(&one); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, unknownError("the measured round trips are not JSON: " + err.Error())
+		}
+		measured = append(measured, one)
+	}
+	if len(measured) == 0 {
+		return nil, unknownError("no round trip was measured")
+	}
+	return measured, nil
+}
+
+func notedBy(samples []sample) *notedHeads {
+	var held *notedHeads
+	for _, s := range samples {
+		heads, ok := metric(s.Metrics, "envoy_dispatch_ci_intake_noted_heads")
+		if !ok {
+			continue
+		}
+		oldest, _ := metric(s.Metrics, "envoy_dispatch_ci_intake_oldest_noted_head_seconds")
+		if held == nil {
+			held = &notedHeads{}
+		}
+		held.Peak = noted{Heads: max(held.Peak.Heads, heads), OldestSeconds: max(held.Peak.OldestSeconds, oldest)}
+		held.End = noted{Heads: heads, OldestSeconds: oldest}
+	}
+	return held
+}
+
+func waitsBetween(before, after string) *viewWaits {
+	const name = "envoy_dispatch_ci_intake_view_wait_seconds"
+	left, right := buckets(before, name), buckets(after, name)
+	if _, held := right[10]; !held {
+		return nil
+	}
+	counted := right[math.Inf(1)] - left[math.Inf(1)]
+	const gauge = "envoy_dispatch_ci_intake_noted_heads"
+	first, okFirst := metric(before, gauge)
+	last, okLast := metric(after, gauge)
+	if !okFirst || !okLast {
+		return nil
+	}
+	return &viewWaits{Noted: counted + last - first, Counted: counted, Over10s: counted - (right[10] - left[10])}
+}
+
+const (
+	caughtUpVerdict = "caught_up_within_10m_of_10x"
+	catchUpSamples  = 3
+)
+
+func (s sample) waiting() (events int64) {
+	for _, n := range []*int64{s.Consumer.NumPending, s.Consumer.NumAckPending} {
+		if n != nil {
+			events += *n
+		}
+	}
+	return events
 }
 
 func stampOf(s string) (time.Time, error) { return time.Parse(time.RFC3339Nano, s) }
 
-func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportResult, error) {
+func reduce(samplesPath, phasesPath, backlogPath string, limit int64, load loadSent) (reportResult, error) {
 	samples, err := readSamples(samplesPath)
 	if err != nil {
 		return reportResult{}, err
@@ -162,7 +332,8 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 		return t, nil
 	}
 
-	result := reportResult{Phases: map[string]phaseFigures{}, Verdicts: map[string]string{}}
+	result := reportResult{Phases: map[string]phaseFigures{}, Verdicts: map[string]string{}, NotedHeads: notedBy(samples)}
+	viewed := true
 	for _, p := range [][2]string{{"1x", "1x"}, {"10x", "10x"}, {"1x-after", "1x-after"}, {"live", "live-sampled"}} {
 		name := p[0]
 		start, err := mark(p[1], "start")
@@ -198,11 +369,33 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 			*c.into = (after - before) / elapsed
 		}
 		figures.BatchP99 = p99(first.Metrics, last.Metrics)
+		figures.ViewWaits = waitsBetween(first.Metrics, last.Metrics)
 		if figures.BatchP99 == nil {
 			return reportResult{}, unknownError(fmt.Sprintf("the apply histogram is missing or empty in phase %s", name))
 		}
+		runs := []string{name}
+		if name == "live" {
+			runs = []string{"offline", "live"}
+			if start, err = mark("rebind", "start"); err != nil {
+				return reportResult{}, err
+			}
+		}
+		for _, name := range runs {
+			run := load.runs[name]
+			if run.pulls <= 0 {
+				return reportResult{}, unknownError(fmt.Sprintf("nothing says how many heads the run %s sends", name))
+			}
+			figures.HeadsSent += run.pulls
+			figures.ViewsWritten += load.viewsWritten(run, start, end)
+		}
+		for _, s := range in {
+			figures.MostWaiting = max(figures.MostWaiting, s.waiting())
+		}
+		figures.LeastViews = leastViews(figures.HeadsSent)
 		result.Phases[name] = figures
+		viewed = viewed && figures.ViewWaits != nil && figures.ViewWaits.Counted >= float64(figures.LeastViews) && figures.ViewsWritten >= figures.LeastViews
 	}
+	result.Verdicts["window_views_in_each_phase"] = verdict(viewed)
 
 	for _, s := range samples {
 		lag, okLag := metric(s.Metrics, "envoy_dispatch_ci_intake_lag_messages")
@@ -223,7 +416,10 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 	if err != nil {
 		return reportResult{}, err
 	}
-	result.Verdicts["lag_zero_within_10m_of_10x"] = "FAIL"
+	result.Verdicts[caughtUpVerdict] = "FAIL"
+	var lastOf10x *int64
+	var caught time.Time
+	inRow := 0
 	for _, s := range samples {
 		if s.at.Before(peak) || s.at.After(peak.Add(10*time.Minute)) {
 			continue
@@ -232,13 +428,34 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 		if !okBound || s.Consumer.NumPending == nil || s.Consumer.NumAckPending == nil {
 			return reportResult{}, unknownError(fmt.Sprintf("a sample at %s, within 10 minutes of the 10x end, holds no bound gauge, no broker pending count or no acknowledgement-pending count", s.Time))
 		}
+		if lastOf10x == nil {
+			if lastOf10x = s.Stream.LastSeq; lastOf10x == nil {
+				return reportResult{}, unknownError(fmt.Sprintf("the sample at %s, the first after the 10x end, does not hold the stream's last sequence", s.Time))
+			}
+		}
 		lag, _ := metric(s.Metrics, "envoy_dispatch_ci_intake_lag_messages")
-		if lag == 0 && bound == 1 && *s.Consumer.NumPending == 0 && *s.Consumer.NumAckPending == 0 {
-			seconds := s.at.Sub(peak).Seconds()
+		if bound != 1 || s.Consumer.AckFloor.StreamSeq < *lastOf10x || lag > float64(load.ordinary) || s.waiting() > load.ordinary {
+			inRow = 0
+			continue
+		}
+		if inRow++; inRow == 1 {
+			caught = s.at
+		}
+		if inRow == catchUpSamples {
+			seconds := caught.Sub(peak).Seconds()
 			result.PeakCatchupSeconds = &seconds
-			result.Verdicts["lag_zero_within_10m_of_10x"] = "PASS"
+			result.Verdicts[caughtUpVerdict] = "PASS"
 			break
 		}
+	}
+	if result.PeakCatchupSeconds != nil {
+		var most int64
+		for _, s := range samples {
+			if s.Phase == "1x-after" && !s.at.Before(caught) {
+				most = max(most, s.waiting())
+			}
+		}
+		result.MostWaitingAfter = &most
 	}
 
 	bind, err := mark("rebind", "start")
@@ -386,10 +603,10 @@ func counter(text, name string) (float64, bool) {
 
 var bucketBound = regexp.MustCompile(`le="([^"]+)"`)
 
-func buckets(text string) map[float64]float64 {
+func buckets(text, name string) map[float64]float64 {
 	out := map[float64]float64{}
 	for _, line := range strings.Split(text, "\n") {
-		if !strings.HasPrefix(line, "envoy_dispatch_ci_intake_apply_seconds_bucket{") {
+		if !strings.HasPrefix(line, name+"_bucket{") {
 			continue
 		}
 		fields := strings.Fields(line)
@@ -408,7 +625,8 @@ func buckets(text string) map[float64]float64 {
 }
 
 func p99(before, after string) map[string]any {
-	left, right := buckets(before), buckets(after)
+	const name = "envoy_dispatch_ci_intake_apply_seconds"
+	left, right := buckets(before, name), buckets(after, name)
 	inf := math.Inf(1)
 	if _, ok := right[inf]; !ok {
 		return nil

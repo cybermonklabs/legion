@@ -85,7 +85,7 @@ func TestEachRecipientRowNamesTheCommentOfItsEvent(t *testing.T) {
 	for _, kind := range contracts.DispatchEventTypes {
 		id := uuid.NewString()
 		named := "id"
-		if kind == model.CommentAccepted.Type() || kind == model.CommentWithdrawn.Type() {
+		if kind == model.CommentAccepted.Type() || kind == model.CommentWithdrawn.Type() || kind == model.CommentWritten.Type() {
 			named = "comment_id"
 		}
 		payload := `{"` + named + `": "` + id + `"}`

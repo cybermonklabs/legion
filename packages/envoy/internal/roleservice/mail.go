@@ -12,14 +12,14 @@ import (
 )
 
 const (
-	copyHeader = "Envoy-Role-Copy"
+	copyHeader = "Envoy-Role-Record"
 	endLead    = time.Hour
 )
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
 	return &rolemailbox.Box{
-		Store: stores.Mail, Barrier: native.RoleMailboxPrefix + "hold.barrier", Now: options.Now, MaxAge: rolelease.CopyAge, Skew: ClockLimit,
-		Lead: endLead, PageBytes: stores.MaxAnswer - native.RolePageMetadataMaxBytes, Fits: pageBytes, Ended: options.Signals.endedBy,
+		Store: stores.Mail, Now: options.Now, MaxAge: rolelease.CopyAge, Skew: ClockLimit, Lead: endLead,
+		PageBytes: stores.MaxAnswer - native.RolePageMetadataMaxBytes, Fits: pageBytes, Ended: options.Signals.endedBy,
 		Note: func(c rolemailbox.Copy) (string, error) {
 			record, err := copyRecord(c)
 			if err != nil {
