@@ -158,17 +158,17 @@ func (s *Server) StartSearch(ctx context.Context, parameters SearchParameters) (
 	return parameters, nil
 }
 
-func (s *Server) BeginMeaningScan(ctx context.Context) (pgx.Tx, error) {
+func (s *Server) BeginMeaningScan(ctx context.Context) (pgx.Tx, searchSeen, error) {
 	bound, _ := s.SearchBounds(ctx)
-	return s.BeginSearchScan(ctx, searchMeaningScan, bound)
+	return s.beginSearchScan(ctx, searchMeaningScan, bound, true)
 }
 
 func (s *Server) BeginKeywordRead(ctx context.Context, parameters SearchParameters, bound time.Duration) (pgx.Tx, error) {
 	return s.BeginSearchScan(ctx, parameters.readScan(searchKeywordScan), bound)
 }
 
-func (s *Server) BeginMeaningRead(ctx context.Context, parameters SearchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.BeginSearchScan(ctx, append(slices.Clip(parameters.readScan(searchMeaningScan)), store.AllowIdleSetting(bound)), bound)
+func (s *Server) BeginMeaningRead(ctx context.Context, parameters SearchParameters, bound time.Duration) (pgx.Tx, searchSeen, error) {
+	return s.beginSearchScan(ctx, append(slices.Clip(parameters.readScan(searchMeaningScan)), store.AllowIdleSetting(bound)), bound, true)
 }
 
 func (p SearchParameters) readScan(scan []string) []string {
@@ -212,12 +212,15 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 	return append(settings, scan...)
 }
 
-func (s *Server) setSearchScanAtACut(ctx context.Context, tx pgx.Tx, settings []string) error {
+func (s *Server) setSearchScanAtACut(ctx context.Context, tx pgx.Tx, settings []string, seen *searchSeen) error {
 	batch := &pgx.Batch{}
 	for _, setting := range settings {
 		if setting != searchIndexCacheOff {
 			batch.Queue(setting)
 		}
+	}
+	if seen != nil {
+		queueSearchSeen(batch, seen)
 	}
 	err := s.SendInOneTrip(ctx, tx, batch).Close()
 	if err != nil {
@@ -227,24 +230,45 @@ func (s *Server) setSearchScanAtACut(ctx context.Context, tx pgx.Tx, settings []
 }
 
 func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
+	tx, _, err := s.beginSearchScan(ctx, scan, bound, false)
+	return tx, err
+}
+
+func (s *Server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration, seeing bool) (pgx.Tx, searchSeen, error) {
 	settings := searchScanSettings(scan, bound)
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.Deps.Store.Pool.Snapshot(ctx)
-		if err != nil {
-			return nil, err
+	var seen *searchSeen
+	if seeing {
+		seen = &searchSeen{}
+	}
+	read := func() searchSeen {
+		if seen == nil {
+			return searchSeen{}
 		}
-		if err := s.setSearchScanAtACut(ctx, tx, settings); err != nil {
-			return nil, err
-		}
-		return tx, nil
+		return *seen
 	}
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
-		return nil, err
+		return nil, searchSeen{}, err
 	}
-	if _, err := tx.Exec(ctx, strings.Join(settings, "; ")); err != nil {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		if err := s.setSearchScanAtACut(ctx, tx, settings, seen); err != nil {
+			return nil, searchSeen{}, err
+		}
+		return tx, read(), nil
+	}
+	if seen == nil {
+		_, err = tx.Exec(ctx, strings.Join(settings, "; "))
+	} else {
+		batch := &pgx.Batch{}
+		for _, setting := range settings {
+			batch.Queue(setting)
+		}
+		queueSearchSeen(batch, seen)
+		err = tx.SendBatch(ctx, batch).Close()
+	}
+	if err != nil {
 		_ = tx.Rollback(context.WithoutCancel(ctx))
-		return nil, err
+		return nil, searchSeen{}, err
 	}
-	return tx, nil
+	return tx, read(), nil
 }

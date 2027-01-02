@@ -72,6 +72,7 @@ go_library(
         "search_rerank_passage.go",
         "search_rows.go",
         "search_scope.go",
+        "search_seen_projects.go",
         "search_shared_reads.go",
         "search_statements.go",
         "search_status_comment.go",

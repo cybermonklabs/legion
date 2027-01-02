@@ -166,7 +166,7 @@ func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVec
 	q := &meaningQueue{
 		s: s.Server, parameters: parameters, arms: arms,
 		window: searchSince, form: parameters.projectScope(),
-		readProjects: readProjects,
+		readProjects: parameters.seen.within(readProjects),
 		onePro:       parameters.Project != "", deadline: deadline, clock: parameters.boundClock(), identity: identity,
 		rows: map[*meaningVectorArmKind]*meaningArmRows{},
 	}
