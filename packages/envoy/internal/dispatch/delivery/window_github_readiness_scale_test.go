@@ -731,6 +731,13 @@ func startReadinessLoop(t *testing.T, r *WindowReconcile, lease string, loop fun
 	return clock
 }
 
+// TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree: a sibling holds the sweep's lease at the
+// first sweep, one minute into a five-minute period. The sweep that the lease refused tries again
+// at the start of the next period, not five minutes after the refusal, and once the sibling has
+// given the lease back it reads.
+//
+// Fails where a refused sweep waits five minutes from its refusal, which leaves most of the next
+// period unread when the sibling has ended.
 func TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)
@@ -761,8 +768,8 @@ func TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree(t *testing.T) {
 		t.Fatal("a sweep covered the repository while the sibling held its lease")
 	}
 	release()
-	second := first.Add(windowReadinessSweepInterval)
-	clock.AwaitArmedAt(t, "the sweep after the skipped one", second)
+	second := first.Truncate(windowReadinessSweepInterval).Add(windowReadinessSweepInterval)
+	clock.AwaitArmedAt(t, "the sweep at the start of the period after the skipped one", second)
 	clock.Set(second)
 	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
 	if !covered() {
@@ -1004,4 +1011,86 @@ func TestAReadinessReadAtStartWhoseLeaseIsHeldElsewhereIsTriedAgainUntilItsConte
 	clock.AwaitArmedAt(t, "the wait that the end of the context cuts short", clock.Now().Add(4*time.Second))
 	stop()
 	testwait.Receive(t, "the end of the read at start", ended)
+}
+
+// TestTheReadinessScheduleAfterAReadAtStartLeftToASiblingWaitsOneInterval: at start a sibling
+// holds the sweep's lease, and each readiness repository already holds coverage, so the read at
+// start ends without a read of its own. The sibling then gives the lease back. The schedule's first
+// sweep is one interval after the start, as where the read at start read each repository.
+//
+// Fails where the schedule takes a repository this process has not read as due at once, which reads
+// each repository again just after the sibling read it.
+func TestTheReadinessScheduleAfterAReadAtStartLeftToASiblingWaitsOneInterval(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set github_readiness_complete_at = clock_timestamp()
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	release := holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
+	ended, released := make(chan struct{}, 1), make(chan struct{})
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go func() {
+			r.readGitHubReadinessAtStart(ctx, leases)
+			first := r.nextReadinessRead()
+			ended <- struct{}{}
+			select {
+			case <-released:
+			case <-ctx.Done():
+				return
+			}
+			r.runGitHubReadinessSweep(ctx, leases, first)
+		}()
+	})
+	testwait.Receive(t, "the end of the read at start", ended)
+	release()
+	close(released)
+	clock.AwaitArmedAt(t, "the first sweep one interval after the start", windowTestStart.Add(windowReadinessSweepInterval))
+	if reads := slices.DeleteFunc(loggedRecords(&buffer), func(record map[string]any) bool {
+		return record["msg"] != "dispatch: merge window readiness census"
+	}); len(reads) != 0 {
+		t.Fatalf("the schedule read %v before its first sweep; want no read until one interval after the start", reads)
+	}
+}
+
+// TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart: the read at start of acme/widgets
+// begins at the start of the test's clock, and the schedule takes over two minutes later, as where
+// that read took two minutes. The schedule's first sweep is five minutes after the read at start
+// began, not five minutes after the schedule took over.
+//
+// Fails where the schedule holds its next sweep a whole interval from the moment it takes over,
+// which puts its first sweep as late as the read at start took.
+func TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ended, handoff := make(chan struct{}, 1), make(chan struct{})
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go func() {
+			r.readGitHubReadinessAtStart(ctx, leases)
+			ended <- struct{}{}
+			select {
+			case <-handoff:
+			case <-ctx.Done():
+				return
+			}
+			r.runGitHubReadinessSweep(ctx, leases, r.nextReadinessRead())
+		}()
+	})
+	testwait.Receive(t, "the end of the read at start", ended)
+	if readinessCoverage(t, r) == nil {
+		t.Fatal("control: the read at start recorded no coverage")
+	}
+	clock.Set(windowTestStart.Add(2 * time.Minute))
+	close(handoff)
+	clock.AwaitArmedAt(t, "the first sweep five minutes after the read at start began", windowTestStart.Add(windowReadinessSweepInterval))
 }

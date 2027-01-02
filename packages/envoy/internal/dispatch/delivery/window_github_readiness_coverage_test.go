@@ -674,15 +674,17 @@ func TestGitHubReadinessStampOutlastsTheBound(t *testing.T) {
 // acme/other, the second repository, on another installation, still ends complete, and it reads
 // again once the sweep's interval has passed, while GitHub still holds acme/widgets. GitHub then
 // holds that second read of acme/other, and answers acme/widgets: the first read of acme/widgets
-// ends complete, and it does not read again, though its interval has passed and acme/other still
-// reads, because every first read of the sweep has ended. Once GitHub answers acme/other, the
-// sweep ends. The GitHub client times its requests on a clock of its own that stands still, so
-// the move of the sweep's clock adds no pacing wait.
+// ends complete, and it does not read again, though its interval has passed, because every first
+// read of the sweep has ended. The sweep then ends at once, with no error, and cuts short the
+// second read of acme/other, which GitHub still holds, so that read holds no later sweep either.
+// acme/other stays due from its first read. The GitHub client times its requests on a clock of its
+// own that stands still, so the move of the sweep's clock adds no pacing wait.
 //
 // Fails where the sweep reads its repositories one after the other, where it reads a repository
-// again only in a later sweep, which starts after the slowest read of this one, or where a read
-// that runs after every first read has ended lets another repository read again, which can keep
-// a sweep, and its lease, from ever ending.
+// again only in a later sweep, which starts after the slowest read of this one, where a read that
+// runs after every first read has ended lets another repository read again, which can keep a
+// sweep, and its lease, from ever ending, or where the sweep waits for a second read to end, which
+// lets a slow second read hold each other repository's next read.
 func TestGitHubReadinessSlowRepositoryHoldsNoOther(t *testing.T) {
 	t.Parallel()
 	const slow, fast = "acme/widgets", "acme/other"
@@ -746,16 +748,14 @@ func TestGitHubReadinessSlowRepositoryHoldsNoOther(t *testing.T) {
 		t.Fatalf("%d complete reads of %s while GitHub held it; want none", n, slow)
 	}
 	answerSlow()
-	testwait.Until(t, "the end of the first read of "+slow+" while GitHub holds "+fast, func() (int, bool) {
-		n := complete(slow)
-		return n, n >= 1
-	})
-	answerFast()
-	if err := testwait.Receive(t, "the end of the sweep", done); err != nil {
-		t.Errorf("the sweep returned %v; want every read complete", err)
+	if err := testwait.Receive(t, "the end of the sweep while GitHub still holds the second read of "+fast, done); err != nil {
+		t.Errorf("the sweep returned %v; want no error, as each first read was complete", err)
 	}
-	if got, want := []int{complete(slow), complete(fast)}, []int{1, 2}; !slices.Equal(got, want) {
+	if got, want := []int{complete(slow), complete(fast)}, []int{1, 1}; !slices.Equal(got, want) {
 		t.Errorf("complete reads of %s and %s: %v; want %v", slow, fast, got, want)
+	}
+	if due := r.readinessDue(fast); !due.Equal(next) {
+		t.Errorf("%s is due at %v after the sweep cut its second read short; want %v, five minutes after its first read began", fast, due, next)
 	}
 }
 
