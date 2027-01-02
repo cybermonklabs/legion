@@ -652,6 +652,7 @@
 //packages/envoy/internal/dispatch/agentstream:agentstream_test	medium	moderate	-
 //packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_4
+//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_51
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_4
 //packages/envoy/internal/dispatch/api/tests/sight:access_cases_test	medium	long	900	//packages/envoy/internal/dispatch/api/tests/access:access_cases_test
@@ -691,6 +692,7 @@
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:issues_test
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_19
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_55
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_52
 //packages/envoy/internal/dispatch/api/tests/issuestate:dispatch_cli_test	small	moderate	60	//packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_6
@@ -796,8 +798,6 @@
 //packages/envoy/internal/dispatch/docs:docs_test_shard_49	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_5	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_50	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_51	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_52	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_6	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_7	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_8	medium	moderate	300
