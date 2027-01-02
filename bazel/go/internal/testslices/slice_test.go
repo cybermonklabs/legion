@@ -215,6 +215,25 @@ func TestAnEditChangesTheSlicesThatUseIt(t *testing.T) {
 	}
 }
 
+func TestAnotherSeedGivesTheFilesOtherSlices(t *testing.T) {
+	t.Parallel()
+	var sources []source
+	for i := range 40 {
+		sources = append(sources, source{fmt.Sprintf("made_%d_test.go", i), fmt.Appendf(nil, "package shop\n\nimport \"testing\"\n\nfunc TestMade%d(t *testing.T) {}\n", i)})
+	}
+	first := cutAll(t, sources, request{families: shopFamilies})
+	second := cutAll(t, sources, request{families: shopFamilies, seed: "7"})
+	moved := 0
+	for i := range 40 {
+		if test := fmt.Sprintf("TestMade%d", i); sliceOf(t, first, test) != sliceOf(t, second, test) {
+			moved++
+		}
+	}
+	if moved == 0 {
+		t.Error("another seed moved none of 40 tests to another slice")
+	}
+}
+
 func TestATestStandsWithTheTestItStartsByName(t *testing.T) {
 	t.Parallel()
 	sources := shop(

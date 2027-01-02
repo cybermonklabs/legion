@@ -13,25 +13,51 @@ fi
 package=$2
 shift 2
 
-awk -v skipped="$*" '
+platform=" $(uname -s | tr '[:upper:]' '[:lower:]') unix gc cgo "
+case $(uname -m) in
+  x86_64) platform+="amd64 " ;;
+  aarch64 | arm64) platform+="arm64 " ;;
+esac
+
+holds() {
+  local rest=$1 value="" tag
+  while [[ $rest =~ [A-Za-z0-9_.]+ ]]; do
+    tag=${BASH_REMATCH[0]}
+    value+=${rest%%"$tag"*}
+    rest=${rest#*"$tag"}
+    if [[ $platform == *" $tag "* || $tag == go1.* ]]; then value+=1; else value+=0; fi
+  done
+  (($value$rest))
+}
+
+excluded=""
+while read -r file constraint; do
+  holds "$constraint" || excluded+=" $file"
+done < <(awk '
+  FNR == 1 { head = 1 }
+  /^package / { head = 0 }
+  head && /^\/\/go:build / { print FILENAME, substr($0, length("//go:build ") + 1) }
+' "$package"/*_test.go)
+
+awk -v skipped="$*" -v excluded="$excluded" '
   BEGIN {
     count = split(skipped, names, " ")
     for (i = 1; i <= count; i++) skip[names[i]] = 1
+    count = split(excluded, names, " ")
+    for (i = 1; i <= count; i++) off[names[i]] = 1
   }
-  FNR == 1 { constrained = 0 }
   FILENAME !~ /_test\.go$/ { held[$1]++; total++; next }
-  /^\/\/go:build / { constrained = 1 }
   /^func (Test|Fuzz|Example)([^a-z(][A-Za-z0-9_]*)?\(/ {
     name = $2
     sub(/\(.*/, "", name)
     if (name == "TestMain") next
-    if (declared[name] != "plain") declared[name] = constrained ? "constrained" : "plain"
+    if (declared[name] != "built") declared[name] = FILENAME in off ? "excluded" : "built"
   }
   END {
     for (name in declared) {
       wanted = name in skip ? 0 : 1
       found = held[name] + 0
-      if (found == wanted || wanted && !found && declared[name] == "constrained") continue
+      if (found == wanted || wanted && !found && declared[name] == "excluded") continue
       printf "%s is in %d slices, want %d\n", name, found, wanted
       bad++
     }

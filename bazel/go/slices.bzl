@@ -51,6 +51,7 @@ def _go_test_slice_impl(ctx):
     args.add("-out", cut[0].dirname)
     args.add("-tests", tests)
     args.add("-slice", str(ctx.attr.slice))
+    args.add("-seed=" + ctx.attr.seed)
     args.add_all(ctx.attr.families, before_each = "-slices")
     args.add_all(ctx.attr._tags[BuildSettingInfo].value, before_each = "-tag")
     args.add_all(ctx.attr.skip, before_each = "-skip")
@@ -74,6 +75,7 @@ go_test_slice = rule(
         "srcs": attr.label_list(allow_files = ["_test.go"], mandatory = True, doc = "The package's test files."),
         "families": attr.string_list(mandatory = True, doc = "The -slices argument of each family."),
         "skip": attr.string_list(doc = "The tests that other targets run."),
+        "seed": attr.string(doc = "The word that deals the files to the slices."),
         "slice": attr.int(mandatory = True, doc = "The slice, counted from 0 over all families."),
         "_tags": attr.label(default = "@rules_go//go/config:tags"),
         "_testslices": attr.label(default = "//bazel/go/internal/testslices", cfg = "exec", executable = True),
@@ -96,7 +98,7 @@ def slice_family(slices, needs = [], data = [], env = {}):
     """
     return struct(slices = slices, needs = needs, data = data, env = env)
 
-def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data = [], env = {}, tags = [], skip = [], case_caps = None, size = None, **kwargs):
+def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data = [], env = {}, tags = [], skip = [], seed = "", case_caps = None, size = None, **kwargs):
     """A Go test of `shards` shards, run from one test binary for each slice of its tests.
 
     Args:
@@ -111,6 +113,8 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
       env: variables of every shard.
       tags: the tags of every shard.
       skip: the tests that other targets run.
+      seed: the word that deals the test files to the slices. Another word can part long tests
+        that share a shard.
       case_caps: the label of the test's case cap fragment.
       size: each shard's size.
       **kwargs: passed to each Go test binary.
@@ -156,6 +160,7 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
                 testonly = True,
                 srcs = srcs,
                 families = given,
+                seed = seed,
                 skip = skip,
                 slice = number,
                 tags = ["manual"],

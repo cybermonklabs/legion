@@ -27,6 +27,7 @@ type request struct {
 	skip     []string
 	families []family
 	slice    int
+	seed     string
 }
 
 type family struct {
@@ -76,7 +77,7 @@ func sliceSources(sources []source, want request) ([]source, error) {
 	for _, name := range want.skip {
 		delete(pkg.tests, name)
 	}
-	place := pkg.place(want.families)
+	place := pkg.place(want.families, want.seed)
 	roots := pkg.always()
 	for _, test := range pkg.tests {
 		if place[test.test] == want.slice {
@@ -308,7 +309,7 @@ func (p *testPackage) needs(decl *declaration) []*declaration {
 	return needs
 }
 
-func (p *testPackage) place(families []family) map[string]int {
+func (p *testPackage) place(families []family, seed string) map[string]int {
 	parent := map[string]string{}
 	var root func(string) string
 	root = func(file string) string {
@@ -353,7 +354,7 @@ func (p *testPackage) place(families []family) map[string]int {
 			first += earlier.slices
 		}
 		sum := fnv.New64a()
-		sum.Write([]byte(key))
+		sum.Write([]byte(seed + key))
 		place[name] = first + int(sum.Sum64()%uint64(families[index].slices))
 	}
 	return place

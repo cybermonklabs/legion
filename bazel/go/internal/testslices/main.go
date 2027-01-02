@@ -14,6 +14,7 @@
 // Each -slices gives a family of slices: a count, and after a = the package-qualified names, such as
 // testbuild.EnvoyBinary, that send a test which reaches one of them there. The first family takes the
 // other tests. A test that starts another by its name (-test.run=^TestX$) stands in one slice with it.
+// Another -seed gives the files other slices.
 package main
 
 import (
@@ -58,6 +59,7 @@ func runFile(name string, stderr io.Writer) error {
 	out := flags.String("out", "", "the directory that takes the files")
 	tests := flags.String("tests", "", "the file that takes the names of the slice's tests")
 	flags.IntVar(&want.slice, "slice", 0, "the slice to write, counted from 0")
+	flags.StringVar(&want.seed, "seed", "", "a word that the hash of each file's name starts with")
 	flags.Func("tag", "a build tag of the test binary", func(tag string) error {
 		want.tags = append(want.tags, tag)
 		return nil

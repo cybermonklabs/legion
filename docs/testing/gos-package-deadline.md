@@ -173,6 +173,7 @@ Each binary is compiled from the test files cut down to one slice of the tests a
 The tests of one file are in one slice, unless some of them start a server program of another package: those are in a slice whose shards have these programs.
 `//packages/daemon:go_vet_e2e` still checks it without the detector.
 A test you add, rename or delete lands in a shard with no edit of any list.
+When long tests share a shard and it comes near its deadline, another `seed` of `daemon_test` deals the files to other slices.
 A helper that the cut leaves out of a slice by mistake fails that slice's compile, and `daemon_test_slices_test` checks that each test is in one slice.
 [Find the shard for a daemon case in an unfiltered run's test outputs](running-tests-with-bazel.md#case-time-caps).
 Each shard has its own PostgreSQL and NATS servers.
