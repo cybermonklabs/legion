@@ -717,7 +717,7 @@ type rig struct {
 	commandsMu            sync.Mutex
 	commands              map[claim.Token][]shimwire.Frame
 	wanted                map[claim.Token]bool
-	holdStart             <-chan struct{}
+	holdStart, holdFrames <-chan struct{}
 	adoptions             map[string][]shimwire.LauncherAdopt
 	poolRefuses           atomic.Bool
 	legacyCredentialHello bool
@@ -725,6 +725,8 @@ type rig struct {
 	leakCheckInstalled    bool
 	refuseLeakCheck       string
 	silentLeakCheck       bool
+	hangsUp               bool
+	silentStart           atomic.Bool
 	causelessLeakCheck    bool
 	deafLauncher          bool
 	wrapLauncherConn      func(claim.Token, net.Conn) net.Conn
@@ -1901,10 +1903,24 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				g.commands = map[claim.Token][]shimwire.Frame{}
 			}
 			g.commands[token] = append(g.commands[token], frame)
-			holdStart := g.holdStart
+			holdStart, holdFrames := g.holdStart, g.holdFrames
 			g.commandsMu.Unlock()
+			if holdFrames != nil {
+				select {
+				case <-holdFrames:
+				case <-g.ctx.Done():
+					return
+				}
+			}
+			if _, asked := frame.(shimwire.LauncherRefreshGitHub); asked && g.hangsUp {
+				_ = client.Close()
+				return
+			}
 			switch command := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherRefreshGitHub:
+				if _, start := frame.(shimwire.LauncherStart); start && g.silentStart.Load() {
+					continue
+				}
 				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
 					select {
 					case <-holdStart:

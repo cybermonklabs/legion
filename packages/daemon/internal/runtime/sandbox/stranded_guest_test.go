@@ -20,31 +20,33 @@ import (
 // LEGION-300 after the adoption, so the launch was refused (runtime.ErrLaunchOfLeftTree), and the launch's
 // read of the warm pod again failed, so settleRefusedAdoption neither labelled it for that tree nor deleted it.
 // The warm pod keeps the issue's label and carries no tree's.
-func (g *rig) strandedGuest() *sandbox {
-	g.t.Helper()
-	guest := g.awaitReadyGuests(1)[0]
-	var unread atomic.Bool
-	g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-		if !unread.Load() || a.(k8stesting.GetAction).GetName() != guest.Name {
-			return false, nil, nil
-		}
-		return true, nil, errors.New("the API server did not answer")
+func strandedGuest(t *testing.T) (*rig, *sandbox) {
+	t.Helper()
+	var unread atomic.Pointer[string]
+	g := newWarmRig(t, 1, func(g *rig, _ *Options) {
+		g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+			if name := unread.Load(); name == nil || a.(k8stesting.GetAction).GetName() != *name {
+				return false, nil, nil
+			}
+			return true, nil, errors.New("the API server did not answer")
+		})
 	})
+	guest := g.awaitReadyGuests(1)[0]
 	g.homeOf(testTree, testTree)
 	g.store.afterHomeRead(func() {
 		g.homeOf(testTree, "LEGION-300")
-		unread.Store(true)
+		unread.Store(&guest.Name)
 	})
 	g.launcher(rootToken)
 	if _, err := g.r.Spawn(g.ctx, rootSpec(g.t)); !errors.Is(err, runtime.ErrLaunchOfLeftTree) {
 		g.t.Fatalf("a launch whose issue moved after it adopted a warm pod = %v, want %v", err, runtime.ErrLaunchOfLeftTree)
 	}
-	unread.Store(false)
+	unread.Store(nil)
 	s := g.sandbox(guest.Name)
 	if s == nil || s.UID != guest.UID || s.Labels[labelIssue] != labelValue(testTree) || s.Labels[labelTree] != "" {
 		g.t.Fatalf("the warm pod after the refused launch whose read of it failed = %+v, want uid %s with the issue's label and no tree's", s, guest.UID)
 	}
-	return s
+	return g, s
 }
 
 // sweepStored runs the orphan sweep once the runtime's store holds the Sandbox named name as the API server does.
@@ -87,8 +89,7 @@ func TestTheOrphanSweepSettlesAWarmPodAnIssueAdoptedThatNoLaunchSettled(t *testi
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			g := newWarmRig(t, 1)
-			guest := g.strandedGuest()
+			g, guest := strandedGuest(t)
 			g.homeOf(testTree, row.home)
 			if row.held {
 				release, err := g.r.lockPod(g.ctx, guest.Name)
@@ -141,8 +142,7 @@ func TestANextLaunchWhoseTreeLabelTheAdoptedWarmPodRefusesDoesNotTryThatWarmPodA
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			g := newWarmRig(t, 1)
-			guest := g.strandedGuest()
+			g, guest := strandedGuest(t)
 			answer := row.answer(t)
 			var failing atomic.Bool
 			var failed atomic.Int32
@@ -199,8 +199,7 @@ func TestANextLaunchWhoseTreeLabelTheAdoptedWarmPodRefusesDoesNotTryThatWarmPodA
 // the next moment: the launch writes nothing on it and fails as for a warm pod that is gone.
 func TestALaunchWritesNothingOnAnotherWarmPodUnderTheNameOfTheOneItsIssueAdopted(t *testing.T) {
 	t.Parallel()
-	g := newWarmRig(t, 1)
-	guest := g.strandedGuest()
+	g, guest := strandedGuest(t)
 	const another = types.UID("uid-another-warm-pod")
 	var made atomic.Bool
 	g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {

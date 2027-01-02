@@ -48,7 +48,7 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 		stopped := make(chan error, 1)
 		go func() {
 			if attempt == 1 {
-				stopped <- r.stopIssuedChild(ctx, rootToken, "pod", 7, errors.New("lost Start reply"))
+				stopped <- r.stopIssuedChild(ctx, ctx, rootToken, "pod", 7, errors.New("lost Start reply"))
 				return
 			}
 			stopped <- retry(ctx)
@@ -158,7 +158,9 @@ func stopUnansweredStart(r *Runtime) <-chan error {
 	launch, endLaunch := context.WithCancel(context.Background())
 	endLaunch()
 	stopped := make(chan error, 1)
-	go func() { stopped <- r.stopIssuedChild(launch, rootToken, "pod", 7, errors.New("lost Start reply")) }()
+	go func() {
+		stopped <- r.stopIssuedChild(launch, context.Background(), rootToken, "pod", 7, errors.New("lost Start reply"))
+	}()
 	return stopped
 }
 
