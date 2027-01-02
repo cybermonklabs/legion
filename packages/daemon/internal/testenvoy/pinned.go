@@ -14,9 +14,12 @@ const (
 	PinnedRelease  = "legion-envoy-v36.7.0"
 )
 
+// Task E c-silence fixture (INFRA-9487, production-intended settings): the rig's NATS users take the grants of the
+// composed candidate itself, which carry the delivery gate's, the feed receipts' and the native task's subjects that
+// envoy-infra-v10.130.0 (0fb5a4e54f900ac50764bae4c96562f185fb394c) lacks.
 const (
-	PinnedGrantsRevision = "0fb5a4e54f900ac50764bae4c96562f185fb394c"
-	PinnedGrantsRelease  = "envoy-infra-v10.130.0"
+	PinnedGrantsRevision = "85a7dac019dfbbb8b290eb619de9ed5c65011ba8"
+	PinnedGrantsRelease  = "task-e-composition"
 )
 
 const PinnedBuild = `CGO_ENABLED=0 go build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=` + PinnedRevision + `" -o <binary> ./cmd/listener`
