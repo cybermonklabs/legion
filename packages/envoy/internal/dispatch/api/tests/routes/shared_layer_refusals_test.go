@@ -182,7 +182,8 @@ func badValues(t *testing.T, route core.ApiRouteForTest) []badValue {
 // first.
 func TestEachRouteThatFollowsTheCasesNamesTheValueThatDoesNotFit(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	options, probeOf := admittedProbes(t)
+	_, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	walked, sent := 0, map[string]int{}
 	for _, route := range apptest.Table(false) {
 		if route.Version != core.ApiV2ForTest || !route.Decoded() || !followsTheCases(route) {
@@ -193,7 +194,7 @@ func TestEachRouteThatFollowsTheCasesNamesTheValueThatDoesNotFit(t *testing.T) {
 		route.Handler = func(http.ResponseWriter, *http.Request) { t.Errorf("the handler of %s ran", name) }
 		chain := api.ServerRouteHandlerForTest(served, route)
 		for _, value := range badValues(t, route) {
-			request := testserver.AsOfProbe(route, value.query, "")
+			request := probeOf(route, value.query)
 			if value.path != "" {
 				request.SetPathValue(value.input, value.path)
 			}
