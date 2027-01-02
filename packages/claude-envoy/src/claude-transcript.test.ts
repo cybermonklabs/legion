@@ -2493,7 +2493,7 @@ test("an SDK prompt of a `!` command's output's words restores as the prompt it 
   const restarted = liveView(configDir)
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
-}, 150_000)
+})
 
 test("an Envoy card in a history page after the ring evicts it is the frame drawn live, and a person's row of a card's shape stays the person's", async () => {
   const configDir = temp()

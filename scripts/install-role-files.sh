@@ -125,12 +125,19 @@ for source_key in legion superpowers compound-engineering; do
   done
 done
 
-# The skills of a directory that every role gets beside its own row.
 if [ -n "$shared_skills" ]; then
   [ -d "$shared_skills" ] || refuse "no directory of shared skills at $shared_skills"
   for entry in "$shared_skills"/*/; do
     [ -d "$entry" ] || refuse "$shared_skills holds no skill"
-    install_skill shared "$(basename "$entry")"
+    name=$(basename "$entry")
+    case "$role/$name" in
+      reviewer/*) ;;
+      */thermonuclear-*) continue ;;
+    esac
+    if jq -e --arg name "$name" 'any(.[]; index($name) != null)' <<< "$row" > /dev/null; then
+      refuse "the shared skill $name has the name of a skill in the row of $role"
+    fi
+    install_skill shared "$name"
   done
 fi
 

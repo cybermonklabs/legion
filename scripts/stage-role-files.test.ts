@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,9 +7,7 @@ import { pluginSkills } from "./plugin-skills";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const HOSTS = ["claude", "codex", "omp"];
-
-let work: string;
-let staged: string;
+const REVIEW_SKILLS = ["thermonuclear-code-quality", "thermonuclear-deep-review"];
 
 async function run(
   command: readonly string[],
@@ -26,14 +24,12 @@ async function run(
   return out.trim();
 }
 
-beforeAll(async () => {
-  work = mkdtempSync(join(tmpdir(), "stage-role-files-test-"));
-  staged = join(work, "role-files");
-  await run([join(REPO_ROOT, "scripts", "stage-role-files.sh"), staged], REPO_ROOT);
-}, 120_000);
+const work = mkdtempSync(join(tmpdir(), "stage-role-files-test-"));
+const staged = join(work, "role-files");
 afterAll(() => {
   rmSync(work, { recursive: true, force: true });
 });
+await run([join(REPO_ROOT, "scripts", "stage-role-files.sh"), staged], REPO_ROOT);
 
 test("each role has its row, the skills of the dispatch command and its task agents for each program", () => {
   const table = readSkillTable(REPO_ROOT);
@@ -46,7 +42,11 @@ test("each role has its row, the skills of the dispatch command and its task age
   const agents = readdirSync(join(REPO_ROOT, "packages", "pi-legion", "agents")).sort();
   for (const [role, row] of Object.entries(table)) {
     expect(readdirSync(join(staged, role)).sort(), role).toEqual(HOSTS);
-    const skills = [...new Set([...SKILL_SOURCE_KEYS.flatMap((key) => row[key]), ...shared])];
+    const skills = [
+      ...SKILL_SOURCE_KEYS.flatMap((key) => row[key]),
+      ...shared,
+      ...(role === "reviewer" ? REVIEW_SKILLS : []),
+    ];
     for (const host of HOSTS) {
       const files = join(staged, role, host);
       expect(readdirSync(join(files, "skills")).sort(), `${role}/${host}`).toEqual(skills.sort());
@@ -82,6 +82,5 @@ test.each(HOSTS)(
     );
     expect(printed?.[2]).toBe(head);
     expect(readFileSync(printed?.[1] as string, "utf8")).toContain("### Task 1: Say hello");
-  },
-  30_000
+  }
 );

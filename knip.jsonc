@@ -160,7 +160,7 @@
         "scripts/skill-scenarios/gh-standin.ts",
         "scripts/skill-scenarios/daemon-standin.ts",
         "scripts/skill-scenarios/dispatch-proxy.ts",
-        "scripts/skill-scenarios/served-parsers.ts",
+        "scripts/skill-scenarios/served-parsers.ts"
       ]
     },
     "packages/envoy-client": {

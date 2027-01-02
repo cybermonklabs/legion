@@ -54,7 +54,7 @@ const dispatchServer = useControllerDispatchServer();
 test.skipIf(skip || !dispatchStackEnabled)(
   "a controller receives Dispatch requests, peer messages and side turns",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(60_000);
     let stack: DispatchStack | undefined;
     const running = (): DispatchStack => {
       if (stack === undefined) throw new Error("the Dispatch stack did not start");
@@ -240,5 +240,5 @@ test.skipIf(skip || !dispatchStackEnabled)(
       return JSON.stringify(read).includes(commentReply) || undefined;
     });
   },
-  COLD_PANE_GUARD_MS
+  60_000
 );

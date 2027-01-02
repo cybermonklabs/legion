@@ -5,6 +5,7 @@ package daemon
 import (
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 )
 

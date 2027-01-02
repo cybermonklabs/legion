@@ -2,6 +2,10 @@
 
 package daemon
 
+import (
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
 type refusedRow struct {
 	id    int64
 	kind  record.OutboxKind

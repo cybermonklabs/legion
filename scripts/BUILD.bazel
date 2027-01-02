@@ -1024,7 +1024,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_stage_role_files",
-    size = "medium",
+    size = "small",
     srcs = ["stage-role-files.test.ts"],
     bun_args = ["scripts/stage-role-files.test.ts"],
     data = [

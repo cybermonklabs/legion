@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const rigSmokeTask = "Reply with the one word READY and nothing else. Call no tool."

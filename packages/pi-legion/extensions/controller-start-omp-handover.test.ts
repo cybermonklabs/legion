@@ -41,7 +41,7 @@ afterEach(async () => {
 test.skipIf(skip)(
   "an RPC abort stops the controller's start turn, and its startup card then starts a turn at once",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(60_000);
     let sid: string | undefined;
     const session = await startRpcController({
       onListener: (listened) => {
@@ -73,7 +73,7 @@ test.skipIf(skip)(
     );
     expect(session.turns).toHaveLength(2);
   },
-  COLD_PANE_GUARD_MS
+  60_000
 );
 
 test.skipIf(skip)(
