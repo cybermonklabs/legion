@@ -7,10 +7,12 @@ import {
   judge,
   LATE_CALL_STAYS,
   type Observation,
+  OTHER_END_UNSEEN,
   playSteps,
   removable,
   type ScheduleEntry,
   type StepOutcome,
+  topicIdentity,
 } from "./harness-invariants";
 import type { Arrival } from "./listener-model";
 
@@ -944,10 +946,13 @@ describe("no debt is lost", () => {
 describe("a limit that a guide names", () => {
   const DEBT = [["debt-applied", T]];
 
-  test.each([LATE_CALL_STAYS])("stands in its guide: $sentence", async ({ guide, sentence }) => {
-    const text = await Bun.file(new URL(`../../../${guide}`, import.meta.url)).text();
-    expect(text).toContain(sentence);
-  });
+  test.each([LATE_CALL_STAYS, OTHER_END_UNSEEN])(
+    "stands in its guide: $sentence",
+    async ({ guide, sentence }) => {
+      const text = await Bun.file(new URL(`../../../${guide}`, import.meta.url)).text();
+      expect(text).toContain(sentence);
+    }
+  );
 
   test("a topic that a late call of an ended process puts back stays until the next start, and not where the host looks for such a call", () => {
     const late = (
@@ -1004,6 +1009,61 @@ describe("a limit that a guide names", () => {
       ownCallUnanswered: DEBT,
       putBackByTheSameProcess: DEBT,
       putBackByTheNextProcess: DEBT,
+    });
+  });
+
+  test("a topic stays where another process left it by its own name and this one has not come back to the session since", () => {
+    const [BASE, WIDE] = [LEGACY, `${LEGACY}.>`];
+    const both = { named: [WIDE] };
+    const back: ScheduleEntry = { kind: "visit", process: "p2", outcome: "done" };
+    const left = (
+      parts: {
+        readonly limits?: Observation["limits"];
+        readonly leaver?: string;
+        readonly between?: readonly ScheduleEntry[];
+        readonly asked?: readonly ScheduleEntry[];
+        readonly sent?: readonly Arrival[];
+      } = {}
+    ) => {
+      const { leaver = "p1" } = parts;
+      return found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [BASE, WIDE], both),
+          ...(parts.asked ?? [act("follow", "p1", 1, [BASE], { named: [BASE] }), start("p2")]),
+          act("unfollow", leaver, 2, [BASE], { named: [BASE] }),
+          ...(parts.between ?? []),
+          act("unfollow", "p2", 4, [BASE, WIDE], both),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [BASE, WIDE]),
+          call(1, "p1", "subscribe", [BASE]),
+          call(2, leaver, "unsubscribe", [BASE]),
+          call(3, leaver === "p1" ? "p2" : "p1", "subscribe", [BASE, WIDE]),
+          call(4, "p2", "unsubscribe", [WIDE]),
+          ...(parts.sent ?? []),
+        ],
+        row: { topics: [AGENT, BASE] },
+        limits: parts.limits ?? [OTHER_END_UNSEEN],
+      });
+    };
+    const KEPT = [["debt-applied", topicIdentity(BASE)]];
+    expect({
+      unseen: left(),
+      hostWithoutTheLimit: left({ limits: [] }),
+      leftByTheSameProcess: left({ leaver: "p2" }),
+      cameBack: left({ between: [back] }),
+      askNotSeenEither: left({
+        asked: [start("p2"), act("follow", "p1", 1, [BASE], { named: [BASE] })],
+      }),
+      sentAndStillThere: left({ sent: [call(5, "p2", "unsubscribe", [BASE], { status: 503 })] }),
+    }).toEqual({
+      unseen: [],
+      hostWithoutTheLimit: KEPT,
+      leftByTheSameProcess: KEPT,
+      cameBack: KEPT,
+      askNotSeenEither: KEPT,
+      sentAndStillThere: KEPT,
     });
   });
 });

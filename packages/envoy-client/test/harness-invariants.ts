@@ -557,6 +557,45 @@ export const LATE_CALL_STAYS: NamedLimit = {
   },
 };
 
+function endedAsRead(
+  schedule: readonly ScheduleEntry[],
+  position: number,
+  hasReadSince: (act: Act | Removal, since: number) => boolean
+): readonly string[] {
+  const known = schedule
+    .slice(0, position + 1)
+    .filter(
+      (entry, at): entry is Act | Removal =>
+        isAct(entry) &&
+        (entry.process === schedule.at(position)?.process || hasReadSince(entry, at))
+    );
+  return endedTopics(known, livesOf(schedule)).at(-1) ?? [];
+}
+
+export const OTHER_END_UNSEEN: NamedLimit = {
+  guide: "packages/envoy-client/ARCHITECTURE.md",
+  sentence:
+    "Where another process left a topic by its own name, and this one has not come back to the session since, an unfollow of the wide form here leaves that topic followed.",
+  invariants: ["debt-applied"],
+  covers: ({ schedule, log }, removal, topic) => {
+    const cameBack = (_: Act | Removal, since: number): boolean =>
+      schedule
+        .slice(since, removal.position)
+        .some(
+          ({ kind, process }) =>
+            process === removal.process && (kind === "start" || kind === "visit")
+        );
+    const sent = log.some(
+      (arrival) =>
+        arrival.process === removal.process &&
+        arrival.op === "unsubscribe" &&
+        arrival.index >= removal.calls &&
+        names(arrival, topic)
+    );
+    return !sent && !holds(endedAsRead(schedule, removal.position, cameBack), topic);
+  },
+};
+
 function actsSettle({ schedule, drained }: Observation, report: Report): void {
   if (!drained) return;
   for (const entry of unsettled(schedule)) {

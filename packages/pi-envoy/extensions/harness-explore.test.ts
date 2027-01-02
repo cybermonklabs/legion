@@ -8,6 +8,7 @@ import {
   judge,
   LATE_CALL_STAYS,
   type MailView,
+  OTHER_END_UNSEEN,
   playSteps,
   recordStep,
   removable,
@@ -414,7 +415,7 @@ function openRun(run: number): ExploreRun {
           consumer: position,
         },
         mail: { frames: [...frames], cards: [...cards], answered: answered() },
-        limits: [LATE_CALL_STAYS],
+        limits: [LATE_CALL_STAYS, OTHER_END_UNSEEN],
         quiet,
         drained,
       };
@@ -548,6 +549,11 @@ describe("the explorer over Pi hosts in simulated processes", () => {
 
   test("a topic that the call of a killed process puts back after the next process left it is a limit that the guide names", async () => {
     const steps = ["p1:follow:team:hold", "kill:p1", "start", "p2:unfollow:issue"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
+  test("a topic that one process left by its own name, and the other one by its wide form without having read that, is a limit that the guide names", async () => {
+    const steps = ["p1:follow:base", "start", "p1:unfollow:base", "p2:unfollow:issue"];
     expect(await playSteps(await opening(1), steps)).toEqual([]);
   });
 
