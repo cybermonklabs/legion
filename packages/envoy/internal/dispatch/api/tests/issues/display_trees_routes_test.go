@@ -338,7 +338,7 @@ var plainTextFields = []plainTextField{
 	{issues.CheckInReminderView{}, "Text", plainUndrawn},
 	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
 	{apicheckins.CheckInReportFormViewForTest{}, "Title", plainIssueTitle},
-	{apicheckins.CheckInReportFormViewForTest{}, "Person", "it is a login"},
+	{apicheckins.CheckInReportFormViewForTest{}, "Person", "it is a person's name in the people list, or a login"},
 	{apicheckins.CheckInReportFormTaskForTest{}, "Name", "it is the first line of a task's text, which the form writes as plain text"},
 	{checkinreport.Report{}, "Overall", plainReportPart},
 	{checkinreport.Report{}, "Finished", plainReportPart},
