@@ -1,0 +1,16 @@
+packages/daemon/internal/daemon/basis_stays_scratch_dispatch_test.go
+packages/daemon/internal/daemon/composed_blocker_cutover_live_test.go
+packages/daemon/internal/daemon/composed_workflows_outside_close_live_test.go
+packages/daemon/internal/daemon/composed_workflows_outside_live_test.go
+packages/daemon/internal/daemon/composed_workflows_qualified_refs_live_test.go
+packages/daemon/internal/daemon/composed_workflows_take_live_test.go
+packages/daemon/internal/daemon/composed_workflows_whole_delivery_live_test.go
+packages/daemon/internal/daemon/frozen_approved_version_launch_live_test.go
+packages/daemon/internal/daemon/plan_roles_live_test.go
+packages/daemon/internal/daemon/proven_sessions_scratch_dispatch_test.go
+packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go
+packages/daemon/internal/daemon/step_models_live_test.go
+packages/daemon/internal/daemon/stop_before_first_step_test.go
+packages/daemon/internal/daemon/stop_release_reopen_live_test.go
+packages/daemon/internal/daemon/task_wait_capacity_test.go
+packages/daemon/internal/daemon/dispatch_broker_live_test.go
