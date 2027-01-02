@@ -202,6 +202,30 @@ func TestMoreThanFiveHundredVoidCopiesBeginTheMoveAnew(t *testing.T) {
 	}
 }
 
+// TestAThirdStopWhoseRecordCannotBeWrittenSaysSo gives up two stops for their time. The third one ends since no store
+// could hold the record that opens the other side, and a person has to hear that.
+func TestAThirdStopWhoseRecordCannotBeWrittenSaysSo(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideService, 1)
+	r := s.start(rolelease.SideListener)
+	for range 2 {
+		s.stops(r)
+		s.fate(rolemovetest.Lost)
+		s.until(r, record(roles.GroupService))
+		s.w.Fate = nil
+		s.act(r)
+	}
+	s.stops(r)
+	mail := changed(r, rolelease.SideService)
+	for !s.step(r) {
+		mail.change = func(read *rolemove.SideRead) { read.Positions = read.Positions[:3] }
+	}
+	if r.last.End != rolemove.EndBlocked || !strings.Contains(r.last.Cause, "has read 3 stores of messages, not 4") || r.State.Stops != 3 {
+		s.fail("%q after %d stops: %s", r.last.End, r.State.Stops, r.last.Cause)
+	}
+	s.stays(rolelease.SideService)
+}
+
 func TestAStopEndsAfterOneSecondAndTheThirdOneEndsTheMover(t *testing.T) {
 	t.Parallel()
 	for _, from := range sides {
@@ -219,8 +243,8 @@ func TestAStopEndsAfterOneSecondAndTheThirdOneEndsTheMover(t *testing.T) {
 				s.fate(rolemovetest.Lost)
 				s.until(r, record(roles.GroupSide(from)))
 				s.w.Fate = nil
-				if took := s.now.Sub(stopped); took < time.Second || took > 1100*time.Millisecond {
-					s.fail("the stop was given up after %s", took)
+				if took, sent := s.now.Sub(stopped), s.now.Sub(r.State.StopAt); sent < time.Second || took > 1100*time.Millisecond {
+					s.fail("the stop was given up %s after its record stood, and %s after the mover sent it", took, sent)
 				}
 				s.act(r)
 				gaveUp = s.now
@@ -428,6 +452,51 @@ func TestWhatComesAfterTheSwitchIsCopiedWithAnAlarm(t *testing.T) {
 	}
 }
 
+// TestAStopIsGivenUpWithTheRecordThatAReplicaWrites has a mover that gives a stop up later than each replica of the role
+// service may. Both write the same record then, so that the two stores never hold different ones under one number.
+func TestAStopIsGivenUpWithTheRecordThatAReplicaWrites(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 1)
+	s.until(s.start(rolelease.SideService), atStep(rolemove.StepRest))
+	want, _ := rolelease.GiveUpStop(s.group().Note(true), true, time.Hour)
+	s.now = s.now.Add(time.Minute)
+	r := s.start(rolelease.SideService)
+	s.until(r, writes(rolemove.ActionNote))
+	if got := first(r.last).Note.Record; got.Number != want.Number || got.Side != roles.GroupSide(want.Side) || !got.Place.Equal(want.Place) {
+		s.fail("the mover writes %+v, and a replica %+v", got, want)
+	}
+}
+
+// TestAFirstStoreThatComesBackHasTheOlderRecord has a first store that takes one more record alone, and is then given up.
+// The mover ends the move in the second one.
+func TestAFirstStoreThatComesBackHasTheOlderRecord(t *testing.T) {
+	t.Parallel()
+	for name, to := range map[string]func(rolemove.Decision) bool{
+		"before the stop": atStep(rolemove.StepAhead),
+		"in the stop":     atStep(rolemove.StepRest),
+		"after it":        atStep(rolemove.StepLook),
+	} {
+		s := served(t, rolelease.SideListener, 1)
+		s.until(s.start(rolelease.SideService), to)
+		alone := s.stored()[0]
+		alone.Number, alone.RestoredAt = alone.Number+1, start
+		s.w.Notes.Put(0, bus.RoleGroupRest, alone)
+		s.w.Notes.Answer(0, rolemove.ReadMissing)
+		s.now = s.now.Add(time.Minute)
+		r := s.start(rolelease.SideService)
+		r.State.FirstGone = true
+		if d := s.runs(r); d.End != rolemove.EndDone {
+			s.fail("%s: %q: %s", name, d.End, d.Cause)
+		}
+		s.w.Notes.Answer(0, rolemove.ReadFound)
+		read := s.w.Notes.Read(t.Context()).Rest
+		got, second := roles.JoinGroup(read[0].Answer, read[1].Answer), read[1].Answer.Group
+		if got.Stop != "" || !got.Group.Equal(second) || !second.StartedAt.IsZero() || read[0].Answer.Group.Number != alone.Number {
+			s.fail("%s: the first store says %+v, the second one %+v, and nobody serves: %q", name, read[0].Answer.Group, second, got.Stop)
+		}
+	}
+}
+
 func TestWithoutTheFirstStoreAStartOnlyEndsTheMove(t *testing.T) {
 	t.Parallel()
 	gone := func(s *stage, goal rolelease.Side) *runner {
@@ -504,6 +573,11 @@ func TestAHolderGoesOverWithWhatTheOtherSideNeeds(t *testing.T) {
 		{"a principal", rolelease.SideListener, rolemove.Holder{Lease: rolelease.Lease{Holder: &rolelease.Holder{Session: sessionA, Process: "p", Principal: "digest", ClaimedAt: claimed}}},
 			func(h rolemove.Holder) bool {
 				return h.Lease.Holder.Principal == "digest" && h.Lease.Holder.Process == "p"
+			}},
+		{"what the holder sees", rolelease.SideListener, rolemove.Holder{Lease: rolelease.Lease{Holder: &rolelease.Holder{Session: sessionA, Process: "p", ClaimedAt: claimed, Sees: rolelease.Visibility{Known: true, Projects: []string{"ACME"}, Limited: true}}}},
+			func(h rolemove.Holder) bool {
+				sees := h.Lease.Holder.Sees
+				return sees.Known && sees.Limited && slices.Equal(sees.Projects, []string{"ACME"})
 			}},
 		{"handed back without a time", rolelease.SideListener, rolemove.Holder{HandedBack: true, Lease: rolelease.Lease{Holder: &rolelease.Holder{Session: sessionA, ClaimedAt: claimed}}},
 			func(h rolemove.Holder) bool { return h.Lease.Holder.HandedBackAt.After(start) }},
@@ -834,14 +908,19 @@ func TestAWayBackLeavesACopyThatNobodyCanRead(t *testing.T) {
 		r := s.start(rolelease.SideListener)
 		r.State.Leave = []string{id}
 		s.ends(r, rolemove.EndDone)
-		if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "m4"}) {
-			s.fail("there wait %v", got)
+		if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "m4"}) || r.last.Cause != "" {
+			s.fail("there wait %v, and the end says %q", got, r.last.Cause)
 		}
 		if told := s.w.Listener.Told(); len(told) != 1 || told[0].ID != s.mail[2].noticeID {
 			s.fail("the senders heard %+v", told)
 		}
-		if mail := s.w.Service.Mail(); len(mail) > 0 {
-			s.fail("the mailboxes still have %v", mail)
+		if mail := s.w.Service.Mail(); len(mail) != 1 || mail[0].StoredID != id {
+			s.fail("the mailboxes have %v, and no server can delete the copy %s", mail, id)
+		}
+		s.ends(s.start(rolelease.SideService), rolemove.EndDone)
+		s.ends(s.start(rolelease.SideListener), rolemove.EndDone)
+		if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "m4"}) {
+			s.fail("after a move there and back wait %v", got)
 		}
 	})
 	t.Run("one more in the stop", func(t *testing.T) {
