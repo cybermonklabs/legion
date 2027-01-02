@@ -400,6 +400,9 @@ Four duties have one holder at a time among the replicas. Its word stands in the
   From then on a session without a copy counts as a new one.
   One with a copy waits for no other, since its own heartbeat, `list` or `mail` compares it.
   A `receipt` or a `refuse` that comes before one of these is `unavailable`, but the losses that such a receipt names are ended all the same.
+  Session records from a backup also lack the name of each session that was replaced since.
+  So for new records the duty then goes over all sessions once more, and gives each replaced name back to the session at the end of its handovers.
+  Only after that does the key say for which stores the comparison is done.
 - **`backlog`** reads the [old mail](#old-mail) of all sessions.
 
 ## Old mail
