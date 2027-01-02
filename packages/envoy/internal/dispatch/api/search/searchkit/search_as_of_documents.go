@@ -30,7 +30,7 @@ func searchAsOfNewestDocuments(cut, filters string) string {
       with hits as materialized (
         select v.artifact_id, v.created_at, given.no, case when given.no is null then v.search end as search
           from document_search v
-          join artifacts a on a.id = v.artifact_id
+          join public.artifacts a on a.id = v.artifact_id and ` + asof.DocumentMayStand("a", cut) + `
           join projects p on p.key = a.project_key, q
          cross join lateral (select case when v.words_version = v.number and querytree(q.tsq) <> 'T' then v.words_no end as no) given
          where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)

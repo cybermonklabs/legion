@@ -784,6 +784,8 @@ The words of a long document stand outside its row, and PostgreSQL counts no cos
 Where many documents hold the words of a search, the whole table therefore looks cheaper than the word index, and the search would read the words of every document.
 So the read of the documents at a past time has one more condition (`searchAsOfPriceOfWords`), a `case` whose dear branch never runs, because no version has a number below zero, and which lets every row pass.
 It stands there for its price alone: PostgreSQL counts it for each row of the whole table, but only for the rows that the word index finds.
+That difference decides only while it is more than 1 % of the whole cost, because PostgreSQL takes two plans within 1 % of each other for equal.
+So the documents found are joined to the table `public.artifacts` in one pass (`asof.DocumentMayStand`), and the view of documents at the past time, whose look-up PostgreSQL counts as dear, is opened afterwards, for the documents that match.
 Where nearly every document holds the words, or the search only leaves words out, PostgreSQL still takes the whole table.
 Keep the words themselves a constant: from a sub-select PostgreSQL has no estimate of the matching documents, expects few, and looks each one up in `artifacts`.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
