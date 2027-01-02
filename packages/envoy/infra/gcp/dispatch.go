@@ -3,6 +3,7 @@ package gcp
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"net"
@@ -278,6 +279,12 @@ type DispatchArgs struct {
 
 	AllowedNamespaces []string `pulumi:"allowedNamespaces,optional"`
 
+	RoleFront           string            `pulumi:"roleFront,optional"`
+	RoleGroup           string            `pulumi:"roleGroup,optional"`
+	RolePrincipalPrefix string            `pulumi:"rolePrincipalPrefix,optional"`
+	RoleFrontNamespace  string            `pulumi:"roleFrontNamespace,optional"`
+	RoleFrontPods       map[string]string `pulumi:"roleFrontPods,optional"`
+
 	AzureEmbedEndpoint           pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
 	AzureEmbedDeployment         pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
 	AzureEmbedHedgeDeployment    pulumi.StringInput `pulumi:"azureEmbedHedgeDeployment,optional"`
@@ -494,6 +501,10 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"signInDomain", args.SignInDomain},
 		{"publicOrigin", args.PublicOrigin},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
+		{"roleFront", args.RoleFront},
+		{"roleGroup", args.RoleGroup},
+		{"rolePrincipalPrefix", args.RolePrincipalPrefix},
+		{"roleFrontNamespace", args.RoleFrontNamespace},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
 		{"agentSecretsAudience", args.AgentSecretsAudience},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile},
@@ -644,6 +655,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, namespace := range args.AllowedNamespaces {
 		if bus.HoldsSeed(namespace) {
 			return fmt.Sprintf("allowedNamespaces[%d]", i), true
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(args.RoleFrontPods)) {
+		if bus.HoldsSeed(key) || bus.HoldsSeed(args.RoleFrontPods[key]) {
+			return fmt.Sprintf("roleFrontPods[%q]", key), true
 		}
 	}
 	for i, cidr := range args.LoadBalancerSourceRanges {
@@ -819,6 +835,7 @@ type dispatchSettings struct {
 	agentSecretsURL, agentSecretsAudience       string
 	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
+	roleFront                                   dispatchRoleFront
 	nativeNATSURLs, natsAudience                string
 	ownReplyInbox                               bool
 	roleService                                 bool
@@ -1374,6 +1391,11 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"frontDoorPdbMinAvailable", args.FrontDoorPdbMinAvailable != nil},
 		{"listenerPdbMinAvailable", args.ListenerPdbMinAvailable != nil},
 		{"allowedNamespaces", len(args.AllowedNamespaces) > 0},
+		{"roleFront", args.RoleFront != ""},
+		{"roleGroup", args.RoleGroup != ""},
+		{"rolePrincipalPrefix", args.RolePrincipalPrefix != ""},
+		{"roleFrontNamespace", args.RoleFrontNamespace != ""},
+		{"roleFrontPods", len(args.RoleFrontPods) > 0},
 		{"azureEmbedEndpoint", args.AzureEmbedEndpoint != nil},
 		{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
 		{"azureEmbedHedgeDeployment", args.AzureEmbedHedgeDeployment != nil},
@@ -2502,6 +2524,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if !dnsLabel(namespace) {
 			return dispatchSettings{}, core.InputErrorf("allowedNamespaces", "allowedNamespaces[%d] %q must be a DNS label", i, namespace)
 		}
+	}
+	if s.roleFront, err = newDispatchRoleFront(args, s.namespace); err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseSharedAudiences(args, s); err != nil {
 		return dispatchSettings{}, err

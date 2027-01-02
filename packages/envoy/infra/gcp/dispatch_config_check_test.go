@@ -193,6 +193,10 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.ChatModel = pulumi.StringRef("example-chat-model")
 			a.ChatTokenSecret = pulumi.String("projects/example-project/secrets/dispatch-chat")
 		}), []string{"DISPATCH_ANSWERER", "DISPATCH_CHAT_ENDPOINT", "DISPATCH_CHAT_MODEL", "DISPATCH_CHAT_TOKEN_FILE"}},
+		{"role front", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			a.RoleFront, a.RoleGroup, a.RolePrincipalPrefix = "enforce", "access-dispatch-{role}@example.com", "wp-"
+			a.RoleFrontNamespace, a.RoleFrontPods = "front", map[string]string{"app": "dispatch-front"}
+		}), []string{"DISPATCH_ROLE_FRONT", "DISPATCH_ROLE_GROUP", "DISPATCH_ROLE_PRINCIPAL_PREFIX"}},
 	}
 	inputs := map[string]bool{}
 	optionalDispatchInputs(reflect.TypeFor[gcp.DispatchArgs](), "", inputs)

@@ -152,6 +152,25 @@ before the first apply, so another program may own the namespace from the start.
 `allowedNamespaces`, empty by default, each a DNS label, names the in-cluster namespaces the
 NetworkPolicy admits on port 8766.
 
+### Role front
+
+`roleFront`, `roleGroup` and `rolePrincipalPrefix`, plain strings unset by default, set
+`DISPATCH_ROLE_FRONT`, `DISPATCH_ROLE_GROUP` and `DISPATCH_ROLE_PRINCIPAL_PREFIX` on the app, each
+only when it is given, so a stack that gives none renders the app as before. The component checks
+the three as Dispatch does at startup, and names the input it refuses.
+`roleFrontPods`, a map of pod labels unset by default, selects the pods of the Envoy and Open Policy
+Agent front in front of Dispatch, in the namespace `roleFrontNamespace` names (a DNS label, by
+default the component's own `namespace`; it needs `roleFrontPods`). Given, the app's NetworkPolicy
+admits those pods on port 8766. With `roleFront: enforce`, Dispatch takes the roles of service
+accounts from the header `x-theorem-roles` that the front sets, so `roleFrontPods` is then required
+and the app's NetworkPolicy admits nothing else: the rules of `allowedNamespaces`,
+`loadBalancerSourceRanges` and the tailnet front door go, and no caller reaches the app past the
+front to send the header itself. Set `enforce` only once every entrance reaches Dispatch through the
+front (the app's Service selects the front's pods), and set it through this input, not a transform
+of the app's environment, which would leave the NetworkPolicy open. `clusterOnly` refuses the five
+inputs. The component on Amazon renders no role front setting, so Dispatch there keeps the front off.
+Each change of the three settings replaces the app's pods.
+
 ### NATS workload identity
 
 `natsAudience`, unset by default, a plain string, moves both pods' NATS connections behind the

@@ -829,6 +829,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.sessionsOverEnvoy {
 		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_DELIVERY", "envoy"))
 	}
+	appEnv = append(appEnv, envVars(s.roleFront.env)...)
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}
@@ -1152,6 +1153,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.frontDoor {
 		appIngress = append(appIngress, ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{podPeer(tailnetName)}))
+	}
+	if s.roleFront.enforce {
+		appIngress = networkingv1.NetworkPolicyIngressRuleArray{}
+	}
+	if s.roleFront.pods != nil {
+		appIngress = append(appIngress, ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{s.roleFront.peer()}))
 	}
 	if err := policy(s.hostname, appIngress); err != nil {
 		return dispatchAccountUIDs{}, err

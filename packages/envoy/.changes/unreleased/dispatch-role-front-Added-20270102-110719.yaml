@@ -16,7 +16,10 @@ body: |-
   `503 GROUP_SET_STALE`, and within 30 seconds a job empties every workspace group and logs one
   warning. `DISPATCH_OIDC_GOOGLE_AUDIENCE` makes Dispatch verify Google ID tokens as the issuer
   `google`; under enforce it refuses `401 OIDC_TOKEN_INVALID` a Google ID token of a workload
-  principal or of no email.
+  principal, of no email or of an email not verified, and any service-account token with no subject.
+  The `gcp:Dispatch` inputs `roleFront`, `roleGroup` and `rolePrincipalPrefix` render the three
+  settings, and `roleFrontPods` with `roleFrontNamespace` select the front's pods: under `enforce`
+  the app's NetworkPolicy admits only those pods.
 time: 2027-01-02T11:07:19Z
 custom:
   Issue: INFRA-10531
