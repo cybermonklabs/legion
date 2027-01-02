@@ -1078,6 +1078,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A change of which blocks a document shows leaves such a row, or a block index (`document_blocks`, `document_block_versions`) that is up to date, has no record of the latest version (`document_indexed_versions`), or is empty beside a latest version with text.
   One exception leaves nothing: an update that waited for another one and is stored after it.
 
+- A settlement is due 2 s after the last edit, and at most 60 s after the first edit that no version holds (`latestSettle` in `docs`).
+  Each edit starts the 2 s again, so without the 60 s a document that somebody types in without a pause would get no version.
+  A settlement that is due by the 60 s stores a version of the text that it read, also when edits come while it runs, and those edits wait for the next one.
+  The time of the first edit is kept in the memory of the process, because some writes set `doc_settlements_pending.marked_at` to the present time.
+
 - In one process, the settlements that timers start run one at a time for each issue (`settleLines`).
   A close or an answer can arm hundreds of them at once, and one that waits in the line opens no document and takes none of the four places that the next point describes.
   Another write to the issue gets the lock between two settlements.
@@ -1093,20 +1098,29 @@ The six share one module, which pins their dependency versions, and one image; t
   A settlement takes its place when it has its issue's lock, so settlements that wait for busy issues take no place from the documents of free ones.
   Where no place is free then, it gives the lock back and waits for a place without one, so it holds up no write.
   With a place in hand it waits at most 1 s for the lock before it gives the place to another settlement and begins again.
+  After each stop at its time limit that wait is twice as long, up to 5 s.
   A document that is not open is the exception: its settlement takes the place first, because the load needs the memory that the places bound.
   It waits for its issue's lock as a step of `store.Pool.InBackground`: in memory, without a connection, and behind the writes that wait, for a few seconds.
   A settlement that a request or a stop waits for lets no write go first.
   A close waits at most 3 s in all for the places and the locks of its settlements, the lock of the document itself included, and the same holds for an accept or a reject.
+  The work of a settlement that has started does not count, so a close of a large document takes longer.
+  The 3 s belong to the request (`WithOneSettlementWait` in `docs`, set in `api/write_attempts.go`): a close that begins again, because its checks changed or because it met another write, has no new ones, and a status change of several issues shares them among all its issues.
   What is still owed then is armed again and settles later.
 
-- A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (`docs/settlement_limit.go`).
+- A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (its times are in `docs/settlement_limit.go`, and what a stop stores in `docs/settlement_stops.go`).
   Until its first change of the open document or its last write, it has 60 s, which grow with the document, and 5 s from the time it got the lock.
   The time that it waits for a place does not count, because the other settlements decide how long that is.
   A stop there changes nothing, so the document stays open and the stop counts as no failure.
   The row in `doc_settlements_pending` holds the number of stops and the time of the next try, a minute later, so that each process gives that try twice the time, and edits neither bring it forward nor hold it off.
   After its first change it has 30 s, and its last write has a limit of its own, which grows with the document.
   Only a database that does not answer reaches these two, and the document then closes and loads again, because the open document holds a change that is not stored.
+  A load of the document goes on when its settlement is stopped, because a browser or a request can wait for the same load.
   The settlement before an accept, before the close of an issue, before a page's first edit and in a shutdown does not wait for the next try.
+
+- A process that stops keeps no browser and no issue for a settlement that is stuck.
+  It lets the browsers of a document go as soon as their edits are stored, and ends each settlement that still runs when the time of the stop's own settlements is over (`ShutdownDrainBudget` in `docs`), one that a request waits for included.
+  That time begins before the stop takes the lock of any room, because a commit that the database does not answer keeps its room's lock.
+  So another process gets the document's lock, and the row in `doc_settlements_pending` tells it what is still owed.
 
 - Before an accept or a reject of a suggestion opens its transaction, the API runs the settlement that the document owes (`Service.SettleDocument`).
   It does so before the step that a block schema install repeats, because a repeat keeps its place in the line of writers, and an edit that the settlement waits for would stand behind that place.
