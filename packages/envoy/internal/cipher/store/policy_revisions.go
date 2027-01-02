@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
@@ -28,6 +29,11 @@ func (s *Store) PolicyHead(ctx context.Context) (policyrev.Head, error) {
 // PolicyIdentity is what each sign-in at the hub is decided under, so it is read over PoolFor.
 func (s *Store) PolicyIdentity(ctx context.Context) (policyrev.Head, error) {
 	return ReadPolicyIdentity(ctx, s.PoolFor(ctx))
+}
+
+// PolicyIdentityBeside is PolicyIdentity over the connections for short reads.
+func (s *Store) PolicyIdentityBeside(ctx context.Context) (policyrev.Head, error) {
+	return ReadPolicyIdentity(ctx, s.PoolFor(oauthstore.WithShortReads(ctx)))
 }
 
 func ReadPolicyHead(ctx context.Context, q PolicyQueryer) (policyrev.Head, error) {

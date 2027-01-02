@@ -53,6 +53,10 @@ func (h *headInMemory) PolicyIdentity(context.Context) (policyrev.Head, error) {
 	return head, nil
 }
 
+func (h *headInMemory) PolicyIdentityBeside(ctx context.Context) (policyrev.Head, error) {
+	return h.PolicyIdentity(ctx)
+}
+
 // CommitPolicyRevision makes candidate the next revision, validated: the served policy's first
 // load, and an activation, are the only commits of these tests.
 func (h *headInMemory) CommitPolicyRevision(_ context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {

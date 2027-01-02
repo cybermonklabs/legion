@@ -40,6 +40,10 @@ func (h *headInMemory) PolicyIdentity(ctx context.Context) (policyrev.Head, erro
 	return head, err
 }
 
+func (h *headInMemory) PolicyIdentityBeside(ctx context.Context) (policyrev.Head, error) {
+	return h.PolicyIdentity(ctx)
+}
+
 func (h *headInMemory) CommitPolicyRevision(_ context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
