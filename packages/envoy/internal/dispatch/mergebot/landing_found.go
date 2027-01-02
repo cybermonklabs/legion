@@ -90,7 +90,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		return unitStopped, "", nil, l.fail(ctx, reason)
 	}
 	if run < len(unit) {
-		return unitPartial, layers[run-1].Commit, nil, nil
+		return unitPartial, layers[run-1].Commit, pulls, nil
 	}
 	id, found, err := l.journalled(ctx, merges, unit, parent)
 	if err != nil {
