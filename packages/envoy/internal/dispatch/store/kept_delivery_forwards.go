@@ -19,9 +19,6 @@ import (
 // whole role, or under its digest where PostgreSQL refuses that key, by the rule of
 // kept_delivery_expiries (recordUnderKeptDeliveryRole), so both tables record one copy alike.
 func RecordKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCopy, session string) error {
-	if err := LockRoleAttempts(ctx, tx, kept.PostID, kept.Role); err != nil {
-		return err
-	}
 	_, err := recordUnderKeptDeliveryRole(ctx, tx, kept.Role, func(role string) (struct{}, error) {
 		_, err := tx.Exec(ctx, `
 			insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id)
