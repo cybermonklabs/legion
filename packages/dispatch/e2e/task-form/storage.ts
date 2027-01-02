@@ -337,7 +337,7 @@ export async function taskBoxReading(id: string, entry: Entry, record: RowRecord
   const durable = await durableReading(id);
   record.reads.task_box = {
     method: "POST",
-    route: `/api/v1/artifacts/${id}/edits`,
+    route: `/api/v2/artifacts/${id}/edits`,
     after,
     answer,
     before,

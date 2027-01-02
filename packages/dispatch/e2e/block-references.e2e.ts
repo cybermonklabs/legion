@@ -7,6 +7,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  documentBase,
   editArtifact,
   editComment,
   getArtifactText,
@@ -148,6 +149,7 @@ test("a pinned link keeps the text of the version it pins, says how the block st
 
   await editArtifact(specId, {
     ops: [{ block: paragraph, op: "delete" }],
+    precondition: await documentBase(specId),
     summary: "Drop the day",
   });
   await expect.poll(() => latestVersion(specId), PROBE).toBe(pinned + 2);
@@ -310,6 +312,7 @@ test("a link to a block of a spec stops showing the block's text once a document
 
   await editArtifact(specId, {
     ops: [{ block: paragraph, op: "delete" }],
+    precondition: await documentBase(specId),
     summary: "Drop the paragraph",
   });
   await expect.poll(() => latestVersion(specId), PROBE).toBe(before + 1);

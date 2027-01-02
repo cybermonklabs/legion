@@ -614,7 +614,7 @@ else
   pass review "$dev_login approved $both's spec, answering the request that named both"
   for document in spec.md verification.md; do
     artifact_id review "$both" "$document"
-    get "/api/v1/artifacts/$artifact/versions/1"
+    get "/api/v2/artifacts/$artifact/versions/1"
     want_status 200 review "$both's $document version 1 answers"
     jq -j .markdown "$work/body" >"$work/approved-$document"
     h1="$(sha256sum "$work/approved-$document" | cut -d' ' -f1)"
@@ -634,7 +634,7 @@ else
   printf '\nA new line the person has not approved.\n' >>"$work/revised-spec.md"
   token_of review "$both" spec.md
   upload review "$both" spec.md "$work/revised-spec.md" "$doc_token"
-  get "/api/v1/artifacts/$artifact/versions/2"
+  get "/api/v2/artifacts/$artifact/versions/2"
   want_status 200 review "$both's spec version 2 answers"
   h2="$(jq -j .markdown "$work/body" | sha256sum | cut -d' ' -f1)"
   [[ "$h2" != "$h1" ]] || fail review "different version bytes have different hashes" "$h1 = $h2"
@@ -642,7 +642,7 @@ else
   person_send GET "/api/v1/artifacts/$artifact/reviews"
   want_status 200 review "the person's review still answers after the edit"
   expect review "the review does not follow the latest bytes" "\"$h1\"" '.[0].content_sha256'
-  get "/api/v1/artifacts/$artifact"
+  get "/api/v2/artifacts/$artifact"
   want_status 200 review "the changed document answers"
   expect review "an unapproved edit leaves the approval stale" '"stale"' '.approval.state'
   expect review "the stale approval still names the approved bytes" "\"$h1\"" '.approval.content_sha256'

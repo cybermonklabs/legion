@@ -558,7 +558,7 @@ test("spec-form --terms lists only what the person approved: the agent's later v
       },
       agent
     );
-    await expect.poll(async () => ((await getArtifact(terms)).versions ?? []).length).toBe(2);
+    await expect.poll(async () => (await getArtifact(terms)).version_count).toBe(2);
     const change = await createIssue({
       parent: ROOT,
       project: "STE",

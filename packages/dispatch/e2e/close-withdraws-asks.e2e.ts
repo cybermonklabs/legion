@@ -5,10 +5,10 @@ import {
   createIssue,
   createProject,
   editArtifact,
-  getArtifact,
   getArtifactText,
   getArtifactVersion,
   getIssue,
+  latestVersion,
   patchIssue,
   requestApproval,
   withOpenedAsk,
@@ -41,9 +41,8 @@ async function decisionState(artifactId: string): Promise<string | undefined> {
   return text.asks?.find((entry) => entry.block_id === "decision")?.state;
 }
 
-async function newestVersion(artifactId: string): Promise<number> {
-  const { versions } = await getArtifact(artifactId, { login: "alice" });
-  return Math.max(...(versions ?? []).map((version) => version.number));
+function newestVersion(artifactId: string): Promise<number> {
+  return latestVersion(artifactId, { login: "alice" });
 }
 
 interface Seeded {

@@ -513,9 +513,6 @@ export function removedDocument(page: Page): Locator {
   return page.getByTestId("removed-document");
 }
 
-export const REMOVED_TEXT =
-  "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.";
-
 async function testHook(
   method: "POST" | "PUT",
   path: string,

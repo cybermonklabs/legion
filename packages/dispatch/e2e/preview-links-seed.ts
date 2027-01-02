@@ -314,9 +314,9 @@ async function main(argv: readonly string[]): Promise<number> {
     console.error(`preview-links-seed: waiting for ${PRIVATE_STAND_IN} to be private`);
     await waitUntilPrivate({
       intervalMs: PRIVATE_INTERVAL_MS,
-      status: () => reader.status(`artifacts/${privateSpec}`),
+      status: () => reader.status(`/api/v2/artifacts/${privateSpec}`),
       timeoutMs: PRIVATE_TIMEOUT_MS,
-      what: `GET /api/v1/artifacts/${privateSpec} (${privateIssue}'s spec) as ${options.reader}`,
+      what: `GET /api/v2/artifacts/${privateSpec} (${privateIssue}'s spec) as ${options.reader}`,
     });
 
     const sourceIssues = new Map<string, string>([[PRIVATE_STAND_IN, privateIssue]]);

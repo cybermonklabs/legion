@@ -45,6 +45,7 @@ interface OpenDocument {
   readonly path: string;
   readonly origin: string;
   readonly artifactUrl: string;
+  readonly hooksUrl: string;
 }
 
 interface StaleRoom {
@@ -64,13 +65,14 @@ async function openOnA(browser: Browser): Promise<OpenDocument> {
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
   await expect(connectedDot(page)).toBeVisible();
   const origin = new URL(page.url()).origin;
-  const artifactUrl = `${origin}/api/v1/artifacts/${id}`;
-  await awaitQuiet(page, `${artifactUrl}/text`);
-  return { alice, artifactUrl, id, issue: issue.key, origin, page, path, slug };
+  const artifactUrl = `${origin}/api/v2/artifacts/${id}`;
+  const hooksUrl = `${origin}/api/v1/artifacts/${id}/_test`;
+  await awaitQuiet(page, `${artifactUrl}?include=text`);
+  return { alice, artifactUrl, hooksUrl, id, issue: issue.key, origin, page, path, slug };
 }
 
 async function roomClosesOnA(open: OpenDocument): Promise<number> {
-  const answer = await open.page.request.get(`${open.artifactUrl}/_test/room-counters`, {
+  const answer = await open.page.request.get(`${open.hooksUrl}/room-counters`, {
     headers: pinnedTo("a"),
   });
   expect(answer.status(), await answer.text()).toBe(200);
@@ -79,13 +81,13 @@ async function roomClosesOnA(open: OpenDocument): Promise<number> {
 }
 
 async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
-  const { artifactUrl, origin, page } = open;
+  const { artifactUrl, hooksUrl, origin, page } = open;
   const closesBefore = await roomClosesOnA(open);
   const editor = documentEditor(page);
   await editor.click();
-  await awaitQuiet(page, `${artifactUrl}/text`);
+  await awaitQuiet(page, `${artifactUrl}?include=text`);
   const holding = Date.now();
-  const held = await page.request.post(`${artifactUrl}/_test/hold-persistence`, {
+  const held = await page.request.post(`${hooksUrl}/hold-persistence`, {
     data: { duration: `${HOLD_MS}ms` },
     headers: { "Content-Type": "application/json", Origin: origin, ...pinnedTo("a") },
   });
@@ -181,7 +183,7 @@ interface DocumentRead {
 }
 
 async function readDocumentOnA(open: OpenDocument, part: DocumentPart): Promise<DocumentRead> {
-  const answer = await fetch(new URL(`/api/v1/artifacts/${open.id}/${part}`, baseUrl), {
+  const answer = await fetch(new URL(`/api/v2/artifacts/${open.id}?include=${part}`, baseUrl), {
     headers: { ...(await userHeaders("alice", "a")), ...pinnedTo("a") },
   });
   const body = await answer.clone().text();
@@ -232,10 +234,7 @@ test("a page that opens the document's address on A as A runs again after sleepi
   await open.alice.close();
 });
 
-for (const [part, code] of [
-  ["text", "404 ARTIFACT_TEXT_NOT_FOUND"],
-  ["blocks", "404 ARTIFACT_NOT_FOUND"],
-] as const) {
+for (const part of ["text", "blocks"] as const) {
   // SLOW(>=2s): the live editor mounts around a stop of Dispatch A, and the row reads the document
   test(`reads of the ${part} on A as A runs again after sleeping through its removal answer that the document is gone and show none of what was typed into A's room`, async ({
     browser,
@@ -249,7 +248,7 @@ for (const [part, code] of [
     );
     expect
       .soft([...new Set(reads.map((each) => each.answer))], `the answers of A to the ${part} read`)
-      .toEqual([code]);
+      .toEqual(["404 ARTIFACT_NOT_FOUND"]);
     expect
       .soft(reads.filter((each) => each.showedTyped).length, "reads that showed the keystrokes")
       .toBe(0);

@@ -250,7 +250,7 @@ scratch_ref="$(jq -r .artifact.ref_key "$work/body")"
 [[ "$scratch" =~ $uuid_shape ]] || fail "$section" "$person makes an empty document" "the answer's id is '$scratch', not a uuid"
 [[ "$scratch_ref" =~ ^"$key"/[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
   fail "$section" "$person makes an empty document" "the answer's ref_key is '$scratch_ref', not a document address of $key"
-send_as_person DELETE "/api/v1/artifacts/$scratch"
+send_as_person DELETE "/api/v2/artifacts/$scratch"
 want_status 204 "$section" "$person removes the empty document"
 query "$section" "the removed document's node is gone" \
   "select coalesce((select state from graph_nodes where kind = 'artifact' and id = '$scratch_ref'), '(no node)')"

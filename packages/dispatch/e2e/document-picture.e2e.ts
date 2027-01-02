@@ -3,7 +3,7 @@
 import type { Artifact } from "@legion/contracts";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
-import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
+import { latestVersion, listArtifactVersions, listIssueArtifacts, patchIssue } from "./api";
 import {
   type DocumentFile,
   dropFilesAt,
@@ -808,5 +808,5 @@ test("pending picture: a lost answer replays under one key and stores one versio
   const pic = await uploaded(page, document, shot);
   await expectSaved(page, document, `catXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
   expect(uploads.keys()).toEqual([expect.any(String), uploads.keys()[0]]);
-  expect((await getArtifact(pic.id)).versions?.map(({ number }) => number)).toEqual([1]);
+  expect((await listArtifactVersions(pic.id)).map(({ number }) => number)).toEqual([1]);
 });

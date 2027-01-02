@@ -400,13 +400,13 @@ expect A5 "after Q's edit Q alone moves to $q_version" \
 for document in "spec $spec $spec_id" "cites.md $cites $cites_id" \
   "rollout.md $rollout $rollout_id" "changes.md $changes $changes_id"; do
   read -r name ref id <<<"$document"
-  get "/api/v1/artifacts/$id/blocks"
+  get "/api/v2/artifacts/$id?include=blocks"
   want_status 200 R6/A10 "read $name's blocks"
-  jq -c '[.[].id] | sort' "$work/body" >"$work/listed.json" || fail R6/A10 "read $name's blocks" "$(body)"
-  [[ "$(<"$work/listed.json")" != "[]" ]] || fail R6/A10 "$name has blocks" "GET …/blocks is []"
+  jq -c '[.blocks[].id] | sort' "$work/body" >"$work/listed.json" || fail R6/A10 "read $name's blocks" "$(body)"
+  [[ "$(<"$work/listed.json")" != "[]" ]] || fail R6/A10 "$name has blocks" "the blocks of its read are []"
   get "/api/v1/references?to=$(q "$ref")&kind=part_of"
   want_status 200 R6/A10 "?to=$name&kind=part_of answers"
-  expect R6/A10 "$name's part_of set equals its /blocks ids" "$(<"$work/listed.json")" \
+  expect R6/A10 "$name's part_of set equals its blocks' ids" "$(<"$work/listed.json")" \
     '[.edges[] | select(.kind == "part_of") | .node.block_id] | sort'
 done
 
@@ -1405,17 +1405,17 @@ pelicans hum beneath a frosted chapel."
   printf '# Shift notes\n\n%s %s\n' "$a9_filler" "$a9_passage" >"$work/long.md"
   upload A9 long.md "$work/long.md"
   a9_doc_id="$doc_id"
-  get "/api/v1/artifacts/$a9_doc_id/blocks"
+  get "/api/v2/artifacts/$a9_doc_id?include=blocks"
   want_status 200 A9 "read the long document's blocks"
-  a9_block_id="$(jq -er 'max_by(.to - .from) | .id' "$work/body")" ||
+  a9_block_id="$(jq -er '.blocks | max_by(.to - .from) | .id' "$work/body")" ||
     fail A9 "the long document holds one block longer than the rest" "$(body)"
   expect A9 "the document's longest block is longer than 32,000 characters" true \
-    --arg b "$a9_block_id" '[.[] | select(.id == $b) | .to - .from][0] > 32000'
+    --arg b "$a9_block_id" '[.blocks[] | select(.id == $b) | .to - .from][0] > 32000'
 
   a9_block_embedded() {
-    get "/api/v1/artifacts/$a9_doc_id/blocks"
+    get "/api/v2/artifacts/$a9_doc_id?include=blocks"
     [[ "$status" == 200 ]] || return 1
-    [[ "$(jq -r --arg b "$a9_block_id" '.[] | select(.id == $b) | .embedding // ""' \
+    [[ "$(jq -r --arg b "$a9_block_id" '.blocks[] | select(.id == $b) | .embedding // ""' \
       "$work/body")" == embedded ]]
   }
   wait_until A9 "every window covering the long block carries a vector of its current text" \

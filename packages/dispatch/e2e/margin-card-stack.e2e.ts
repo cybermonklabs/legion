@@ -1,5 +1,5 @@
 /** @stack real two readers editing beside stacked decision and comment cards */
-import { createComment, editArtifact } from "./api";
+import { createComment, documentBase, editArtifact } from "./api";
 import { READER, REQUIREMENTS, seedAskToday } from "./dashboard-seed";
 import {
   barAction,
@@ -209,7 +209,11 @@ test("the margin's decision and comment cards stay stacked through every change 
 
     await editArtifact(
       data.specArtifactId,
-      { ops: [{ block: "r3", op: "delete" }], summary: "Drop r3" },
+      {
+        ops: [{ block: "r3", op: "delete" }],
+        precondition: await documentBase(data.specArtifactId),
+        summary: "Drop r3",
+      },
       { login: "bob" }
     );
     orphans = [onR3.id];

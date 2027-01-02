@@ -14,7 +14,13 @@ import {
   seedPlan,
   withoutSpecAttachment,
 } from "./plan";
-import { type LinkCounts, type LinkSource, linkCounts, linkSources } from "./production";
+import {
+  blocksAnswered,
+  type LinkCounts,
+  type LinkSource,
+  linkCounts,
+  linkSources,
+} from "./production";
 import { churnUntil, type TuplesLog, type TuplesReport, type TuplesRound } from "./tuples";
 
 export interface SourceDocument {
@@ -58,8 +64,8 @@ export class Preview {
     return new Preview(base, await devSignInCookie(base, login));
   }
 
-  async status(path: string): Promise<number> {
-    const response = await fetch(new URL(`/api/v1/${path}`, this.base), {
+  async status(route: string): Promise<number> {
+    const response = await fetch(new URL(route, this.base), {
       headers: { Cookie: this.cookie },
     });
     await response.body?.cancel();
@@ -72,6 +78,10 @@ export class Preview {
 
   writeLens(issue: string, lens: object): Promise<unknown> {
     return this.request("POST", `/api/v2/issues/${issue}/lenses`, lens);
+  }
+
+  editDocument(id: string, edit: object): Promise<unknown> {
+    return this.request("POST", `/api/v2/artifacts/${id}/edits`, edit);
   }
 
   private async request(method: string, route: string, body?: object): Promise<unknown> {
@@ -100,13 +110,15 @@ export class Preview {
   }
 
   async blocks(id: string): Promise<number> {
-    const answer = await this.send("GET", `artifacts/${id}/blocks`);
-    if (!Array.isArray(answer)) throw new Error("the preview's blocks of a document are no list");
-    return answer.length;
+    const blocks = blocksAnswered(
+      await this.request("GET", `/api/v2/artifacts/${id}?include=blocks`)
+    );
+    if (blocks === undefined) throw new Error("the preview's blocks of a document are no list");
+    return blocks.length;
   }
 
   async token(id: string): Promise<string> {
-    const answer = await this.send("GET", `artifacts/${id}/text`);
+    const answer = await this.request("GET", `/api/v2/artifacts/${id}?include=text`);
     if (typeof answer === "object" && answer !== null && "token" in answer) {
       const { token } = answer;
       if (typeof token === "string" && token !== "") return token;
@@ -407,7 +419,7 @@ export function privateExcerptMentions(edges: readonly GraphEdge[]): number {
 }
 
 async function appendBlocks(preview: Preview, id: string, count: number): Promise<void> {
-  await preview.send("POST", `artifacts/${id}/edits`, {
+  await preview.editDocument(id, {
     ops: [
       {
         after: "end",
