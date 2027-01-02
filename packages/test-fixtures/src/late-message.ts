@@ -27,3 +27,8 @@ export function asLateMessage(
     delivery: { attempt: delivery.attempt, mode: delivery.mode },
   });
 }
+
+export function lateCopy(raw: string, message?: LateMessage): string {
+  const envelope = JSON.parse(raw);
+  return JSON.stringify({ ...envelope, payload: asLateMessage(envelope.payload, message) });
+}

@@ -11,7 +11,7 @@ import {
   MOVED_COMMAND_REFUSAL,
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
-import { asLateMessage, type LateMessage } from "@legion/test-fixtures/late-message"
+import { lateCopy } from "@legion/test-fixtures/late-message"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
@@ -60,7 +60,8 @@ async function fixture(body: string, mode: "steer" | "btw" = "steer") {
     mode,
   })
   const identity = frameIdentity(sessionId, renderInbound(raw, sessionId, subject))
-  const f = { configDir, records, raw, identity, body, runtime: runtimeOn(records) }
+  const runtime = runtimeOn(records)
+  const f = { configDir, records, raw, identity, body, runtime, deliveries: [] as unknown[] }
   await f.runtime.append([
     f.runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
   ])
@@ -108,7 +109,7 @@ function claudeRouter(
           return { comment_id: messageId, body: f.body, delivery: "steer" }
         },
         getComment: async () => ({
-          comment: { id: messageId, body: f.body, deliveries: [] },
+          comment: { id: messageId, body: f.body, deliveries: f.deliveries },
         }),
       }) as unknown as DispatchClient,
     reply,
@@ -709,11 +710,6 @@ test("an answer goes out although the store does not save it", async () => {
   await asked
 })
 
-function lateCopy(raw: string, message?: LateMessage): string {
-  const envelope = JSON.parse(raw)
-  return JSON.stringify({ ...envelope, payload: asLateMessage(envelope.payload, message) })
-}
-
 async function owing(f: Fixture, identity = f.identity) {
   await f.runtime.append([
     {
@@ -823,6 +819,35 @@ for (const host of HOSTS) {
     expect(await arrivesLate(f)).toEqual({ taken: true, stored: [] })
   })
 }
+
+test.each([
+  ["on an issue", "CORE-1"],
+  ["in the session's conversation", null],
+])(
+  "a command that a Stop ended, as Dispatch alone knows, gets no word when only its message's frame %s comes again",
+  async (_, issueKey) => {
+    const f = await fixture("/version")
+    const { identity } = f
+    await f.runtime.append([
+      f.runtime.record("acceptance-attempt", { identity, acceptedAt: 60, takenAt: 50 }),
+      f.runtime.record("command-state", { identity, command: "/version", state: "started" }),
+    ])
+    f.deliveries.push({
+      session_id: sessionId,
+      target: `session:${sessionId}`,
+      attempt: 1,
+      state: "failed",
+      withdrawn_at: "2027-01-01T00:00:00Z",
+    })
+    const { reply, stored } = answersAtDispatch()
+    const delivery = deliveryOn(f.runtime, claudeRouter(f, f.runtime, reply, {}), reply)
+    const raw = lateCopy(f.raw, { issueKey })
+    expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
+    expect(stored).toEqual([])
+    const { completions } = await f.runtime.read()
+    expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["withdrawn"])
+  },
+)
 
 test("a question whose words were changed gets an answer of its own, not the one saved for the old words", async () => {
   const f = await fixture("what blocks it?", "btw")

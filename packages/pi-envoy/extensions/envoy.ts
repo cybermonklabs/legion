@@ -162,6 +162,7 @@ import {
   isSameMessage,
   MAY_BE_A_REPEAT,
   mayRepeat,
+  postOf,
   repeats,
   STILL_HELD,
   wordsKey,
@@ -3001,8 +3002,11 @@ function installPersonTurns(
     string,
     { readonly identity: HandledIdentity; readonly outcome: Promise<HandledOutcome> }
   >();
-  const keyOf = ({ sessionId, person }: HandledIdentity): string | undefined =>
-    person && answerKey({ session_id: sessionId, message_id: person.id, attempt: person.attempt });
+  const keyOf = (identity: HandledIdentity): string | undefined => {
+    const post = postOf(identity);
+    const session_id = identity.sessionId;
+    return post && answerKey({ session_id, message_id: post.id, attempt: post.attempt });
+  };
   const rememberTyped = (
     owner: Relay,
     identity: HandledIdentity,

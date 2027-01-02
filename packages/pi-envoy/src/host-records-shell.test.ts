@@ -10,7 +10,7 @@ import {
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
-import { asLateMessage } from "@legion/test-fixtures/late-message";
+import { lateCopy } from "@legion/test-fixtures/late-message";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -814,10 +814,7 @@ describe("a person's shell command runs at most once", () => {
         journal.leave();
 
         const restarted = await bootRecordedHost("slash-started-again", kept, { dispatch });
-        const envelope = JSON.parse(raw);
-        const late = { ...envelope, payload: asLateMessage(envelope.payload) };
-        const again = isLate ? JSON.stringify(late) : raw;
-        const inbox = restarted.relay(1, again, { delivered: 2 });
+        const inbox = restarted.relay(1, isLate ? lateCopy(raw) : raw, { delivered: 2 });
         dispatch.stores(raw);
         await settlement(restarted, inbox);
         expect(restarted.settled(inbox)).toEqual(["done"]);

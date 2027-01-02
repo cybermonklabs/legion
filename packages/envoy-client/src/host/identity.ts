@@ -63,6 +63,10 @@ export const HandledIdentitySchema = /* @__PURE__ */ lazySchema("HandledIdentity
 );
 export type HandledIdentity = NamedFields<z.infer<typeof HandledIdentitySchema>>;
 
+export function postOf({ person, lateMessage }: HandledIdentity): HandledIdentity["person"] {
+  return person ?? lateMessage;
+}
+
 export function digestOfWords(words: string): string {
   return createHash("sha256").update(words).digest("hex");
 }
@@ -83,7 +87,7 @@ export interface Held {
 export const STILL_HELD = Infinity;
 
 export function namesOf(identity: HandledIdentity): readonly Name[] {
-  const { sessionId, source, person, lateMessage, sender, wordsDigest } = identity;
+  const { sessionId, source, person, sender, wordsDigest } = identity;
   const isSessionMail = identity.sessionMail === true || source === "agent" || source === "envoy";
   if (isSessionMail && (sender === undefined || wordsDigest === undefined)) return [];
   const spoken = isSessionMail ? [sender, wordsDigest] : [];
@@ -104,7 +108,7 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
     names.push(name("publication", identity.publicationDigest));
   for (const eventId of [identity.eventId, ...(identity.moreEventIds ?? [])])
     if (eventId !== undefined) names.push(name("event", origin, eventId));
-  const post = person ?? lateMessage;
+  const post = postOf(identity);
   const editedAt = post?.edited_at === undefined ? undefined : Date.parse(post.edited_at);
   if (post !== undefined) {
     const { id, target, attempt } = post;
@@ -139,7 +143,8 @@ export function heldAs(identity: HandledIdentity, seenAt: number | undefined): H
 export function repeats(held: Held, next: HandledIdentity, now: number): boolean {
   if (held.silent === true && next.silent !== true) return false;
   const { seenAt, mode } = held;
-  if (mode !== undefined && next.person !== undefined && next.person.mode !== mode) return false;
+  const post = postOf(next);
+  if (mode !== undefined && post !== undefined && post.mode !== mode) return false;
   return namesOf(next).some((name) => {
     if (seenAt === undefined && next.person !== undefined && name.rule !== "attempt") return false;
     if (
@@ -167,12 +172,10 @@ export function mayRepeat(held: HandledIdentity, next: HandledIdentity): boolean
   );
 }
 
-export function isSameAttempt({ person }: HandledIdentity, other: HandledIdentity): boolean {
-  return (
-    person !== undefined &&
-    person.id === other.person?.id &&
-    person.attempt === other.person.attempt
-  );
+export function isSameAttempt(one: HandledIdentity, other: HandledIdentity): boolean {
+  const post = postOf(one);
+  const named = postOf(other);
+  return post !== undefined && post.id === named?.id && post.attempt === named.attempt;
 }
 
 export function findRepeat<Candidate>(
@@ -253,7 +256,7 @@ export function heldOf(completion: ProjectedCompletion): Held {
   if (seenAt !== undefined || outcome.kind !== "passed-over") return held;
   return {
     ...held,
-    mode: identity.person?.mode,
+    mode: postOf(identity)?.mode,
     silent: isHeldElsewhere(outcome) || held.silent,
   };
 }

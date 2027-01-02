@@ -43,6 +43,7 @@ import {
   isSameAttempt,
   isSameMessage,
   MAY_BE_A_REPEAT,
+  postOf,
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "./identity";
 import { wasTakenBack } from "./legacy-takeover";
@@ -1441,7 +1442,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           mail.isMarkedRepeat ||
           (harness.knowsHandOver?.(identity) !== true &&
             handOvers.some((begun) =>
-              identity.person === undefined
+              postOf(identity) === undefined
                 ? isSameMessage(begun, identity)
                 : isSameAttempt(begun, identity)
             )) ||
@@ -1459,7 +1460,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
     if (by === "name") return "handled-before";
     if (by === "earlier") return fate === "refused" ? "never" : known(entry);
-    if (person !== undefined && mail.givenAt === undefined)
+    if (postOf(identity) !== undefined && mail.givenAt === undefined)
       entry.running = harness.stillHandling(identity);
     if (entry.running !== undefined) {
       entry.mayHaveBeenSeen = true;

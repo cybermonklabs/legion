@@ -2435,12 +2435,15 @@ describe("a person's message", () => {
       return { world: new World(...started), outcome: completion.outcome as ConfirmedOutcome };
     };
 
-    test("ends as it ends there, and nothing is asked, run or answered again", async () => {
+    test.each([
+      ["", item],
+      [" although it comes late", lateCopy(item)],
+    ])("ends as it ends there%s, and nothing is asked, run or answered again", async (_, given) => {
       const { world, outcome } = await begun();
       const running = Promise.withResolvers<ConfirmedOutcome>();
       world.stillHandling = () => running.promise;
       const process = await world.start();
-      const copy = process.give(item);
+      const copy = process.give(given);
       const next = process.give(message("m-2", "hello"));
       await world.settle();
       expect([process.answerTo(copy), process.answerTo(next)]).toEqual([undefined, "handled"]);
@@ -2450,7 +2453,7 @@ describe("a person's message", () => {
       const { completions } = await world.view();
       expect(completions.map((saved) => saved.outcome)).toContainEqual(outcome);
       world.stillHandling = () => undefined;
-      expect(await (await world.start()).handle(item)).toBe("handled-before");
+      expect(await (await world.start()).handle(given)).toBe("handled-before");
       expect([world.asked, world.commands, world.posts]).toEqual([[], [], []]);
       expect(world.read).toEqual(["hello"]);
     });
@@ -3043,6 +3046,9 @@ describe("a person's message", () => {
     const next = await world.start();
     expect(await next.handle(personsMessage("m-2", "look"))).toBe("handled-before");
     await next.handle(personsMessage("m-2", "look", { givenAgain: true, givenAt: T0 }));
+    await next.handle(
+      lateCopy(personsMessage("m-2", "look", { givenAgain: true, givenAt: T0 + 1 }))
+    );
     expect(world.read).toEqual(["from a session"]);
   });
 
