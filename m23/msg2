@@ -1,0 +1,7 @@
+test(dispatch): seven new migrations name their lock form in files of their own
+
+The store's README asks a new migration for an empty file in
+testdata/lock_form_migrations.d/ and no line in the list.
+
+Omp-Session: 01a2cf7c-c33b-792d-b320-854ad2b3611b
+Legion-Role: implementer

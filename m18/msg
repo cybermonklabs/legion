@@ -1,0 +1,18 @@
+Merge main into legion/INFRA-10507.ref-queues
+
+main now keeps every message as a comment with the same id, and no build
+reads a message's row of a queue any more. The solutions follow from that:
+
+- refs_forms_owed stays the one queue of references. Its lists and its count
+  leave out the rows of the kind message, as main's did for each queue, and so
+  do the harness and load scripts that wait for the queue to be empty.
+- 20270101050002 also owes the comment of a moved post where the seed had not
+  reached the messages: a database whose posts were copied before this
+  migration has no later copy that would hand the message's row over.
+- The schema of the release that drops the messages no longer writes the relay
+  functions that this branch drops.
+- main's tests of the nine queues' drains and seeds stay deleted, with
+  refs_one_source_moved_test.go, which tests the deleted seed.
+
+Omp-Session: 01a2cf7c-c33b-792d-b320-854ad2b3611b
+Legion-Role: implementer

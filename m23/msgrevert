@@ -1,0 +1,13 @@
+Revert "one queue owes the texts whose references are read again"
+
+The release before reads its own queues again. Use this commit only while the
+change has not run in production.
+
+Each migration of the change keeps its name and does nothing, because a
+database that ran it, such as staging's, refuses a build that lacks it. A
+database that ran it keeps refs_forms_owed with its column `rule`, and lacks the
+triggers and the relays that only older releases used. The down file of
+20270101050001 stays: run it on such a database after the rollback.
+
+Omp-Session: 01a2cf7c-c33b-792d-b320-854ad2b3611b
+Legion-Role: implementer

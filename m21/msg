@@ -1,0 +1,8 @@
+fix(dispatch): the copy of the old queues owes the comment of a waiting message
+
+An older build can write a row of the kind message after the comment with that
+id stands. No new build reads such a row, and no later copy hands it over, so
+20270101050002 also owes the comment.
+
+Omp-Session: 01a2cf7c-c33b-792d-b320-854ad2b3611b
+Legion-Role: implementer

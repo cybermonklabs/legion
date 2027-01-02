@@ -1,0 +1,1 @@
+Two released servers on one PostgreSQL database: an older release of envoy-dispatch, then this build's migrations and server beside it, then the older release alone.

@@ -1,0 +1,1 @@
+The control case of TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain empties refs_grammar_owed, which holds the waiting scope row, before the migrations run. The migration then copies two rows of other old queues and no scope row ("2 texts waited"). The three links are missing, and the case requires exactly that. It ran beside the real case in each repeat.

@@ -1,0 +1,8 @@
+test(dispatch): the late-question test asks the previous build for a comment
+
+The new build stores a message as a comment with the same id. The previous
+build finds no message under that id, so the test reads the links of a post
+that the new build wrote from the comment's address.
+
+Omp-Session: 01a2cf7c-c33b-792d-b320-854ad2b3611b
+Legion-Role: implementer

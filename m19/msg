@@ -1,0 +1,15 @@
+Merge legion/INFRA-10507.ref-queues into scratch/INFRA-10507-w2-refs
+
+#11493 on main gave the functions that owe a text a guard against a mirrored
+write, and message_comments_make the copies of nine queues. 20270102040000
+writes both again: refs_forms_owe keeps the guard, and the copy of a message
+hands over its row of refs_forms_owed alone, with the rule of that row.
+
+The fixtures that write what the release before the comments wrote no longer
+name the dropped queues. Three lists of the store's tests and its row security
+take the dropped tables: standing_tables.txt keeps each name that ever stood,
+droppedTables holds block_grammar_owed, and the lock test reads the ShareLock
+that building the wider key takes.
+
+Omp-Session: 01a2cf7c-c33b-792d-b320-854ad2b3611b
+Legion-Role: implementer

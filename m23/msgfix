@@ -1,0 +1,9 @@
+fix(dispatch): the copy reads the unfinished kinds before the waiting texts
+
+The last batch of a kind's seed adds its rows and ends the kind in one
+transaction. Where it committed between the copy and the look at the
+cursor, the copy missed its rows and the kind counted as done, so no queue
+that is still read named those texts.
+
+Omp-Session: 01a2cf7c-c33b-792d-b320-854ad2b3611b
+Legion-Role: implementer

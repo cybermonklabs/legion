@@ -1,0 +1,14 @@
+VETRUN=`20270102T135753Z-80facb78e63b-5587`
+VET=pass
+REVERTSHA=8dba0207b211f9c75b26d110171e319c2885a4d2
+RVRUN=`20270102T130013Z-8dba0207b211-fe6a`
+RV=pass: the check of edited migrations accepts the ten files and refuses a control without its `-- replaces:` line; a database with the change, and an empty one, migrate with the revert
+SAMETREE=CI's larger job ran at the head before, `53c2def9cbb6`, on `main` at `c3816b2fe3f4`. Against that head, this change is the same line by line but for the browser tests' `e2e/reset.ts`, which takes the line of #23675; the lock list, which `main` now keeps as one file for each migration; three deleted test files of `refs`, whose text on `main` had changed; and one line of `store/table_statements.txt`, which only a test reads. `80facb78e63b` in the table is this head without that one line.
+T5COMMIT=`53c2def9cbb6`
+T5RUN=CI's [`Larger package tests`](https://github.com/cybermonklabs/legion/actions/runs/53303669176/job/165074942667), 443 targets
+T5=440 pass, every Go target among them. Three browser targets are red: `reset.e2e.ts:235` fails on `main` too since #17319, and #23675 repairs it; `panel-first-opening.e2e.ts:369` in Firefox ran into its time limit in `page.goBack`; `doc.e2e.ts:690` counted two connections, not one
+MAINSHORT=95695611e6ff
+MERGES=twenty-one
+E3RUN=`20270102T135824Z-80facb78e63b-6588`, 32 CPUs
+E3=pass
+CILARGER=`Larger package tests` there ended with 5 of 443 targets red ([job 165020531226](https://github.com/cybermonklabs/legion/actions/runs/53286331040/job/165020531226)): the Go ones from time limits, and the browser tests `approval.e2e.ts:706` and `table-controls.e2e.ts:5187`. Both pass at `53c2def9cbb6` on a 32-CPU machine (`20270102T133157Z-53c2def9cbb6-c85d`).

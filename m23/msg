@@ -1,0 +1,11 @@
+Join legion/INFRA-10507.ref-queues with the train's group g0102-5
+
+For the tests and the review alone: the pull request merges main once the
+group has landed there.
+
+- The seed of the old queue goes with its test and its two SQL files.
+- pool_leases.go names the lease of the moved posts and the one lease of the
+  reference forms drain.
+
+Omp-Session: 01a2cf7c-c33b-792d-b320-854ad2b3611b
+Legion-Role: implementer

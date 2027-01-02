@@ -1,0 +1,7 @@
+c-values-kept has no pass at this head yet: my run of its three tests beside v102.0.0 (the floor since #21907) is being staged; I record it when it ends, unless you did. v102.3.0 runs in Full CI. v91.0.0 cannot run on today's schema, so do not use it.
+At e62e1f8b8c, the head before one merge of main, both two-build targets, store, refs, asks, seed and search passed in CI. So I stopped my runs V1, V2 and V4. The five red targets there are explained in the pull request.
+dispatch_issue_list_test fails on main too: 6 other pull requests have it.
+Since 88b19d794b only test code changed: awaitReferencesSettled, and the agreements test divided as in #22406, same bytes.
+If sqlfunctions_generated.go conflicts with main, take main's list without the nine names that this change removes.
+Longest write during the migrations: 1.6 s.
+At the merge, tell notifications.role.legion-infra-infra-9373-architect that ref-queues has merged.

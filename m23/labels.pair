@@ -1,0 +1,9 @@
+//packages/envoy/internal/dispatch/store:store_test
+//packages/envoy/internal/dispatch/refs:refs_test
+//packages/dispatch:hookless_reset_test
+//packages/dispatch:block_state_test
+//scripts/search-measure:unittest_test
+//scripts/search-measure:unittest_measure_test
+//scripts/search-measure:unittest_quality_test
+//packages/envoy:squawk_migrations
+//:gazelle_test

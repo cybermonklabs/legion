@@ -1,0 +1,5 @@
+- The copy of production's own rows. On 1 January at 06:01 UTC, three rows waited there, all in `refs_grammar_owed`. The tests copy rows that they write themselves.
+- This head beside v102.0.0, the oldest permitted release. The three tests of this change passed beside it at `a8829b30f8d1`, before the merge of #11493. At this head they run beside v102.3.0. v91.0.0 cannot run on the schema of `main` any more: #21907 removes the columns of `events` that it writes.
+- The other releases between v65.6.0 and v102.3.0. Each of v79.0.0, v82.0.0 and v85.0.0 names the same queues in the same source files.
+- A later release that adds a rule beside this one. None exists yet.
+- The Dispatch packages that ran only at an earlier commit. `## Verification` names the commit of each.

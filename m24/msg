@@ -1,0 +1,12 @@
+Join #21499 and #20148 with #22458 on the train's group g0102-5b
+
+For the train's tests alone: each pull request lands by itself.
+
+- The tests about builds that cannot run any more stay deleted, as #20148 has it.
+- #22458 refuses a server process below block schema 25. The fixtures that
+  #20148 added or moved register at 25 too, in processes_test.go,
+  fact_tables_test.go and gate_test.go.
+- migrations_written_once_test.go lists the migrations of each side.
+
+Omp-Session: 01a2cf7c-c33b-792d-b320-854ad2b3611b
+Legion-Role: implementer
