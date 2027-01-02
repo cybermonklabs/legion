@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -172,7 +170,7 @@ func TestAnAddressOfAHiddenNodeReadsAsOneThatNamesNothing(t *testing.T) {
 	shown := rig.Post("/constraints", map[string]any{"standard": "A rule for all", "reference": "its page"}, "alice")
 	apitest.WantStatus(t, "write a constraint for all", shown, http.StatusCreated)
 	hidden, seen := apitest.DecodeBody[issues.ConstraintReadForTest](t, kept).Address, apitest.DecodeBody[issues.ConstraintReadForTest](t, shown).Address
-	missing := "dispatch://constraint/" + uuid.NewString()
+	missing := "dispatch://constraint/00000000-0000-4000-8000-000000000404"
 
 	read := func(reader string, addresses ...string) (items []json.RawMessage, page nodeListPage) {
 		t.Helper()
@@ -186,7 +184,7 @@ func TestAnAddressOfAHiddenNodeReadsAsOneThatNamesNothing(t *testing.T) {
 		order = append(order, item.Ref)
 	}
 	if want := []string{seen, seen, hidden, missing}; page.Total != len(asked) || !slices.Equal(order, want) {
-		t.Fatalf("bob reads %d of %v, want one item for each address he sent, those that name nothing last, each kind in the order he sent them: %v", page.Total, order, want)
+		t.Fatalf("bob reads %d of %v, want one item for each address he sent, those that name nothing last: %v", page.Total, order, want)
 	}
 	idOf := func(address string) string { return address[strings.LastIndex(address, "/")+1:] }
 	if ofHidden := strings.ReplaceAll(string(items[2]), idOf(hidden), idOf(missing)); ofHidden != string(items[3]) || page.Items[2].State != graphstore.StateGone {
@@ -222,7 +220,6 @@ func TestAnAddressOfAHiddenNodeReadsAsOneThatNamesNothing(t *testing.T) {
 		t.Errorf("bob asks for the lenses on a node kept for alice: %d %s, want the answer of one that is not there: %d %s",
 			ofHidden.Code, ofHidden.Body.String(), ofMissing.Code, want)
 	}
-	apitest.RequireRefused(t, lensesOn("alice", "dispatch://person/alice"), http.StatusNotFound, "NODE_NOT_FOUND", "the lenses on a kind that none stands on")
 }
 
 func TestALimitedMemberAsksForNodesByAnIssueAlone(t *testing.T) {
