@@ -731,9 +731,8 @@ func TestTheStoreCheckReadsAFreshStore(t *testing.T) {
 	for _, item := range []string{telemetry.CheckVersionsBetween, telemetry.CheckDefinitionsBetween, telemetry.CheckVisibilityBetween} {
 		got := twinDone.Copies[1].Items[item]
 		t.Logf("two texts of one server as the schema login: copy 1 %s = %+v", item, got)
-		// The control, on purpose the wrong way: it wants two servers.
-		if got.State != telemetry.CheckPass || got.Differences["same_server"] != 0 || got.Differences["different"] != 0 || got.Code != 0 || got.Coverage != 1 {
-			t.Errorf("copy 1 %s = %+v, want pass with same_server 0, no difference, code 0 and coverage 1", item, got)
+		if got.State != telemetry.CheckFail || got.Differences["same_server"] != 1 || got.Differences["different"] != 0 || got.Code != 0 || got.Coverage != 1 {
+			t.Errorf("copy 1 %s = %+v, want fail with same_server 1, no difference, code 0 and coverage 1", item, got)
 		}
 	}
 	for ordinal := range 2 {
