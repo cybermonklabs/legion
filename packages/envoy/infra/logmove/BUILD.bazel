@@ -99,6 +99,7 @@ go_tagged_test(
         anchored(_EACH_DEATH),
     ],
     deadline = 240,
+    shards = 3,
     tag = "natslive",
 )
 
