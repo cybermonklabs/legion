@@ -3,11 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "doctext",
     srcs = [
-        "change.go",
         "doctext.go",
         "gocopy.go",
         "places.go",
         "splice.go",
+        "splice_blocks.go",
+        "splice_parts.go",
         "texts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext",
@@ -28,6 +29,7 @@ go_test(
         "gocopy_test.go",
         "places_test.go",
         "server_fixtures_test.go",
+        "splice_test.go",
         "texts_test.go",
     ],
     data = [

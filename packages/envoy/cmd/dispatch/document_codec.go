@@ -8,12 +8,16 @@ import (
 
 var errNoEditorCode = errors.New("DISPATCH_EDITOR_CODE is on, and this build does not hold the document editor's code")
 
-// documentCodec is the code that this process reads and writes Markdown with, by the setting
-// DISPATCH_EDITOR_CODE. A process takes it once, at its start, and gives it to each part that needs
-// one.
-func documentCodec(on bool) (doctext.Codec, error) {
+func editorCodeRefusal(on bool) error {
 	if on {
-		return nil, errNoEditorCode
+		return errNoEditorCode
+	}
+	return nil
+}
+
+func documentCodec(on bool) (doctext.Codec, error) {
+	if err := editorCodeRefusal(on); err != nil {
+		return nil, err
 	}
 	return doctext.Go(), nil
 }

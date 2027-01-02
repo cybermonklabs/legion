@@ -25,8 +25,7 @@ func TestTheServerGivesItsCodecToDocumentsAndTheAPI(t *testing.T) {
 	if got := documents.Codec().Writer(); got != writer {
 		t.Errorf("the document service reads and writes as writer %d, want the process's %d", got, writer)
 	}
-	startup := &startupState{documentService: documents}
-	deps, err := api.NewDeps(api.DepsInput{Docs: documents, DocumentsDepsInput: startup.documentsDeps()})
+	deps, err := api.NewDeps(api.DepsInput{Docs: documents})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,12 +48,16 @@ func TestOnWithoutTheEditorsCodeRefusesToStart(t *testing.T) {
 	if codec, err := documentCodec(true); err == nil {
 		t.Errorf("the server starts with %v, want a refusal", codec)
 	}
-	boot := resolveWith(t, on)
+	boot := resolveWith(t, nil)
+	boot.EditorCode = true
 	if err := migrateRelease(t.Context(), boot, "", &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "DISPATCH_EDITOR_CODE") {
 		t.Errorf("migrate: %v, want the refusal that names DISPATCH_EDITOR_CODE", err)
 	}
-	var stdout, stderr bytes.Buffer
-	if code := runSubcommand(t.Context(), []string{"stored-order"}, envGetter(on), &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "DISPATCH_EDITOR_CODE") {
-		t.Errorf("stored-order: exit %d, %q; want 1 and the refusal that names DISPATCH_EDITOR_CODE", code, stdout.String()+stderr.String())
+	for _, command := range [][]string{{"config", "check"}, {"stored-order"}} {
+		var stdout, stderr bytes.Buffer
+		code := runSubcommand(t.Context(), command, envGetter(on), &stdout, &stderr)
+		if out := stdout.String() + stderr.String(); code != 1 || !strings.Contains(out, "DISPATCH_EDITOR_CODE") {
+			t.Errorf("%s: exit %d, %q; want 1 and the refusal that names DISPATCH_EDITOR_CODE", strings.Join(command, " "), code, out)
+		}
 	}
 }

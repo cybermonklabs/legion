@@ -1,6 +1,12 @@
 package docupload
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -13,6 +19,38 @@ type Document struct {
 	Tree    *pmdoc.Node
 	Stands  *pmdoc.StandIns
 	Changes []doctext.Change
+	whole   bool
+}
+
+// Rendered is the text of the document. The blocks that stay keep the bytes that stored has for them.
+func (d Document) Rendered(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocument) (*pmdoc.RenderedDocument, error) {
+	if !d.whole {
+		spliced, err := doctext.Splice(ctx, codec, stored, d.Changes)
+		if !errors.Is(err, doctext.ErrWriteWhole) {
+			return spliced, err
+		}
+	} else if written := d.Changes[0].Written; written != nil {
+		if written.Refused != nil {
+			return nil, written.Refused
+		}
+		return d.laidOut(stored.Schema, *written)
+	}
+	writings, err := codec.Write(ctx, []doctext.Run{{Blocks: d.Tree.Children, Place: doctext.Whole}})
+	if err != nil {
+		return nil, err
+	}
+	if writings[0].Refused != nil {
+		return nil, writings[0].Refused
+	}
+	return d.laidOut(stored.Schema, writings[0])
+}
+
+func (d Document) laidOut(schema pmdoc.Schema, written doctext.Writing) (*pmdoc.RenderedDocument, error) {
+	document, ok := pmdoc.LayoutOf(schema, written.Markdown, d.Tree.Children, written.Starts, written.Offsets, pmdoc.TextCounts(written.Counts))
+	if !ok {
+		return nil, fmt.Errorf("%w: the text of a whole upload does not say where its %d blocks stand", doctext.ErrRequest, len(d.Tree.Children))
+	}
+	return document, nil
 }
 
 // WithoutImageLinks is r with each image of the document without the link around it.
@@ -28,9 +66,7 @@ func (r Reading) Document(stored *pmdoc.RenderedDocument, live *pmdoc.Node) (Doc
 	parts, blocks := r.Changes, r.kept
 	if r.Whole != nil {
 		whole := doctext.Change{To: len(stored.Tree.Children), Blocks: r.Whole.Blocks}
-		if r.Whole.Written != nil {
-			whole.Written = *r.Whole.Written
-		}
+		whole.Written = r.Whole.Written
 		parts, blocks = []doctext.Change{whole}, make([]*pmdoc.Node, whole.To)
 	}
 	tree := &pmdoc.Node{Type: stored.Tree.Type, Attrs: stored.Tree.Attrs}
@@ -69,17 +105,20 @@ func (r Reading) Document(stored *pmdoc.RenderedDocument, live *pmdoc.Node) (Doc
 		return Document{}, err
 	}
 	pmdoc.StripServerOwnedAttrs(tree)
-	out := Document{Tree: tree, Stands: stands}
+	out := Document{Tree: tree, Stands: stands, whole: r.Whole != nil}
 	for index, change := range changes {
 		first := places[index]
 		last := first + len(change.Blocks)
 		blocks := tree.Children[first:last:last]
-		if r.Whole == nil && change.To == change.From+1 && !change.Written.Same && len(blocks) == 1 && r.kept[change.From] != nil && blocks[0].EqualWithBlockIDs(r.kept[change.From]) {
+		if r.Whole == nil && change.To == change.From+1 && change.Written == nil && len(blocks) == 1 && r.kept[change.From] != nil && blocks[0].EqualWithBlockIDs(r.kept[change.From]) {
 			continue
 		}
 		change.Blocks = blocks
-		if !change.Written.Same || !same(blocks, read[first:last]) {
-			change.Written, change.Inside = doctext.Writing{}, nil
+		if change.Written == nil || !same(blocks, read[first:last]) {
+			change.Written, change.Inside = nil, nil
+		}
+		if change.From == change.To && len(blocks) == 0 {
+			continue
 		}
 		if last := len(out.Changes) - 1; last >= 0 && change.Inside == nil && change.From < change.To && out.Changes[last].From == change.From && out.Changes[last].To == change.To {
 			continue
@@ -87,7 +126,69 @@ func (r Reading) Document(stored *pmdoc.RenderedDocument, live *pmdoc.Node) (Doc
 		out.Changes = append(out.Changes, change)
 	}
 	stands.GivePageIDs()
+	for index := range out.Changes {
+		change := &out.Changes[index]
+		if change.Written != nil {
+			change.Written = withIDs(*change.Written, change.Blocks)
+		}
+	}
 	return out, nil
+}
+
+func withIDs(written doctext.Writing, blocks []*pmdoc.Node) *doctext.Writing {
+	offsets := written.Offsets
+	written.Offsets = make([]pmdoc.BlockOffset, 0, len(offsets))
+	for _, offset := range offsets {
+		if path, unnamed := strings.CutPrefix(offset.ID, "/"); unnamed {
+			offset.ID = blockAt(blocks, path).ID()
+		}
+		if offset.ID != "" {
+			written.Offsets = append(written.Offsets, offset)
+		}
+	}
+	return &written
+}
+
+func blockAt(blocks []*pmdoc.Node, path string) *pmdoc.Node {
+	var block *pmdoc.Node
+	for step := range strings.SplitSeq(path, ".") {
+		index, err := strconv.Atoi(step)
+		if err != nil || index < 0 || index >= len(blocks) {
+			return &pmdoc.Node{}
+		}
+		block = blocks[index]
+		blocks = block.Children
+	}
+	return block
+}
+
+func movedPath(id string, above []int, by int) string {
+	path, unnamed := strings.CutPrefix(id, "/")
+	if !unnamed {
+		return id
+	}
+	first, below, deeper := strings.Cut(path, ".")
+	index, err := strconv.Atoi(first)
+	if err != nil {
+		return id
+	}
+	var out strings.Builder
+	out.WriteByte('/')
+	for _, step := range above {
+		out.WriteString(strconv.Itoa(step) + ".")
+	}
+	out.WriteString(strconv.Itoa(index + by))
+	if deeper {
+		out.WriteString("." + below)
+	}
+	return out.String()
+}
+
+func (s *stretch) path() []int {
+	if s.outer == nil {
+		return []int{0}
+	}
+	return append(s.outer.path(), s.at)
 }
 
 func same(blocks, others []*pmdoc.Node) bool {

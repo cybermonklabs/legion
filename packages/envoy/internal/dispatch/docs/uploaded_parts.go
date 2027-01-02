@@ -37,8 +37,8 @@ func (s *Service) uploadOf(ctx context.Context, was *pmdoc.RenderedDocument, liv
 	if err != nil {
 		return uploadReading{}, &textRefusalError{uploadRefusal(err)}
 	}
-	stored, err := doctext.Splice(ctx, s.codec, was, made.Changes)
-	if errors.Is(err, doctext.ErrNoAnswer) {
+	stored, err := made.Rendered(ctx, s.codec, was)
+	if errors.Is(err, doctext.ErrNoAnswer) || errors.Is(err, doctext.ErrRequest) {
 		return uploadReading{}, err
 	}
 	if err != nil {

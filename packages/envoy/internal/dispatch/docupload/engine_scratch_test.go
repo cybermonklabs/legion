@@ -15,13 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-type bunCodec struct {
-	mu  sync.Mutex
-	in  *bufio.Writer
-	out *bufio.Reader
+type engineCodec struct {
+	ask       func(ctx context.Context, request []byte) ([]byte, error)
+	unchecked bool
 }
 
-var theBun = sync.OnceValues(func() (*bunCodec, error) {
+var theBun = sync.OnceValues(func() (*engineCodec, error) {
 	dir := os.Getenv("ENGINE_DIR")
 	if dir == "" {
 		return nil, errors.New("no ENGINE_DIR")
@@ -40,10 +39,19 @@ var theBun = sync.OnceValues(func() (*bunCodec, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &bunCodec{in: bufio.NewWriter(in), out: bufio.NewReaderSize(out, 1<<20)}, process.Start()
+	var mu sync.Mutex
+	answers := bufio.NewReaderSize(out, 1<<20)
+	return &engineCodec{ask: func(_ context.Context, request []byte) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if _, err := in.Write(append(request, '\n')); err != nil {
+			return nil, err
+		}
+		return answers.ReadBytes('\n')
+	}}, process.Start()
 })
 
-func bunOf(t testing.TB) *bunCodec {
+func bunOf(t testing.TB) *engineCodec {
 	codec, err := theBun()
 	if err != nil {
 		t.Skip(err)
@@ -51,14 +59,17 @@ func bunOf(t testing.TB) *bunCodec {
 	return codec
 }
 
-func (*bunCodec) Writer() int { return 1001 }
+func (*engineCodec) Writer() int { return 1001 }
 
-func (c *bunCodec) Editor() (doctext.Editor, bool) { return c, true }
+func (c *engineCodec) Editor() (doctext.Editor, bool) { return c, true }
 
-func (c *bunCodec) Edit(_ context.Context, request []byte) ([]byte, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	answered, err := c.call(json.RawMessage(request))
+func (c *engineCodec) Edit(ctx context.Context, request []byte) ([]byte, error) {
+	answered, err := c.ask(ctx, request)
+	if c.unchecked {
+		return answered, err
+	}
+	tallying.Lock()
+	defer tallying.Unlock()
 	var given struct{ Paragraphs [][]json.RawMessage }
 	var answer struct{ Paragraphs [][]json.RawMessage }
 	if err != nil || json.Unmarshal(request, &given) != nil || json.Unmarshal(answered, &answer) != nil {
@@ -76,7 +87,10 @@ func (c *bunCodec) Edit(_ context.Context, request []byte) ([]byte, error) {
 	return answered, nil
 }
 
-var refusals int
+var (
+	tallying sync.Mutex
+	refusals int
+)
 
 var tally = map[string]int{}
 
@@ -88,6 +102,7 @@ type writtenText struct {
 	Offsets    []pmdoc.BlockOffset `json:"offsets"`
 	Same       bool                `json:"same"`
 	Unreadable string              `json:"unreadable"`
+	Counts     doctext.Counts      `json:"counts"`
 }
 
 func (w writtenText) writing() doctext.Writing {
@@ -95,7 +110,7 @@ func (w writtenText) writing() doctext.Writing {
 	case w.Kind != "written":
 		return doctext.Writing{Refused: errors.New(w.Reason)}
 	case w.Same:
-		return doctext.Writing{Markdown: w.Markdown, Starts: w.Starts, Offsets: w.Offsets, Same: true}
+		return doctext.Writing{Markdown: w.Markdown, Starts: w.Starts, Offsets: w.Offsets, Same: true, Counts: w.Counts}
 	case w.Unreadable != "":
 		return doctext.Writing{Markdown: w.Markdown, Starts: w.Starts, Offsets: w.Offsets, Refused: pmdoc.ErrRenderingRefused}
 	}
@@ -108,7 +123,7 @@ func jsonOf(blocks []*pmdoc.Node) (json.RawMessage, error) {
 	return pmdoc.ValidDocument{}.BlockJSON(&pmdoc.Node{Type: "doc", Children: blocks})
 }
 
-func (c *bunCodec) Write(_ context.Context, runs []doctext.Run) ([]doctext.Writing, error) {
+func (c *engineCodec) Write(ctx context.Context, runs []doctext.Run) ([]doctext.Writing, error) {
 	type run struct {
 		Doc       json.RawMessage `json:"doc"`
 		Before    json.RawMessage `json:"before"`
@@ -130,9 +145,7 @@ func (c *bunCodec) Write(_ context.Context, runs []doctext.Run) ([]doctext.Writi
 		}
 		request.Runs = append(request.Runs, run{doc, before, places[one.Place], one.Footnotes})
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	line, err := c.call(request)
+	line, err := c.call(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -150,20 +163,15 @@ func (c *bunCodec) Write(_ context.Context, runs []doctext.Run) ([]doctext.Writi
 	return out, nil
 }
 
-func (c *bunCodec) call(request any) ([]byte, error) {
+func (c *engineCodec) call(ctx context.Context, request any) ([]byte, error) {
 	encoded, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	c.in.Write(encoded)
-	c.in.WriteByte('\n')
-	if err := c.in.Flush(); err != nil {
-		return nil, err
-	}
-	return c.out.ReadBytes('\n')
+	return c.ask(ctx, encoded)
 }
 
-func (c *bunCodec) Read(_ context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
+func (c *engineCodec) Read(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
 	type piece struct {
 		Markdown  string   `json:"markdown"`
 		Source    string   `json:"source"`
@@ -182,9 +190,7 @@ func (c *bunCodec) Read(_ context.Context, pieces []doctext.Piece) ([]doctext.Re
 		}
 		request.Pieces = append(request.Pieces, piece{one.Markdown, source, places[one.Place], one.Footnotes, one.WriteBack})
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	line, err := c.call(request)
+	line, err := c.call(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +225,7 @@ func (c *bunCodec) Read(_ context.Context, pieces []doctext.Piece) ([]doctext.Re
 		for _, broken := range got.Broken {
 			r.Broken = append(r.Broken, doctext.BrokenBlock(broken))
 		}
-		if pieces[index].Source == doctext.Sent && got.Kind == "answered" {
+		if !c.unchecked && pieces[index].Source == doctext.Sent && got.Kind == "answered" {
 			if other, err := doctext.Go().Read(context.Background(), pieces[index:index+1]); err == nil && other[0].Refused != nil && len(r.Broken) == 0 {
 				refusedByGoAlone[other[0].Refused.Error()]++
 				r.Refused = other[0].Refused

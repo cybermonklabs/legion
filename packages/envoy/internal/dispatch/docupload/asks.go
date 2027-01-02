@@ -1,6 +1,7 @@
 package docupload
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
@@ -8,9 +9,10 @@ import (
 )
 
 type heldAsk struct {
-	block  *pmdoc.Node
-	prefix string
-	inside string
+	block   *pmdoc.Node
+	prefix  string
+	inside  string
+	offsets []pmdoc.BlockOffset
 }
 
 func (r reader) withoutBrokenAsks(text string) (string, []heldAsk) {
@@ -20,7 +22,7 @@ func (r reader) withoutBrokenAsks(text string) (string, []heldAsk) {
 		if !pmdoc.TypeWaitsOnPerson(block.Type) || pmdoc.AskWrittenContentError(block) == nil {
 			return true
 		}
-		lines, ok := r.linesOf(block)
+		lines, start, ok := r.linesOf(block)
 		if !ok {
 			return true
 		}
@@ -34,14 +36,34 @@ func (r reader) withoutBrokenAsks(text string) (string, []heldAsk) {
 		if !fenced || first > last {
 			return true
 		}
-		held = append(held, heldAsk{block: block, prefix: prefix, inside: lines[first:last]})
+		held = append(held, heldAsk{block: block, prefix: prefix, inside: lines[first:last], offsets: r.offsetsIn(block, start+first, start+last)})
 		text = text[:at+first] + prefix + "z\n" + text[at+last:]
 		return false
 	})
 	return text[1 : len(text)-1], held
 }
 
-func (r reader) linesOf(block *pmdoc.Node) (string, bool) {
+func (r reader) offsetsIn(block *pmdoc.Node, from, to int) []pmdoc.BlockOffset {
+	paths := map[string]string{}
+	var name func(blocks []*pmdoc.Node, above string)
+	name = func(blocks []*pmdoc.Node, above string) {
+		for index, block := range blocks {
+			path := above + "." + strconv.Itoa(index)
+			paths[block.ID()] = path
+			name(block.Children, path)
+		}
+	}
+	name(block.Children, "")
+	var inside []pmdoc.BlockOffset
+	for _, offset := range r.stored.Offsets {
+		if path := paths[offset.ID]; path != "" && offset.From >= from && offset.From < to {
+			inside = append(inside, pmdoc.BlockOffset{ID: path, From: offset.From - from, To: min(offset.To, to) - from})
+		}
+	}
+	return inside
+}
+
+func (r reader) linesOf(block *pmdoc.Node) (string, int, bool) {
 	for _, offset := range r.stored.Offsets {
 		if offset.ID != block.ID() {
 			continue
@@ -50,24 +72,29 @@ func (r reader) linesOf(block *pmdoc.Node) (string, bool) {
 		from := strings.LastIndexByte(text[:offset.From+1], '\n')
 		to := 1 + offset.From + len(strings.TrimRight(r.stored.Markdown[offset.From:offset.To], "\n "))
 		if to >= len(text) || text[to] != '\n' {
-			return "", false
+			return "", 0, false
 		}
-		return text[from : to+1], true
+		return text[from : to+1], from - 1, true
 	}
-	return "", false
+	return "", 0, false
 }
 
 func (a heldAsk) putBack(reading *doctext.Reading) {
-	for _, block := range reading.Blocks {
-		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
-			if node.Type == a.block.Type && node.ID() == a.block.ID() {
-				*node = *a.block
+	path := ""
+	var place func(blocks []*pmdoc.Node, above string)
+	place = func(blocks []*pmdoc.Node, above string) {
+		for index, block := range blocks {
+			at := above + strconv.Itoa(index)
+			if block.Type == a.block.Type && block.ID() == a.block.ID() {
+				*block, path = *a.block, at
+				return
 			}
-			return true
-		})
+			place(block.Children, at+".")
+		}
 	}
+	place(reading.Blocks, "/")
 	written := reading.Written
-	if written == nil {
+	if written == nil || path == "" {
 		return
 	}
 	named := strings.Index(written.Markdown, "{#"+a.block.ID())
@@ -80,7 +107,7 @@ func (a heldAsk) putBack(reading *doctext.Reading) {
 	if !isStandIn {
 		return
 	}
-	inside := strings.ReplaceAll("\n"+strings.TrimSuffix(a.inside, "\n"), "\n"+a.prefix, "\n"+prefix)[1:] + "\n"
+	inside, ends := a.behind(prefix)
 	longer := len(inside) - len(line) - 1
 	written.Markdown = written.Markdown[:at] + inside + rest
 	for index, start := range written.Starts {
@@ -88,12 +115,49 @@ func (a heldAsk) putBack(reading *doctext.Reading) {
 			written.Starts[index] = start + longer
 		}
 	}
-	for index, offset := range written.Offsets {
+	var offsets []pmdoc.BlockOffset
+	for _, offset := range written.Offsets {
+		if offset.From >= at && offset.From <= at+len(line) {
+			for _, held := range a.offsets {
+				held.ID = path + held.ID
+				held.From, held.To = at+moved(held.From, ends), at+moved(held.To, ends)
+				offsets = append(offsets, held)
+			}
+			continue
+		}
 		if offset.From > at {
-			written.Offsets[index].From += longer
+			offset.From += longer
 		}
 		if offset.To > at {
-			written.Offsets[index].To += longer
+			offset.To += longer
+		}
+		offsets = append(offsets, offset)
+	}
+	written.Offsets = offsets
+}
+
+func (a heldAsk) behind(prefix string) (string, []lineEnd) {
+	var out strings.Builder
+	var ends []lineEnd
+	at := 0
+	for line := range strings.Lines(a.inside) {
+		at += len(line)
+		if rest, prefixed := strings.CutPrefix(line, a.prefix); prefixed {
+			line = prefix + rest
+		}
+		out.WriteString(line)
+		ends = append(ends, lineEnd{stored: at, written: out.Len()})
+	}
+	return out.String(), ends
+}
+
+type lineEnd struct{ stored, written int }
+
+func moved(at int, ends []lineEnd) int {
+	for _, end := range ends {
+		if at < end.stored {
+			return end.written - (end.stored - at)
 		}
 	}
+	return ends[len(ends)-1].written
 }

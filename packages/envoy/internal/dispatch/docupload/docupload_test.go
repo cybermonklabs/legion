@@ -20,23 +20,32 @@ func storedText(t testing.TB, markdown string) *pmdoc.RenderedDocument {
 	if err != nil {
 		t.Fatalf("read the stored text: %v", err)
 	}
-	text, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	if err != nil {
-		t.Fatalf("write the stored text: %v", err)
+	stored := laidOut(t, tree)
+	if stored.Markdown != markdown {
+		t.Fatalf("the stored text %q is written %q", markdown, stored.Markdown)
 	}
-	if text != markdown {
-		t.Fatalf("the stored text %q is written %q", markdown, text)
-	}
-	return &pmdoc.RenderedDocument{Tree: tree, Markdown: text, Offsets: offsets, Layout: layout}
+	return stored
 }
 
-func blockText(stored *pmdoc.RenderedDocument, block *pmdoc.Node) string {
-	for _, offset := range stored.Offsets {
-		if offset.ID == block.ID() {
-			return strings.TrimRight(stored.Markdown[offset.From:offset.To], "\n")
-		}
+func laidOut(t testing.TB, tree *pmdoc.Node) *pmdoc.RenderedDocument {
+	t.Helper()
+	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatalf("write the text: %v", err)
 	}
-	return ""
+	readings, err := doctext.Go().Read(t.Context(), []doctext.Piece{{Markdown: markdown, Source: doctext.Stored, Place: doctext.Whole}})
+	if err != nil {
+		t.Fatalf("count the text: %v", err)
+	}
+	var starts []int
+	for _, block := range layout.Blocks() {
+		starts = append(starts, block.From)
+	}
+	document, ok := pmdoc.LayoutOf(pmdoc.ServedSchema(), markdown, tree.Children, starts, offsets, pmdoc.TextCounts(readings[0].Counts))
+	if !ok {
+		t.Fatalf("%q does not say where its blocks stand", markdown)
+	}
+	return document
 }
 
 func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.Node, string, error) {
@@ -45,52 +54,19 @@ func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, rea
 	if err != nil {
 		return nil, "", err
 	}
-	var texts []string
-	at := 0
-	keep := func(to int) {
-		for ; at < to; at++ {
-			if text := blockText(stored, stored.Tree.Children[at]); text != "" {
-				texts = append(texts, text)
-			}
+	got, err := document.Rendered(t.Context(), codec, stored)
+	if err != nil {
+		t.Fatalf("the text of the document: %v", err)
+	}
+	if want := laidOut(t, got.Tree); want.Markdown == got.Markdown {
+		if !slices.Equal(got.Offsets, want.Offsets) {
+			t.Errorf("the blocks of %q stand at\n%v\nwant\n%v", got.Markdown, got.Offsets, want.Offsets)
+		}
+		if codec.Writer() == doctext.Go().Writer() && got.Layout.Reading() != want.Layout.Reading() {
+			t.Errorf("%q is measured as %+v, want %+v", got.Markdown, got.Layout.Reading(), want.Layout.Reading())
 		}
 	}
-	changes := document.Changes
-	for len(changes) > 0 {
-		change := changes[0]
-		keep(change.From)
-		text := strings.TrimRight(change.Written.Markdown, "\n")
-		changes = changes[1:]
-		switch {
-		case change.Inside != nil:
-			old := blockText(stored, stored.Tree.Children[change.From])
-			text = old[:change.Inside.From] + change.Written.Markdown
-			from := change.Inside.To
-			for len(changes) > 0 && changes[0].Inside != nil && changes[0].From == change.From {
-				text += old[from:changes[0].Inside.From] + changes[0].Written.Markdown
-				from, changes = changes[0].Inside.To, changes[1:]
-			}
-			text += old[from:]
-		case !change.Written.Same && len(change.Blocks) > 0:
-			run := doctext.Run{Blocks: change.Blocks, Place: doctext.Inside, Footnotes: pmdoc.FootnoteDefinitionLabels(document.Tree)}
-			if change.From == 0 {
-				run.Place = doctext.Opening
-			}
-			if reading.Whole != nil {
-				run.Place, run.Footnotes = doctext.Whole, nil
-			}
-			writings, err := codec.Write(t.Context(), []doctext.Run{run})
-			if err != nil || writings[0].Refused != nil {
-				t.Fatalf("write the blocks with their ids: %v %v", err, writings)
-			}
-			text = strings.TrimRight(writings[0].Markdown, "\n")
-		}
-		if text != "" {
-			texts = append(texts, text)
-		}
-		at = change.To
-	}
-	keep(len(stored.Tree.Children))
-	return document.Tree, strings.Join(texts, "\n\n") + "\n", nil
+	return document.Tree, got.Markdown, nil
 }
 
 type counted struct {
@@ -198,12 +174,7 @@ type wordsEditor struct {
 func (e wordsEditor) Editor() (doctext.Editor, bool) { return e, true }
 
 // Edit answers each stretch of a paragraph without marks as it was sent.
-func (e wordsEditor) Edit(_ context.Context, encoded []byte) ([]byte, error) {
-	type node struct {
-		Type    string `json:"type"`
-		Text    string `json:"text,omitempty"`
-		Content []node `json:"content,omitempty"`
-	}
+func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 	type stretch struct {
 		Markdown string `json:"markdown"`
 		Sent     string `json:"sent"`
@@ -213,8 +184,8 @@ func (e wordsEditor) Edit(_ context.Context, encoded []byte) ([]byte, error) {
 		} `json:"inside"`
 	}
 	type written struct {
-		Line     node   `json:"line"`
-		Markdown string `json:"markdown"`
+		Line     json.RawMessage `json:"line"`
+		Markdown string          `json:"markdown"`
 		Counts   struct {
 			Before doctext.Counts `json:"before"`
 			After  doctext.Counts `json:"after"`
@@ -239,8 +210,18 @@ func (e wordsEditor) Edit(_ context.Context, encoded []byte) ([]byte, error) {
 			if len(one.Markdown) > 200 || len(one.Sent) > 200 || !slices.Equal(one.Inside.Signs, []string{"a. ", "a.."}) || len(one.Inside.Marks) > 0 {
 				e.t.Errorf("the request hands over %+v", one)
 			}
-			answer := written{Line: node{Type: "paragraph", Content: []node{{Type: "text", Text: one.Sent}}}, Markdown: one.Sent}
-			answer.Counts.Before, answer.Counts.After = doctext.Counts{Nodes: 5}, doctext.Counts{Nodes: 3}
+			read, err := e.Codec.Read(ctx, []doctext.Piece{
+				{Markdown: one.Markdown, Source: doctext.Stored, Place: doctext.Inside},
+				{Markdown: one.Sent, Source: doctext.Sent, Place: doctext.Inside, WriteBack: true},
+			})
+			if err != nil {
+				return nil, err
+			}
+			answer := written{Markdown: strings.TrimSuffix(read[1].Written.Markdown, "\n")}
+			if answer.Line, err = (pmdoc.ValidDocument{}).BlockJSON(read[1].Blocks[0]); err != nil {
+				return nil, err
+			}
+			answer.Counts.Before, answer.Counts.After = read[0].Counts, read[1].Written.Counts
 			paragraphs[index] = append(paragraphs[index], answer)
 		}
 	}
@@ -254,7 +235,7 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 		sentences = append(sentences, fmt.Sprintf("Sentence %d has a caf\u00e9 and a \U0001f600 in it.", index))
 	}
 	paragraph := strings.Join(sentences, " ")
-	sentences[20], sentences[150] = "Sentence 20 is another one.", "Sentence 150 is a \U0001f600 alone."
+	sentences[20], sentences[150] = "Sentence 20 is **another** one.", "Sentence 150 is a \U0001f600 alone."
 	changed := strings.Join(sentences, " ")
 	for _, test := range []struct {
 		name, before, after string
@@ -275,11 +256,6 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 			}
 			if len(codec.pieces) != test.pieces || len(reading.Changes) != test.changes {
 				t.Errorf("read %d pieces for %d changes, want %d for %d (the whole text: %q)", len(codec.pieces), len(reading.Changes), test.pieces, test.changes, reading.Why)
-			}
-			for _, change := range reading.Changes {
-				if want := (doctext.Counts{Nodes: -2}); !test.declines && change.Grew != want {
-					t.Errorf("a change grew by %+v, want %+v", change.Grew, want)
-				}
 			}
 			tree, got, err := made(t, codec, stored, reading)
 			if err != nil || got != text {

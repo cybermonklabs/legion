@@ -1,0 +1,266 @@
+//go:build limits
+
+package docupload_test
+
+import (
+	"context"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/docupload"
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+var vocabulary = strings.Fields(`amber river stones carry quiet lanterns through the early market while a patient gardener
+	counts seven copper bells and writes their names beside the gate so that every traveller who arrives after the rain
+	can find a dry bench a warm cup and an honest answer about the long road north where orchards lean over low walls
+	and children trade paper boats for ripe pears before the evening ferry returns with letters maps and folded sails`)
+
+type words struct{ *rand.Rand }
+
+func (w words) some(count int) string {
+	out := make([]string, count)
+	for index := range out {
+		out[index] = vocabulary[w.IntN(len(vocabulary))]
+	}
+	return strings.Join(out, " ")
+}
+
+func (w words) paragraph(size int) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "The mark%05d %s", w.IntN(100000), w.some(1))
+	next := w.IntN(300)
+	for since := 0; out.Len() < size; since++ {
+		out.WriteByte(' ')
+		switch {
+		case since%40 == 39:
+			fmt.Fprintf(&out, "mark%05d %s", w.IntN(100000), w.some(1))
+		case out.Len() >= next:
+			next = out.Len() + w.IntN(310)
+			switch w.IntN(6) {
+			case 0, 1, 2:
+				out.WriteString("`" + w.some(1) + "_" + w.some(1) + "`")
+			case 3:
+				fmt.Fprintf(&out, "[%s](dispatch://ITEM-%d)", w.some(3), w.IntN(9000))
+			default:
+				out.WriteString("**" + w.some(5) + "**")
+			}
+		default:
+			out.WriteString(w.some(1))
+		}
+	}
+	return out.String() + "."
+}
+
+func (w words) around(block string, size int) string {
+	var blocks []string
+	for length := len(block); length < size-1200; {
+		next := w.paragraph(200 + 200*(len(blocks)%5))
+		if len(blocks)%8 == 0 {
+			next = "## " + w.some(4)
+		}
+		blocks = append(blocks, next)
+		length += len(next) + 2
+	}
+	return strings.Join(slices.Insert(blocks, len(blocks)/2, block), "\n\n") + "\n"
+}
+
+type sized struct {
+	name, markdown string
+	least          int
+}
+
+func (w words) documents() []sized {
+	const mib = 1<<20 - 4096
+	var out []sized
+	for _, size := range []int{7 << 10, 68 << 10, 308 << 10, mib} {
+		out = append(out, sized{fmt.Sprintf("%d KB", size>>10), w.around(w.paragraph(1000), size), 100})
+	}
+	out = append(out, sized{"1 MB, one paragraph of 640 KB", w.around(w.paragraph(640_000), mib), 600_000})
+	var long []string
+	for size := 50_000; size <= 100_000; size += 10_000 {
+		long = append(long, w.paragraph(size), w.paragraph(400))
+	}
+	out = append(out, sized{"1 MB, paragraphs of 50 to 100 KB", w.around(strings.Join(long, "\n\n"), mib), 50_000})
+	rows := []string{"| Name | What it says | Where |", "| --- | --- | --- |"}
+	for range 1000 {
+		rows = append(rows, "| "+w.some(2)+" | "+strings.TrimSuffix(w.paragraph(500), ".")+" | `"+w.some(1)+"` |")
+	}
+	out = append(out, sized{"1 MB, a table of 1,000 rows", w.around(strings.Join(rows, "\n"), mib), 400_000})
+	var tasks []string
+	for size := 50_000; size <= 150_000; size += 20_000 {
+		var inner []string
+		for length := 0; length < size; {
+			next := w.paragraph(300 + w.IntN(6000))
+			inner = append(inner, next)
+			length += len(next) + 2
+		}
+		tasks = append(tasks, fmt.Sprintf(":::plan_task{#t%d}\n%s\n:::", len(tasks)+1, strings.Join(inner, "\n\n")), w.paragraph(400))
+	}
+	return append(out, sized{"1 MB, typed blocks of 50 to 150 KB", w.around(strings.Join(tasks, "\n\n"), mib), 50_000})
+}
+
+var wordsAlone = regexp.MustCompile(` [a-z]+( [a-z]+){2,}`)
+
+func (w words) changed(text string) string {
+	start := w.IntN(max(len(text)-400, 1))
+	found := wordsAlone.FindStringIndex(text[start:])
+	if found == nil {
+		start, found = 0, wordsAlone.FindStringIndex(text)
+	}
+	if found == nil {
+		return text + " " + w.some(3)
+	}
+	from, to := start+found[0]+1, start+found[1]
+	old := strings.Split(text[from:to], " ")
+	var next string
+	switch w.IntN(5) {
+	case 0, 1:
+		next = w.some(1+w.IntN(3)) + "s"
+	case 2:
+		next = old[0] + " " + w.some(4) + " `" + w.some(1) + "_x` and **" + w.some(2) + "**, " + w.some(2) + ","
+	case 3:
+		next = "see [the " + w.some(1) + "](dispatch://ITEM-7)"
+	default:
+		next = "**" + old[0] + "**"
+	}
+	return text[:from] + strings.Join(append([]string{next}, old[1:]...), " ") + text[to:]
+}
+
+func settled(t *testing.T, markdown string) *pmdoc.RenderedDocument {
+	t.Helper()
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return laidOut(t, tree)
+}
+
+func measured(walls []time.Duration) string {
+	slices.Sort(walls)
+	at := func(share float64) float64 {
+		return float64(walls[int(share*float64(len(walls)-1))].Microseconds()) / 1000
+	}
+	return fmt.Sprintf("p50 %8.2f  p95 %8.2f  max %8.2f ms", at(0.5), at(0.95), at(1))
+}
+
+func TestLimits(t *testing.T) {
+	engine, err := mdengine.New(mdengine.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if err := engine.Install(pmdoc.SchemaJSON()); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Warm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var calls, inside atomic.Int64
+	editor := &engineCodec{unchecked: true, ask: func(ctx context.Context, request []byte) ([]byte, error) {
+		started := time.Now()
+		answer, err := engine.Call(ctx, request)
+		calls.Add(1)
+		inside.Add(int64(time.Since(started)))
+		return []byte(answer), err
+	}}
+	count, _ := strconv.Atoi(os.Getenv("LIMITS_COUNT"))
+	count = max(count, 20)
+	fmt.Printf("processors %d, uploads of each kind %d\n", runtime.GOMAXPROCS(0), count)
+	w := words{rand.New(rand.NewPCG(8402, 1))}
+	for _, document := range w.documents() {
+		stored := settled(t, document.markdown)
+		layout := stored.Layout.Blocks()
+		var large []int
+		for index, block := range layout {
+			if block.To-block.From >= document.least && stored.Tree.Children[index].Type != "heading" {
+				large = append(large, index)
+			}
+		}
+		uploads := make([]string, count)
+		for index := range uploads {
+			block := layout[large[w.IntN(len(large))]]
+			uploads[index] = stored.Markdown[:block.From] + w.changed(stored.Markdown[block.From:block.To]) + stored.Markdown[block.To:]
+		}
+		results := map[string][]string{}
+		for _, writers := range []int{1, 32} {
+			for _, arm := range []struct {
+				name  string
+				codec doctext.Codec
+			}{{"go    ", doctext.Go()}, {"editor", editor}, {"go    ", doctext.Go()}, {"editor", editor}} {
+				runtime.GC()
+				calls.Store(0)
+				inside.Store(0)
+				walls, got, whys := make([]time.Duration, count*min(writers, 4)), make([]string, count), map[string]int{}
+				var next atomic.Int64
+				var mu sync.Mutex
+				var running sync.WaitGroup
+				begun := time.Now()
+				for range writers {
+					running.Go(func() {
+						for {
+							at := int(next.Add(1)) - 1
+							if at >= len(walls) {
+								return
+							}
+							started := time.Now()
+							text, why := uploadOnce(t, arm.codec, stored, uploads[at%count])
+							walls[at] = time.Since(started)
+							mu.Lock()
+							got[at%count] = text
+							whys[why]++
+							mu.Unlock()
+						}
+					})
+				}
+				running.Wait()
+				rate := float64(len(walls)) / time.Since(begun).Seconds()
+				fmt.Printf("%-34s writers %2d  %s  %s  %7.1f uploads/s  %d calls of %.2f ms  %v\n", document.name, writers, arm.name, measured(walls), rate, calls.Load(), float64(inside.Load())/1e6/float64(max(calls.Load(), 1)), whys)
+				results[arm.name] = got
+			}
+		}
+		differ := 0
+		for index := range uploads {
+			if results["go    "][index] != results["editor"][index] {
+				if differ++; differ <= 2 {
+					fmt.Printf("differ: %s\n", apart(results["go    "][index], results["editor"][index]))
+				}
+			}
+		}
+		fmt.Printf("%-34s %d of %d texts differ\n", document.name, differ, count)
+	}
+}
+
+func uploadOnce(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string) (string, string) {
+	reading, err := docupload.Read(t.Context(), codec, stored, text)
+	if err != nil {
+		t.Error(err)
+		return "", "error"
+	}
+	document, err := reading.Document(stored, stored.Tree)
+	if err != nil {
+		t.Error(err)
+		return "", "refused"
+	}
+	rendered, err := document.Rendered(t.Context(), codec, stored)
+	if err != nil {
+		t.Error(err)
+		return "", "no text"
+	}
+	if reading.Whole != nil {
+		return rendered.Markdown, "whole: " + reading.Why
+	}
+	return rendered.Markdown, fmt.Sprintf("%d changes", len(document.Changes))
+}
