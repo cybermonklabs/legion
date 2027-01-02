@@ -55,6 +55,7 @@ import {
   issueSummaryQuery,
   REFERENCE_READ,
   type ReferenceArtifact,
+  readTogetherOptions,
   singleRead,
   specOf,
   useFourSlotReferenceQuery,
@@ -809,7 +810,10 @@ function observePicturePath<TData, TKey extends QueryKey>(
   named: ReferencedArtifact,
   onPicture: (path: string | undefined) => void
 ): () => void {
-  const observer = new QueryObserver(queryClient, { ...options, ...REFERENCE_READ });
+  const observer = new QueryObserver(queryClient, {
+    ...readTogetherOptions(options, undefined),
+    ...REFERENCE_READ,
+  });
   const report = (result: QueryObserverResult<TData, Error>) =>
     onPicture(result.data === undefined ? undefined : picturePath(named, artifactOf(result.data)));
   const unsubscribe = observer.subscribe(report);

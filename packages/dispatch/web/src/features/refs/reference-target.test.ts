@@ -1024,6 +1024,31 @@ test.each(["image", "file", "doc"] as const)(
   }
 );
 
+test("the pictures that a document draws of one issue's files go in one request", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const files = ["shot", "chart", "face"].map((name) => pictureDocument(name));
+  const getIssueSummary = spyOn(linkedIssues, "read").mockResolvedValue(issueSummary(files));
+  const requests = [spyOn(api, "getReferenceReads"), spyOn(api, "getLinkedDocument")] as const;
+  const drawn = new Map<string, string | undefined>();
+  const stops = files.map(({ slug }) =>
+    watchPicturePath(queryClient, { key: "CORE-1", kind: "artifact", slug, version: 1 }, (path) =>
+      drawn.set(slug, path)
+    )
+  );
+  try {
+    await waitFor(() =>
+      expect([...drawn.values()]).toEqual(
+        files.map(({ id }) => `/api/v2/artifacts/${id}/versions/1`)
+      )
+    );
+    expect(requests.map(({ mock }) => mock.calls.length)).toEqual([1, 0]);
+  } finally {
+    for (const stop of stops) stop();
+    for (const request of requests) request.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
+
 test("watchPicturePath answers undefined at once for a reference to no artifact", () => {
   const reported: (string | undefined)[] = [];
   watchPicturePath(new QueryClient(), { id: "ask-1", key: "CORE-1", kind: "ask" }, (path) =>
