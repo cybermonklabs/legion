@@ -90,3 +90,19 @@ test("an IPv6 listen address and a bad one", () => {
   assert.equal(s.port, 8081);
   assert.throws(() => loadSettings({ CODEGRAPH_QUERY_LISTEN: "8080" }), /host:port/);
 });
+
+test("the code's tree and the code ConfigMap's mount: CODEGRAPH_QUERY_CODE_TREE and CODEGRAPH_QUERY_CODE_ARCHIVE", () => {
+  const base = loadSettings({});
+  assert.equal(base.codeTree, "");
+  assert.equal(
+    base.codeArchiveDir,
+    "/code-archive",
+    "where the server Job mounts the code ConfigMap"
+  );
+  const s = loadSettings({
+    CODEGRAPH_QUERY_CODE_TREE: "e".repeat(40),
+    CODEGRAPH_QUERY_CODE_ARCHIVE: "/mnt/code",
+  });
+  assert.equal(s.codeTree, "e".repeat(40));
+  assert.equal(s.codeArchiveDir, "/mnt/code");
+});

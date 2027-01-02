@@ -16,6 +16,9 @@
 //   CODEGRAPH_QUERY_JOB_POD_SPEC (JSON merged into the build Jobs' pod spec)
 //   CODEGRAPH_QUERY_MAX_BUILDS (2), CODEGRAPH_QUERY_MAX_QUERIES (8), CODEGRAPH_QUERY_JOB_POLL_MS, CODEGRAPH_QUERY_PREFETCH_MS
 //   CODEGRAPH_QUERY_GIT_BASE (https://github.com), CODEGRAPH_QUERY_ENGINE_ROOT (/opt/codegraph), CODEGRAPH_QUERY_CLI
+//   CODEGRAPH_QUERY_CODE_TREE (the git tree of the code the server runs; /v1/status names it with
+//     CODEGRAPH_QUERY_CODE_COMMIT), CODEGRAPH_QUERY_CODE_ARCHIVE (/code-archive: where the code ConfigMap is mounted;
+//     its code.commit and code.tree stand in for an unset commit or tree; with neither, status names "")
 //   CODEGRAPH_QUERY_INITIAL_BUILD_S (900: the full build time of the default branch's bound before any build is recorded)
 import fs from "node:fs";
 import path from "node:path";
@@ -87,6 +90,8 @@ export function loadSettings(env = process.env) {
     entry: env.CODEGRAPH_QUERY_ENTRY || DEFAULT_ENTRY,
     codeSha256: env.CODEGRAPH_QUERY_CODE_SHA256 || "",
     codeCommit: env.CODEGRAPH_QUERY_CODE_COMMIT || "",
+    codeTree: env.CODEGRAPH_QUERY_CODE_TREE || "",
+    codeArchiveDir: env.CODEGRAPH_QUERY_CODE_ARCHIVE || "/code-archive",
     storageClass: env.CODEGRAPH_QUERY_BUILD_STORAGE_CLASS || "standard-rwo",
     k8sApi: env.CODEGRAPH_QUERY_KUBE_API || "https://kubernetes.default.svc",
     k8sCaFile: env.CODEGRAPH_QUERY_KUBE_CA || `${SA_DIR}/ca.crt`,

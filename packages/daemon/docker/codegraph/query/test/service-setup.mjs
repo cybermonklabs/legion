@@ -175,7 +175,15 @@ export async function startService({
   // Each argv of ARGVS, asked at once: each until its answer (a 503 over the query limit is asked again).
   s.untilAll = (body, done) => Promise.all(ARGVS.map((argv) => s.until({ ...body, argv }, done)));
 
-  s.status = async () => JSON.parse((await call(`${s.base}/v1/status`)).body.toString("utf8"));
+  // /v1/status as the fixture's token sees it (it may clone every repository of the fake GitHub).
+  s.status = async (token = TOKEN) =>
+    JSON.parse(
+      (
+        await call(`${s.base}/v1/status`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        })
+      ).body.toString("utf8")
+    );
 
   const references = new Map();
   // A fresh clone of the commit, a fresh full stock index, and the CLI's stdout, stderr and exit status for each argv,

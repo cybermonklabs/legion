@@ -8,6 +8,10 @@ import { ENTRY, NODE, STOCK_ROOT, tmpdir } from "./helpers.mjs";
 
 test("serve starts on an empty data root, answers /healthz and /v1/status, and exits 0 on SIGTERM", async () => {
   const data = tmpdir("cgq-main-data.");
+  // The code ConfigMap as the server Job mounts it: the tree comes from its code.tree, the commit from the environment.
+  const archive = tmpdir("cgq-main-code.");
+  fs.writeFileSync(`${archive}/code.tree`, `${"7".repeat(40)}\n`);
+  fs.writeFileSync(`${archive}/code.commit`, `${"a".repeat(40)}\n`);
   const child = spawn(NODE, [ENTRY, "serve"], {
     env: {
       PATH: process.env.PATH,
@@ -18,6 +22,10 @@ test("serve starts on an empty data root, answers /healthz and /v1/status, and e
       CODEGRAPH_QUERY_BUCKETS: "off",
       CODEGRAPH_QUERY_KUBE_AUTH: "none",
       CODEGRAPH_QUERY_KUBE_API: "http://127.0.0.1:9",
+      CODEGRAPH_QUERY_GIT_BASE: "http://127.0.0.1:9",
+      CODEGRAPH_QUERY_PUBLIC_REPOS: "off",
+      CODEGRAPH_QUERY_CODE_COMMIT: "c".repeat(40),
+      CODEGRAPH_QUERY_CODE_ARCHIVE: archive,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -40,14 +48,12 @@ test("serve starts on an empty data root, answers /healthz and /v1/status, and e
     const health = await fetch(`http://127.0.0.1:${port}/healthz`);
     assert.equal(health.status, 200);
     assert.deepEqual(await health.json(), { state: "ok" });
+    // With no credential: the state, the engine and the code the server runs, and no repository.
     const status = await (await fetch(`http://127.0.0.1:${port}/v1/status`)).json();
-    assert.deepEqual(
-      status.repositories.map((r) => [r.repo, r.ready]),
-      [
-        ["github.com/cybermonklabs/legion", 0],
-        ["github.com/theorem-labs/agent-infra", 0],
-      ]
-    );
+    assert.deepEqual(Object.keys(status).sort(), ["code", "engine", "engineHash", "state"]);
+    assert.equal(status.state, "ok");
+    assert.deepEqual(status.code, { commit: "c".repeat(40), tree: "7".repeat(40) });
+    assert.match(status.engineHash, /^[0-9a-f]{64}$/);
     assert.ok(fs.existsSync(`${data}/trees`));
   } finally {
     child.kill("SIGTERM");

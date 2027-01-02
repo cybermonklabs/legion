@@ -1072,6 +1072,21 @@ export function createService(settings, deps = {}) {
 
   const iso = (ms) => new Date(ms).toISOString();
 
+  // The code the server runs, read once at start: CODEGRAPH_QUERY_CODE_COMMIT and CODEGRAPH_QUERY_CODE_TREE, else the
+  // code ConfigMap's code.commit and code.tree where it is mounted (codeArchiveDir), else "" (a Deployment that runs the
+  // worker image's code has no ConfigMap).
+  const codeFile = (name) => {
+    try {
+      return fs.readFileSync(path.join(settings.codeArchiveDir, name), "utf8").trim();
+    } catch {
+      return "";
+    }
+  };
+  const code = {
+    commit: settings.codeCommit || codeFile("code.commit"),
+    tree: settings.codeTree || codeFile("code.tree"),
+  };
+
   // What decides the default branch's answer: when each commit was seen as its head, the full builds recorded, and the
   // bound in use (two full build times; the configured initial build time until a build is recorded).
   function defaultBranchStatus(id) {
@@ -1100,35 +1115,43 @@ export function createService(settings, deps = {}) {
     };
   }
 
-  function status() {
+  // What /v1/status tells anyone: the service's state, its engine and the code it runs; nothing of any repository.
+  function publicStatus() {
+    return { state: "ok", engine: engine.engine.cli, engineHash: engine.hash, code: { ...code } };
+  }
+
+  // The repositories whose IDs are in ids: each one's ready trees and default branch, and the preparations and queued
+  // builds of those repositories alone.
+  function repositoriesStatus(ids) {
+    const mine = (p) => ids.has(p.info.repositoryId);
+    const queued = queue.filter(mine);
     return {
-      state: "ok",
-      engine: engine.engine.cli,
-      engineHash: engine.hash,
-      repositories: [...repos.values()].map((info) => {
-        const ready = store.listReady(info.repositoryId);
-        return {
-          repo: info.repo,
-          repositoryId: info.repositoryId,
-          ready: ready.length,
-          commits: ready.map((r) => r.commit),
-          defaultBranchCommit: store.protectedCommit(
-            info.repositoryId,
-            ready.map((r) => r.commit)
-          ),
-          trees: ready.map(({ commit, ready: r }) => ({
-            commit,
-            source: r.source,
-            database: r.database,
-            readyAt: r.readyAt,
-            ...(r.base ? { base: r.base } : {}),
-          })),
-          defaultBranch: defaultBranchStatus(info.repositoryId),
-          ...(buckets ? { marks: marksStatus(info) } : {}),
-        };
-      }),
+      repositories: [...repos.values()]
+        .filter((info) => ids.has(info.repositoryId))
+        .map((info) => {
+          const ready = store.listReady(info.repositoryId);
+          return {
+            repo: info.repo,
+            repositoryId: info.repositoryId,
+            ready: ready.length,
+            commits: ready.map((r) => r.commit),
+            defaultBranchCommit: store.protectedCommit(
+              info.repositoryId,
+              ready.map((r) => r.commit)
+            ),
+            trees: ready.map(({ commit, ready: r }) => ({
+              commit,
+              source: r.source,
+              database: r.database,
+              readyAt: r.readyAt,
+              ...(r.base ? { base: r.base } : {}),
+            })),
+            defaultBranch: defaultBranchStatus(info.repositoryId),
+            ...(buckets ? { marks: marksStatus(info) } : {}),
+          };
+        }),
       preparing: [...preps.values()]
-        .filter((p) => p.state !== "failed")
+        .filter((p) => p.state !== "failed" && mine(p))
         .map((p) => ({
           repositoryId: p.info.repositoryId,
           commit: p.commit,
@@ -1136,9 +1159,9 @@ export function createService(settings, deps = {}) {
           since: new Date(p.since).toISOString(),
         })),
       builds: {
-        running: activeBuilds(),
+        running: [...builds.values()].filter((b) => mine(b.prep)).length,
         max: settings.maxBuilds,
-        queued: queue.length,
+        queued: queued.length,
         // Each queue in start order: explicit requests, then catch-up builds of the default branch's head.
         queues: Object.fromEntries(
           [
@@ -1146,7 +1169,7 @@ export function createService(settings, deps = {}) {
             ["default", false],
           ].map(([kind, explicit]) => [
             kind,
-            queue
+            queued
               .filter((p) => p.explicit === explicit)
               .map((p) => ({
                 repositoryId: p.info.repositoryId,
@@ -1156,8 +1179,32 @@ export function createService(settings, deps = {}) {
           ])
         ),
       },
+    };
+  }
+
+  // The whole status, for the service's own process (tests read it); GET /v1/status filters it (handleStatus).
+  function status() {
+    const all = new Set([...repos.values()].map((info) => info.repositoryId));
+    return {
+      ...publicStatus(),
+      ...repositoriesStatus(all),
       queries: { running, max: settings.maxQueries },
     };
+  }
+
+  // GET /v1/status (R18): with no Bearer token, publicStatus alone. With one, also each listed repository that token may
+  // clone, decided by the access check's ls-refs and its per-token decisions (300 s), and only those repositories'
+  // preparations and queued builds; a token that may clone none of them gets an empty repository list.
+  async function handleStatus(req, res) {
+    const token = bearer(req);
+    if (!token) return send(res, 200, publicStatus());
+    const infos = [...repos.values()];
+    const allowed = await Promise.all(
+      infos.map((info) => access.canClone({ repo: info.repo, token }))
+    );
+    const ids = new Set(infos.filter((_, i) => allowed[i]).map((info) => info.repositoryId));
+    if (!ids.size) return send(res, 200, { ...publicStatus(), repositories: [] });
+    return send(res, 200, { ...publicStatus(), ...repositoriesStatus(ids) });
   }
 
   async function handle(req, res) {
@@ -1165,7 +1212,8 @@ export function createService(settings, deps = {}) {
     try {
       if (req.method === "GET" && url.pathname === "/healthz")
         return send(res, 200, { state: "ok" });
-      if (req.method === "GET" && url.pathname === "/v1/status") return send(res, 200, status());
+      if (req.method === "GET" && url.pathname === "/v1/status")
+        return await handleStatus(req, res);
       if (req.method === "POST" && url.pathname === "/v1/query") return await handleQuery(req, res);
       const m = url.pathname.match(
         /^\/internal\/v1\/builds\/([a-z0-9-]{1,63})(\/checkout\.tar|\/database)?$/

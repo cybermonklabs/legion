@@ -197,5 +197,17 @@ export function createAccess({
     };
   }
 
-  return { check };
+  // Whether token may clone repo (/v1/status): the decision held for this token and repository, else the default ref's
+  // check, which records one. A check GitHub did not answer allows nothing.
+  async function canClone({ repo, token }) {
+    const key = `${tokenHash(token)}\n${repo}`;
+    const held = () => {
+      const decision = decisions.get(key);
+      return decision && decision.until > now() ? decision : null;
+    };
+    if (!held()) await check({ repo, token, ref: "" });
+    return held()?.allowed === true;
+  }
+
+  return { check, canClone };
 }

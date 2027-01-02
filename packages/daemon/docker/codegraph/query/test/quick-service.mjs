@@ -234,6 +234,7 @@ export async function quickService({
     gcs,
     service,
     settings,
+    base,
     clock,
     free,
     logs,
