@@ -3,11 +3,7 @@
     "envoy": {
       "package": "packages/envoy/cmd/envoy",
       "stamp": "github.com/sjawhar/envoy/internal/buildversion.tag",
-      "plugins": [
-        "pi-envoy",
-        "claude-envoy",
-        "codex-envoy"
-      ],
+      "plugins": ["pi-envoy", "claude-envoy", "codex-envoy"],
       "image": true,
       "floating": false
     }

@@ -20,7 +20,7 @@ fake-field listener POST /v1/messages/send /idempotency_key 1 '^b3adc4beeb9c4e07
 fake-field listener POST /v1/messages/send /idempotency_key same
 
 envoy-exit 1 session send 0e9d8c7b-6a59-4847-a635-241302f1e0d9 --message-file body.txt --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"refused"'
 fake-count listener POST /v1/messages/send 2
 
@@ -36,7 +36,7 @@ fake-count listener2 POST /v1/messages/send 3
 fake-field listener2 POST /v1/messages/send /idempotency_key distinct
 
 envoy-exit 75 role claim example-lead --json
-! stdout .
+! stdout '(?s).'
 stderr '"applied":"unknown"'
 fake-count assigned POST /role 1
 broker-trades only 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f

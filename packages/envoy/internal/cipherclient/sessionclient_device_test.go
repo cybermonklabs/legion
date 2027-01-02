@@ -73,7 +73,7 @@ func TestADeviceLoginWithPersonTradesOffIsRefusedAtEveryEntry(t *testing.T) {
 			return err
 		}},
 		{"NewMachineClient", func() error {
-			_, err := NewMachineClient(getenv, sessionTradeName)
+			_, err := NewMachineClient(getenv, sessionTradeName, "envoy/test")
 			return err
 		}},
 	} {

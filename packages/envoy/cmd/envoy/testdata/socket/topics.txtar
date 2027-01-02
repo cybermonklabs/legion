@@ -12,11 +12,11 @@ fake-route socket GET /session session.route
 fake-route socket POST /subscribe subscribe.route
 
 envoy-exit 1 topic follow notifications.role.example-lead
-! stdout .
+! stdout '(?s).'
 stderr '^invalid: notifications.role.example-lead is a role.s topic: its mail goes to who has the role, so take the role'
 
 envoy-exit 1 topic follow notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"invalid"'
 stderr '"status":400'
 stderr 'notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 is another agent.s inbox: its mail goes to that agent only'

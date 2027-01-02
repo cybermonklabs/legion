@@ -18,7 +18,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/legion-cli-release/internal/release",
     visibility = ["//tools/legion-cli-release:__subpackages__"],
-    deps = ["@com_github_spf13_cobra//:cobra"],
+    deps = [
+        "//packages/envoy/agentsession",
+        "@com_github_spf13_cobra//:cobra",
+    ],
 )
 
 go_test(
@@ -45,4 +48,5 @@ go_test(
         "LEGION_SHIP_FIXTURE": "$(rlocationpath //tools/legion-cli-release/internal/shipfixture)",
     },  # keep
     tools = ["bun"],  # keep
+    deps = ["//packages/envoy/agentsession"],
 )

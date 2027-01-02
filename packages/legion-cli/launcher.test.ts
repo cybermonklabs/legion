@@ -1,5 +1,4 @@
 import { beforeAll, beforeEach, expect, test } from "bun:test";
-import { temporaryDirectories, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { spawn } from "node:child_process";
 import {
   chmod,
@@ -12,6 +11,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 
 const source = join(import.meta.dir, "..", "..");
 const producerRepo = temporaryDirectory("legion-cli-producer");
@@ -34,10 +37,7 @@ beforeAll(async () => {
   await mkdir(join(repo, ".github"));
   await writeFile(join(repo, ".github/legion-cli.json"), JSON.stringify(list));
   await mkdir(join(repo, "packages/fixture/cmd/envoy"), { recursive: true });
-  await writeFile(
-    join(repo, "packages/fixture/go.mod"),
-    "module example.com/fixture\n\ngo 1.22\n"
-  );
+  await writeFile(join(repo, "packages/fixture/go.mod"), "module example.com/fixture\n\ngo 1.22\n");
   await writeFile(
     join(repo, "packages/fixture/cmd/envoy/main.go"),
     "package main\n\nfunc main() {}\n"
@@ -47,7 +47,10 @@ beforeAll(async () => {
   const producer = runfile ? resolve(process.env.TEST_SRCDIR!, runfile) : "legion-cli-release";
   const fakeGo = process.env.BUN_RUNNER_RUNFILE_ONLY_LEGION_CLI_GO;
   const env = fakeGo
-    ? { ...process.env, PATH: `${dirname(resolve(process.env.TEST_SRCDIR!, fakeGo))}:${process.env.PATH ?? ""}` }
+    ? {
+        ...process.env,
+        PATH: `${dirname(resolve(process.env.TEST_SRCDIR!, fakeGo))}:${process.env.PATH ?? ""}`,
+      }
     : process.env;
   const build = Bun.spawnSync(
     [producer, "build", "--version", "", "--out", "out", "--no-notices", "--no-pack"],

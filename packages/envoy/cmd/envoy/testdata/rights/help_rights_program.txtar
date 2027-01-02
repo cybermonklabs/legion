@@ -17,7 +17,7 @@ stdout '^  rightsprog note list  '
 stdout '^  rightsprog note view  '
 ! stdout '^  rightsprog note delete'
 stdout '^1 more command needs the right person: rightsprog help --all\n\z'
-! stderr .
+! stderr '(?s).'
 held agent.json
 exec $CLI_BINARY note --help
 stdout '^  list '
@@ -29,7 +29,7 @@ fake-idle server
 # server's refusal, which names the right; never an unknown command and never exit 2.
 held agent.json
 exits 1 $CLI_BINARY note delete n1
-! stdout .
+! stdout '(?s).'
 stderr '^MISSING_RIGHT: note delete needs the right person'
 ! stderr 'Unknown command'
 fake-count server DELETE /notes/n1 1

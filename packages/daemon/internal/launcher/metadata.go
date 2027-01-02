@@ -184,6 +184,7 @@ func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.
 	}
 	record := cfg.tlsTimeouts
 	record.Client, record.Start = "legion", start
+	record.Environ = os.Environ
 	if record.Stderr == nil {
 		record.Stderr = os.Stderr
 	}

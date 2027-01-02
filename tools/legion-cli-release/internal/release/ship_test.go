@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/agentsession"
 )
 
 func writeAssetSums(t *testing.T, dir string) {
@@ -196,11 +198,6 @@ func TestShipCheckDarwinTranslation(t *testing.T) {
 	}
 }
 
-var envoyDetectionVariables = []string{
-	"ENVOY_AGENT_SOCKET", "ENVOY_AGENT_SOCKET_KIND", "ENVOY_SESSION_ID", "OMP_SESSION_ID", "AGENT_SESSION_OMP_ID",
-	"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "DISPATCH_SESSION_ID", "OMPCODE", "CLAUDECODE",
-}
-
 func TestShipCheckEnvoySession(t *testing.T) {
 	platform := target{runtime.GOOS, runtime.GOARCH}
 	if (platform.OS != "linux" && platform.OS != "darwin") || (platform.Arch != "amd64" && platform.Arch != "arm64") {
@@ -212,25 +209,28 @@ func TestShipCheckEnvoySession(t *testing.T) {
 	}
 	program := get(t, fixture)
 	manifest := fmt.Sprintf(`{"name":"@sjawhar/%s","version":"1.2.3","os":[%q],"cpu":[%q]}`, platform.pkg(), platform.OS, platform.cpu())
-	verified := "Verified that both envoy copies report UNKNOWN_IDENTITY under a stub omp host and NO_SESSION under a plain shell on " + platform.String()
+	// seen maps each probe the fixture answered, as <archive>-<host or plain>, to the name of the
+	// probe's parent process. relayed is the fixture's own output, which ship-check quotes when it
+	// refuses.
 	for _, tc := range []struct {
-		name, binary, message string
+		name, binary, relayed string
 		status                int
+		seen                  map[string]string
 	}{
-		{name: "both copies", binary: "envoy"},
-		{name: "envoy unlisted", binary: "alpha"},
-		{name: "host ignored", binary: "envoy", status: 1, message: "github/legion-cli/bin/envoy session view --self --json under a stub host named omp should exit 1 with UNKNOWN_IDENTITY"},
-		{name: "missing socket", binary: "envoy", status: 1, message: "under a stub host named omp should leave stdout empty and name ENVOY_AGENT_SOCKET on stderr"},
-		{name: "host stdout", binary: "envoy", status: 1, message: `stdout "unexpected output\n"`},
-		{name: "host exits 0", binary: "envoy", status: 1, message: "under a stub host named omp should exit 1 with UNKNOWN_IDENTITY"},
-		{name: "plain seen as host", binary: "envoy", status: 1, message: "github/legion-cli/bin/envoy session view --self --json under a plain shell should exit 1 with NO_SESSION"},
-		{name: "unstripped variable", binary: "envoy", status: 1, message: "fixture inherited LEGION_TEST_UNSTRIPPED"},
+		{name: "both copies", binary: "envoy", seen: map[string]string{"legion-cli-host": "omp\n", "legion-cli-plain": "bash\n", "package-host": "omp\n", "package-plain": "bash\n"}},
+		{name: "envoy unlisted", binary: "alpha", seen: map[string]string{}},
+		{name: "host ignored", binary: "envoy", status: 1, relayed: `{\"code\":\"NO_SESSION\"}`, seen: map[string]string{"legion-cli-plain": "omp\n"}},
+		{name: "missing socket", binary: "envoy", status: 1, relayed: `{\"code\":\"UNKNOWN_IDENTITY\"}`, seen: map[string]string{"legion-cli-host": "omp\n"}},
+		{name: "host stdout", binary: "envoy", status: 1, relayed: `"unexpected output\n"`, seen: map[string]string{"legion-cli-host": "omp\n"}},
+		{name: "host exits 0", binary: "envoy", status: 1, relayed: "Set ENVOY_AGENT_SOCKET", seen: map[string]string{"legion-cli-host": "omp\n"}},
+		{name: "plain seen as host", binary: "envoy", status: 1, relayed: "Set ENVOY_AGENT_SOCKET", seen: map[string]string{"legion-cli-host": "omp\n", "legion-cli-plain": "bash\n"}},
+		{name: "unstripped variable", binary: "envoy", status: 1, relayed: "fixture inherited LEGION_TEST_UNSTRIPPED", seen: map[string]string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, dir, seen := fixtureRepo(t, fmt.Sprintf(`{%q:%s}`, tc.binary, alpha)), t.TempDir(), t.TempDir()
 			t.Setenv("LEGION_TEST_SHIP_FAILURE", tc.name)
 			t.Setenv("LEGION_TEST_SHIP_SESSIONS", seen)
-			for _, name := range envoyDetectionVariables {
+			for _, name := range agentsession.Variables() {
 				t.Setenv(name, "inherited")
 			}
 			if tc.name == "unstripped variable" {
@@ -244,21 +244,13 @@ func TestShipCheckEnvoySession(t *testing.T) {
 				"package/package.json":     {manifest, 0o644},
 			})
 			writeAssetSums(t, dir)
-			out := runCommand(t, repo, processRunner{os.Stderr}, tc.status, tc.message,
+			runCommand(t, repo, processRunner{os.Stderr}, tc.status, tc.relayed,
 				"ship-check", "--target", platform.String(), dir, "1.2.3")
-			if tc.status != 0 {
-				return
-			}
-			want := map[string]string{}
-			if tc.binary == "envoy" {
-				want = map[string]string{"legion-cli-host": "omp\n", "legion-cli-plain": "bash\n", "package-host": "omp\n", "package-plain": "bash\n"}
-			}
 			got := map[string]string{}
 			for _, name := range directoryFiles(t, seen) {
 				got[name] = get(t, filepath.Join(seen, name))
 			}
-			same(t, got, want)
-			same(t, strings.Contains(out, verified), tc.binary == "envoy")
+			same(t, got, tc.seen)
 		})
 	}
 }

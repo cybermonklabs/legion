@@ -8,13 +8,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 
@@ -137,6 +141,73 @@ func getenvOf(env map[string]string) func(string) string {
 	return func(name string) string { return env[name] }
 }
 
+func TestTheMachineClientFollowsNoRedirectOfTheBrokerAndSendsItsUserAgent(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "token")
+	writeProjected(t, path, "machine.kubernetes.token")
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		var followed atomic.Int32
+		elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			followed.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"redirected-token-not-a-secret","token_type":"DPoP","expires_in":600}`))
+		}))
+		t.Cleanup(elsewhere.Close)
+		var agents atomic.Pointer[[]string]
+		agents.Store(&[]string{})
+		broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen := append(append([]string{}, *agents.Load()...), r.UserAgent())
+			agents.Store(&seen)
+			http.Redirect(w, r, elsewhere.URL+r.URL.Path, status)
+		}))
+		t.Cleanup(broker.Close)
+		client, err := NewMachineClient(getenvOf(map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, BrokerURLVar: broker.URL}), "ses_agent", "envoy-agent/test")
+		if err != nil {
+			t.Fatalf("HTTP %d: NewMachineClient: %v", status, err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		_, err = client.Token(ctx)
+		cancel()
+		t.Logf("HTTP %d: Token: %v", status, err)
+		seen := *agents.Load()
+		switch {
+		case len(seen) == 0:
+			t.Errorf("HTTP %d: the broker saw no request", status)
+		case followed.Load() != 0 || err == nil:
+			t.Errorf("HTTP %d: the machine client followed the broker's redirect: %d requests reached its target", status, followed.Load())
+		}
+		for _, agent := range seen {
+			if agent != "envoy-agent/test" {
+				t.Errorf("HTTP %d: the broker saw the user agent %q, want envoy-agent/test", status, agent)
+			}
+		}
+	}
+}
+
+func TestEachFailedStepOfTheMachineClientKeepsItsErrorText(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "token")
+	writeProjected(t, path, "machine.kubernetes.token")
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		step MachineStep
+		want string
+	}{
+		{"an identity it cannot prove", map[string]string{IdentityVar: "paper"}, MachineStepIdentity, IdentityVar + " names no identity this machine can prove"},
+		{"no identity", map[string]string{}, MachineStepNoIdentity, IdentityVar + " names no identity, so the agent has no login at Envoy"},
+		{"projects that are no list", map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, ProjectsVar: "PRIV PRIV"}, MachineStepProjects, ProjectsVar + " is not a list of project keys"},
+		{"a key directory with no key", map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, KeyDirVar: t.TempDir()}, MachineStepKey, "read this role's agent-secrets key"},
+		{"no broker URL", map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path}, MachineStepClient, "brokerclient: no broker URL"},
+	} {
+		_, err := NewMachineClient(getenvOf(row.env), "ses_agent", "envoy-agent/test")
+		var failed *MachineClientError
+		if !errors.As(err, &failed) || failed.Step != row.step || !strings.HasPrefix(err.Error(), row.want) || err.Error() != failed.Err.Error() {
+			t.Errorf("%s: NewMachineClient = %#v, want step %d with the text of its own error, starting %q", row.name, err, row.step, row.want)
+		}
+	}
+}
+
 func tradeThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
@@ -180,4 +251,41 @@ func jwkThumbprint(t *testing.T, jwk jose.JSONWebKey) string {
 		t.Fatal(err)
 	}
 	return base64.RawURLEncoding.EncodeToString(sum)
+}
+
+// Not parallel: t.Setenv changes the process metadata host.
+func TestMetadataIdentityUsesOnlyTheCallersMetadataHost(t *testing.T) {
+	const hostSetting = "GCE_METADATA_HOST"
+	t.Setenv(hostSetting, "process-metadata.example")
+
+	t.Run("no caller lookup", func(t *testing.T) {
+		identity := &MetadataIdentity{Audience: "example-audience"}
+		if got := identity.Describe(); strings.Contains(got, hostSetting) {
+			t.Errorf("Describe() = %q, want no metadata host override", got)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, _, err := identity.Token(ctx); err == nil || !strings.Contains(err.Error(), "metadata.google.internal") {
+			t.Errorf("Token() error = %v, want the default metadata host", err)
+		}
+	})
+
+	t.Run("caller lookup", func(t *testing.T) {
+		const audience = "example-audience"
+		const token = "metadata-fixture-token"
+		host := newStubMetadata(t, audience, token)
+		identity, err := MachineIdentity(getenvOf(map[string]string{
+			IdentityVar: IdentityMetadata, MachineAudienceVar: audience, hostSetting: host,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := identity.Describe(); !strings.Contains(got, hostSetting) {
+			t.Errorf("Describe() = %q, want it to name the metadata host setting", got)
+		}
+		got, kind, err := identity.Token(t.Context())
+		if err != nil || got != token || kind != oauthwire.SubjectTokenTypeGoogle {
+			t.Errorf("Token() got fixture token: %t, type: %q, error: %v", got == token, kind, err)
+		}
+	})
 }

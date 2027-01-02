@@ -12,14 +12,14 @@ fake-route socket POST /subscribe drop.route
 fake-route socket POST /role drop.route
 
 envoy-exit 75 topic follow notifications.team.example --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"OUTCOME_UNKNOWN"'
 stderr '"applied":"unknown"'
 ! stderr 'idempotency'
 fake-count socket POST /subscribe 1
 
 envoy-exit 75 role claim example-lead
-! stdout .
+! stdout '(?s).'
 stderr '^OUTCOME_UNKNOWN: '
 stderr 'Applied: unknown'
 ! stderr '(?i)idempotency'

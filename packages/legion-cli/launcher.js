@@ -22,7 +22,8 @@ async function installedBinary(version) {
     }
     if (dirname(directory) === directory) return undefined;
   }
-  if (version !== undefined && (await Bun.file(manifest).json()).version !== version) return undefined;
+  if (version !== undefined && (await Bun.file(manifest).json()).version !== version)
+    return undefined;
   const binary = join(dirname(manifest), "bin", name);
   return (await executable(binary)) ? binary : undefined;
 }

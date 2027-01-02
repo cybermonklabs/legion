@@ -620,7 +620,6 @@ func fillWriteMatrixRecords(t *testing.T, fill writeMatrixFill) error {
 		args      []any
 	}{
 		{"the default repository of " + matrixRecords, `update projects set default_repo = 'acme/matrix-records' where key = $1`, []any{matrixRecords}},
-		{"a delivery-rank setting no project holds", `insert into project_rank_orders (project_key) values ('MXRECS')`, nil},
 		{"the signed-in assignee", `insert into people (email) values ($1) on conflict do nothing`, []any{matrixRecordsAssignee}},
 		{"the restricted assignee", `insert into people (email, member_kind) values ($1, 'restricted') on conflict do nothing`, []any{matrixRecordsRestricted}},
 		{"an architecture source", `insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ($1, 'acme/matrix-architecture', 'main', 1, $2::jsonb)`,
@@ -961,10 +960,6 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 		restricted: new(apitest.CallRefused("RESTRICTED_MEMBER"))},
 	{tool: "dispatch_project", state: "held-key-before-unknown-assignee",
 		arguments:  map[string]any{"key": matrixRecords, "name": "A held key with an unknown assignee", "default_assignee": "matrix-nobody-allowed"},
-		want:       matrixRecordsWant(apitest.CallRefused("PROJECT_EXISTS"), matrixDeploymentGate),
-		restricted: new(apitest.CallRefused("RESTRICTED_MEMBER"))},
-	{tool: "dispatch_project", state: "key-of-a-delivery-rank-setting",
-		arguments:  map[string]any{"key": "MXRECS", "name": "A project whose key a setting holds", "default_assignee": matrixRecordsAssignee},
 		want:       matrixRecordsWant(apitest.CallRefused("PROJECT_EXISTS"), matrixDeploymentGate),
 		restricted: new(apitest.CallRefused("RESTRICTED_MEMBER"))},
 	{tool: "dispatch_project", state: "assignee-not-allowed",

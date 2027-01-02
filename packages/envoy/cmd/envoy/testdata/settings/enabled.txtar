@@ -18,7 +18,7 @@ stdout '"enabled":false'
 stdout '"url":null'
 stdout '"bearer":"none"'
 [testhooks] exits 1 $CLI_BINARY session list --json
-[testhooks] ! stdout .
+[testhooks] ! stdout '(?s).'
 [testhooks] stderr '"code":"ENVOY_OFF"'
 [testhooks] stderr 'Envoy is off'
 ! stderr 'secret-'
@@ -45,7 +45,7 @@ exec $CLI_BINARY config view --json --fields enabled
 stdout '"enabled":false'
 [testhooks] fake-mark listener
 [testhooks] exits 1 $CLI_BINARY session list --json
-[testhooks] ! stdout .
+[testhooks] ! stdout '(?s).'
 [testhooks] stderr '"code":"ENVOY_OFF"'
 [testhooks] stderr 'Envoy is off'
 fake-idle listener
