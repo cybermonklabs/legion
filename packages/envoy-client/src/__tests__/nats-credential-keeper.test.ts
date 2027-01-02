@@ -21,6 +21,7 @@ import {
   EXPIRED,
   ending,
   endsBeforeConnect,
+  fakeClockAndNumber,
   fakeConnection,
   readerAtRest,
   standIn,
@@ -33,12 +34,7 @@ const quiet = () => {};
 const { podEnvironment, stubBroker } = natsBrokerStandIns("nats-credential-keeper");
 
 describe("keepNatsCredential", () => {
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-  afterEach(() => {
-    jest.useRealTimers();
-  });
+  fakeClockAndNumber(1);
 
   test("keepNatsCredential renews and reconnects before expiry", async () => {
     const broker = stubBroker(2);

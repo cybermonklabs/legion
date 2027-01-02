@@ -123,7 +123,7 @@ const given = (token: BrokerToken): NatsToken => {
     token: { ...token, expiresAt: new Date(realTime(token.expiresAt.getTime())) },
     key: client.key,
     session: config.session,
-    renewsAt: renewsAt === undefined ? undefined : realTime(renewsAt),
+    renewsAt: renewsAt === undefined ? undefined : Math.ceil(realTime(renewsAt)),
   };
 };
 const tokens: NatsTokenFunctions = {

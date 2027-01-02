@@ -11,10 +11,19 @@ import type { SubjectToken, TokenSource } from "../source";
 import { BrokerTokenClient, type BrokerTokenClientOptions } from "../token-client";
 import {
   ACTOR_TOKEN_TYPE_MACHINE,
+  POD_SESSION_NOT_REGISTERED,
   SUBJECT_TOKEN_TYPE_GOOGLE,
   SUBJECT_TOKEN_TYPE_KUBERNETES,
 } from "../wire";
-import { accepted, refusalOf, type StubAnswer, type StubTrade, stubBroker } from "./stub";
+import {
+  accepted,
+  asking,
+  keySetOutage,
+  refusalOf,
+  type StubAnswer,
+  type StubTrade,
+  stubBroker,
+} from "./stub";
 
 const makeDirectory = temporaryDirectories("mail-path");
 
@@ -194,15 +203,17 @@ test("a placeholder trade names no path and no replaced session", async () => {
   );
 });
 
-test("a token to try again is asked for each half minute until the problem is gone", async () => {
+const TRY_AGAIN = { envoy_path_problem: "try_again" };
+const PATHS = ["legacy", "native"] as const;
+
+test("a token to try again is asked for at a drawn time until the problem is gone", async () => {
+  const numbers = [0, 0.5, 1];
   const { client, clock, trades } = await rig(
-    (count) =>
-      count < 4
-        ? granted(count, { envoy_path_problem: "try_again" })
-        : granted(count, { envoy_path: "native" }),
-    { paths: ["legacy", "native"] }
+    (count) => granted(count, count < 4 ? TRY_AGAIN : { envoy_path: "native" }),
+    { paths: PATHS, random: () => numbers.shift() ?? 1 }
   );
   const start = clock.now;
+  const due = [0, 20, 50, 90, 540, 990];
   const asked: number[] = [];
   for (; clock.now < start + 600_000; clock.now += 1_000) {
     const before = trades.length;
@@ -211,28 +222,81 @@ test("a token to try again is asked for each half minute until the problem is go
     expect([token.path, token.pathProblem]).toEqual(
       trades.length < 4 ? ["", "try_again"] : ["native", ""]
     );
-    expect(client.renewalOf(token)).toBe(
-      start + ((asked.at(-1) ?? 0) + (trades.length < 4 ? 30 : 450)) * 1_000
-    );
+    expect(client.renewalOf(token)).toBe(start + (due[trades.length] ?? 0) * 1_000);
   }
-  expect(asked).toEqual([0, 30, 60, 90, 540]);
+  expect(asked).toEqual(due.slice(0, 5));
 });
 
-test("a trade that failed for a token to try again is made again a half minute later", async () => {
+test.each([
+  [0, 20_000, [7_500, 15_000, 20_000, 20_000]],
+  [1, 40_000, [15_000, 30_000, 40_000, 40_000]],
+])(
+  "a failed trade for a token to try again is made again sooner: the number %d",
+  async (number, asksAfterMs, afterFailures) => {
+    const outage = await keySetOutage();
+    const failed = { status: 500, body: { error: "server_error" } };
+    const { client, clock, waits } = await rig(
+      (count) => {
+        if (count === 1 || count === 6) return granted(count, TRY_AGAIN);
+        if (count === 8) return asking(outage, "60");
+        return count < 8 ? failed : granted(count);
+      },
+      { paths: PATHS, random: () => number }
+    );
+    for (const next of ["token-6", "token-9"]) {
+      const token = await client.token();
+      const renewsAt = client.renewalOf(token);
+      expect(renewsAt).toBe(clock.now + asksAfterMs);
+      clock.now += asksAfterMs;
+      expect(await client.token()).toBe(token);
+      await until("the token of the trade after the failed ones", () =>
+        client.inHand()?.accessToken === next ? true : undefined
+      );
+    }
+    expect(waits).toEqual([...afterFailures, ...afterFailures.slice(0, 1), 60_000]);
+  }
+);
+
+test("a failed trade for a token to try again is made again at the token's end at the latest", async () => {
   const { client, clock, waits } = await rig(
     (count) => {
-      if (count === 1) return granted(count, { envoy_path_problem: "try_again" });
-      return count < 5 ? { status: 500, body: { error: "server_error" } } : granted(count);
+      if (count === 1) return { body: { ...accepted("token-1", 50), ...TRY_AGAIN } };
+      return count < 4 ? { status: 500, body: { error: "server_error" } } : granted(count);
     },
-    { paths: ["legacy", "native"] }
+    { paths: PATHS }
   );
-  expect((await client.token()).pathProblem).toBe("try_again");
-  clock.now += 30_000;
+  const { expiresAt } = await client.token();
+  clock.now += 25_000;
   expect((await client.token()).accessToken).toBe("token-1");
-  await until("the token of the trade after the failed ones", () =>
+  await until("the token of the trade at the other one's end", () =>
+    client.inHand()?.accessToken === "token-4" ? true : undefined
+  );
+  expect(waits).toEqual([15_000, 10_000]);
+  expect(clock.now).toBe(expiresAt.getTime());
+});
+
+test("a session that is not registered yet waits no longer for its token to try again", async () => {
+  const pending = {
+    status: 400,
+    body: {
+      error: "invalid_grant",
+      error_description: `${POD_SESSION_NOT_REGISTERED}: no pod session ses_new is registered`,
+    },
+  };
+  const { client, clock, waits } = await rig(
+    (count) => {
+      if (count === 1) return granted(count, TRY_AGAIN);
+      return count < 5 ? pending : granted(count);
+    },
+    { paths: PATHS }
+  );
+  await client.token();
+  clock.now += 40_000;
+  expect((await client.token()).accessToken).toBe("token-1");
+  await until("the token of the registered session", () =>
     client.inHand()?.accessToken === "token-5" ? true : undefined
   );
-  expect(waits).toEqual([30_000, 30_000, 30_000]);
+  expect(waits).toEqual([2_000, 4_000, 8_000]);
 });
 
 test.each([

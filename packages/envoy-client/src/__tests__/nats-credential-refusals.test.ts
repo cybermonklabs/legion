@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { type DpopKey, newDpopKey } from "@legion/cipher-client/dpop";
 import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "@legion/cipher-client/wire";
@@ -13,6 +13,7 @@ import {
   askedOf,
   EXPIRED,
   ending,
+  fakeClockAndNumber,
   fakeConnection,
   readerAtRest,
   standIn,
@@ -23,12 +24,7 @@ import {
 const { podEnvironment, stubBroker } = natsBrokerStandIns("nats-credential-refusals");
 
 describe("keepNatsCredential with a refused live token", () => {
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-  afterEach(() => {
-    jest.useRealTimers();
-  });
+  fakeClockAndNumber(1);
 
   // If this test fails because it is brittle, delete it.
   test("two refusals are warned of once, drop the token here and in the token client, and trade another", async () => {
@@ -461,14 +457,9 @@ describe("keepNatsCredential with a refused live token", () => {
 });
 
 describe("a broker token to try again", () => {
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-  afterEach(() => {
-    jest.useRealTimers();
-  });
+  fakeClockAndNumber(0.5);
 
-  test("the keeper trades again each half minute, and reconnects only on a token without the problem", async () => {
+  test("the keeper trades again after each wait, and reconnects only on a token without the problem", async () => {
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
     await credential.ready();
@@ -482,7 +473,7 @@ describe("a broker token to try again", () => {
     };
     try {
       broker.state.pathProblem = "try_again";
-      jest.advanceTimersByTime(300_000);
+      jest.advanceTimersByTime(270_000);
       await landed(2);
       for (const trades of [3, 4]) {
         jest.advanceTimersByTime(29_999);
@@ -498,7 +489,7 @@ describe("a broker token to try again", () => {
         return fake.reconnects.length > 0;
       });
       expect(broker.state.trades).toBe(5);
-      jest.advanceTimersByTime(299_999);
+      jest.advanceTimersByTime(269_999);
       await turn();
       expect(broker.state.trades).toBe(5);
       expect(fake.reconnects.length).toBe(1);
@@ -536,7 +527,7 @@ describe("a broker token to try again", () => {
     }
   });
 
-  test("refusals of it drop nothing and trade nothing before the half minute", async () => {
+  test("refusals of it drop nothing and trade nothing before the wait is over", async () => {
     const broker = stubBroker(600);
     broker.state.pathProblem = "try_again";
     const { credential, dropped } = askedOf(
@@ -564,11 +555,11 @@ describe("a broker token to try again", () => {
       expect(broker.state.trades).toBe(1);
       expect(warnings).toEqual([]);
       expect(logged[0]).toBe(
-        "the NATS server refused the connection's broker token (Authorization Violation): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded every 30 s until it can"
+        "the NATS server refused the connection's broker token (Authorization Violation): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded 20 to 40 s after each such answer until it can"
       );
       broker.state.pathProblem = "";
       jest.advanceTimersByTime(2_000);
-      await turnsUntil("reconnected with the token traded at the half minute", () => {
+      await turnsUntil("reconnected with the token traded after the wait", () => {
         return fake.reconnects.length > 0;
       });
       expect(broker.state.trades).toBe(2);
@@ -583,7 +574,7 @@ describe("a broker token to try again", () => {
     }
   });
 
-  test("one that a session switch landed is traded again half a minute after it, not at the half-life of the token before it", async () => {
+  test("one that a session switch landed is traded again after its own wait, not at the half-life of the token before it", async () => {
     const broker = stubBroker(900);
     let session = "ses_a";
     const { credential, asked } = askedOf(
@@ -623,7 +614,7 @@ describe("a broker token to try again", () => {
     }
   });
 
-  test("a dial that waits for a token trades again once the half minute is over", async () => {
+  test("a dial that waits for a token trades again once the wait is over", async () => {
     const broker = stubBroker(600);
     broker.state.pathProblem = "try_again";
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
@@ -644,9 +635,14 @@ describe("a broker token to try again", () => {
   });
 
   const TRADES_FAIL_FROM_S = 20;
-  const FIRST_FAILED_TRADE_S = 30;
+  const FIRST_FAILED_TRADE_S = 40;
 
-  async function secondsUntilPresented(key: DpopKey, tradesBackS: number, pathBackS: number) {
+  async function secondsUntilPresented(
+    key: DpopKey,
+    number: number,
+    tradesBackS: number,
+    pathBackS: number
+  ) {
     const broker = { down: false, pathProblem: "try_again" };
     const minted: { readonly value: string; readonly good: boolean }[] = [];
     let begun = 0;
@@ -678,6 +674,7 @@ describe("a broker token to try again", () => {
         },
         { preconnect: () => {} }
       ),
+      random: () => number,
       log: () => {
         failed += 1;
       },
@@ -728,15 +725,20 @@ describe("a broker token to try again", () => {
     [15, "15 s after the trades"],
     [45, "45 s after the trades"],
   ] as const) {
-    test(`a good token that follows failed trades is presented within a minute of the recovery, the path readable ${when}`, async () => {
-      const key = await newDpopKey();
-      const late: string[] = [];
-      for (let backS = FIRST_FAILED_TRADE_S + 1; backS < 240; backS += 7) {
-        const took = await secondsUntilPresented(key, backS, backS + pathLaterS);
-        if (took > 60) late.push(`all back at ${backS + pathLaterS} s, presented ${took} s later`);
+    test.each([0, 0.5, 1])(
+      `a good token that follows failed trades is presented within a minute of the recovery, the path readable ${when}: the number %d`,
+      async (number) => {
+        const key = await newDpopKey();
+        const late: string[] = [];
+        for (let backS = FIRST_FAILED_TRADE_S + 1; backS < 240; backS += 7) {
+          const took = await secondsUntilPresented(key, number, backS, backS + pathLaterS);
+          if (took > 60) {
+            late.push(`all back at ${backS + pathLaterS} s, presented ${took} s later`);
+          }
+        }
+        expect(late).toEqual([]);
       }
-      expect(late).toEqual([]);
-    });
+    );
   }
 });
 
@@ -752,12 +754,7 @@ test("a refusal of a CONNECT that presented no token counts for none, also where
 });
 
 describe("a broker token of another list of projects", () => {
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-  afterEach(() => {
-    jest.useRealTimers();
-  });
+  fakeClockAndNumber(1);
 
   const LIST_HELD = expect.stringContaining("projects, access");
 

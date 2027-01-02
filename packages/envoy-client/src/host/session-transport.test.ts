@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
+import { pathWait } from "@legion/cipher-client/token-client";
 import { ENVOY_PRESENCE_PROTOCOL } from "@legion/contracts/envoy-native";
 import { rightsTo } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
@@ -800,7 +800,7 @@ describe("a session that another one replaces", () => {
     await next.world.pass(1);
     expect(desk.steps).toContain(ENDS);
     await next.moveTo("native");
-    jest.advanceTimersByTime(PATH_ASK_EVERY_MS);
+    jest.advanceTimersByTime(pathWait(1));
     await next.world.settle();
     expect(desk.steps.at(-1)).toBe(`want ${ROLE.role} after ${SESSION}`);
     await next.transport.close();

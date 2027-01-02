@@ -78,6 +78,7 @@ test.each(cases.map((row) => [row.name, row] as const))(
           return identity.read(signal);
         },
       },
+      random: () => 0.5,
       log: () => {
         failed += 1;
       },

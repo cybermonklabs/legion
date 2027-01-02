@@ -155,7 +155,7 @@ func (n *nativeSession) run(ctx context.Context, dials []nativeclient.Dial) {
 			return
 		}
 		n.signInFailed(err)
-		_ = n.clock.Sleep(ctx, cipherclient.PathAskEvery)
+		_ = n.clock.Sleep(ctx, cipherclient.PathAskWithin)
 	}
 }
 

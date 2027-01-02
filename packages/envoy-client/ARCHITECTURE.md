@@ -161,7 +161,7 @@ This package has no `AGENTS.md`.
 - A signed-in session of a released plugin (Oh My Pi, Claude Code or Codex) without a server for the native path runs no controller: it starts its relay itself (`relayAlone` in `src/host/transport-path.ts`).
   A list that the session leaves out counts as no server (`nativeListLeftOut` in `src/envoy-settings.ts`).
   It names only the relay in its token request, and its listener, NATS and Dispatch clients share that one trade.
-  Where the answer names native all the same, it starts no relay, tells its agent that once with the reason, and asks again after 30 seconds.
+  Where the answer names native all the same, it starts no relay, tells its agent that once with the reason, and asks again after 20 to 40 seconds, drawn each time.
   A connection that stands goes on, and nothing is told while its token lives.
   An answer with the problem `try_again` is a token that the hub refuses, so the session trades once more without a word on paths, once for each such answer, and its relay takes that token.
   It does not where its own record says that it was on native (`wasNative`), or after the hub has refused that second token while it was alive: then it waits for an answer that names its path.

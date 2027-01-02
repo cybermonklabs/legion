@@ -361,7 +361,7 @@
     },
     {
       "name": "the broker cannot tell the session's mail path now",
-      "about": "The answer names the problem try_again and no path, and the token is as good for everything but the hub as any other. A client never reads the missing path as one, and trades again 30 seconds later.",
+      "about": "The answer names the problem try_again and no path, and the token is as good for everything but the hub as any other. A client never reads the missing path as one, and trades again within 40 seconds.",
       "subject": {
         "kind": "kubernetes-projected-file",
         "token": "projected.service.account.token",

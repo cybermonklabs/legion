@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { pathWait } from "@legion/cipher-client/token-client";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import { rightsTo } from "../../test/native/hub-bench";
@@ -494,7 +495,7 @@ async function secondNativeConnection(...answers: readonly NatsToken[]) {
   expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
   await turn();
   expect(host.controller.status().kind).toBe("unknown");
-  jest.advanceTimersByTime(30_000);
+  jest.advanceTimersByTime(pathWait(1));
   await turn();
   expect(host.paths).toEqual(["native", "native"]);
   expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });

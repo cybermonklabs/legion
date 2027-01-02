@@ -87,7 +87,7 @@ func outageClient(t *testing.T, broker *outageBroker, clock *waitingClock, after
 	if after == nil {
 		after = clock.After
 	}
-	client, err := New(Config{BrokerURL: cipheraddr.New(broker.url), Key: testKey(t), Subject: projectedStub(), Now: clock.Now, After: after, HTTP: &http.Client{Transport: ownTransport(t)}})
+	client, err := New(Config{BrokerURL: cipheraddr.New(broker.url), Key: testKey(t), Subject: projectedStub(), Now: clock.Now, After: after, Random: func() float64 { return 1 }, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

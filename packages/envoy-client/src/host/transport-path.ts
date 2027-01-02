@@ -1,4 +1,4 @@
-import { PATH_ASK_EVERY_MS, sleep } from "@legion/cipher-client/token-client";
+import { pathWait, sleep } from "@legion/cipher-client/token-client";
 import { PATH_ANOTHER_LIST } from "@legion/cipher-client/wire";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
@@ -226,6 +226,7 @@ export function relayAlone(host: {
   readonly tell: (text: string) => void;
   readonly wasNative: () => Promise<boolean>;
   readonly waits: boolean;
+  readonly random?: () => number;
 }): RelayAlone {
   return ({ servers, nativeLeftOut, named, silent }) => {
     const ways: Ways = {
@@ -274,7 +275,8 @@ export function relayAlone(host: {
           const relayToken = await silentFor(answer, signal, waitForReady);
           if (relayToken !== undefined) return relayToken;
           if (pathless?.answer.token.accessToken !== answer.token.accessToken) {
-            pathless = { answer, askedAgainAt: Date.now() + PATH_ASK_EVERY_MS };
+            const wait = pathWait((host.random ?? Math.random)());
+            pathless = { answer, askedAgainAt: Date.now() + wait };
           }
           tell(answer.session, noMessagesNow(choice.reason));
           const isWaiting = host.waits && waitForReady === true;
@@ -411,6 +413,10 @@ export function createTransportPath<Context>(
     if (life.signal.aborted) return;
     options.onError(error);
     retry(brokerRedialWaitMs(++failures, options.random ?? Math.random));
+  }
+
+  function askAgain(): void {
+    retry(pathWait((options.random ?? Math.random)()));
   }
 
   function tell({ kind, reason }: Extract<Choice, { readonly reason: string }>): void {
@@ -580,7 +586,7 @@ export function createTransportPath<Context>(
           connect(choice);
           return;
         }
-        retry(PATH_ASK_EVERY_MS);
+        askAgain();
         if (choice.kind !== "waiting-modes") tell(choice);
         return;
       }
@@ -590,7 +596,7 @@ export function createTransportPath<Context>(
           return;
         }
         if (active.up && (choice.kind !== "path" || newest?.token.path === "")) {
-          retry(PATH_ASK_EVERY_MS);
+          askAgain();
           return;
         }
       }

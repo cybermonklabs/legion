@@ -49,17 +49,22 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - A sign-in this machine cannot renew (no sign-in client, or another one than the person's) is passed over once it holds no live enrollment, and the machine trades as itself, as the Go `agent-secrets` chain does.
   Any answer of the broker but live or not live stops the trade, so a session never acts as the machine where the person's sign-in may still serve.
 
-- The token client trades again once half a token's life has passed, as the Go client does, and `testdata/renewal.json` holds both to that rule.
+- The token client trades again once half a token's life has passed at the latest, as the Go client does, and `testdata/renewal.json` holds both to that rule.
+  Each client draws the moment between two fifths and half of the life, once for each token, so sessions that began together do not renew together.
   On a machine whose name lookups stall for minutes, half a life leaves the retry loop the other half to renew in, where the renewal at five minutes before the expiry left it five minutes.
   While that token is live, the loop's waits are at most half of what is left of it and at least a second, unless a 503's `Retry-After` asks for longer: after a failed trade, the next lands before the token lapses where that wait and a trade the broker answers both fit in what the token has left (`#retried`).
 
 - The hub refuses a token whose answer names the problem `try_again` for as long as the token lives, since the broker could not tell its session's mail path.
-  So both clients trade again 30 seconds after such an answer, and 30 seconds after each trade that fails while such a token is in hand.
+  So both clients trade again 20 to 40 seconds after such an answer.
+  While such a token is in hand they trade again 7.5 to 15 seconds after the first trade that fails, 15 to 30 after the second in a row and 20 to 40 after each later one, and at the token's end at the latest.
+  A session in that state is as badly off as one without a token, so it does not wait longer than that one after its first failures.
+  Each of these waits is drawn anew, so sessions whose trades fail together do not come back together.
+  For a pod's session that is not registered yet, this client keeps the shorter waits that it has without a token.
 
 - This client keeps the error of its last failed trade until a trade brings a token (`whyNone`), since a host without a path names it to its agent.
 
 - An answer with the problem `another_list` also says in which parts the token's list of projects differs from the one that another connection of its session holds (`envoy_list_differs`).
-  The hub admits that same token once the other list is free, so this client renews it at half its life, as any other.
+  The hub admits that same token once the other list is free, so this client renews it when it would renew any other.
   A connection's keeper trades once more at the hub's second refusal of it, as for any other token too.
   A token file hands on both fields.
   This client takes from `envoy_list_differs` only the words `projects`, `access` and `identity`, since hosts show them to a person and to an agent.

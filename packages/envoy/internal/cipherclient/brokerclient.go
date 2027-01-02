@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -48,7 +49,7 @@ const (
 )
 
 // PathTryAgain is the Token.PathProblem of an answer that could not tell the session's mail path.
-// The hub refuses such a token for good, so a Client asks for another one every PathAskEvery.
+// The hub refuses such a token for good, so a Client asks for another one within PathAskWithin.
 const PathTryAgain = "try_again"
 
 // PathAnotherList is the Token.PathProblem of an answer whose list of projects differs, in the parts
@@ -56,9 +57,9 @@ const PathTryAgain = "try_again"
 // token once that list is free.
 const PathAnotherList = "another_list"
 
-// PathAskEvery is how far apart a client asks for a new token because the hub refuses the one it
-// has.
-const PathAskEvery = 30 * time.Second
+// PathAskWithin is the longest that a client waits before it asks for a new token because the hub
+// refuses the one it has. It draws each such wait between half of its longest and the whole of it.
+const PathAskWithin = 40 * time.Second
 
 // Token is one of the broker's access tokens. Path is the session's mail path and PathProblem why
 // its program gets no mail with this token, each as the broker words it and "" where it said none:
@@ -217,6 +218,7 @@ type Config struct {
 	Log                  *slog.Logger
 	Now                  func() time.Time
 	After                func(time.Duration) <-chan time.Time
+	Random               func() float64
 }
 
 type Client struct {
@@ -239,8 +241,10 @@ type Client struct {
 	log                  *slog.Logger
 	now                  func() time.Time
 	after                func(time.Duration) <-chan time.Time
+	random               func() float64
 	timeouts             clock.Timeouts
 	wake                 chan struct{}
+	failed               int
 
 	mu      sync.Mutex
 	armedMu ctxlock.Mutex
@@ -285,6 +289,7 @@ func New(cfg Config) (*Client, error) {
 		log:                  cfg.Log,
 		now:                  cfg.Now,
 		after:                cfg.After,
+		random:               cfg.Random,
 	}
 	if client.http == nil {
 		client.http = http.DefaultClient
@@ -294,6 +299,9 @@ func New(cfg Config) (*Client, error) {
 	}
 	if client.after == nil {
 		client.after = time.After
+	}
+	if client.random == nil {
+		client.random = rand.Float64
 	}
 	return client, nil
 }
@@ -534,6 +542,26 @@ func (c *Client) RenewalAt(token *Token) time.Time {
 	return token.renewsAt
 }
 
+// PathWait draws how long to wait before the next request for a token after failed ones in a row,
+// while the session has no token that the hub admits.
+func (c *Client) PathWait(failed int) time.Duration {
+	return drawnWait(min(time.Duration(failed)*defaultRetryWait, PathAskWithin), c.random())
+}
+
+func drawnWait(longest time.Duration, random float64) time.Duration {
+	return longest/2 + time.Duration(random*float64(longest/2))
+}
+
+func (c *Client) drawnRenewal(token *Token, now time.Time) time.Time {
+	random := c.random()
+	latest := c.renewalAt(token, now).Sub(now)
+	wait := latest - time.Duration((1-random)*float64(latest/5))
+	if token.PathProblem == PathTryAgain {
+		wait = min(wait, drawnWait(PathAskWithin, random))
+	}
+	return now.Add(wait)
+}
+
 func retriedTrade(err error) (string, []any) {
 	var refused *RefusedError
 	if errors.As(err, &refused) {
@@ -564,7 +592,7 @@ func credentialDueAt(token *Token) (due time.Time, named bool) {
 
 func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
 	at := halfLeft(token.Expiry, now)
-	if again := now.Add(PathAskEvery); token.PathProblem == PathTryAgain && again.Before(at) {
+	if again := now.Add(PathAskWithin); token.PathProblem == PathTryAgain && again.Before(at) {
 		at = again
 	}
 	if due, named := credentialDueAt(token); named && token.CredentialExpiresAt.After(now) {
@@ -638,13 +666,15 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 	token, err := c.trade(ctx)
 	switch {
 	case err == nil:
+		c.failed = 0
 		c.held.Store(token)
 	case IsFinalRefusal(err):
 		c.held.Store(nil)
 	case ctx.Err() == nil:
 		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
+			c.failed++
 			later := *held
-			if later.renewsAt = c.now().Add(PathAskEvery); later.renewsAt.After(later.Expiry) {
+			if later.renewsAt = c.now().Add(c.PathWait(c.failed)); later.renewsAt.After(later.Expiry) {
 				later.renewsAt = later.Expiry
 			}
 			c.held.Store(&later)
@@ -1020,6 +1050,6 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		}
 		token.ApproveRequest = parsed
 	}
-	token.renewsAt = c.renewalAt(token, now)
+	token.renewsAt = c.drawnRenewal(token, now)
 	return token, nil
 }

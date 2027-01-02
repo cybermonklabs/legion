@@ -64,7 +64,7 @@
       "dials": [
         { "after": 0, "presents": "tok-1", "hub": "refuses" },
         { "after": 31, "presents": "tok-1", "hub": "refuses" },
-        { "after": 14, "presents": "tok-1", "hub": "refuses" },
+        { "after": 9, "presents": "tok-1", "hub": "refuses" },
         { "after": 31, "presents": "tok-3", "hub": "admits" }
       ]
     },

@@ -18,7 +18,7 @@ func SessionFrom(key *ecdsa.PrivateKey, current func(context.Context) (string, e
 			return nil, err
 		}
 		return &cipherclient.Token{AccessToken: token}, nil
-	}, now: time.Now, drop: func(*cipherclient.Token) {}, admitted: func() {}}
+	}, pathWait: func(int) time.Duration { return cipherclient.PathAskWithin }, now: time.Now, drop: func(*cipherclient.Token) {}, admitted: func() {}}
 	return credential.option(), credential.sign
 }
 

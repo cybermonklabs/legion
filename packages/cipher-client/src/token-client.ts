@@ -110,7 +110,15 @@ export const RETRY_MAX_WAIT_MS = 60_000;
 
 export const LIVE_RETRY_LEAST_MS = 1_000;
 
-export const PATH_ASK_EVERY_MS = 30_000;
+const PATH_WAIT_MAX_MS = 40_000;
+
+function jittered(ms: number, random: number): number {
+  return Math.round(ms / 2 + random * (ms / 2));
+}
+
+export function pathWait(random: number): number {
+  return jittered(PATH_WAIT_MAX_MS, random);
+}
 
 const REPLACED_NAMED = 16;
 
@@ -409,8 +417,11 @@ export class BrokerTokenClient {
     this.#replaces = "";
   }
 
-  #jittered(ms: number): number {
-    return Math.round(ms / 2 + this.#random() * (ms / 2));
+  #drawnRenewal({ expiresAt, pathProblem }: BrokerToken, landed: number): number {
+    const random = this.#random();
+    const half = renewalAt(expiresAt.getTime(), landed) - landed;
+    const wait = Math.floor((half * (4 + random)) / 5);
+    return landed + (pathProblem === PATH_TRY_AGAIN ? Math.min(wait, pathWait(random)) : wait);
   }
 
   #outageLeft(now: number): number {
@@ -451,10 +462,7 @@ export class BrokerTokenClient {
         );
       }
       const landed = this.#now();
-      const half = renewalAt(token.expiresAt.getTime(), landed);
-      const renewsAt =
-        token.pathProblem === PATH_TRY_AGAIN ? Math.min(half, landed + PATH_ASK_EVERY_MS) : half;
-      this.#held = { token, renewsAt };
+      this.#held = { token, renewsAt: this.#drawnRenewal(token, landed) };
       this.#last = null;
       this.#since = null;
       this.#failed = 0;
@@ -480,26 +488,28 @@ export class BrokerTokenClient {
       this.#since = null;
       this.#pendingSaid = null;
       this.#refused = error;
-      this.#nextAt = now + this.#jittered(this.#retryWait);
+      this.#nextAt = now + jittered(this.#retryWait, this.#random());
       this.#retryWait = Math.min(this.#retryWait * 2, RETRY_MAX_WAIT_MS);
       return false;
     }
+    const random = this.#random();
     let wait: number;
     if (failure.kind === "pending") {
-      wait = this.#jittered(this.#pendingWait);
+      wait = jittered(this.#pendingWait, random);
       this.#pendingWait = Math.min(this.#pendingWait * 2, PENDING_MAX_WAIT_MS);
     } else {
-      wait = this.#jittered(this.#retryWait);
+      wait = jittered(this.#retryWait, random);
       this.#retryWait = Math.min(this.#retryWait * 2, RETRY_MAX_WAIT_MS);
     }
     const held = this.#held;
     const live = held !== null && now < held.token.expiresAt.getTime();
     if (live) {
-      const half = Math.ceil((held.token.expiresAt.getTime() - now) / 2);
-      wait =
+      const left = held.token.expiresAt.getTime() - now;
+      const longest =
         held.token.pathProblem === PATH_TRY_AGAIN
-          ? PATH_ASK_EVERY_MS
-          : Math.min(wait, Math.max(LIVE_RETRY_LEAST_MS, half));
+          ? Math.min(pathWait(random), left)
+          : Math.max(LIVE_RETRY_LEAST_MS, Math.ceil(left / 2));
+      wait = Math.min(wait, longest);
     }
     wait = Math.max(wait, this.#outageLeft(now));
     this.#nextAt = now + wait;
