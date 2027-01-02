@@ -366,7 +366,7 @@ func shotAuthReads(served *api.ServerForTest, cookies identity.CookieIdentity, c
 			if _, err := api.ServerEventFeedHeadForTest(served, ctx); err != nil {
 				return err
 			}
-			viewed := core.RequestWithViewerForTest(request, model.Actor{Kind: "user", ID: login})
+			viewed := core.RequestWithViewerForTest(request, model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true})
 			_, err = api.ServerRequestViewerForTest(served, viewed.Context())
 			return err
 		},

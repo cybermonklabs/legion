@@ -189,6 +189,7 @@ func TestWhoamiNamesTheMemberKindThatMeNames(t *testing.T) {
 	t.Parallel()
 	const person = "alice@d.example"
 	database := storetest.Open(t)
+	storetest.TurnRowSecurityOn(t, database)
 	handler := storeRouter(t, database)
 	write := func(what string, run func(tx pgx.Tx) error) {
 		t.Helper()
