@@ -758,6 +758,8 @@ Without a plug-in, the host has to see to it that its own known questions have t
 
 The store is a directory.
 It is the engine's alone, also where it or a directory in it is a link to one elsewhere: that link leads on, and what the engine does not need there goes, so keep no file of your own in it.
+The file `incremental-store` in it says that it is a store: the engine makes that file in a new or an empty directory, and in a store that an older engine left.
+Any other directory, such as your project where `--store` and `--root` are exchanged, is an error that names what was found there, and nothing in it is changed.
 `records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
 `sound` has such a line for each part that a run added, and is used up to the first part with anything wrong in it.
 An engine also reads the `records` of the version before its own, so nothing runs because the engine is newer.

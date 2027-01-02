@@ -8,6 +8,7 @@ use crate::foreseen::{self, Entry};
 use crate::hidden;
 use crate::left;
 use crate::links;
+use crate::mark;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::{Below, Search};
 use crate::profile::{self, Class, Span};
@@ -538,7 +539,8 @@ pub struct Packed {
 }
 
 impl Store {
-    /// Opens the directory, and makes it if it is not there.
+    /// Opens the directory, and makes it if it is not there. One that is no store is an error, and nothing is written to it
+    /// ([`mark`]). So it is for each other way to open one.
     pub fn open(dir: &Path) -> Result<Self> {
         Self::open_with(dir, Takes::All)
     }
@@ -549,7 +551,14 @@ impl Store {
         Self::open_with(dir, Takes::None)
     }
 
+    /// Opens the store to show what is in it, and writes nothing there, also where a run would. None where no store is there.
+    pub fn open_to_show(dir: &Path) -> Result<Option<Self>> {
+        mark::is_there(dir)?;
+        if dir.join("records").is_dir() { Self::read_in(dir, Takes::All).map(Some) } else { Ok(None) }
+    }
+
     fn open_with(dir: &Path, takes: Takes) -> Result<Self> {
+        mark::make(dir)?;
         for part in PARTS {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
@@ -558,6 +567,11 @@ impl Store {
             remove(&layers)?;
         }
         fs::create_dir_all(&layers).on(layers.display())?;
+        Self::read_in(dir, takes)
+    }
+
+    /// The store in this directory with its records.
+    fn read_in(dir: &Path, takes: Takes) -> Result<Self> {
         let dir = dir.canonicalize().on(dir.display())?;
         let mut store = Self {
             dir,
@@ -755,8 +769,15 @@ impl Store {
         Ok(Some(Packed { name, bytes, objects: objects.into_iter().collect(), first, withdrawn: of_it, off }))
     }
 
-    /// Whether a store is there with its records and its withdrawals: [`Store::open`] makes those last.
+    /// Whether a store is there with its records and its withdrawals: [`Store::open`] makes those last. An error where something
+    /// else is there, as a run there would end with it.
     fn is_whole(dir: &Path) -> Result<bool> {
+        mark::is_there(dir)?;
+        Self::has_all(dir)
+    }
+
+    /// The same of a store that is only read, which nobody has to have made with an engine ([`Store::packed_without`]).
+    fn has_all(dir: &Path) -> Result<bool> {
         let withdrawals = dir.join("withdrawals");
         Ok(withdrawals.try_exists().on(withdrawals.display())? && dir.join("records").is_dir())
     }
@@ -768,7 +789,7 @@ impl Store {
         if !self.given.iter().any(|given| given == dir) {
             self.given.push(dir.to_owned());
         }
-        if !Self::is_whole(dir)? {
+        if !Self::has_all(dir)? {
             return Ok(());
         }
         let mut withdrawn = Rc::default();
@@ -3508,6 +3529,7 @@ pub fn key_in(dir: &Path) -> Result<hidden::Key> {
     if let Some(key) = read()? {
         return Ok(key);
     }
+    mark::is_there(dir)?;
     let (scratch, key) = (scratch_in(&dir.join("scratch")), hidden::Key::random()?);
     let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&scratch);
     match file.and_then(|mut file| file.write_all(key.bytes())) {

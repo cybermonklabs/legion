@@ -156,14 +156,18 @@ fn key_of(path: &Path) -> Result<Key> {
 fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, Store)> {
     let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
     let store = how(dir)?;
-    for refused in &store.refused {
-        out::warn(format_args!("not used: {refused}"));
-    }
+    tell_refused(&store);
     let root =
         options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
     let key = options.key.as_deref().map(key_of).transpose()?;
     let world = World::new(root).accepting(options.watch.accepted.clone()).hiding(key, options.plain.clone());
     Ok((world.starting(options.given(), options.plugin.clone()), store))
+}
+
+fn tell_refused(store: &Store) {
+    for refused in &store.refused {
+        out::warn(format_args!("not used: {refused}"));
+    }
 }
 
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
@@ -431,7 +435,10 @@ fn check(options: &Options) -> Result<bool> {
 }
 
 fn show(options: &Options) -> Result<()> {
-    let (_, store) = open(options, Store::open)?;
+    let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
+    // It only looks, so where no store is it makes none and has nothing to print.
+    let Some(store) = Store::open_to_show(dir)? else { return Ok(()) };
+    tell_refused(&store);
     for record in options.units.iter().flat_map(|unit| store.records(unit)) {
         let (asked, carried) = record.asked_and_carried();
         let facts = |lists: &[Notes]| -> Value {
