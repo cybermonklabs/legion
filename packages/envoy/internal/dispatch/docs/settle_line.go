@@ -15,6 +15,7 @@ const (
 	settleIssueWait   = 5 * time.Second
 	settlementsAtOnce = 4
 	settlePlaceTry    = time.Second
+	settlePlaceTryMax = 5 * time.Second
 )
 
 var (
@@ -97,15 +98,11 @@ func (p *settlementPlace) await(ctx context.Context, wait *settlementWait) error
 	if !settlesAtStop(ctx) {
 		defer context.AfterFunc(p.service.serving, func() { cancel(errStoppedBeforeItsPlace) })()
 	}
-	if wait != nil {
-		if wait.left <= 0 {
-			return store.ErrStepWaited
-		}
-		defer p.service.countWait(wait)()
-		var stop context.CancelFunc
-		waiting, stop = p.service.clock.WithTimeoutCause(waiting, wait.left, store.ErrStepWaited)
-		defer stop()
+	if wait.over() {
+		return store.ErrStepWaited
 	}
+	waiting, waited := p.service.limitWait(waiting, wait)
+	defer waited()
 	if err := takeTurn(waiting, p.service.settleLines.places); err != nil {
 		return fmt.Errorf("wait for one of the %d places of settlements: %w", settlementsAtOnce, context.Cause(waiting))
 	}
