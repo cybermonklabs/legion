@@ -262,8 +262,8 @@ func TestTheAmazonAlertRouteDoesNotExposeCredentialProcessOutput(t *testing.T) {
 		t.Fatalf("open the alert route: %v", err)
 	}
 	runner.alerts = route
-	notice := record.ControllerNotice{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
-		Reason: "the store refused the claim"}
+	notice := record.ControllerNotice{Kind: "worker-stalled", Role: claim.RoleArchitect,
+		Reason: "the worker's stop was not confirmed"}
 	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, now))
 	id := noticeRowID(t, runner.pool)
 	if err := runner.RunOnce(t.Context()); err != nil {
