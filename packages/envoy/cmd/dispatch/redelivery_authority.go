@@ -53,23 +53,27 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		answer.Held, answer.Wait, answer.Until = true, held.Wait, held.Until
 		return answer, nil
 	case bus.RedeliveryHold:
+		received := time.Now()
 		if request.Until.IsZero() {
 			return answer, errors.New("the App hold has no deadline")
 		}
-		// Until the end GitHub stated, plus a second, on the database's clock
-		// (redeliver.AppHoldEnd), so no clock of the sweep's enters the hold; where GitHub stated
-		// none, until the end Dispatch recorded for the limit before, or else for the wait the
-		// sweep had left when it sent the hold, from when Dispatch records it, whose end the answer
-		// hands back for the sweep to keep (Recorded). The limit a stated end leaves is B2, as the
-		// carry's (redeliver.AppHoldEnd), on Dispatch's App JWT: an early window under 25 s
-		// (githubapp.RequestTimeout, 20 s, plus githubapp.LimitRecordTimeout, 5 s) once per GitHub
-		// refusal, at most 153 App-JWT requests a window at the peak rate of 6.1 a second.
-		carried := redeliver.CarriedAppHold{Primary: request.Primary, At: request.Start, Until: request.Until, Wait: request.Wait}
+		// For the wait the sweep had left when it sent the hold, less the time since this request
+		// came, from when Dispatch records it on the database's clock, as main's Dispatch recorded
+		// the wait at the refusal; its end the answer hands back for the sweep to keep (Recorded).
+		// The sweep measures the wait as GitHub's clock reads it, where GitHub sent its Date
+		// (redeliver's githubWait), so no offset between two clocks moves the hold: B2
+		// (redeliver.AppHoldEnd), 0 refused App-JWT requests an hour. Where GitHub sent no Date but
+		// named an end, or the sweep is of an earlier build that forwards every end GitHub named,
+		// until that end plus a second on the database's clock (B2b); and until the end Dispatch
+		// recorded for the limit before, where the sweep hands one.
+		carried := redeliver.CarriedAppHold{
+			Primary: request.Primary, At: request.Start, Until: request.Until, Wait: request.Wait, Measured: received,
+		}
 		switch {
 		case !request.Stated.IsZero():
-			carried.End, carried.Wait = redeliver.AppHoldEnd(request.Stated), 0
+			carried.End, carried.Wait, carried.Measured = redeliver.AppHoldEnd(request.Stated), 0, time.Time{}
 		case !request.Recorded.IsZero():
-			carried.End, carried.Wait = request.Recorded, 0
+			carried.End, carried.Wait, carried.Measured = request.Recorded, 0, time.Time{}
 		}
 		record, err := recordAppHold(ctx, a.limits, carried, a.report)
 		answer.Recorded = record.end
@@ -107,15 +111,17 @@ func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.Disp
 
 // recordAppHold holds the App's calls in Dispatch's ledger (githubapp.AppScope) for an App limit
 // the listener's sweep met, under GitHub's primary REST limit or its secondary limit, as Dispatch's
-// App client records a limited answer: until carried.End, the end GitHub stated plus a second
-// (redeliver.AppHoldEnd), as a moment held on the database's clock (ratelimit.Store.RecordUntil);
-// or, where GitHub stated no end, for carried.Wait from now on the database's clock, as main's
-// Dispatch recorded the wait when it ran the sweep (githubapp's recordRESTLimit); a carry hands a
-// Wait less the limit's age in the bucket, and the limit that leaves is F1
-// (redeliver.CarriedAppHold.Wait). Every write keeps a later end already recorded. It hands report
-// the limit, for the App's github_rate message (githubapp.AppLimitReport), as main's sweep's
-// client reported the limit it recorded at the refusal; a nil report reports nothing. Where the
-// row holds, report gets the row, as main's did.
+// App client records a limited answer: until carried.End, as a moment held on the database's clock
+// (ratelimit.Store.RecordUntil), where the carry hands one (an end a record computed before, or
+// the end GitHub named with no Date, redeliver.AppHoldEnd); or else for what is left of
+// carried.Wait, from now on the database's clock, as main's Dispatch recorded the wait when it
+// ran the sweep (githubapp's recordRESTLimit). What is left is Wait less the time since Measured,
+// on this process's monotonic clock, taken as the record begins; the record is bounded by
+// githubapp.LimitRecordTimeout, so its statement's now() comes at most that long after, and the
+// end at most that long late, never early (F1, redeliver.CarriedAppHold.Wait). Every write keeps a
+// later end already recorded. It hands report the limit, for the App's github_rate message
+// (githubapp.AppLimitReport), as main's sweep's client reported the limit it recorded at the
+// refusal; a nil report reports nothing. Where the row holds, report gets the row, as main's did.
 // A limit that has run out is still written, which holds nothing, and report gets it as the sweep
 // met it, from its start to its end on the sweep's clock, so that a limit Dispatch learns of late
 // keeps the start and end it had at the refusal, where main reported it, and so its hold ID
@@ -129,6 +135,12 @@ func recordAppHold(ctx context.Context, limits *ratelimit.Store, carried redeliv
 	if carried.Primary {
 		cause = githubrate.CausePrimaryLimit
 	}
+	ctx, cancel := context.WithTimeout(ctx, githubapp.LimitRecordTimeout)
+	defer cancel()
+	wait := carried.Wait
+	if !carried.Measured.IsZero() {
+		wait -= time.Since(carried.Measured)
+	}
 	var recorded limitstate.Limit
 	var err error
 	switch {
@@ -137,16 +149,16 @@ func recordAppHold(ctx context.Context, limits *ratelimit.Store, carried redeliv
 	case !carried.End.IsZero():
 		recorded, err = limits.RecordUntil(ctx, githubapp.AppScope, carried.End, cause)
 	case carried.Primary:
-		recorded, err = limits.RecordRESTPrimary(ctx, githubapp.AppScope, carried.Wait, cause)
+		recorded, err = limits.RecordRESTPrimary(ctx, githubapp.AppScope, wait, cause)
 	default:
-		recorded, err = limits.Record(ctx, githubapp.AppScope, carried.Wait, cause)
+		recorded, err = limits.Record(ctx, githubapp.AppScope, wait, cause)
 	}
 	if err != nil {
 		return appHoldRecord{}, err
 	}
 	// The row's end and its wait come from one statement's now() (ratelimit's columns), so the
 	// database's now at the record is the one less the other.
-	record := appHoldRecord{left: carried.Wait}
+	record := appHoldRecord{left: wait}
 	if carried.End.IsZero() {
 		record.end = recorded.Until
 	} else {
@@ -168,9 +180,10 @@ func recordAppHold(ctx context.Context, limits *ratelimit.Store, carried redeliv
 
 // appHoldRecord is what recordAppHold recorded. end is, for a limit with no End, the end it
 // recorded on the database's clock; zero for a limit with an End. left is how long the database
-// holds the carried limit from its now() at the record: its End less that now, or its Wait, which
-// a process holds from when its record began, on its own monotonic clock
-// (listenerAppHolds.recorded). A later end the row already held holds the App as long as it does.
+// holds the carried limit from its now() at the record: its End less that now, or what was left of
+// its Wait as the record began, which a process holds from when its record began, on its own
+// monotonic clock (listenerAppHolds.recorded). A later end the row already held holds the App as
+// long as it does.
 type appHoldRecord struct {
 	end  time.Time
 	left time.Duration

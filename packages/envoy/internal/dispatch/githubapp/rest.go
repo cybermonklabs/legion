@@ -59,6 +59,9 @@ type restCall struct {
 	// appRefused hands the App holds a refusal GitHub answers the call with, as it comes
 	// (AppAdmission.Refused); nil where they take none.
 	appRefused func(*RateLimitError)
+	// confirm asks the App holds again immediately before each trip of the call goes out
+	// (AppAdmission.Confirm); nil where they check nothing.
+	confirm func(context.Context) (*AppAdmission, error)
 }
 
 type restAnswer struct {
@@ -164,7 +167,7 @@ func (c *Client) buildREST() error {
 			// records the refusal below (recordRESTLimit). A call that hangs frees it by its own
 			// deadline (appSlot).
 			call.holdSlot(admitted.Release, c.appSlotBound)
-			call.appRefused = admitted.Refused
+			call.appRefused, call.confirm = admitted.Refused, admitted.Confirm
 			if abort != nil {
 				if req.Body != nil {
 					_ = req.Body.Close()
@@ -230,6 +233,33 @@ func (c *Client) buildREST() error {
 					_ = req.Body.Close()
 				}
 				return nil, context.Cause(call.caller)
+			}
+		}
+		// The App holds are asked again as the trip goes out, after the shared limits' read and the
+		// permit, which may have kept the call waiting: a limit the process learned meanwhile holds
+		// the trip, and a call admitted with no slot while the process's view of the listener's
+		// hold was current takes the slot where that view no longer is (AppAdmission.Confirm). The
+		// check reads only what the process keeps.
+		if call.confirm != nil {
+			confirmCtx := call.caller
+			if call.bounded != nil {
+				confirmCtx = call.bounded
+			}
+			again, held, err := c.confirmAppAdmission(confirmCtx, call.confirm)
+			switch {
+			case held != nil:
+				call.slot.close()
+				return refuse(&RateLimitError{Wait: held.Wait, Scope: call.scope, Held: true, Recorded: held.Recorded})
+			case err != nil:
+				call.slot.close()
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				call.refused = &restPermitRefusal{err}
+				return nil, call.refused
+			case again != nil:
+				call.holdSlot(again.Release, c.appSlotBound)
+				call.appRefused, call.confirm = again.Refused, again.Confirm
 			}
 		}
 		if err := githubreads.Spend(call.caller); err != nil {
@@ -583,6 +613,29 @@ func (c *Client) readAppHolds(ctx context.Context, scope string) (AppAdmission, 
 		return AppAdmission{}, &RateLimitError{Wait: held.Wait, Scope: scope, Held: true, Recorded: held.Recorded}, nil
 	}
 	return AppAdmission{}, nil, err
+}
+
+// confirmAppAdmission asks an App call's admission again (AppAdmission.Confirm) immediately before
+// a trip of the call goes out. It answers a new admission where the App holds gave one, with the
+// slot taken; held where they hold the call (a *RateLimitError that is Held); and an error where
+// the call must end unsent, such as a wait for the slot that ctx ended (ErrAppCallNotAdmitted). A
+// cached lookup's shared fetch spends none of its budget on the check's wait (fetchBudget), as on
+// the first read's (readAppHolds).
+func (c *Client) confirmAppAdmission(ctx context.Context, confirm func(context.Context) (*AppAdmission, error)) (*AppAdmission, *RateLimitError, error) {
+	if budget, _ := ctx.Value(fetchBudgetKey{}).(*fetchBudget); budget != nil {
+		budget.pause()
+		defer budget.resume()
+	}
+	again, err := confirm(ctx)
+	var held *RateLimitError
+	switch {
+	case err == nil:
+		return again, nil, nil
+	case errors.As(err, &held) && held.Held:
+		return nil, held, nil
+	default:
+		return nil, nil, err
+	}
 }
 
 // appSlotBound answers how long an App call keeps its slot of the App holds (AppHolds) from now:

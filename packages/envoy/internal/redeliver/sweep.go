@@ -266,6 +266,15 @@ type Sweeper struct {
 	unstoredAppStated map[githubrate.Cause]time.Time
 	// unstoredAppStarts is when the sweep met each App limit in unstoredAppHolds, on its clock.
 	unstoredAppStarts map[githubrate.Cause]time.Time
+	// unstoredAppDates is GitHub's Date on the refusal of each App limit in unstoredAppHolds; zero
+	// where GitHub sent none.
+	unstoredAppDates map[githubrate.Cause]time.Time
+	// unstoredAppMet is the sweep's clock's own reading when the sweep met each App limit in
+	// unstoredAppHolds (sinceMet).
+	unstoredAppMet map[githubrate.Cause]time.Time
+	// appMet is, for each cause, the sweep's clock's own reading when the sweep met the App limit
+	// that this process last stored in the hold (sinceMet).
+	appMet map[githubrate.Cause]appMet
 }
 
 const gateWarnAfter = 5 * time.Minute
@@ -281,6 +290,8 @@ var jittered = func(interval time.Duration) time.Duration {
 // Run requests failed webhook redeliveries at startup and then waits between passes.
 // A configured holder marks its lease idle between passes so an operator can take over.
 // A capped pass leaves time for the operator's lease check before the holder resumes.
+// While it waits, it forwards again each App limit a pass could neither store nor forward
+// (awaitNextPass).
 func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 	c := s.clock()
 	for {
@@ -294,13 +305,53 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 		if !capped {
 			wait = jittered(interval)
 		}
+		if !s.awaitNextPass(ctx, c, wait) {
+			s.releaseLease(ctx)
+			return
+		}
+	}
+}
+
+// appHoldForwardRetry is how often the running loop forwards again an App limit that a pass
+// could neither store in the bucket nor forward to Dispatch (awaitNextPass).
+const appHoldForwardRetry = 2 * time.Second
+
+// awaitNextPass waits wait on c for the running loop's next pass, false where ctx ends first.
+// Meanwhile, every appHoldForwardRetry, it forwards again each App limit a pass could neither
+// store in the bucket nor forward (unstoredAppHolds), until Dispatch acknowledges it
+// (forwardAppHolds). Such a limit is in no bucket that a Dispatch process watches and in no
+// database row, so until it lands, Dispatch's App calls do not hold for it; the next pass, up to
+// an Interval (two minutes) on, was the first to forward it again. Each retry is one request to
+// Dispatch over NATS and sends GitHub nothing; none is sent while no such limit is owed.
+func (s *Sweeper) awaitNextPass(ctx context.Context, c clock.Clock, wait time.Duration) bool {
+	for {
+		var retry clock.Timer
+		var again <-chan time.Time
+		if s.Dispatch != nil && len(s.unstoredAppHolds) > 0 {
+			// Armed before the pass's timer, so the retry is due first whatever the wait.
+			retry = c.NewTimer(appHoldForwardRetry)
+			again = retry.C()
+		}
 		timer := c.NewTimer(wait)
+		started := c.Now()
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			s.releaseLease(ctx)
-			return
+			if retry != nil {
+				retry.Stop()
+			}
+			return false
 		case <-timer.C():
+			if retry != nil {
+				retry.Stop()
+			}
+			return true
+		case <-again:
+			timer.Stop()
+			if err := s.forwardAppHolds(ctx, hold{}); err != nil {
+				s.Logger.Error("webhook redelivery App hold not recorded in Dispatch", append(s.hookAttrs(), "error", err)...)
+			}
+			wait -= c.Now().Sub(started)
 		}
 	}
 }

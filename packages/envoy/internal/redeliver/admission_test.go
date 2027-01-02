@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -148,11 +150,68 @@ func TestAStrikeForwardsTheAppHoldAfterItsLocalDeadline(t *testing.T) {
 	}
 	select {
 	case request := <-forwarded:
-		if request.Primary || !request.Until.Equal(h.clock.Now().Add(time.Minute)) || request.Wait != time.Minute {
-			t.Fatalf("forwarded %+v, want a one-minute secondary App hold with one minute left on the sweep's clock", request)
+		// GitHub's server sends its Date, so the forward carries GitHub's wait as GitHub's clock
+		// reads it, its stated end less its Date, plus redeliver.StatedEndMargin, and no end of
+		// GitHub's for Dispatch to read on its own clock.
+		if request.Primary || !request.Until.Equal(h.clock.Now().Add(time.Minute)) || request.Wait != time.Minute+redeliver.StatedEndMargin ||
+			!request.Stated.IsZero() {
+			t.Fatalf("forwarded %+v, want a one-minute secondary App hold with GitHub's wait and a second left, and no stated end", request)
 		}
 	default:
 		t.Fatal("the local deadline prevented the App hold from reaching Dispatch")
+	}
+}
+
+// Main's Dispatch met the sweep's refusal and recorded GitHub's wait at once, on no clock of another
+// host's. Here a listener process meets GitHub's 60 s limit and stores it in the bucket while
+// Dispatch's hold service is down, and the next listener process, whose wall clock is 10 minutes
+// ahead of the first one's (another host after a restart), forwards it. The forward must carry
+// GitHub's wait, 61 s, less the limit's age in the bucket on the NATS server's clock, not less the
+// time since the limit's start read on the new process's wall clock. Fails with the control that
+// measures from the start on the wall clock (controls/fb15/fb15-8-wall-clock-forward.patch), whose
+// forward carries a wait that ran out 9 minutes ago.
+func TestTheNextListenerForwardsAnOwedAppLimitForItsWaitWhateverItsWallClock(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
+	var down sync.Mutex
+	refusing := true
+	forwarded := make(chan bus.DispatchRedeliveryRequest, 4)
+	dispatch := dispatchForRedelivery(t, func(request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+		if request.Operation != bus.RedeliveryHold {
+			return bus.DispatchRedeliveryAnswer{}, nil
+		}
+		down.Lock()
+		defer down.Unlock()
+		if refusing {
+			return bus.DispatchRedeliveryAnswer{}, errors.New("Dispatch's hold service is down")
+		}
+		forwarded <- request
+		return bus.DispatchRedeliveryAnswer{}, nil
+	})
+	first := h.sweeper()
+	first.Dispatch = dispatch
+	if report, err := first.Sweep(t.Context()); err != nil || report.RateLimitedUntil.IsZero() || h.webhook.Listings() != 1 {
+		t.Fatalf("UNKNOWN: the first pass returned %+v, %v after %d GETs, want one rate-limited GET", report, err, h.webhook.Listings())
+	}
+	h.webhook.Limit(http.MethodGet, 0, nil)
+	down.Lock()
+	refusing = false
+	down.Unlock()
+	next := h.sweeper()
+	next.Dispatch = dispatch
+	next.Clock = clocktest.New(h.clock.Now().Add(10 * time.Minute))
+	if _, err := next.Sweep(t.Context()); err != nil {
+		t.Logf("the next pass: %v", err)
+	}
+	const wait = time.Minute + redeliver.StatedEndMargin
+	select {
+	case request := <-forwarded:
+		if !request.Stated.IsZero() || request.Wait > wait || request.Wait < wait-5*time.Second {
+			t.Fatalf("the next listener forwarded %+v, want GitHub's wait of %s less the limit's few seconds in the bucket, and no stated end", request, wait)
+		}
+	default:
+		t.Fatal("UNKNOWN: the next listener forwarded no App limit")
 	}
 }
 

@@ -519,16 +519,21 @@ func WithAppIDScope(id int64) Option {
 // the call as a limit in the shared limits does. Any other error is logged, and the call goes out
 // as the shared limits allow. The client frees a slot as GitHub answers the call's last trip,
 // before it records a limit, and by the call's own deadline even while the call hangs (appSlot).
+// Immediately before each trip goes out, after its read of the shared limits and its permit, the
+// client asks the admission again (AppAdmission.Confirm), so a limit the process learned, or a view
+// that stopped being current, while the call waited there holds the trip or makes it take the slot.
 //
 // The limit this leaves (A1): while Dispatch's view of the bucket is not current (no watch, no
-// connection, a carry that could not read, or no beat confirmation within 5 s), its App-JWT calls
-// go one at a time per process; a call waits at most until the call ahead of it is answered, and a
-// caller whose remaining deadline is shorter than that wait plus GitHub's answer time can fail
-// where main's would succeed; at most 1 refused App-JWT request per process per GitHub-stated
-// wait: while it is not current, a refusal holds the process from GitHub's answer, on its monotonic
-// clock, for GitHub's stated end less its Date, plus 1 s (with no Date, for the wait on the
-// reader's clock). A cached lookup's shared fetch spends none of its own budget on the wait
-// (fetchBudget), so its network time is main's.
+// connection, a carry that could not read, a beat that found a revision not yet carried, or no
+// beat confirmation within 5 s), its App-JWT calls go one at a time per process; a call waits at
+// most until the call ahead of it is answered, and a caller whose remaining deadline is shorter
+// than that wait plus GitHub's answer time can fail where main's would succeed. While it is not
+// current, a refusal holds the process from GitHub's answer, on its monotonic clock, for GitHub's
+// stated end less its Date, plus 1 s: at most 1 refused App-JWT request per process per
+// GitHub-stated wait. With no Date, it holds for the wait read on the process's clock, as main's
+// did, and a clock ahead of GitHub's by d adds at most d divided by GitHub's answer time, plus 1,
+// refused App-JWT requests per process for each such refusal. A cached lookup's shared fetch
+// spends none of its own budget on the wait (fetchBudget), so its network time is main's.
 type AppHolds func(ctx context.Context) (AppAdmission, error)
 
 // AppAdmission is how AppHolds admitted one App call. Release frees the slot the call took; nil
@@ -539,9 +544,19 @@ type AppHolds func(ctx context.Context) (AppAdmission, error)
 // took, never one a later call has taken since. Refused takes a refusal GitHub answered the call
 // with, as the answer comes and before the client records it in the shared limits, which may be
 // slow or fail, so that every other App call of the process holds at once; nil takes none.
+//
+// Confirm checks the admission again immediately before each trip of the call goes out, after the
+// client's read of the shared limits and its permit, from what the process keeps, with no read of
+// NATS; nil checks nothing. A nil admission and a nil error let the trip go as admitted. A non-nil
+// admission is a new one, with the slot taken: the client holds that slot as Release frees it, and
+// takes its Refused and its Confirm for the call from then on. An error that wraps a
+// *RateLimitError that is Held refuses the call as a limit in the shared limits does; any other
+// error, such as one that wraps ErrAppCallNotAdmitted, ends the call unsent. On either error the
+// client frees the slot the call holds.
 type AppAdmission struct {
 	Release func()
 	Refused func(limited *RateLimitError)
+	Confirm func(ctx context.Context) (*AppAdmission, error)
 }
 
 // AppHoldsTimeout bounds one read of NATS that an AppHolds makes off the call path (the listener's

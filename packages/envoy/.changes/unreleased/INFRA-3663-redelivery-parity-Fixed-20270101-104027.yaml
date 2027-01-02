@@ -1,13 +1,13 @@
 kind: Fixed
 body: |-
   The webhook redelivery sweep in the listener sends GitHub no more than Dispatch's sweep did, and
-  keeps what it did. Before each App call, Dispatch's App clients (the server's, CI polling,
-  merge-state reads, CI repair, the merge bot, the merge window's labels and
-  `envoy-dispatch ci-backfill`) read an App limit the listener's sweep met and still owes Dispatch in
-  the redelivery bucket, record it as the sweep's forward records it, and then read the database and
-  hold the call: one bucket read and one database read per such call. Where Dispatch cannot read the
-  bucket, a process's App calls go out one at a time, so GitHub refuses at most one of them for
-  each wait that GitHub states. The
+  keeps what it did. Each Dispatch process with App calls (the server, for CI polling, merge-state
+  reads, CI repair, the merge bot and the merge window's labels, and `envoy-dispatch ci-backfill`)
+  watches the listener's hold in the redelivery bucket, and carries each App limit that the sweep
+  met and still owes Dispatch into its memory and into the database, as the sweep's forward records
+  it. Before each App call, it reads only its memory and then the database, with no bucket read on
+  the call. Where its watch is not current, its App calls go out one at a time, so GitHub refuses at
+  most one of them for each wait that GitHub states with its `Date`. The
   listener keeps the answer to each page of the delivery listing a sweep reads, with its ETag,
   compressed, in the bucket keys `validator` (an index), `validator.index.<gen>.<part>` and
   `validator.<page>[.<gen>.<part>]`, the pages used most recently within 1 GiB charged as

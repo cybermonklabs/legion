@@ -7,47 +7,81 @@ body: |-
     limit the hold owes into the process's memory and into the database as the limit lands. An
     App call reads only the process's memory, then the database, and does no NATS read. A carry
     writes a limit to the database before it clears it from the bucket, so a call that another
-    process's carry races finds the limit in one of the two and sends nothing. An App call sent
-    less than 5 seconds after the sweep's write can go out before the watch delivers the limit,
-    as main's call sent before its sweep's database commit did.
+    process's carry races finds the limit in one of the two and sends nothing. Immediately before
+    each request goes out, after its database read and its request permit, the client reads the
+    process's memory again: a limit that the process learned meanwhile holds the request, and a
+    call admitted while the watch was current waits for its turn if the watch is not current now.
+    A check that finds a revision that the process has not carried ends the watch's currency at
+    once. A request sent less than 5 seconds after the sweep's write, before the watch delivers
+    the limit and before a check finds it, can go out, as main's call sent before its sweep's
+    database commit did: at most 31 App-JWT requests for each limit the sweep writes, at the peak
+    rate of 6.1 a second.
   - The watch is current for 5 seconds after a check, every 2 seconds, that it holds the hold's
     newest revision. While it is not current (no watch, no NATS connection, a carry that could
-    not read the hold, or no confirmed check within 5 seconds), a Dispatch process's App-JWT calls
-    go out one at a time. A call waits until GitHub answers the call ahead of it or its own caller
-    ends. The turn passes when GitHub's answer arrives, before the database records a limit, and a
-    call that hangs frees its turn by its own deadline. A refusal holds every App call of the
-    process when GitHub's answer arrives, before the database records it, for GitHub's wait as
-    GitHub's clock reads it (its stated end less its `Date`) plus one second, on the process's
-    monotonic clock. So GitHub refuses at most 1 App-JWT request per Dispatch process per wait
-    that GitHub states, whatever the process's clock reads. That hold ends up to two seconds plus
-    the answer's transit after GitHub's end. An answer with no `Date` holds for the wait read on
-    the process's clock, as main did. A caller whose deadline is shorter than its wait plus
-    GitHub's answer time can fail where main's call would succeed. While the watch is current,
-    App calls go out together, as on main.
+    not read the hold, a check that found a revision not yet carried, or no confirmed check within
+    5 seconds), a Dispatch process's App-JWT calls go out one at a time. A call waits until GitHub
+    answers the call ahead of it or its own caller ends. The turn passes when GitHub's answer
+    arrives, before the database records a limit, and a call that hangs frees its turn by its own
+    deadline. A refusal holds every App call of the process when GitHub's answer arrives, before
+    the database records it, on the process's monotonic clock. With GitHub's `Date`, it holds for
+    GitHub's wait as GitHub's clock reads it (its stated end less its `Date`) plus one second, so
+    GitHub refuses at most 1 App-JWT request per Dispatch process per wait that GitHub states,
+    whatever the process's clock reads. That hold ends up to two seconds plus the answer's transit
+    after GitHub's end. An answer with no `Date` holds for the wait read on the process's clock,
+    as main did. A clock ahead of GitHub's by d seconds then ends the hold d seconds early, and
+    GitHub can refuse at most d divided by its answer time, plus 1, App-JWT requests per process,
+    one at a time, where main's calls went out together through that window. A caller whose
+    deadline is shorter than its wait plus GitHub's answer time can fail where main's call would
+    succeed. While the watch is current, App calls go out together, as on main.
   - Earlier builds of this change also sent App calls one at a time after a carried limit ended.
     Four review rounds found races in that rule, and any such wait can fail a call with a
     deadline, so the rule is removed.
-  - A carried App limit holds Dispatch until the end that GitHub stated for it, plus one second,
-    on the database's clock: GitHub's `Date` plus its wait, or the reset or date that GitHub names.
-    The listener stores that end under the hold's `dispatch_stated` key, so no clock of the
-    listener's enters the hold. The hold can end early or late by the database clock's offset from
-    GitHub's clock, plus up to one second. An early end opens a window of less than 25 seconds
-    (the request timeout, 20 seconds, plus the limit record timeout, 5 seconds) once per GitHub
-    refusal. At the peak rate of App-JWT requests in production, 6.1 a second (364 in the minute
-    at 2026-12-26T08:31Z, from 2026-12-17 to 2027-01-01), that is at most 153 requests a window,
-    and at most 8,998 an hour for 60-second waits.
+  - A carried or forwarded App limit holds Dispatch for a wait, not until a moment read on another
+    clock. With GitHub's `Date`, the wait is GitHub's wait as GitHub's clock reads it (its stated
+    end less its `Date`) plus one second, less the time since the listener's sweep met the limit: on
+    the listener's monotonic clock, or, for a limit that the listener process before a restart met,
+    the limit's age in the bucket, as a carry measures it. No wall clock of the listener's enters
+    it. The listener keeps GitHub's `Date` under the hold's `dispatch_date` key, beside the end
+    under `dispatch_stated`. Dispatch records what is left of the wait from its record, on the
+    database's clock, as main recorded GitHub's wait, and a process holds it in its memory on its
+    monotonic clock. So no offset between the clocks of GitHub, the database, the listener, the NATS
+    servers or a Dispatch process moves the hold. The hold ends never before GitHub's end, and at
+    most the limit record timeout (5 seconds) before main's end, while GitHub accepts calls: 0
+    refused App-JWT requests an hour. The earlier build held until GitHub's stated end on the
+    database's clock, which could end up to 25 seconds early once per refusal. An answer with no
+    `Date` that names an end (a reset, or a `Retry-After` date) holds until that end plus one
+    second, read on the database's clock and on the process's clock, as main read it.
   - Where GitHub states no end (no `Date`, and a wait in seconds), Dispatch holds for the wait that
-    the listener measured, less the limit's age in the bucket. The hold keeps, under its
-    `dispatch_written` key, when the NATS server stored the write that put the limit there, and a
-    carry measures the age to a probe write of its own (the hold's `hold.clock` key), both on the
-    NATS server's clock. So a carry long after the refusal ends where main's record ended, at most
-    the probe (2 seconds) plus the sweep's write (3 seconds) later. The hold keeps the first
-    record's end under its `dispatch_recorded` key, so a later record does not move it. A
-    Dispatch process also holds a carried limit in its memory until the database's end: the wait
-    left at the database's now when the process records it, on the process's monotonic clock, so
-    a process whose clock is off holds no longer than the database. Every other wait for a GitHub
-    limit, the listener's own sweep included, reads the reset or the `Retry-After` date on its own
-    clock, as main did.
+    the listener measured. For every carried wait, Dispatch subtracts the limit's age in the
+    bucket. The hold keeps, under its `dispatch_written` key, when the NATS server stored the write
+    that put the limit there, and a carry measures the age to a probe write of its own (the hold's
+    `hold.clock` key), both on the NATS server's clock. So a carry long after the refusal ends
+    where main's record ended, never before GitHub's end, and at most the probe (2 seconds), the
+    sweep's write (3 seconds) and the record (5 seconds) later. The hold keeps the first record's
+    end under its `dispatch_recorded` key, so a later record does not move it. A Dispatch process
+    holds a carried limit in its memory for the wait left when its carry measured it, on its
+    monotonic clock, also where its record fails and another process records the limit; after its
+    record, for the wait left at the database's now. Every other wait for a GitHub limit, the
+    listener's own sweep included, reads the reset or the `Retry-After` date on its own clock, as
+    main did.
+  - Known limit: the age compares two moments that the NATS stream's leader stored, which come
+    from two servers' clocks where the leadership moved between them. A process's watch cuts the
+    age to the time since its last check that found an older revision. The server's carry every 30
+    seconds, a carry of a limit that an earlier revision put in the bucket, and a restarted
+    listener's forward of a limit that the process before it met, cannot. Where the probe's server
+    clock is d seconds ahead of the write's, such a carry's or forward's hold ends up to d seconds
+    early: on the App's JWT, at most 6.1 times d refused App-JWT requests for each such carry or
+    forward, and 7 for servers within one second of each other.
+  - When the listener's sweep can neither write a limit to the bucket nor forward it to Dispatch,
+    the listener forwards it again every 2 seconds until Dispatch takes it. The next sweep, 2
+    minutes later, was the first retry before. Each retry is one NATS request and no GitHub
+    request.
+  - Known limit: while the listener cannot reach NATS at all, such a limit reaches no Dispatch
+    process, and Dispatch's App calls do not hold for it. The first App call that GitHub refuses
+    then holds them, as every refusal that Dispatch meets does. Main's sweep wrote the limit to the
+    database at once, so on the App's JWT this sends at most the App-JWT requests in flight when
+    GitHub answers that call more than main (6.1 a second times GitHub's answer time, plus 1, per
+    process) for each such limit.
   - A process that cannot report an App limit in the App's `github_rate` message
     (`envoy-dispatch ci-backfill`, `envoy-dispatch redeliver-webhooks`) records a limit that the
     listener's sweep owes, but leaves it in the bucket. The server's carry then reports it and
