@@ -535,8 +535,13 @@ func TestAnIssuesAgentFailuresReachDispatchAndTheirOwnersAloneAcrossRestarts(t *
 	})
 
 	step("Dispatch keeps each issue's failures apart across restarts", func(t *testing.T) {
-		r.waitForRoleFailureRows(map[string]int{r.root: 1, r.child: 0})
-		r.drain()
+		testwait.Eventually(t, "Dispatch to take the root architect's process lost after the restart", func() bool {
+			r.drain()
+			return len(r.dispatchFailures(r.root)) >= len(want[r.root])
+		})
+		if left := outboxRowsOfKind(t, r.pool, r.root, record.OutboxKindRoleFailure) + outboxRowsOfKind(t, r.pool, r.child, record.OutboxKindRoleFailure); left != 0 {
+			t.Errorf("%d role failure records are still queued after Dispatch took the last, want none", left)
+		}
 		for _, issue := range []string{r.root, r.child} {
 			if got, want := r.dispatchFailures(issue), sortedFailures(want[issue]); !slices.Equal(got, want) {
 				t.Errorf("Dispatch holds the failures %v of %s, want %v", got, issue, want)
