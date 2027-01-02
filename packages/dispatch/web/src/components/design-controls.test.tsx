@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
-import { AssignIcon, CloseIssueIcon, DeclineIcon, OrderIcon } from "./design-controls";
+import { AssignIcon, CloseIssueIcon, OrderIcon } from "./design-controls";
 
 test("each icon is 16 px, drawn in the text's colour and hidden from assistive technology", () => {
   const icons = {
     AssignIcon: <AssignIcon />,
     CloseIssueIcon: <CloseIssueIcon />,
-    DeclineIcon: <DeclineIcon />,
     OrderIcon: <OrderIcon />,
   };
   const drawn = new Set<string>();

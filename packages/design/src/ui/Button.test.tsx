@@ -304,6 +304,23 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
 
+test("a plain button that is narrow as its icon keeps its word as its name, and draws one of the two at each width", () => {
+  render(
+    <Button icon="decline" narrow="icon" variant="plain">
+      Decline
+    </Button>
+  );
+  const button = screen.getByRole("button", { name: "Decline" });
+  const [picture, word] = [...button.children];
+  expect(picture?.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("decline");
+  expect(picture?.classList.contains("md:hidden"), "the icon goes from 768 px").toBe(true);
+  expect(word?.textContent).toBe("Decline");
+  expect(word?.classList.contains("max-md:sr-only"), "the word is only read below 768 px").toBe(
+    true
+  );
+  expect(word?.classList.contains("hidden"), "the word is never taken from the name").toBe(false);
+});
+
 test("a plain button, a plain menu trigger and a navigation heading have one look: no border, and 8 px at their sides", () => {
   render(
     <>

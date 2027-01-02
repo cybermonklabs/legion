@@ -22,9 +22,10 @@ import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { openView } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
+import { expectClearPresses } from "./press-areas";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./reset";
-import { signIn } from "./users";
+import { asUser, signIn } from "./users";
 
 const session = {
   actor: {
@@ -110,6 +111,54 @@ test("a question declined from the Inbox with a note leaves the list and reads d
   await expect(record).not.toContainText("Retracted by");
   await expect(record).not.toContainText("Resolved by");
   expect(await offersDecline(page, record)).toBe(false);
+});
+
+// SLOW(>=2s): one question read in the Inbox by finger at 390 px and with a mouse at 1440 px.
+test("Decline to answer stands in the card's foot as its sign at 390 px and as its words at 1440 px, as high as Ask back, and the pointer shows that it takes a press", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Lease window" });
+  const ask = await createAsk(
+    issue.key,
+    { options: shipOrHold, question: "Which window is right?" },
+    session
+  );
+  for (const { hasTouch, height, width } of [
+    { hasTouch: true, height: 36, width: 390 },
+    { hasTouch: false, height: 28, width: 1440 },
+  ]) {
+    const at = `at ${width} px ${hasTouch ? "by finger" : "with a mouse"}`;
+    const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 900, width } });
+    try {
+      const page = await context.newPage();
+      await page.goto("/");
+      await selectRow(page, ask.id);
+      const foot = page.locator(`[data-ask-card="${ask.id}"] [data-ask-box-controls]`);
+      const control = foot.getByRole("button", { exact: true, name: "Decline to answer" });
+      await expect(control, at).toBeVisible();
+      await expect(control, `${at}: the pointer over Decline`).toHaveCSS("cursor", "pointer");
+      const read = await control.evaluate((button) => {
+        const wide = (part: Element | null) => (part?.getBoundingClientRect().width ?? 0) > 1;
+        const words = [...button.querySelectorAll("span")].find((part) =>
+          part.textContent?.includes("Decline")
+        );
+        return {
+          height: button.getBoundingClientRect().height,
+          sign: wide(button.querySelector("svg")),
+          words: wide(words ?? null),
+        };
+      });
+      expect(read, at).toEqual({ height, sign: width === 390, words: width !== 390 });
+      const askBack = await foot
+        .getByRole("button", { exact: true, name: "Ask back" })
+        .boundingBox();
+      expect(askBack?.height, `${at}: Ask back beside it`).toBe(height);
+      if (hasTouch) await expectClearPresses(control, at);
+    } finally {
+      await context.close();
+    }
+  }
 });
 
 // SLOW(>=2s): the reading column drawn at its own width, a decline written in it, and the issue

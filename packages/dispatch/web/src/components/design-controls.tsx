@@ -50,15 +50,6 @@ export function AssignIcon({ className }: { className?: string }) {
   );
 }
 
-export function DeclineIcon({ className }: { className?: string }) {
-  return (
-    <StrokeIcon className={className}>
-      <circle cx={8} cy={8} r={5.5} />
-      <path d="m4.25 11.75 7.5-7.5" />
-    </StrokeIcon>
-  );
-}
-
 export function PeopleIcon({ className }: { className?: string }) {
   return (
     <StrokeIcon className={className}>

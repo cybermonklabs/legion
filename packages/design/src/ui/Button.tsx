@@ -250,6 +250,7 @@ export type ButtonProps = PressProps &
         readonly variant?: StandardButtonVariant;
         readonly size?: "compact";
         readonly icon?: IconName;
+        readonly narrow?: never;
         readonly wrap?: boolean;
       }
     | {
@@ -258,7 +259,17 @@ export type ButtonProps = PressProps &
         readonly variant: "plain";
         readonly size?: never;
         readonly icon?: IconName;
+        readonly narrow?: never;
         readonly wrap?: boolean;
+      }
+    | {
+        readonly children: string;
+        readonly count?: never;
+        readonly variant: "plain";
+        readonly size?: never;
+        readonly icon: IconName;
+        readonly narrow: "icon";
+        readonly wrap?: never;
       }
     | {
         readonly children: string;
@@ -266,6 +277,7 @@ export type ButtonProps = PressProps &
         readonly variant: "secondary-compact";
         readonly size?: never;
         readonly icon?: never;
+        readonly narrow?: never;
       }
     | {
         readonly children: string;
@@ -273,6 +285,7 @@ export type ButtonProps = PressProps &
         readonly variant: LinkVariant | "secondary-small";
         readonly size?: never;
         readonly icon?: never;
+        readonly narrow?: never;
         readonly wrap?: boolean;
       }
     | {
@@ -282,6 +295,7 @@ export type ButtonProps = PressProps &
         readonly variant: OwnLookVariant;
         readonly size?: never;
         readonly icon: IconName;
+        readonly narrow?: never;
       }
   );
 
@@ -296,7 +310,17 @@ export type InlineButtonProps = Omit<PressProps, "type"> &
 
 export function Button(props: ButtonProps | InlineButtonProps) {
   if (props.variant === "inline") return <PressButton {...props} square={false} />;
-  const { children, count, icon, ...press } = props;
+  const { children, count, icon, narrow, ...press } = props;
+  if (narrow !== undefined) {
+    return (
+      <PressButton {...press} square={false}>
+        <span className="contents md:hidden">
+          <Icon name={icon} />
+        </span>
+        <span className="max-md:sr-only">{children}</span>
+      </PressButton>
+    );
+  }
   return (
     <PressButton {...press} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}

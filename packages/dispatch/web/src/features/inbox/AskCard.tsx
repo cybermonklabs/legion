@@ -20,7 +20,7 @@ import { useQueriesOnScreen } from "../../hooks/useQueriesOnScreen";
 import { useSending } from "../../hooks/useSending";
 import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
-import { type ApprovalFootPress, AskBody, answerTakesQuote } from "../ask-body/AskBody";
+import { AskBody, type AskPlaces, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_APPROVAL_WORDS, ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
@@ -94,23 +94,15 @@ export type { AskCardHead } from "./AskFrameHead";
 
 export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`;
 
-interface AskCardParts {
+interface AskCardParts extends AskPlaces {
   artifactSlug?: string;
   ask: OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
   owner?: DocumentOwner;
   thread?: "inline" | "collapsed";
   variant?: "compact" | "full";
   frame?: AskFrame;
-  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
-  approvalState?: ReactNode;
   approvalAwaits?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
   documentLoading?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the tabs, the version and the document of an approval, which the Inbox draws and the card places below the conversation
-  documents?: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
-  approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
   approvalRead?: VersionsRead | undefined;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -367,7 +359,7 @@ export const AskCard = memo(function AskCard({
               ? "relative"
               : inBlock
                 ? "relative mt-3"
-                : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+                : // biome-ignore lint/plugin/literal-style: the card of a question outside the Inbox, whose 4 px edge wears the colour of its urgency; the design has no card with such an edge, and this card keeps its look
                   `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
           }
           data-ask-card={displayedAsk.id}
