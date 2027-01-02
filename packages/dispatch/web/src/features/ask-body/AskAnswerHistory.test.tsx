@@ -1,11 +1,10 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { AskAnswerWithTrees } from "@legion/contracts";
 import { cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { AskAnswerWithTrees } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskAnswerHistory } from "./AskCompletionCard";
 import { markdownText } from "./ask-text";
