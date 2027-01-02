@@ -20,6 +20,10 @@ var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
 	"GET /api/v2/reference-targets",
 	"GET /api/v2/references",
 	"GET /api/v2/references: the mentions above a source_seq",
+	"POST /api/v2/nodes: constraint",
+	"POST /api/v2/nodes: finding",
+	"POST /api/v2/nodes: lens",
+	"POST /api/v2/nodes: risk",
 })
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
