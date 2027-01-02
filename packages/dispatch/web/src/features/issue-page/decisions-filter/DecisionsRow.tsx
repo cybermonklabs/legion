@@ -42,7 +42,7 @@ import {
   isReader,
   NODE_TYPE_NAMES,
 } from "../page-words";
-import { RowText } from "../RowText";
+import { RowText, rowTableKey } from "../RowText";
 import type { AskDeclined, DecisionChange, DecisionsEntry, NamedEntry } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 
@@ -153,6 +153,7 @@ export function DecisionsRow({
                 focused={focused}
                 markdown={node.text}
                 source={node.source}
+                tableKey={rowTableKey(node)}
                 tree={node.tree}
               />
             ) : (
@@ -351,6 +352,7 @@ function Declined({
             focused={focused}
             markdown={note}
             source={declined.source}
+            tableKey={`ask:${declined.source.id}:resolution`}
             tree={declined.tree}
           />
         </div>

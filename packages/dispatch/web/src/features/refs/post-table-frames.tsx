@@ -1,8 +1,17 @@
-import { tableResizePress } from "@legion/proof-editor/table-frame-dom";
+import { markScrollStop, tableResizePress } from "@legion/proof-editor/table-frame-dom";
 import { REVEAL_ROWS_EVENT } from "@legion/proof-editor/table-rows";
-import { lazy, type ReactNode, Suspense, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import { cancelColumnDrag } from "../../components/markdown-table-resize";
 import type { MarkdownTableViews } from "../../components/markdown-table-state";
+import { updateRowTableOverflow } from "../../components/scroll-box-names";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { MarkdownTableFrames } from "./MarkdownTableFrame";
 import type { TableClipboardEngine } from "./markdown-table-copy";
@@ -13,7 +22,9 @@ let controls: Promise<{ default: typeof MarkdownTableFrames }> | undefined;
 
 export function loadMarkdownTableFrames() {
   controls ??= importWhenOnline(() =>
-    import("./MarkdownTableFrame").then(({ MarkdownTableFrames }) => ({ default: MarkdownTableFrames }))
+    import("./MarkdownTableFrame").then(({ MarkdownTableFrames }) => ({
+      default: MarkdownTableFrames,
+    }))
   );
   return controls;
 }
@@ -34,7 +45,23 @@ export function PostTableFrames({
     return tablePress(views, (frame) => keys.get(frame), false);
   }, [frames, views]);
   useLayoutEffect(() => {
+    const sizes =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => {
+            const measured = frames.map(({ frame: { scrollBox } }) => ({
+              scrollBox,
+              overflowing: scrollBox.scrollWidth > scrollBox.clientWidth,
+            }));
+            for (const { scrollBox, overflowing } of measured) {
+              if (!updateRowTableOverflow(scrollBox, overflowing)) {
+                markScrollStop(scrollBox, SCROLLER_LABELS.table, overflowing);
+              }
+            }
+          });
     const cleanups = frames.map(({ frame }) => {
+      sizes?.observe(frame.scrollBox);
+      sizes?.observe(frame.table);
       function click({ target }: MouseEvent): void {
         if (!(target instanceof Node)) return;
         if (frame.columnsButton.contains(target)) {
@@ -67,6 +94,7 @@ export function PostTableFrames({
       };
     });
     return () => {
+      sizes?.disconnect();
       for (const cleanup of cleanups) cleanup();
     };
   }, [frames, press]);

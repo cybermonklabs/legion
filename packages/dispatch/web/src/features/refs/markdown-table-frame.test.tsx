@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import type { DisplayTree } from "@legion/contracts";
+import type { DispatchEvent, DisplayTree } from "@legion/contracts";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { countEngineParses } from "../../__tests__/display-trees";
@@ -7,6 +7,8 @@ import { pick } from "../../__tests__/list-picks";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { markdownTableModelsBuilt } from "../../components/markdown-table-model";
+import { MarkdownTableViewsProvider } from "../../components/markdown-table-state";
+import { EventBody } from "../activity/EventBody";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -138,11 +140,11 @@ test("frames a table attached after the first batch of a sliced paint", () => {
 test.each([
   [
     "an inline MarkdownBody",
-    <MarkdownBody markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} variant="inline" />,
+    <MarkdownBody key="inline" markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} variant="inline" />,
   ],
   [
     "a MarkdownPreview",
-    <MarkdownPreview lines={3} markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} />,
+    <MarkdownPreview key="preview" lines={3} markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} />,
   ],
 ] as const)("%s keeps the table words visible without a frame", (_surface, content) => {
   const { container } = renderWithQueries(content);
@@ -169,8 +171,7 @@ test("a 51-row post table opens at 50 rows and turns the page without building a
 
   await reader.click(controls.getByRole("button", { name: /Next/ }));
   await controls.findByText("Page 2 of 2");
-  const shown = () =>
-    frame.querySelectorAll("[data-markdown-table-projected]:not([hidden]) tr");
+  const shown = () => frame.querySelectorAll("[data-markdown-table-projected]:not([hidden]) tr");
   expect(shown()).toHaveLength(1);
   expect(shown()[0].querySelector("td")?.textContent).toBe("Last");
   expect(markdownTableModelsBuilt() - before).toBe(0);
@@ -206,4 +207,80 @@ test("a retained post table updates its resting count after a row is added", asy
   await within(frame).findByText("2 rows");
   expect(onlyTable(container, "Alder")).toBe(table);
   expect(within(frame).getByText("Birch")).toBeVisible();
+});
+
+test("sorting an ask activity table keeps the question and answer independent", async () => {
+  const at = new Date(0).toISOString();
+  const event: Extract<DispatchEvent, { type: "ask.answered" }> = {
+    actor: { id: "alice", kind: "user" },
+    created_at: at,
+    id: 3,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: {
+      anchor: null,
+      answer: {
+        at,
+        selected: [],
+        text: "| Answer | Note |\n| --- | --- |\n| Delta | One |\n| Charlie | Two |",
+        user: "alice",
+      },
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      author: { id: "alice", kind: "user" },
+      block_id: null,
+      created_at: at,
+      edited_at: null,
+      id: "table-ask",
+      issue_key: "CORE-1",
+      kind: "question",
+      multiple: false,
+      opened_event_id: 1,
+      options: [],
+      question:
+        "| Question | Note | Rank |\n| --- | --- | --- |\n| Birch | One | 1 |\n| Alder | Two | 2 |",
+      state: "answered",
+      urgency: "med",
+    },
+    seq: 3,
+    type: "ask.answered",
+  };
+  const reader = userEvent.setup();
+  const { container } = renderWithQueries(
+    <MarkdownTableViewsProvider>
+      <EventBody event={event} />
+    </MarkdownTableViewsProvider>
+  );
+  const controls = within(container);
+  const question = await controls.findByRole("button", { name: "Sort by Question" });
+  const answer = await controls.findByRole("button", { name: "Sort by Answer" });
+  const rank = controls.getByRole("button", { name: "Sort by Rank" });
+  const order = (sort: HTMLElement) => {
+    const table = sort.closest("table");
+    const body =
+      table?.querySelector("[data-markdown-table-projected]:not([hidden])") ??
+      table?.querySelector("[data-markdown-table-content]");
+    return Array.from(
+      body?.querySelectorAll("tr > td:first-child") ?? [],
+      (cell) => cell.textContent
+    );
+  };
+
+  expect(order(question)).toEqual(["Birch", "Alder"]);
+  expect(order(answer)).toEqual(["Delta", "Charlie"]);
+
+  await reader.click(question);
+  await waitFor(() => expect(order(question)).toEqual(["Alder", "Birch"]));
+  expect(order(answer)).toEqual(["Delta", "Charlie"]);
+
+  await reader.click(answer);
+  await waitFor(() => expect(order(answer)).toEqual(["Charlie", "Delta"]));
+  expect(order(question)).toEqual(["Alder", "Birch"]);
+
+  await reader.click(rank);
+  await waitFor(() => expect(rank.closest("th")?.getAttribute("aria-sort")).toBe("ascending"));
+  expect(order(question)).toEqual(["Birch", "Alder"]);
+  expect(order(answer)).toEqual(["Charlie", "Delta"]);
 });

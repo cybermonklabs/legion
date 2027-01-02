@@ -202,7 +202,7 @@ export function measureColumns(
     headers.map(({ cell }, index) => stored?.[index] ?? cell.getBoundingClientRect().width);
   if (
     resized === null ||
-    (stored !== undefined && headers.every((_, i) => stored[i] !== undefined))
+    (stored !== undefined && headers.every((_, index) => stored[index] !== undefined))
   ) {
     return measure();
   }

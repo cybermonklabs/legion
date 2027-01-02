@@ -778,7 +778,7 @@ html[data-issue-page-drawn]
 }
 
 :where(.dispatch-markdown) [data-markdown-table-frame] {
-  margin-block: 1em;
+  margin-block: calc(var(--spacing) * 4);
 }
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-scroll] {
@@ -808,8 +808,10 @@ th:has(> [data-markdown-table-header]) {
   user-select: none;
 }
 
-:is([data-markdown-table-resize], .dispatch-table-resize-edge):hover {
-  background-color: var(--color-resize-hover);
+@media (hover: hover) {
+  :is([data-markdown-table-resize], .dispatch-table-resize-edge):hover {
+    background-color: var(--color-resize-hover);
+  }
 }
 
 :is([data-markdown-table-resize], .dispatch-table-resize-edge)[data-resizing] {
@@ -866,10 +868,6 @@ th:has(> [data-markdown-table-header]) {
   flex-wrap: wrap;
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-columns]:empty {
-  display: none;
-}
-
 :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-count] {
   color: var(--color-text-muted);
   font-size: var(--text-xs);
@@ -885,11 +883,17 @@ th:has(> [data-markdown-table-header]) {
   align-items: center;
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) th:not([aria-sort]) [data-markdown-table-sort] > svg {
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  th:not([aria-sort])
+  [data-markdown-table-sort]
+  > svg {
   color: var(--color-text-muted);
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) th[aria-sort="ascending"] [data-markdown-table-sort] > svg {
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  th[aria-sort="ascending"]
+  [data-markdown-table-sort]
+  > svg {
   rotate: 180deg;
 }
 
@@ -910,6 +914,12 @@ th:has(> [data-markdown-table-header]) {
 :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-pager]:not(:empty) {
   margin-block-start: var(--spacing);
   white-space: normal;
+}
+
+@media (any-pointer: coarse) {
+  [data-columns-menu-entry] button {
+    min-width: 44px;
+  }
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {

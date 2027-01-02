@@ -1,5 +1,5 @@
 import { Button, Chip } from "@legion/design/ui";
-import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS, type TableFrameHost } from "@legion/proof-editor/table-frame-dom";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ColumnFilter } from "../../components/ColumnFilter";
@@ -36,11 +36,16 @@ import { PageControls } from "../../components/Pager";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors } from "./DispatchPicture";
 import { citedReferences } from "./markdown-engine";
-import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "./RefLink";
 import { MarkdownPortals } from "./markdown-portals";
 import { cellText, readMarkdownTable, tableColumnKeys } from "./markdown-table-cells";
-import { registerTableCopies, type TableClipboardEngine, tableProjection } from "./markdown-table-copy";
+import {
+  recordTableCopyOrder,
+  registerTableCopies,
+  type TableClipboardEngine,
+  tableProjection,
+} from "./markdown-table-copy";
 import { needsTableControls } from "./markdown-table-press";
+import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "./RefLink";
 
 const ROWS = { many: "rows", one: "row" };
 const NOUN: RowNoun = { ...ROWS, group: { many: "groups", one: "group" }, line: ROWS };
@@ -54,15 +59,12 @@ interface FrameEntry {
   readonly stateKey: string;
 }
 
-type RecordCopyOrder = (frame: TableFrameHost, order: readonly number[] | undefined) => void;
-
 interface FrameProps extends FrameEntry {
   readonly engine: TableClipboardEngine;
   readonly stable: boolean;
   readonly takeSearchFocus: (frame: TableFrameHost) => boolean;
   readonly view: MarkdownTableView;
   readonly views: MarkdownTableViews;
-  readonly recordCopyOrder: RecordCopyOrder;
 }
 
 function ModeledTableFrame(props: FrameProps): ReactNode {
@@ -159,7 +161,6 @@ function MarkdownTableFrame({
   frame,
   model,
   stable,
-  recordCopyOrder,
   stateKey,
   takeSearchFocus,
   view,
@@ -225,9 +226,9 @@ function MarkdownTableFrame({
     if (projection !== null) return registerBodyReferences(frame.projected, projection.references);
   }, [frame, projection]);
   useLayoutEffect(() => {
-    recordCopyOrder(frame, active ? ordered : undefined);
-    return () => recordCopyOrder(frame, undefined);
-  }, [active, frame, ordered, recordCopyOrder]);
+    recordTableCopyOrder(frame, active ? ordered : undefined);
+    return () => recordTableCopyOrder(frame, undefined);
+  }, [active, frame, ordered]);
   useLayoutEffect(() => () => frame.showRows(null), [frame]);
   useLayoutEffect(() => {
     frame.readPaging();
@@ -439,17 +440,12 @@ export function MarkdownTableFrames({
   readonly takeSearchFocus: (frame: TableFrameHost) => boolean;
   readonly views: MarkdownTableViews;
 }): ReactNode {
-  const copyOrders = useMemo(() => new WeakMap<TableFrameHost, readonly number[]>(), []);
-  const recordCopyOrder = useMemo<RecordCopyOrder>(
-    () => (frame, order) => {
-      if (order === undefined) copyOrders.delete(frame);
-      else copyOrders.set(frame, order);
-    },
-    [copyOrders]
-  );
   useLayoutEffect(() => {
-    return registerTableCopies(frames.map(({ frame }) => frame), engine, copyOrders);
-  }, [copyOrders, engine, frames]);
+    const documentFrames = frames
+      .map(({ frame }) => frame)
+      .filter(({ frame }) => !frame.hasAttribute(TABLE_FRAME_MARKS.node));
+    return registerTableCopies(documentFrames, engine, true);
+  }, [engine, frames]);
   return frames.map(({ frame, stateKey }) => {
     const view = views.read(stateKey);
     const modeled = view.open || tableViewActive(view);
@@ -460,7 +456,6 @@ export function MarkdownTableFrames({
         engine={engine}
         frame={frame}
         key={frame.key}
-        recordCopyOrder={recordCopyOrder}
         stable={stable}
         stateKey={stateKey}
         takeSearchFocus={takeSearchFocus}

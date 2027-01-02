@@ -65,6 +65,7 @@ export function AskAnswerResult({
           markdown: answer.text,
           source,
           surface: "answered-ask",
+          tableKey: `ask:${ask.id}:answer`,
           tree: answer.text_tree,
         });
   const approval = approvalAnswer(ask);

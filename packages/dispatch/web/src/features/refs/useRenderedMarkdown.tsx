@@ -57,7 +57,7 @@ import {
   paintsAcrossTasks,
 } from "./markdown-paint";
 import { MarkdownPortals as BodyPortals, type PortalledParts } from "./markdown-portals";
-import type { TableClipboardEngine } from "./markdown-table-copy";
+import { registerTableCopies, type TableClipboardEngine } from "./markdown-table-copy";
 import type { PostTableEntry } from "./markdown-table-post-host";
 import {
   drawMermaidDiagrams,
@@ -65,8 +65,8 @@ import {
   lastMermaidCodeBlock,
 } from "./mermaid-diagrams";
 import { PostTableFrames } from "./post-table-frames";
-import type { PaintOutlets, SliceYield } from "./reconcile-markdown";
 import type { ReferenceAnchor, ReferenceLinking } from "./RefLink";
+import type { PaintOutlets, SliceYield } from "./reconcile-markdown";
 import { hostLinksReferences, useReferenceHost } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
@@ -587,7 +587,10 @@ export function useRenderedMarkdown(
 
       const last = blockPaint.current;
       const previous =
-        last?.element === element && last.tableScope === tableScope ? last : undefined;
+        last?.element === element &&
+        (last.tableScope === tableScope || drawnTables.current === undefined)
+          ? last
+          : undefined;
       const large = paintsAcrossTasks(parsed);
       const inSlices = (previous === undefined || first) && (large || previous?.large === true);
       let reconciling = false;
@@ -746,6 +749,14 @@ export function useRenderedMarkdown(
     if (element === null) return;
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
+
+  useLayoutEffect(() => {
+    if (tables === undefined || tableScope === undefined) return;
+    return registerTableCopies(
+      tables.frames.map(({ frame }) => frame),
+      tables.engine
+    );
+  }, [tableScope, tables]);
 
   useLayoutEffect(() => {
     const owed = focusHold.current;
