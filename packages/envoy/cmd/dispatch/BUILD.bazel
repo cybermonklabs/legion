@@ -1076,7 +1076,7 @@ _DISPATCH_TEST_PARTS = [
             timeout = "short",
             of = "dispatch_test",
             deadline = 60,
-            services = ["postgres_dispatch"],
+            services = ["postgres_dispatch_disk"],
             shared = True,
         ),
     ),

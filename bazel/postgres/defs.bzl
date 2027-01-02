@@ -43,9 +43,9 @@ def postgres_server(
       init_sql: a file of statements run in template1 before the server starts, one on each line,
         since single-user mode ends a statement at the line's end.
       snapshot: optional stopped-cluster archive to unpack into a private writable data directory.
-      shm_mib: the MiB that the server reserves in /dev/shm. A server that takes more than the default
-        names more, from a measured peak, so that it takes no room that others reserved, and uses the
-        disk where /dev/shm is too small for it.
+      shm_mib: the MiB that the server reserves in /dev/shm for a small test.
+        None keeps a small test's server in its own directory.
+        Choose a reservation from a measured peak.
       visibility: the service's visibility.
       medium_shm_mib: the positive whole number of MiB that a medium test's server reserves in
         /dev/shm. Choose it from a measured peak. None leaves the server in the test's directory.
@@ -64,7 +64,7 @@ def postgres_server(
         "INIT_SQL": "$(rlocationpath %s)" % init_sql if init_sql else "",
         "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
         "PG_SHM": "/dev/shm",
-        "PG_SHM_MIB": str(shm_mib),
+        "PG_SHM_MIB": str(shm_mib) if shm_mib != None else "",
         "PG_SHM_MEDIUM_MIB": str(medium_shm_mib) if medium_shm_mib != None else "",
         "PORT": "$${PORT}",
         "POSTGRES": "$(rlocationpath %s)" % postgres,
