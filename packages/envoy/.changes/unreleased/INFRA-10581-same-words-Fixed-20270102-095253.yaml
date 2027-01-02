@@ -13,7 +13,9 @@ body: |-
   words an edit changed after settlement read them: it settles the document again as it is then. A
   read at a cut judges a check from every result recorded against it, also the results its reader
   may not see, as the present read does. Where a write cannot read a check's words, every result
-  recorded by hand against the check counts.
+  recorded by hand against the check counts. A close counts a pass for a check whose stored text
+  spells the same words another way, also in a block quote or a list item, or after a change of
+  only its `branches`. Before, a close counted no result for such a check.
 time: 2027-01-02T09:52:53Z
 custom:
   Issue: INFRA-10581-same-words
