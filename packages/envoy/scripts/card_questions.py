@@ -142,6 +142,13 @@ def where_items(where):
     return [("issue", match.group(1), match.group(2))]
 
 
+def frozen_answer(answer, project):
+    """A search's answer in the form that LoadGoingFrozenSearch reads: its hits are `results`, and its
+    filters name the one project that was asked."""
+    kept = {name: value for name, value in answer.items() if name not in ("items", "filters")}
+    return {**kept, "results": answer["items"], "filters": {"project": project} if project else {}}
+
+
 def read_corpus(args):
     args.out = args.out or tempfile.mkdtemp(prefix="card-questions.")
     os.makedirs(args.out, exist_ok=True)
@@ -169,7 +176,7 @@ def read_corpus(args):
                     problems.append("read %d of %r stayed degraded (%s) over %d tries"
                                     % (number, question["words"], answer["degraded"], SEARCH_TRIES))
                     continue
-                reads.append({"read_at": read_at, "answer": answer})
+                reads.append({"read_at": read_at, "answer": frozen_answer(answer, question["project"])})
                 wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("items", [])]
             for item in where_items(question["where"]):
                 wanted.append(item[:2])
@@ -674,7 +681,7 @@ def run_line(args, question, attempt):
         read = frozen["reads"][served - 1]
         line.update({"seed_read": served, "seed_read_at": read.get("read_at"), "seed_took_ms": read["answer"].get("took_ms"),
                      "seed_hits": [{key: hit.get(key) for key in ("kind", "id", "href")}
-                                   for hit in read["answer"].get("items", [])]})
+                                   for hit in read["answer"].get("results", [])]})
     observed = observations(record, steps)
     observed["build"] = observed["build"] or args.build or None
     seeding = re.match(r"\s*search (\d+)-(\d+)", observed.get("steps") or "")

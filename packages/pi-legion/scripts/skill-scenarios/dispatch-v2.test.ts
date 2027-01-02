@@ -378,7 +378,9 @@ test("the schema read is the recorded block schema with its whole lens kinds and
   const limits = { ...STAND_INS.limits, block_units: 5, handoff_bytes: 8 };
   for (const [reads, held, kinds] of [
     [[blocks([whole]), capturedAnswer("/api/v1/limits", limits)], limits, [whole]],
+    [[blocks([{ ...whole, sources: null }])], STAND_INS.limits, [{ ...whole, sources: null }]],
     [[blocks([whole, { id: "risk" }])], STAND_INS.limits, []],
+    [[blocks([{ ...whole, sources: [source] }])], STAND_INS.limits, []],
   ] as const) {
     await using server = await standIn([...reads]);
     const { status, body } = await server.get("/api/v2/schema");
