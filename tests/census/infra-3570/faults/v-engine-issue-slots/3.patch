@@ -1,0 +1,15 @@
+Fault: Admission counts only granted slots as held, so a slot reserved for an issue whose Dispatch grant is still unanswered can go to another eligible issue.
+Expect: with no rank, where creation order puts the oldest unrelated issue first the one free slot went to [^ ]+ \(writes \{slots:0 reservations:1\}, grants \[\]\), want [^ ]+ alone
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..27e42e4cf629 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -2729,7 +2729,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
+ 	for {
+ 		stopped := false
+ 		rule := facts.Rule.OrMain()
+-		held := record.HoldersOf(issues, pending.withSlots(slots))
++		held := record.HoldersOf(issues, slots)
+ 		opened, resumed := false, false
+ 		moves.round()
+ 		for at, candidate := range line {

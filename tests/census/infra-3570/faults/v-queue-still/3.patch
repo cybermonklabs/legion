@@ -1,5 +1,5 @@
 Fault: On each read of a queued pull request that cannot merge, the daemon takes the stale entry out of the merge queue and enters it again through its GitHub client
-Expect: the GitHub stand-in recorded \[POST /graphql.*\], want no request of Legion's at all: no queue entry is taken out or entered again
+Expect: the GitHub stand-in recorded \[POST /graphql.*\], want no request of Legion's at all: no queue entry is taken out or entered again|one minute before the deadline the GitHub stand-in recorded Legion's writes \[POST /graphql dequeuePullRequest.*\] on the queue entry MQE_queue_still_entry_one of #51
 diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
 index 19c03ce09ae4..99612fb0fd38 100644
 --- a/packages/daemon/internal/daemon/task_wait.go

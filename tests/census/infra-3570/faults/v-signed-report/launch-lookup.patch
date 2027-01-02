@@ -1,0 +1,16 @@
+Fault: The task launch path asks GitHub for the assigned pull's identity after it places the launch.
+Expect: launch preparation asked GitHub for the pull's identity [0-9]+ times
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+index 1433d03..d22d216 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+@@ -90,6 +90,9 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if placement.PullRequest > 0 && s.Deps.GitHub != nil {
++		_, _ = s.Deps.Attributor.ReadBoundPullHead(ctx, s.Deps.GitHub, placement.Repository, placement.PullRequest, placement.RepositoryID, placement.PullID)
++	}
+ 	task, _ := workflowstore.TaskForLaunch(a, input.RoleType)
+ 	if !workflow.CheckInputRevisionMatches(a, placement, task) {
+ 		return nil, core.ErrReportStale

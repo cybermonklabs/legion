@@ -1,0 +1,14 @@
+Fault: An observation from another repository under the same name counts as evidence for the launch's repository.
+Expect: came from the name's former repository: Dispatch answered
+diff --git a/packages/envoy/internal/dispatch/workflowstore/reports.go b/packages/envoy/internal/dispatch/workflowstore/reports.go
+index fa32c1c..d49036f 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/reports.go
++++ b/packages/envoy/internal/dispatch/workflowstore/reports.go
+@@ -253,7 +253,6 @@ func ReadReportPullIdentityInRepository(ctx context.Context, q store.Queryer, is
+ 		from pull_request_heads h
+ 		cross join lateral (select `+commitReadMarked("h")+` as marked) seen
+ 		where number = $3 and pull_repository_id > 0 and pull_request_id > 0
+-		  and ($4 = 0 or pull_repository_id = $4)
+ 		  and ($5::boolean and $4 > 0 or lower(repo) = lower($2))
+ 	`, issue, repo, number, repositoryID, allowOtherNames).Scan(&pulls, &id.RepositoryID, &id.PullID, &id.Attributed, &otherRepositoryAtName)
+ 	if err != nil {

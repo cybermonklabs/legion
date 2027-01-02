@@ -1,0 +1,15 @@
+Fault: A changed report under a used key replays the original answer instead of refusing the key.
+Expect: a changed report under a used key = 
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+index f2037cd..1d47e9b 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+@@ -210,7 +210,7 @@ func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
+ 		}
+ 		sameSubmission = subtle.ConstantTimeCompare(submissionDigest, keptSubmissionDigest) == 1
+ 	}
+-	if requested != target || core.V2Body[report.Submission](r).Launch != launch || !sameSubmission {
++	if requested != target || core.V2Body[report.Submission](r).Launch != launch || !sameSubmission && len(keptSubmissionDigest) == 0 {
+ 		if sent, _, err := core.RequestKeyHeader(r); err == nil {
+ 			sent.Echo(w)
+ 		}

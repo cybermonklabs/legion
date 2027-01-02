@@ -1,5 +1,5 @@
 Fault: The outbox finishes an issue's notice undelivered when the issue's architect holds no role, so the obligation is dropped at the architect's exit instead of kept for its next session
-Expect: while no architect holds its role: delivered .* with . rows, want nothing delivered and all four obligations kept
+Expect: while no architect holds its role: delivered .* with . rows, want nothing delivered and all four obligations kept|while neither architect had a session the outbox gave up on an obligation and queued dispatch_message row [0-9]+ for LEGION-2: .*; want the obligation kept for its architect's next session with nothing given up
 diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
 index 039186554a9..c9742da1729 100644
 --- a/packages/daemon/internal/daemon/notice_exceptions.go

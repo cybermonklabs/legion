@@ -1,0 +1,16 @@
+Fault: With no complete observation, a report's own repository and pull IDs stand in for the signed evidence.
+Expect: a report whose signed event lacked the pull ID: Dispatch answered
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2e..4b35f31 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -243,6 +243,9 @@ func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest,
+ 	if err != nil {
+ 		return unknown, err
+ 	}
++	if !observed.Known() && pull.RepositoryID > 0 && pull.PullID > 0 {
++		observed = workflowstore.ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID, Attributed: true}
++	}
+ 	if !observed.Known() {
+ 		if !requireIdentity {
+ 			return unknown, nil

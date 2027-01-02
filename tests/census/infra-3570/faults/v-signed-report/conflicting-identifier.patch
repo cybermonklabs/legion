@@ -1,0 +1,16 @@
+Fault: A report whose pull ID differs from the observed pull ID is not refused.
+Expect: a report that claims another pull ID than its signed event = 
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2e..c17ffe3 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -256,9 +256,6 @@ func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest,
+ 		}
+ 		return unknown, pendingReportPull(pull, reason)
+ 	}
+-	if expectedPullID > 0 && expectedPullID != observed.PullID {
+-		return unknown, conflictingReportPull(pull, "Dispatch's observation has IDs that differ from the IDs this report must match")
+-	}
+ 	if requireIdentity && unanchored {
+ 		if err := write.recordLaunchIdentity(launch, observed, ownPull); err != nil {
+ 			return unknown, err

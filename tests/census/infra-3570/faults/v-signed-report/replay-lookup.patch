@@ -1,0 +1,16 @@
+Fault: The replay of a report under its key asks GitHub for the receipt pull's identity.
+Expect: report replay asked GitHub for the pull's identity [0-9]+ times
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+index f2037cd..33ad59a 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+@@ -324,6 +324,9 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, named str
+ 		return
+ 	}
+ 	if replay {
++		if pull := receipt.PullRequest; pull != nil && s.Deps.GitHub != nil {
++			_, _ = s.Deps.Attributor.ReadBoundPullHead(ctx, s.Deps.GitHub, pull.Repository, pull.Number, pull.RepositoryID, pull.PullID)
++		}
+ 		if point.Answer == nil {
+ 			s.WriteHandlerError(w, r, errors.New("the request key has no original report answer"))
+ 			return
