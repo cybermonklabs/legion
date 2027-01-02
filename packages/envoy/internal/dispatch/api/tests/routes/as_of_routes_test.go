@@ -114,7 +114,11 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
 // decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
 // 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
-// decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its handler
+// decode 400 INVALID_QUERY, and its handler never runs. A row whose query Huma reads, behind every
+// layer, is sent to the mounted server instead, since a recorder in the place of its handler would
+// take Huma's place too: Huma answers as_of 400 QUERY_KEY_UNKNOWN and a query that does not decode
+// 400 INVALID_INPUT before the handler runs, as at every new address (app/huma_test.go,
+// holdsTheRulesOfANewAddress). Every row of kind answers runs its handler
 // once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
 // runs its handler with no cut. The test identity records the person it resolves, a write, and the
 // cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
@@ -151,7 +155,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 		return request
 	}
-	mounted := api.ServerMountedRoutesForTest(served)
+	mounted, mountedServer := api.ServerMountedRoutesForTest(served), api.ServerMountedForTest(served)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"
 		wantCut = "2026-01-02T03:04:05.123456Z"
@@ -159,12 +163,33 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	query := url.Values{core.AsOfParameterForTest: {asOf}}.Encode()
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
-	walked, refused, undeclared, answered := 0, 0, 0, 0
+	walked, refused, undeclared, answered, humaRead := 0, 0, 0, 0, 0
 	table := apptest.ReadOnlyTable()
 	rows := core.RoutesAndEntries(table)
 	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
 	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
+		if route.HumaReads {
+			if testserver.RowAnswersAsOf(route) {
+				t.Errorf("%s answers as_of and Huma reads its request, so the walk cannot see the cut its handler runs under", name)
+			}
+			for raw, code := range map[string]apicode.Code{
+				query: apicode.QueryKeyUnknown, malformed[0]: apicode.InvalidInput, malformed[1]: apicode.InvalidInput, malformed[2]: apicode.InvalidInput,
+			} {
+				want, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), code, 0)
+				answer := httptest.NewRecorder()
+				mountedServer.ServeHTTP(answer, probeOf(route, raw))
+				if refusal := apitest.GateRefusalOf(answer); answer.Code != http.StatusBadRequest || refusal.Code != want {
+					t.Errorf("%s declares no as_of, and Huma answered the query %q %d %s, want 400 %s",
+						name, raw, answer.Code, strings.TrimSpace(answer.Body.String()), want)
+				}
+			}
+			undeclared++
+			humaRead++
+			visits.Add(route)
+			walked++
+			continue
+		}
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
 		chain := api.ServerRouteHandlerForTest(served, route)
@@ -232,8 +257,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	if walked == 0 || walked != len(rows) || len(table) != mounted {
 		t.Fatalf("walked %d of %d rows of %d routes, want every one of the %d routes the server mounts", walked, len(rows), len(table), mounted)
 	}
-	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare, %d ran their handler under the cut",
-		walked, refused, contracts.DispatchAsOfNotServed, undeclared, answered)
+	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare (%d of them read by Huma), %d ran their handler under the cut",
+		walked, refused, contracts.DispatchAsOfNotServed, undeclared, humaRead, answered)
 }
 
 // TestAnAnswersRowRefusesAMalformedOrFutureAsOf sends an answers row's own chain (routeHandler),
