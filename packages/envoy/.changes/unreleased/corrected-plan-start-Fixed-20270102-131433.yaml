@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A plan version that changes a task's role, type or model gives the task a new attempt under the new
+  definition when no agent has worked in its current attempt, such as one whose launch Legion refused
+  because the role or the model was gone. The task kept the attempt that Legion could not launch, so the
+  corrected plan started nothing. The refused attempt stays as the new attempt's previous one, and an
+  attempt whose agent runs keeps its definition.
+time: 2027-01-02T13:14:33Z
+custom:
+  Issue: INFRA-3570

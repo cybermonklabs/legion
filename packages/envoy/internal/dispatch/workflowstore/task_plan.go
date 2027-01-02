@@ -618,6 +618,17 @@ func taskWaitName(wait taskWait) string {
 // The stamp is set only here, where the slot is cancelled, so a slot already cancelled keeps the one
 // it has whatever later plan versions say. A restore clears it: the trigger of migration
 // 20261229185330 clears it on every write that leaves a slot not cancelled.
+//
+// A task whose role, type or model the selected version changes from the previous version gets a
+// new attempt under the selected definition, where no agent has worked in its current attempt: the
+// attempt is current, of the issue's own team, has no report, and no launch of it bound a session,
+// and it is not an imported attempt with a launch, whose session the daemon can hold alone. That is
+// an attempt whose launch Legion refused because the task's role or model was gone, or one that
+// waits for its first launch. The replaced attempt keeps its launches and is the new attempt's
+// previous one, and the daemon starts the new attempt as the first launch of a new attempt, with
+// whole launch budgets. An attempt in which an agent runs, or ran, keeps the definition it was
+// taken with, so no second agent starts beside it. A version that changes no role, type or model,
+// a replay of a version and the first version of a plan change no attempt.
 func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
 	if !selected.TaskForm() {
 		return nil
@@ -650,6 +661,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		return err
 	}
 	changed := make([]string, 0, len(selected.Tasks))
+	var corrected []string
 	old := make(map[string]string)
 	if previous.TaskForm() {
 		for _, task := range previous.Tasks {
@@ -669,6 +681,9 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		if reopened[key] || old[key] != string(body) {
 			changed = append(changed, task.ID)
 			before := previous.TaskByKey(key)
+			if before != nil && previous.TaskForm() && (before.Role != task.Role || before.Type != task.Type || before.Model != task.Model) {
+				corrected = append(corrected, key)
+			}
 			if before != nil && len(task.Attests) != 0 && !task.ProducesWork() &&
 				(before.PullRequest != task.PullRequest || !strings.EqualFold(before.Repository, task.Repository)) {
 				if err := updateUnstartedCheckPull(ctx, tx, issue, task); err != nil {
@@ -713,7 +728,41 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 			return err
 		}
 	}
+	if err := restartCorrectedTasks(ctx, tx, issue, selected, corrected); err != nil {
+		return err
+	}
 	return TaskReadinessChanged(ctx, tx, selected, changed)
+}
+
+func restartCorrectedTasks(ctx context.Context, tx pgx.Tx, issue string, selected *Plan, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	w, err := ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	w.Plan = selected
+	for _, key := range keys {
+		slot, task := w.Slot(key), selected.TaskByKey(key)
+		if slot == nil || task == nil || task.ChildIssue != "" || slot.Cancelled || slot.ClosedAt != nil || slot.CompletedWithoutCommit {
+			continue
+		}
+		a := w.Attempt(slot.Attempt)
+		if a == nil || !a.Current || a.Report != nil || a.PassStands || a.Delivered || w.RevokedByFold(a) ||
+			a.TeamIssue != "" && a.TeamIssue != issue || len(a.Launches) != 0 && w.byAttempt[a.ID].imported ||
+			slices.ContainsFunc(a.Launches, func(launch AttemptLaunch) bool { return launch.Session != "" }) {
+			continue
+		}
+		next, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, a.FixCheck)
+		if err != nil {
+			return err
+		}
+		if err := w.replaceRoundMember(ctx, tx, a, next); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) syncMergeDutySlots(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt) error {
