@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, a route to a role of that project reads `no_holder` for people who do not see the project, like a route to a role that nobody holds. That goes for an issue, the lists of issues and their `route_status` filter, the Inbox and a question. A role of a project that does not exist reads the same. Which agent gets what is sent to a role does not change.
+time: 2027-01-02T01:45:00Z
+custom:
+  Issue: INFRA-10021

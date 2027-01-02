@@ -238,6 +238,9 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 	case seen <= 1:
 		return first, nil, nil, nil
 	}
+	if needsDecodeCapCheck(doc) {
+		doc = doc.Clone(documentCopyOptions(maxPending)...)
+	}
 	state = crdt.EncodeStateAsUpdateV1(doc, nil)
 	made := doc.StateVector()
 	if parks(doc) {
@@ -351,8 +354,8 @@ func (p *PgVersioned) loadDocumentThrough(ctx context.Context, room string, end 
 // LoadForEdit decodes the stored history into the document an edit can own, with the head, the
 // history generation and the record of its reading of the same read. A nil document asks the caller
 // to use LoadRoom instead.
-// The document can retain run boundaries between rows; a write that crosses the decode-cap
-// bound must be judged on the folded history with its operation updates replayed.
+// The document can retain run boundaries between rows, so a write that crosses the decode-cap
+// bound is judged on a clone of its document, which joins them.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	var doc *crdt.Doc
 	stored, err := p.loadStored(ctx, room, nil, true, refuseUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
