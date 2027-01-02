@@ -246,17 +246,20 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	mustExec(t, owner, `begin`)
 	mustExec(t, owner, `lock table held in access exclusive mode`)
 	time.AfterFunc(2500*time.Millisecond, func() { _, _ = owner.Exec(ctx, `commit`) })
+	from := time.Now().Add(3500 * time.Millisecond)
 	go func() {
-		_, err := waiter.Exec(ctx, "the count")
-		waited <- err
+		_, held := waiter.Exec(ctx, "the count")
+		time.Sleep(time.Until(from.Add(time.Second)))
+		_, free := waiter.Exec(ctx, "the count")
+		waited <- errors.Join(held, free)
 	}()
 	b.Every = true
-	hour, err = b.Run(ctx, time.Now().Add(3500*time.Millisecond), time.Now().Add(5*time.Second))
+	hour, err = b.Run(ctx, from, from.Add(3*time.Second))
 	if err := errors.Join(err, <-waited); err != nil {
 		t.Fatal(err)
 	}
-	if use, every := hour.Statements["the count"][id[0]].Use, hour.Every[id[0]].Use; hour.Broken != "" || use.LockMs != 0 || every.LockMs != 0 {
-		t.Errorf("a statement that waited in the warm-up alone counts %+v and %+v; want no waiting in the hour, which is broken by %q", use, every, hour.Broken)
+	if use, every := hour.Statements["the count"][id[0]].Use, hour.Every[id[0]].Use; hour.Broken != "" || use.LockMs != 0 || every.LockMs != 0 || every.Calls != 1 {
+		t.Errorf("a statement that waited in the warm-up alone counts %+v and %+v; want one call and no waiting in the hour, which is broken by %q", use, every, hour.Broken)
 	}
 }
 
