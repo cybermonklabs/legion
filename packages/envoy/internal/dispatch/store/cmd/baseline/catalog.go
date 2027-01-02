@@ -123,6 +123,37 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	return facts, nil
 }
 
+func differences(what, aLabel string, a map[string]string, bLabel string, b map[string]string) []string {
+	names := slices.Collect(maps.Keys(a))
+	for name := range b {
+		if _, ok := a[name]; !ok {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	var found []string
+	for _, name := range names {
+		x, inA := a[name]
+		y, inB := b[name]
+		if inA != inB || x != y {
+			found = append(found, fmt.Sprintf("%s %s: %s in %s, %s in %s", what, name, orAbsent(x, inA), aLabel, orAbsent(y, inB), bLabel))
+		}
+	}
+	return found
+}
+
+func compareSequences(ctx context.Context, aLabel, a, bLabel, b string) ([]string, error) {
+	fa, err := readCatalog(ctx, a)
+	if err != nil {
+		return nil, fmt.Errorf("read the sequences of %s replay: %w", aLabel, err)
+	}
+	fb, err := readCatalog(ctx, b)
+	if err != nil {
+		return nil, fmt.Errorf("read the sequences of %s replay: %w", bLabel, err)
+	}
+	return differences("sequence", aLabel, fa.sequences, bLabel, fb.sequences), nil
+}
+
 func compareCatalogs(ctx context.Context, log io.Writer, aLabel, a, bLabel, b string, order indexOrder) ([]finding, error) {
 	fa, err := readCatalog(ctx, a)
 	if err != nil {
@@ -134,19 +165,8 @@ func compareCatalogs(ctx context.Context, log io.Writer, aLabel, a, bLabel, b st
 	}
 	var findings []finding
 	differ := func(check, what string, x, y map[string]string) {
-		names := slices.Collect(maps.Keys(x))
-		for name := range y {
-			if _, ok := x[name]; !ok {
-				names = append(names, name)
-			}
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			vx, okx := x[name]
-			vy, oky := y[name]
-			if okx != oky || vx != vy {
-				findings = append(findings, finding{check, fmt.Sprintf("%s %s: %s in %s, %s in %s", what, name, orAbsent(vx, okx), aLabel, orAbsent(vy, oky), bLabel)})
-			}
+		for _, text := range differences(what, aLabel, x, bLabel, y) {
+			findings = append(findings, finding{check, text})
 		}
 	}
 	differ("extensions", "extension", fa.extensions, fb.extensions)

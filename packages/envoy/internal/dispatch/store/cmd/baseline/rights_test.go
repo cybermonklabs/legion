@@ -97,7 +97,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, lists: lists})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, lists: lists})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	hidden := repo.commit(set.with(crafted{"0007_rights_of_the_second_role.up.sql": set["0007_rights_of_the_second_role.up.sql"] +
 		"do $$ begin execute 'alter default priv' || 'ileges in schema public gr' || 'ant update on tables to " + app + "'; end $$;\n"}))
 	repo.setMain(hidden)
-	if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: hidden, release: hidden, cut: cut, version: cutVersion, lists: lists}); !errors.As(err, new(undecided)) ||
+	if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: hidden, release: hidden, cut: cut, version: cutVersion, lists: lists}); !errors.As(err, new(undecided)) ||
 		!strings.Contains(err.Error(), app+"=arw/") || !strings.Contains(err.Error(), app+"=ar/") {
 		t.Errorf("a cut whose files give a default right that no declared statement gives answers %v; want a refusal that names both", err)
 	}
@@ -280,36 +280,69 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	}
 }
 
-func TestARevokeOnTwoFunctionsIsLostForTheOneThatIsLeftUntilAMigrationRepeatsIt(t *testing.T) {
+func TestTheLineOfALeftFunctionGivesItsArgumentTypes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := testDatabase(t, testServer(t))
+	execOn(t, database.URL(), "create type mood as enum ('a'); create table late (id integer primary key)")
+	execOn(t, database.URL(), "create function g(a integer, b text[], c mood, out d integer) language sql as 'select 1'; create function g(a text) returns integer language sql as 'select 1'")
+	for named, want := range map[string][]string{
+		"g(text), g(integer, text[], mood)":                       {"public.g(text)", "public.g(int4, text[], mood)"},
+		"g(a pg_catalog.int4, _text, public.mood, out d integer)": {"public.g(int4, _text, mood)"},
+		"g(late.id%type, text[][], mood)":                         {"public.g(late.id%type, text[], mood)"},
+		"g":                                                       {"public.g"},
+		"g(), g(integer), g(text[]), g(integer, text, mood)":      nil,
+	} {
+		left, err := leftOf(ctx, database.URL(), "revoke execute on function "+named+" from pg_monitor", nil, nil)
+		if err != nil || !slices.Equal(left, want) {
+			t.Errorf("of %s the line names %q, %v; want %q", named, left, err, want)
+		}
+	}
+}
+
+func TestADeclaredRevokeIsLostForEachObjectThatIsLeftUntilAMigrationRepeatsIt(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
 	ctx := context.Background()
 	app := scratchRoles(t, server, "app")[0]
 	const role, take = "0002_role.up.sql", "0003_revoke.up.sql"
+	const onTables, onFunctions = "revoke select, insert on one, two", "revoke execute on function f(gone), g()"
 	set := editedFixtureFile().with(crafted{
 		"0001_objects.up.sql": "create table gone (id integer primary key);\n" +
 			"create function f(a gone) returns integer language sql as $$ select 1 $$;\n" +
-			"create function g() returns integer language sql as $$ select 1 $$;\n",
+			"create function g() returns integer language sql as $$ select 1 $$;\n" +
+			"create table one (id integer primary key);\ncreate table two (id integer primary key);\n",
 		role:               "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n",
-		take:               "revoke execute on function f(gone), g() from public, " + app + ";\n",
-		"0004_gone.up.sql": "drop table gone cascade;\n",
+		take:               onTables + " from " + app + ";\n" + onFunctions + " from public, " + app + ";\n",
+		"0004_gone.up.sql": "drop table gone cascade;\ndo $$ begin drop table one; end $$;\nalter table two rename to three;\n",
 	})
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	lists := declarations{guards: []guard{{file: role, statements: []string{"do $$"}, role: app}}}
-	cut := func(lists declarations) crafted {
-		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
+	listsWith := func(declared ...string) declarations {
+		return declarations{guards: []guard{{file: role, statements: []string{"do $$"}, role: app}}, dumped: []guard{{file: take, statements: declared}}}
+	}
+	cut := func(lists declarations) (crafted, []string) {
+		var log strings.Builder
+		text, err := cutBaseline(ctx, &log, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
+		t.Logf("the cut:\n%s", log.String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return set.with(crafted{baselineName(cutVersion): text})
+		return set.with(crafted{baselineName(cutVersion): text}), slices.DeleteFunc(strings.Split(log.String(), "\n"), func(line string) bool { return !strings.Contains(line, "dumpedBlocks") })
 	}
-	if err := migrateWithTexts(t, testDatabase(t, server).URL(), cut(lists)); err == nil || !strings.Contains(err.Error(), "does not exist") {
+	undeclared, named := cut(listsWith(onTables))
+	if err := migrateWithTexts(t, testDatabase(t, server).URL(), undeclared); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("a baseline that repeats a REVOKE on a function that is gone answers %v; want that it does not exist", err)
 	}
-	lists.dumped = []guard{{file: take, statements: []string{"revoke execute on function f(gone), g()"}}}
-	head := cut(lists)
+	if len(named) != 1 {
+		t.Errorf("the cut names a declared REVOKE in %q; want one line", named)
+	}
+	lists := listsWith(onTables, onFunctions)
+	head, named := cut(lists)
+	if len(named) != 2 || !inOrder(named[0], take, "are left: public.three.", onTables) || !inOrder(named[1], take, "are left: public.g().", onFunctions) {
+		t.Errorf("the cut names %q; want one line for each declared REVOKE, with the object that is left", named)
+	}
 	a1, a2, b := migrated(t, server, set), migrated(t, server, set), migrated(t, server, head)
 	o, err := compareHistory(ctx, &testLog{t: t}, a1.URL(), a2.URL(), b.URL(), b.URL(), nil, set.load(t), migration(t, head.load(t), baselineName(cutVersion)), lists)
 	if err != nil {
@@ -347,15 +380,78 @@ func TestARevokeOnTwoFunctionsIsLostForTheOneThatIsLeftUntilAMigrationRepeatsIt(
 	}
 }
 
+func TestTheCutNamesWhatIsLeftOfADeclaredRevokeOnEachKindOfObject(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	app := scratchRoles(t, server, "app")[0]
+	const role, objects, take, later = "0001_role.up.sql", "0002_objects.up.sql", "0003_revoke.up.sql", "0004_later.up.sql"
+	revokes := []struct{ statement, line string }{
+		{"revoke usage on sequence counts, numbers from " + app, "are left: public.numbers."},
+		{"revoke execute on function h(text), k() from public, " + app, "are left: public.k()."},
+		{"revoke usage on type colour, shade from public, " + app, "are left: public.tone."},
+		{"revoke usage on domain amount, price from public, " + app, "are left: public.price."},
+		{"revoke usage on schema old_s, new_s from " + app, "are left: new_s."},
+		{"revoke usage on sequence twin from " + app, "are left: public.twin."},
+		{"revoke usage on sequence pair from " + app, "are left: public.pair."},
+		{"revoke usage on language plpgsql from " + app, "did not look"},
+		{"revoke select on all tables in schema public from " + app, "did not look"},
+		{"revoke pg_monitor from " + app, "did not look"},
+		{"revoke select on gone, also_gone from " + app, ""},
+		{"revoke usage on type again from " + app, ""},
+		{"revoke usage on schema again_s from " + app, ""},
+		{"revoke usage on type quiet from public", ""},
+	}
+	var taken strings.Builder
+	var declared []string
+	for _, revoke := range revokes {
+		taken.WriteString(revoke.statement + ";\n")
+		declared = append(declared, revoke.statement)
+	}
+	set := crafted{
+		role: "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n",
+		objects: "create sequence twin;\ncreate sequence pair;\ncreate table gone (id integer primary key);\ncreate table also_gone (id integer primary key);\ncreate sequence counts;\ncreate sequence numbers;\n" +
+			"create function h(a integer) returns integer language sql as $$ select 1 $$;\ncreate function h(a text) returns integer language sql as $$ select 1 $$;\ncreate function k() returns integer language sql as $$ select 1 $$;\n" +
+			"do $$ begin create type twin as enum ('a'); create type pair as enum ('a'); create type colour as enum ('a'); create type shade as enum ('a'); create type again as enum ('a'); create type quiet as enum ('a'); create domain amount as integer; create domain price as integer; " +
+			"create schema old_s; create schema new_s; create schema again_s; end $$;\n",
+		take: taken.String(),
+		later: "do $$ begin drop table gone, also_gone; drop sequence counts; drop function h(text); drop type colour; drop domain amount; drop schema old_s; end $$;\n" +
+			"drop type twin;\nalter type pair rename to other;\nalter type shade rename to tone;\ndrop type again;\ndrop schema again_s;\ndo $$ begin create type again as enum ('a'); create schema again_s; end $$;\n",
+	}
+	lists := declarations{guards: []guard{{file: role, statements: []string{"do $$"}, role: app}},
+		dumped: []guard{{file: take, statements: declared}, {file: later, statements: []string{"alter type pair", "alter type shade"}}}}
+	repo := newScratchRepo(t)
+	commit := repo.commit(set)
+	repo.setMain(commit)
+	var log strings.Builder
+	text, err := cutBaseline(ctx, &log, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
+	t.Logf("the cut:\n%s", log.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, revoke := range revokes {
+		lines := slices.DeleteFunc(strings.Split(log.String(), "\n"), func(line string) bool { return !strings.Contains(line, "The REVOKE is: "+revoke.statement+".") })
+		if revoke.line == "" && len(lines) > 0 || revoke.line != "" && (len(lines) != 1 || !inOrder(lines[0], take, revoke.line)) {
+			t.Errorf("for %q the cut prints %q; want a line with %q", revoke.statement, lines, revoke.line)
+		}
+	}
+	lineOf(t, text, "REVOKE ALL ON TYPE public.quiet FROM PUBLIC;")
+	head := set.with(crafted{baselineName(cutVersion): text})
+	a1, a2, b := migrated(t, server, set), migrated(t, server, set), migrated(t, server, head)
+	o, err := compareHistory(ctx, &testLog{t: t}, a1.URL(), a2.URL(), b.URL(), b.URL(), nil, set.load(t), migration(t, head.load(t), baselineName(cutVersion)), lists)
+	if err != nil || len(o.findings) > 0 {
+		t.Errorf("the proof answers %v; findings:%s", err, findingsOf(o.findings))
+	}
+}
+
 func TestTheCutLeavesTheRunnersGrantsToTheRunner(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
-	execOn(t, server, `do $$ begin create role dispatch_reader nologin; exception when duplicate_object or unique_violation then null; end $$`)
 	set := refusalSet(t)
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion})
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion})
 	if err != nil {
 		t.Fatalf("a cut on a server that has the read role: %v", err)
 	}
@@ -389,6 +485,13 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"revoke execute on function f() from public, reader",
 		"revoke select on t from public",
 		"revoke select (c) on t from reader",
+		"comment on table t is 'a table'",
+		"comment on column t.c is 'a column'",
+		"comment on index t_c is 'an index'",
+		"comment on constraint c_not_null on t is 'a constraint'",
+		"comment on trigger trg on t is 'a trigger'",
+		"comment on function f() is 'a function'",
+		"comment on policy p on t is null",
 		"do $$ begin if to_regrole('reader') is not null then grant select (id, c) on public.t to reader; end if; end $$",
 		`do $$ begin grant select ("id", "c") on "public"."t" to reader; end $$`,
 	} {
@@ -398,6 +501,10 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 	}
 	for _, statement := range []string{
 		"create collation german (locale = 'de_DE')",
+		"comment on extension vector is 'an extension'",
+		"comment on role reader is 'a role'",
+		"comment on database dispatch is 'a database'",
+		"comment on tablespace pg_default is 'a tablespace'",
 		"savepoint s",
 		"release savepoint s",
 		"rollback to savepoint s",

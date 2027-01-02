@@ -34,6 +34,7 @@ func TestTheCopiedStatementsLeaveOutWhatACutWritesAnewAndWhatTheRightsShow(t *te
 	for _, statement := range []string{
 		"SET LOCAL check_function_bodies = false",
 		"UPDATE public.t SET at = now() WHERE id IN ('1'::integer)",
+		"COMMENT ON TABLE public.t IS 'a table'",
 		"GRANT SELECT(id, c) ON TABLE public.t TO reader",
 		"GRANT USAGE ON SCHEMA public TO reader",
 		"GRANT ALL ON FUNCTION public.f() TO app",

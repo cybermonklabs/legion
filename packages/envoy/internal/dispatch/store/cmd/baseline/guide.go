@@ -30,10 +30,10 @@ const (
 	readsFile      = `"${TMPDIR:-/tmp}/next-baseline-rows/reads.txt"`
 	newerBaseline  = "starts from a newer baseline"
 	entryOf        = "the changelog entry of "
-	testAndRerun   = `Test your change. These tests need no server, and CI runs the others:
+	testAndRerun   = `If you changed a list, test that change. These tests need no server, and CI runs the others:
      go -C packages/envoy test -tags testhooks -run '^(TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt|TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold|TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall)$' ./internal/dispatch/store/cmd/baseline
-You do not have to commit your change now. Step 1 of the list that follows the cut commits it together with the new baseline.
-Run this command again.`
+The first of them is in ` + commandDir + `/rights_test.go. You do not have to commit that change now. Step 1 of the list that follows the cut commits it together with the new baseline. Then run this command again.
+If main needs a new migration, do not change the older file, and give the new one a pull request of its own, without a change of a list. Wait until it is on main. If the text above asks for a deploy of it, wait also until each deployed database ran it, and write the file that --recorded takes again for each of them. Then run this command again.`
 	needsRepo            = "--repo" + holdsLogin + ". Give the checkout to make the cut in."
 	needsRecords         = "--calibration" + holdsLogin + ". Give the directory that holds the three records. With --calibrate in its place, this command says how to make them."
 	goesOnWithoutTheRest = `
@@ -246,7 +246,7 @@ A cut has a branch and a pull request of its own. If the checkout is not on a br
 	_, _ = fmt.Fprintf(c.stderr, `
 Then run this command from the root of the checkout, with one --recorded for each database:
      %[1]s %[2]s <URL> --recorded <name>=<file>
-In a Legion pod, a cut takes 4 to 11 minutes.
+In a Legion pod, a cut takes 5 to 12 minutes.
 
 To calibrate the newest baseline again, without a new cut:
      %[1]s --calibrate
@@ -308,11 +308,15 @@ func printed(t *template.Template, values map[string]any) string {
 func failedProof(baseline string, commits []string) string {
 	return fmt.Sprintf(`
 cut: the proof of the new baseline FAILED, and no file of the checkout changed.
-Each line above that holds "FAILED" names a difference:
-  - In the history, the new baseline lacks the work of a statement that it covers. Add the start of the statement to the list guards in `+choicesPath+`. No other statement of its file may begin in the same way. `+alsoInTheTest+notAskedFor+` A line about a right names only a role and an object. Find the file of the statement with the name of the object, and the lines that follow this list. If more than one file holds the name, take the file whose statement gives or takes away the right that the line names.
-  - If the line names the list retired, and a later migration dropped the object, add the whole statement to that list instead.
-  - If the line says "does not exist", the baseline repeats a REVOKE on an object that is gone under that name. Do not use the list guards, which repeats it too. Add the REVOKE to the list dumpedBlocks in the same file. `+alsoInTheTest+notAskedFor+` Then read what the later migrations did with each object that the REVOKE names. `+losesRevoke+` `+repeatsRevoke+`
-  - In the upgrade, a migration after the cut gives a new database another result than a deployed one. Correct that migration on main first.
+Each line above that holds "FAILED" names a difference. For each of them, the first of these that fits decides:
+  - The line holds "assertion", or "rows" with a time or another value that changes with each run. Do not use the list guards: the baseline holds the row already, and a guard would insert it again. Read the statements that write the column. If they change the value of a clock before they store it, do what the lines on a changed clock below say. If they store its plain value, the list kinds in `+choicesPath+` is wrong: it does not hold the function that they call, or it gives the column a kind of another value. Correct that list.
+  - The line says "does not exist". The baseline repeats a REVOKE on an object that is gone under that name. Do not use the list guards, which repeats it too. Add the file and the start of the REVOKE to the list dumpedBlocks in `+choicesPath+`. `+alsoInTheTest+notAskedFor+` Then read what the later migrations did with each object that the REVOKE names. `+losesRevoke+` `+repeatsRevoke+`
+  - The line tells you to add a statement to retired. That entry ends the only check that shows the loss of the statement, so first read what the migrations after the older baseline did with each object that the statement names. Some of them have a lower number than that baseline, because they merged while it was made. `+leftObject+` If each object is gone, add the whole statement to retired, as that line prints it. Do the same if the baseline that failed holds the statement for each object that is left, with the name and the argument types that it has now. If an object is left without it, and the statement is a REVOKE: `+repeatsRevoke+` Add the whole statement to retired too. If it is another statement, use the last line of this list. No test reads the list retired, and a proof that passes does not show that the entry is right.
+  - The line starts with "prove: the upgrade". A migration after the cut gives a new database another result than a deployed one. Correct that migration on main first.
+  - Each other line: the new baseline lacks the work of a statement that it covers. Add the start of the statement to the list guards in `+choicesPath+`. No other statement of its file may begin in the same way. `+alsoInTheTest+notAskedFor+` A line about a right names only a role and an object. Find the file of the statement with the name of the object, and the lines that follow this list. If more than one file holds the name, take the file whose statement gives or takes away the right that the line names.
+
+The lines on a changed clock:
+`+ofAChangedClock+`
 `+linesThatFind(commits)+`
 `+testAndRerun+`
 The baseline that failed is %s
@@ -323,7 +327,7 @@ func undoOf(name, base string, entries []string) string {
 	file, entry, which := migrationsPath+"/"+name, "", ""
 	switch {
 	case len(entries) == 0:
-		entry = " $(git log --format= --name-only --diff-filter=A --grep '" + entryOf + name + "' " + base + "..HEAD)"
+		entry = " $(git log --format= --name-only --diff-filter=A --grep '" + entryOf + name + "' " + base + "..HEAD -- " + entriesPath + ")"
 	case len(entries) == 1:
 		entry = " " + quoted(entries[0])[0]
 	case len(entries) > 1:
@@ -360,7 +364,7 @@ func mergeSteps(conflict bool, again string) string {
 const commitTheCut = `{{if .baselineCommitted}}Commit the pins of the baselines, and each other file that you changed for this cut:
      git add {{.directory}}{{.also}}
      git commit -m "chore(dispatch): the pins and the command of {{.name}}" -- {{.directory}}{{.also}}
-{{- else}}Commit the new files, and each other file that you changed for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, when you read it, and each line of the cut with the words "for the reviewer of the cut", if it printed one. The commit is public, ` + notPrivate + `:
+{{- else}}Commit the new files, and each other file that you changed for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, when you read it, and each line of the cut with the words "for the reviewer of a cut", if it printed one. The commit is public, ` + notPrivate + `:
      git add {{.migrations}}/{{.name}} {{.directory}}{{.also}}
      reads=$(cat {{.reads}}) &&
        git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "$reads" -- {{.migrations}}/{{.name}} {{.directory}}{{.also}}
@@ -602,7 +606,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
          gcloud storage cat "$(grep -ao 'gs://[^ ,]*/artifacts.tar.gz' "$log" | tail -1)" |
            tar -xzO --wildcards '*/test.log' | grep -ao 'cold migration: .* blocks on an empty database'
      - the count of blocks after the cut: {{.blocks}}
-     - each line of the cut with the words "for the reviewer of the cut", if it printed one. The same commit gives them. The reviewer reads in the file that the line names if the function is gone, or if the file takes the same right from its new form
+     - each line of the cut with the words "for the reviewer of a cut", if it printed one. The same commit gives them. The reviewer reads in the file that the line names, and in the migration that you wrote beside it, if the object is gone or if one of them takes the same right again
 {{- if or .statements .calibratedOn}}
      - your decision on each file that step 2 names, and its reason
 {{- end}}
@@ -635,6 +639,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      bazel test "$@"
    In a Legion pod, use this line in place of the last one. The build service then runs the tests, in about {{.minutes}} minutes:
      "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)" $(printf -- '--bazel %s ' "$@")
+   A run that did not start or did not end says nothing about the baseline. A failed download or a lost machine is a cause. Start such a run again.
    If a target fails, write that on the pull request, so that a later session can see it. The pull request is public, ` + notPrivate + `. Put the failed targets in place of <targets>, and the name of the run in place of <run>:
      set -- <targets>
      gh pr comment --body "The tests of the new baseline failed at $(git rev-parse HEAD) in <run>: $*"
@@ -653,7 +658,6 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
    In a Legion pod, use this line in place of the last two commands:
      "$LEGION_REMOTE_TEST" --ref "$held" $(printf -- '--bazel %s ' "$@")
    Read the messages of the failed tests in the full log of each run, because its last lines do not always hold them.
-   A run that did not start or did not end says nothing about the baseline. A failed download or a lost machine is a cause. Start such a run again.
    A test that only ran out of time also says nothing about the baseline. Its messages name a deadline, a timeout or a wait that gave up, and no wrong value. Run each such test alone, here and at the commit of main. Put its name in place of <test>, and its target in place of <target>:
      held=$(git merge-base HEAD refs/remotes/origin/main)
      atmain=$(mktemp -d) &&
@@ -678,7 +682,8 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      - A test of store_test, readiness_test or embedqueue_test that passes here the second time needs no correction.
      - A test of one of these three that fails on main too, with the same message, needs no correction.
      - A test of one of these three that fails here again and not on main: read what its failed check compares. In these cases, correct the test, and the baseline stays. If you change which migrations a test takes, or their order, name the test in the body of the pull request, as the line on a corrected choice below says:
-         - The check compares the list, the count or the text of the migration files. The test must leave out the baselines. A baseline is a migration whose Baseline is not nil. If the check looks for the last text of a definition, leave out none: the line on the order of the run is for that test.
+         - The check judges each statement of the migrations, for example which tables it writes. Do not leave out the baselines: nothing judges them then, and the test passes. Find the migration that makes the same object or does the same work, and read how the test takes the statement there. Look for the name of the object in {{.migrations}}, in the older baselines too, because PostgreSQL can write a statement in another form than the migration. If none of them does that work, the baseline is wrong. If the test takes it by the name of the file, it must also take the same statement in a baseline, by its text, as changesRolesOfARequest in projection_sql_guard_test.go does. If the text does not show what the statement does, as with SQL that it builds at run time, read the statement in the baseline, and pin the SHA-256 of the baseline, as migrationsReadByHand in the same file does.
+         - The check compares the list, the count or the text of the migration files, and judges no statement. The test must leave out the baselines. A baseline is a migration whose Baseline is not nil. If the check looks for the last text of a definition, leave out none: the line on the order of the run is for that test.
          - The test runs the text of a baseline itself.
          - The loader refuses the test's own set, because the test changed a file that the baseline covers.
          - The test leaves out a migration that the new baseline covers, and keeps the baseline. If the test takes the file out of its set, a database with rows refuses the run: "lacks versions that this build's baseline covers". An empty database starts from the new baseline, so the work of that file is there. If the test only does not select the version, nothing refuses the run: the database gets the row of the new baseline too, and lacks the version. In each case, the test must choose the migrations with storetest.VersionsWithout or storetest.OpenThrough. A test in the package store cannot import storetest: it must leave out each baseline that pgmigrate.BaselinesCovering names.
@@ -693,7 +698,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
              { echo "The tests of the new baseline need a decision at $(git rev-parse HEAD). For each test below: is the test wrong, or the baseline?"; cat <message>; } | gh pr comment --body-file -
      - A target of these three that fails and names no failed test must pass when it runs again.
      - Each other target must pass at this commit, in the first run or in the second. If it fails on main too, correct the cause on main first. This does not hold for coldmigration_test: it fails on main above the bound, and the cut must repair that.
-     - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins or the calibration, do not edit their files by hand. For the pins, run "{{.command}}" again from the root of the checkout, which writes them. For the calibration, run it with --calibrate, and do the steps that it prints. If the failed test is about the command, correct its code. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
+     - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins or the calibration, do not edit their files by hand. For the pins, run "{{.command}}" again from the root of the checkout, which writes them. For the calibration, run it with --calibrate, and do the steps that it prints. If the failed test is about the command, correct its code. If its check reads the files of the migrations, do what the lines above say for such a check in store_test. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
      - The target baseline_prove_test is no test of the command: it proves the new baseline again. If it fails here again, do not edit the command. If its message names {{.pins}}, the pins are old: write them again, as the line above says. If its message says that the upgrade differs, and a migration of main after the cut is the cause, correct that migration on main first. In each other case, the baseline is wrong.
    When the baseline is wrong, write that on the pull request before you undo the cut, so that a later session does not run the tests again. Put the cause in place of <cause>:
      gh pr comment --body "The tests of the new baseline found it wrong at $(git rev-parse HEAD): <cause>"
@@ -706,9 +711,15 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      gh pr ready
    CI runs no test on a draft, so its tests start now. When CI has ended, read its result:
      gh pr checks
-   If a job failed, its link ends with the number of the job. Put that in place of <job>. In the log, the lines with "--- FAIL" name the failed tests:
+   If a job failed, its link ends with the number of the job. Put that in place of <job>. In the log, the lines with "--- FAIL" name the failed tests of Go. A test of another language, a check or a build that failed prints its own message, in most cases near the end:
      gh run view --log-failed --job <job>
-   If step 5 did not run the failed test, use the lines of step 5 for a test of store_test. After a correction, commit it, push the branch, and read the result of CI again:
+   The first of these lines that fits a failure decides:
+     - The log says that the machine was lost, or that a download failed: run the job again one time with gh run rerun --job <job>.
+     - Step 5 ran the test, and it passed there: the failure is not of the baseline alone. Run the test again with the lines of step 5 for the failed targets, here and at the commit of main. If it passes here now, write no comment of step 5 for it. A test that only fails at times needs no correction for this cut: write its name and the link of the job in the body of the pull request, and run the job again one time with gh run rerun --job <job>. If it fails here again, use the lines of step 5 for it.
+     - Step 5 did not run the test: use the lines of step 5 for a test of store_test. If they say that the pull request must be a draft, make it one first with gh pr ready --undo.
+     - It is no test, such as a check of the format or of the title: correct what its message names. Do not edit the new baseline, its pins or its calibration by hand: step 5 says how to write them again.
+   When CI has passed, the pull request is ready for its reviewer, and nothing is left to do here.
+   After a correction, commit it, push the branch, and read the result of CI again:
      - If the correction changes only that test, do not run the tests of step 5 again. Write the last comment of step 5 for the new commit, because the first lines of step 5 look for it. In <result>, name the commit at which the tests of step 5 ran, and the test that changed after it.
      - If the correction changes more, for example a helper that other tests share, run all tests of step 5 again.
 
