@@ -41,8 +41,9 @@ const configDir = "/etc/legion-config";
 const configKey = "legion.yaml";
 const turnWait = 60_000;
 
-const doors = ["dispatch", "envoy", "model", "daemon"] as const;
+const doors = ["dispatch", "envoy", "model", "daemon", "store"] as const;
 type Door = (typeof doors)[number];
+const streams: Door[] = ["daemon", "store"];
 const actions = ["count", "delay", "lose-answer", "status", "hold", "late", "refuse"] as const;
 type Action = (typeof actions)[number];
 type Order = {
@@ -118,7 +119,7 @@ class PassThrough {
   lost = 0;
   private pods = new Map<string, string>();
   private reading: Promise<void> | undefined;
-  private readonly open = new Map<net.Socket, string>();
+  private readonly open = new Map<net.Socket, { door: Door; address: string }>();
 
   constructor(
     readonly entrances: Entrance[],
@@ -169,9 +170,9 @@ class PassThrough {
       throw error;
     }
     if (!this.faults.includes(fault)) throw new Error("the fault was ended while it started");
-    if (fault.door !== "daemon" || fault.action !== "refuse") return;
-    for (const [socket, address] of this.open)
-      if (this.pods.get(address) === fault.issue && !spent(fault)) {
+    if (!streams.includes(fault.door) || fault.action !== "refuse") return;
+    for (const [socket, { door, address }] of this.open)
+      if (door === fault.door && this.pods.get(address) === fault.issue && !spent(fault)) {
         fault.requests++;
         socket.destroy();
       }
@@ -258,7 +259,7 @@ class PassThrough {
 
   listen() {
     return this.entrances.map((entrance) =>
-      entrance.door === "daemon" ? this.streamDoor(entrance) : this.requestDoor(entrance)
+      streams.includes(entrance.door) ? this.streamDoor(entrance) : this.requestDoor(entrance)
     );
   }
 
@@ -266,7 +267,7 @@ class PassThrough {
     const server = net.createServer({ allowHalfOpen: true }, async (socket) => {
       socket.on("error", () => socket.destroy());
       const address = (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
-      this.open.set(socket, address);
+      this.open.set(socket, { door, address });
       socket.on("close", () => this.open.delete(socket));
       if (this.faults.some((fault) => fault.door === door)) {
         try {
@@ -575,7 +576,7 @@ async function ask(question: Omit<Asked, "before">): Promise<unknown> {
   const asked: Asked = { ...question, before: required("AGENT_STAGING_DISPATCH_HOST") };
   const [pod, ...others] = (await podsWith(passThrough)).filter((found) => found.live);
   if (!pod || others.length > 0)
-    throw new Error("the pass-through does not run here, so this is no slot of staging");
+    throw new Error("the pass-through does not run here, so no fault can start");
   const init = JSON.stringify({ method: "POST", body: JSON.stringify(asked) });
   const call = `console.log(await (await fetch("http://127.0.0.1:${switchPort}", ${init})).text())`;
   const said = JSON.parse(await kubectl("exec", pod.name, "--", "bun", "-e", call));
@@ -602,12 +603,31 @@ type Workflow = {
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
 };
+const onScratch = () => process.env.STAGING_RUN_TARGET === "scratch";
+
 function dispatch(...args: string[]): Promise<string> {
-  const { DISPATCH_URL: _url, DISPATCH_TOKEN: _token, ...env } = process.env;
+  const {
+    AGENT_SECRETS_URL: _secrets,
+    DISPATCH_BROKER_DPOP_KEY_FILE: _key,
+    DISPATCH_BROKER_TOKEN_FILE: _brokerFile,
+    DISPATCH_TOKEN: _token,
+    DISPATCH_TOKEN_BROKER: _broker,
+    DISPATCH_TOKEN_FILE: _file,
+    DISPATCH_URL: _url,
+    STAGING_RUN_SCRATCH_TOKEN: _scratch,
+    ...env
+  } = process.env;
+  const login = onScratch()
+    ? {
+        DISPATCH_TOKEN: required("STAGING_RUN_SCRATCH_TOKEN"),
+        DISPATCH_SESSION_ID: "staging-run-probe",
+        DISPATCH_HOST: "omp",
+      }
+    : { AGENT_SECRETS_URL: required("STAGING_RUN_BROKER_URL") };
   return run([required("STAGING_RUN_DISPATCH_BIN"), ...args], {
     ...env,
+    ...login,
     DISPATCH_URL: required("STAGING_RUN_DISPATCH_URL"),
-    AGENT_SECRETS_URL: required("STAGING_RUN_BROKER_URL"),
   });
 }
 async function workOf(issue: string): Promise<Workflow> {
@@ -1518,9 +1538,12 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     throw new Error("--from is pod or daemon");
   if (!/^\d+$/.test(times)) throw new Error("--times is a number");
   if (instead !== issue && instead !== nobody) throw new Error(`--instead is ${nobody} alone`);
-  if (door === "daemon" && (!["count", "refuse"].includes(name) || from || match || body))
+  if (
+    streams.includes(door as Door) &&
+    (!["count", "refuse"].includes(name) || from || match || body)
+  )
     throw new Error(
-      "the door daemon takes count and refuse alone, without --from, --match or --body"
+      `the door ${door} takes count and refuse alone, without --from, --match or --body`
     );
   if (name === "late" && door !== "envoy") throw new Error("the door envoy alone takes late");
   for (const pattern of [match, body]) if (pattern) new RegExp(pattern);
@@ -1541,8 +1564,9 @@ const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
 function ofThisRun(issue: string) {
   if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
   const made = JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
-  if (made.issue !== issue || made.target?.mode !== "staging")
-    throw new Error(`${issue} is not the issue of this run on staging`);
+  const mode = onScratch() ? "scratch" : "staging";
+  if (made.issue !== issue || made.target?.mode !== mode)
+    throw new Error(`${issue} is not the issue of this run on ${mode}`);
 }
 
 async function call(argv: string[]): Promise<unknown> {
@@ -1707,12 +1731,13 @@ async function selfTest() {
       { door: "dispatch", listen: 0, upstream: to(upstream) },
       { door: "envoy", listen: 0, upstream: to(upstream) },
       { door: "daemon", listen: 0, upstream: to(echo) },
+      { door: "store", listen: 0, upstream: to(echo) },
     ],
     async () => new Map([["127.0.0.1", "T-1"]])
   );
   const servers = through.listen();
   for (const server of servers) await listening(server);
-  const [dispatchPort, envoyPort, daemonPort] = servers.map((server) => portOf(server));
+  const [dispatchPort, envoyPort, daemonPort, storePort] = servers.map((server) => portOf(server));
   const send = (port: number, path: string, body = "", key = "k") =>
     fetch(`http://127.0.0.1:${port}${path}`, {
       method: "POST",
@@ -1839,8 +1864,8 @@ async function selfTest() {
   const unread = await slow.on(order("dispatch refuse")).catch(() => "refused");
   same("a fault without the pods", [unread, slow.faults.length], ["refused", 0]);
 
-  const connect = async (localAddress = "127.0.0.1") => {
-    const socket = net.connect({ port: daemonPort, host: "127.0.0.1", localAddress });
+  const connect = async (localAddress = "127.0.0.1", port = daemonPort) => {
+    const socket = net.connect({ port, host: "127.0.0.1", localAddress });
     const answered = Promise.withResolvers<void>();
     const ended = Promise.withResolvers<string>();
     let heard = "";
@@ -1859,12 +1884,17 @@ async function selfTest() {
   };
   const first = await connect();
   const neighbour = await connect("127.0.0.2");
+  const saving = await connect("127.0.0.1", storePort);
   await fault("daemon refuse");
   same("an open connection is cut", await first.end, "hello");
   same("the cut is counted", through.met("T-1")[0].requests, 1);
   same("another pod's connection", neighbour.socket.destroyed, false);
+  same("the pod's connection to another door", saving.socket.destroyed, false);
   neighbour.socket.destroy();
   same("a new one is refused", await (await connect()).end, "");
+  await fault("store refuse");
+  same("the store's connection is cut", await saving.end, "hello");
+  same("the store refuses", await (await connect("127.0.0.1", storePort)).end, "");
   through.off("T-1");
   const last = await connect();
   last.socket.destroy();
@@ -1876,6 +1906,39 @@ async function selfTest() {
     entrancesOf("dispatch=8781=http://d:8766  daemon=8784=http://l:1").map((one) => one.door),
     ["dispatch", "daemon"]
   );
+
+  const copyFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
+  const madeBy = join(copyFiles, "manifest.json");
+  const printer = join(copyFiles, "dispatch");
+  writeFileSync(madeBy, '{"issue":"T-1","target":{"mode":"scratch"}}');
+  writeFileSync(printer, '#!/bin/sh\necho "$DISPATCH_TOKEN|$AGENT_SECRETS_URL"\n', { mode: 0o755 });
+  const before = { ...process.env };
+  delete process.env.AGENT_STAGING_DISPATCH_HOST;
+  const asTarget = async (target: string) => {
+    process.env.STAGING_RUN_TARGET = target;
+    const found = await call(["read", "T-1", "nothing"]).catch((error) => error.message);
+    return [found, (await dispatch("whoami")).trim()];
+  };
+  Object.assign(process.env, {
+    DISPATCH_TOKEN: "own",
+    AGENT_SECRETS_URL: "http://own",
+    STAGING_RUN_MANIFEST: madeBy,
+    STAGING_RUN_DISPATCH_BIN: printer,
+    STAGING_RUN_DISPATCH_URL: "http://d",
+    STAGING_RUN_BROKER_URL: "http://b",
+    STAGING_RUN_SCRATCH_TOKEN: "scratch",
+  });
+  same("a copy's issue on a copy", await asTarget("scratch"), [
+    "set AGENT_STAGING_DISPATCH_HOST",
+    "scratch|",
+  ]);
+  same("a copy's issue on staging", await asTarget("staging"), [
+    "T-1 is not the issue of this run on staging",
+    "|http://b",
+  ]);
+  for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
+  Object.assign(process.env, before);
+  rmSync(copyFiles, { recursive: true });
 
   const daemonFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
   const config = join(daemonFiles, configKey);
