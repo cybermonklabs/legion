@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 
+import { conversationAsksQuery } from "../features/conversation/conversation-asks";
 import {
   architectureQuery,
   artifactTextQuery,
@@ -250,7 +251,7 @@ const issueReaders = (key: string): QueryKey[] => [
   issueSummaryQuery(key).queryKey,
   ["asks", key],
   ["asks", key, "open"],
-  ["asks", key, "thread"],
+  conversationAsksQuery(key).queryKey,
   ["comments", key],
   ["events", key],
   ["events", key, "head"],

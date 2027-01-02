@@ -46,6 +46,7 @@ import {
   userStateQuery,
 } from "../api/queries";
 import { ownQuery, refreshQueries } from "../api/query-refresh";
+import { conversationAsksQuery } from "../features/conversation/conversation-asks";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { knownSessionQuery } from "../features/refs/known-sessions";
@@ -89,7 +90,7 @@ const READS = {
     key: ["references", "to", "dispatch://CORE-9/ask/ask-9"],
   },
   asks: { key: ["asks", "CORE-1"] },
-  askThreads: { key: ["asks", "CORE-1", "thread"] },
+  askThreads: { key: conversationAsksQuery("CORE-1").queryKey },
   collaborators: { key: ["issue", "CORE-1", "collaborators"] },
   comment: { key: commentQuery("comment-1").queryKey },
   commentBlock: {
