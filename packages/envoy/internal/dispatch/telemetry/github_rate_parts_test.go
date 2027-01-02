@@ -160,7 +160,13 @@ func TestGithubUseViewsReadAMinuteInParts(t *testing.T) {
 }
 
 func TestGitHubOutboxCallsByMethod(t *testing.T) {
+	start := time.Now()
+	phase := func(name string) {
+		t.Logf("OUTBOX_METHOD_PHASE %s elapsed_ns=%d", name, time.Since(start).Nanoseconds())
+	}
+	t.Cleanup(func() { phase("cleanup-complete") })
 	store := migratedStore(t)
+	phase("store-open")
 	at := time.Now().UTC().Truncate(time.Hour).Add(-78 * time.Minute)
 	identity := githubrateevents.Identity{
 		Program: githubrateevents.ProgramDaemon, Deployment: "fixture", Process: "method-0/1", StartedAt: at.Add(-time.Hour),
@@ -187,7 +193,9 @@ func TestGitHubOutboxCallsByMethod(t *testing.T) {
 	if _, err := store.JS.Publish(envelope.Topic, data, nats.MsgId(envelope.SourceEventID)); err != nil {
 		t.Fatal(err)
 	}
+	phase("published")
 	store.Settle(t)
+	phase("settled")
 	const query = `SELECT if(method = '', 'UNKNOWN', method) AS method_name, sum(JSONExtractUInt(call_json, 'count'))
 		FROM (
 			SELECT arrayJoin(JSONExtractArrayRaw(caller_json, 'calls')) AS call_json,
@@ -204,4 +212,5 @@ func TestGitHubOutboxCallsByMethod(t *testing.T) {
 	if got, want := store.Query(t, telemetrytest.DispatchReader, fmt.Sprintf(query, scope.ID)), "GET\t3\nPATCH\t2\nUNKNOWN\t1"; got != want {
 		t.Errorf("outbox method counts:\n%s\nwant\n%s", got, want)
 	}
+	phase("body-complete")
 }

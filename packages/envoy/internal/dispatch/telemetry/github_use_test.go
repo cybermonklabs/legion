@@ -36,7 +36,11 @@ func githubUseFigures(t *testing.T, store *telemetrytest.Store) map[string]strin
 	t.Helper()
 	figures := map[string]string{}
 	for _, read := range githubUseReads {
+		queryStart := time.Now()
 		figures[read.name] = store.Query(t, telemetrytest.Reader, read.query)
+		if t.Name() == "TestGithubUseViewsGiveTheHandCount" {
+			t.Logf("HAND_COUNT_QUERY %s elapsed_ns=%d", read.name, time.Since(queryStart).Nanoseconds())
+		}
 	}
 	return figures
 }
@@ -199,7 +203,13 @@ func githubUseStatements(t *testing.T, heads []string, names ...string) map[stri
 }
 
 func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
+	start := time.Now()
+	phase := func(name string) {
+		t.Logf("HAND_COUNT_PHASE %q elapsed_ns=%d", name, time.Since(start).Nanoseconds())
+	}
+	t.Cleanup(func() { phase("cleanup-complete") })
 	store := migratedStore(t)
+	phase("store-open")
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1}}); err != nil {
 		t.Fatalf("mark PUBLIC public: %v", err)
 	}
@@ -207,6 +217,7 @@ func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	phase("fixture-loaded")
 	var retired []telemetrytest.Publish
 	for _, publish := range publishes {
 		telemetrytest.Direct(t, store, publish)
@@ -214,7 +225,9 @@ func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
 			retired = append(retired, publish)
 		}
 	}
+	phase("fixture-published")
 	store.Settle(t)
+	phase("fixture-settled")
 	if len(retired) != 1 {
 		t.Fatalf("the fixture publishes %d messages on the retired subject, want C's seq 90 alone", len(retired))
 	}
@@ -225,13 +238,16 @@ func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
 		t.Fatalf("events.bus holds %d messages on the retired subject %s, want C's seq 90", on, retired[0].Subject)
 	}
 	hand := githubUseHandCount(t)
+	phase("before-first-views")
 	if difference := githubUseDifference(githubUseFigures(t, store), hand); difference != "" {
 		t.Fatalf("the views differ from the hand count:\n%s", difference)
 	}
+	phase("first-views-checked")
 	t.Logf("c-github-use: %d messages published, %d of them on the retired CI subject; the views give the hand count: %d rows of calls, %d rows of refused calls, %d quota readings, %d holds",
 		len(publishes), len(retired), strings.Count(hand["calls"], "\n")+1, strings.Count(hand["refused"], "\n")+1, strings.Count(hand["quota"], "\n")+1, strings.Count(hand["holds"], "\n")+1)
 
 	views := githubUseViews(t)
+	phase("definitions-read")
 	admin := store.Client(telemetrytest.Admin)
 	for _, wrong := range githubUseWrongCopies {
 		statement := views[wrong.view]
@@ -244,7 +260,9 @@ func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("wrong copy %q: %v", wrong.name, err)
 		}
+		phase("mutated " + wrong.name)
 		got := githubUseFigures(t, store)
+		phase("read " + wrong.name)
 		difference := githubUseDifference(got, hand)
 		if difference == "" {
 			t.Errorf("control: the wrong copy %q gives the hand count, so the comparison cannot fail", wrong.name)
@@ -262,15 +280,19 @@ func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
 		if err := admin.Exec(t.Context(), views[wrong.view]); err != nil {
 			t.Fatalf("put events.%s back: %v", wrong.view, err)
 		}
+		phase("restored " + wrong.name)
 	}
 	if difference := githubUseDifference(githubUseFigures(t, store), hand); difference != "" {
 		t.Errorf("with each wrong copy replaced by its view again, the views differ from the hand count:\n%s", difference)
 	}
+	phase("restored-views-checked")
 
 	onLane := retired[0]
 	onLane.Subject = ""
 	telemetrytest.Direct(t, store, onLane)
+	phase("current-lane-published")
 	store.Settle(t)
+	phase("current-lane-settled")
 	got := githubUseFigures(t, store)
 	const counted = "2026-12-18 11:00:00\tinstallation\t171974194\tbroker\tairlock:default\tcore\t2xx\t120\tcollected"
 	if !slices.Contains(strings.Split(got["calls"], "\n"), counted) {
@@ -278,6 +300,7 @@ func TestGithubUseViewsGiveTheHandCount(t *testing.T) {
 	} else {
 		t.Logf("control: C's seq 90 published on its lane makes C's second hour %q", counted)
 	}
+	phase("body-complete")
 }
 
 func TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic(t *testing.T) {
