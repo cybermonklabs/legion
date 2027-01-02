@@ -1183,8 +1183,12 @@ test("beside a docked panel the page stays in reach of the keyboard", async () =
 test("at 1024 px, where the navigation is a drawer, the panel stands beside the page and the page stays in reach", async () => {
   try {
     expect(await pageUnderTheOpenPanel(1024)).not.toHaveAttribute("inert");
-    expect(screen.getByTestId("app-shell").className).toContain("min-[56rem]:flex");
-    expect(screen.getByTestId("going-side-panel").className).toContain("min-[56rem]:sticky");
+    const shell = screen.getByTestId("app-shell").className;
+    expect(shell).toContain("min-[56rem]:pr-[420px]");
+    expect(shell).not.toContain("min-[56rem]:flex");
+    const panel = screen.getByTestId("going-side-panel").className;
+    expect(panel).toContain("min-[56rem]:left-auto");
+    expect(panel).toContain("min-[56rem]:w-[420px]");
   } finally {
     act(() => resetPanel());
   }

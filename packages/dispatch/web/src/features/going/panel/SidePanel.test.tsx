@@ -1861,11 +1861,13 @@ test("the panel's head draws History with the same border as New", async () => {
 test("the panel covers the page below the same width its classes set it beside the page from", () => {
   const limit = /^\(width < ([\d.]+rem)\)$/u.exec(PANEL_COVERS_QUERY)?.[1];
   expect(limit).toBe("56rem");
-  const variants = `${PANEL_AT_SIDE} ${SHELL_BESIDE_PANEL}`
-    .split(" ")
-    .filter((one) => one.includes(":"));
-  expect(variants.length).toBeGreaterThan(0);
-  for (const one of variants) expect(one.startsWith(`min-[${limit}]:`)).toBe(true);
+  for (const classes of [PANEL_AT_SIDE, SHELL_BESIDE_PANEL]) {
+    const variants = classes.split(" ").filter((one) => one.includes(":"));
+    expect(variants.some((one) => one.startsWith(`min-[${limit}]:`))).toBe(true);
+    for (const one of variants) {
+      expect(one.startsWith(`min-[${limit}]:`) || one.startsWith("xl:")).toBe(true);
+    }
+  }
 });
 
 function onScreenOf(width: number): () => void {
