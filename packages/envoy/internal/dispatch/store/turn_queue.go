@@ -327,6 +327,9 @@ func (q *turnQueue) grant(t *turn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.leavePlace(t)
+	if t.number == stepWithoutNumber {
+		q.placeLast(t)
+	}
 	t.state, t.granted = turnWorking, time.Now()
 	q.wakeAll()
 }
@@ -387,6 +390,9 @@ func (q *turnQueue) leaveEnded(t *turn) {
 		return
 	}
 	q.leavePlace(t)
+	if t.step && t.state == turnWorking {
+		q.placeStepsAnew(t)
+	}
 	t.state = turnWorking
 	order := t.order
 	t.order = nil

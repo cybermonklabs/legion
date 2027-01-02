@@ -3125,14 +3125,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The close of an open document that has begun goes on past the limit without that, because the ygo library ends a close although its context has ended.
   A step of many owners works on its first rows whose owners it got (`store.OwnersOfFirst`), and leaves the rest owed.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
+  A step that goes on with the item of the step before it, such as the next batch of a document's index, has those 5 s anew, so the writes that waited for one batch go before the next one.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
   The record of a graph's first try waits for at most 1 s, since its pass keeps the session that leads the builds of graphs, and a later pass builds the graph.
   The settle of an issue's check states gives way once, before its first part, and takes its place at once for each later part and round, since the issues behind it wait for its end.
   The write of a repository's default branch (`repository-branch`) may keep its locks for 15 s, since one batch corrects up to 500 finished pull requests.
   A sweep of deliveries still ends at its cutoff after one minute, a pass of tester notices after one minute, and a pass of the repair of asks after five.
   A step holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.
+  It goes once it has found the lock free two times in a row, because the lock is free for a moment between two writes of the other process.
   That is the usual case in production, where these steps run in the `worker` process and people's writes in the `api` process.
   When the step gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
+  When a step ends, the steps that wait behind it for one of its locks take their places anew, behind the writes that wait then, so such a write waits for no second step of this process.
   A write that finds a row busy lets those turns go first too if they had their place before it, since it cannot stand in line for a row and tries again from time to time.
   A turn that takes its place behind such a write waits for as long as the row is busy.
   What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.

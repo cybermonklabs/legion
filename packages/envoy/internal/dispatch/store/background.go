@@ -110,14 +110,18 @@ const stepWithoutNumber = math.MaxUint64
 
 type backgroundPassKey struct{}
 
-type backgroundPass struct{ gaveWay atomic.Int64 }
+type backgroundPass struct {
+	gaveWay atomic.Int64
+	last    atomic.Value
+}
 
 // WithBackgroundPass makes the steps that run with the context it returns one pass: together they let
 // the writes go first for no longer than one step may (BackgroundStep.GiveWay), and once that time is
 // used up each step takes its place in the order at once. Steps that run at once each start with what
 // was left then, so together they can give way for up to two times that time. A loop that runs one step
-// after another needs it, since each item of the loop waits while a step before it gives way. A pass
-// within a pass is part of the outer one.
+// after another needs it, since each item of the loop waits while a step before it gives way. A step
+// with the Subject of the step before it starts that time again: it is the next batch of one item, and
+// the writes that waited for the last batch go before it. A pass within a pass is part of the outer one.
 func WithBackgroundPass(ctx context.Context) context.Context {
 	if backgroundPassOf(ctx) != nil {
 		return ctx
@@ -130,15 +134,23 @@ func backgroundPassOf(ctx context.Context) *backgroundPass {
 	return pass
 }
 
+func (p *backgroundPass) begin(step BackgroundStep) {
+	batch := [2]string{step.Name, step.Subject}
+	if p.last.Swap(batch) == batch && step.Subject != "" {
+		p.gaveWay.Store(0)
+	}
+}
+
 // InBackground runs one step of the server's own work once it has its turn.
 //
-// For its GiveWay, or half of the time that ctx has left if that is less, the step has no place in
-// the order: it goes only when no write of this process waits for a lock of its own, and when
-// another process has one, it asks again later. Then it takes its place behind the writes that came
-// before that moment. A step that needs several locks and does not have them after TurnLimits.Round
-// begins again with half as many owners, and with one owner left it keeps its place. Such a step
-// leaves Postgres's line after TurnLimits.Partial, or when it has had some of its locks for half of
-// its Hold.
+// For its GiveWay, or half of the time that ctx has left if that is less, the step has no place in the
+// order: it goes only when no write of this process waits for a lock of its own, and when another
+// process has one, it asks again later and goes once it has found them free two times in a row: between
+// two writes that wait in the other process they are free for a moment. Then it takes its place behind
+// the writes that came before that moment. A step that needs several locks and does not have them after
+// TurnLimits.Round begins again with half as many owners, and with one owner left it keeps its place.
+// Such a step leaves Postgres's line after TurnLimits.Partial, or when it has had some of its locks for
+// half of its Hold.
 //
 // When the step gives its locks back, each write and each other step that waits and that only this
 // step holds up goes before the step takes one of those locks again. So such a write waits for one
@@ -146,6 +158,9 @@ func backgroundPassOf(ctx context.Context) *backgroundPass {
 // its place in the order. A lock that another turn of this process works under is such a lock for
 // one TurnLimits.Round, and then the step keeps its place at all its locks, so that it gets its turn
 // while writes of each of them go on.
+//
+// When the step ends, the steps that wait behind it for one of its locks take their places anew,
+// behind the writes that wait then. So such a write waits for no second step of this process.
 //
 // A step that keeps its locks for Hold ends with a HoldEndedError, unless its work lifted the limit
 // (LiftHold) or has begun to commit. A step that keeps them for longer than TurnLimits.Hold is
@@ -159,7 +174,11 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	}
 	watchInTurn(p)
 	turnRepeatOf(ctx).leavePlace()
-	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: BeginOptions{TxOptions: step.Options, Settings: step.Settings}, step: &stepWait{step: step, pass: backgroundPassOf(ctx)}}
+	pass := backgroundPassOf(ctx)
+	if pass != nil {
+		pass.begin(step)
+	}
+	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: BeginOptions{TxOptions: step.Options, Settings: step.Settings}, step: &stepWait{step: step, pass: pass}}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
 	waiting := ctx
 	if step.Wait > 0 {
@@ -282,6 +301,7 @@ type stepWait struct {
 	tries  time.Time
 	lined  time.Time
 	busy   turnLock
+	again  turnLock
 }
 
 func (w *turnWriter) giveWay(ctx context.Context) time.Duration {
@@ -432,8 +452,27 @@ func (q *turnQueue) hasNoNumber(t *turn) bool {
 func (q *turnQueue) takeNumber(t *turn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.placeLast(t)
+}
+
+func (q *turnQueue) placeLast(t *turn) {
 	q.last++
 	t.number = q.last
+}
+
+// placeStepsAnew places the steps that wait behind ended for one of its locks behind the writes that
+// wait now. They keep their order among each other, and only a step that came before another one moves
+// it, so each still gets its turn.
+func (q *turnQueue) placeStepsAnew(ended *turn) {
+	shared := maps.Clone(ended.known)
+	for _, t := range slices.SortedStableFunc(slices.Values(q.turns), inPlaceOrder) {
+		if !t.step || !t.waiting() || t.number == stepWithoutNumber || t.number < ended.number ||
+			!slices.ContainsFunc(t.order, func(lock turnLock) bool { return shared[lock] != 0 }) {
+			continue
+		}
+		q.placeLast(t)
+		maps.Copy(shared, t.known)
+	}
 }
 
 func (q *turnQueue) knownCount(t *turn) int {

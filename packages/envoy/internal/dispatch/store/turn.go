@@ -500,6 +500,9 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 		}
 		if tx != nil {
 			_ = tx.Rollback(ctx)
+			if w.step != nil && tx.elsewhere != (turnLock{}) {
+				w.step.again = tx.elsewhere
+			}
 		}
 		if gave := w.queue.giveBack(w.turn); gave && w.hasOneOwner() {
 			w.step.tries = time.Now()
@@ -550,6 +553,10 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 	}
 	if tx.rolledBack {
 		return nil, turnLock{}, errors.New("store: the opening of a write rolled its transaction back and returned no error")
+	}
+	if w.step != nil && w.step.again != (turnLock{}) && w.queue.hasNoNumber(w.turn) {
+		elsewhere, w.step.again = w.step.again, turnLock{}
+		return nil, elsewhere, errTurnBusy
 	}
 	tx.opening = false
 	watchOpening(opened, false)
