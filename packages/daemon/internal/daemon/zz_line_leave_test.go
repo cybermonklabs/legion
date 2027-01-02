@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,10 +65,21 @@ func TestLineLeave(t *testing.T) {
 		{name: "stoppedbeside", stands: "stoppedbeside"},
 		{name: "returnwaits", stands: "returnwaits"},
 		{name: "passedwaits", stands: "passedwaits"},
+		{name: "inputreturned", stands: "inputreturned"},
 		{name: "signedwaits", stands: "signedwaits", plan: []string{"implementer", "tester", "reviewer", "acceptance:owner"}},
 		{name: "mergerwaits", stands: "mergerwaits", plan: owner},
 		{name: "twotasks", stands: "twotasks"},
 		{name: "retroopen", stands: "retroopen", plan: owner},
+		{name: "stoppedmerged", stands: "stoppedmerged", plan: []string{"implementer", "tester", "reviewer", "acceptance:owner"}},
+		{name: "planned", stands: "planned"},
+		{name: "plannedpaused", stands: "planned"},
+		{name: "reviewing", stands: "reviewing"},
+		{name: "reviewingpaused", stands: "reviewing"},
+		{name: "reviewed", stands: "reviewed"},
+		{name: "reviewedpaused", stands: "reviewed"},
+		{name: "backlog", stands: "backlog", plan: owner},
+		{name: "backlogpaused", stands: "backlog", plan: owner},
+		{name: "todountaken", stands: "todountaken", plan: owner},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -93,6 +106,15 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	if stands == "linger" {
 		proof.cfg.Linger = 2 * time.Hour
 	}
+	paused := strings.HasSuffix(name, "paused")
+	if paused {
+		proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+			Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
+			Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
+			RepositoryCache: config.DefaultRepositoryCache(),
+			IdleRelease:     config.IdleReleaseConfig{IdleMinutes: 60, BackstopMinutes: 120},
+		}}
+	}
 	project := config.Project{}
 	if stands == "verify" {
 		project.ProductionCheck = claim.RoleTester
@@ -100,7 +122,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	var two *tasksRig
 	var r *ownerStepsRig
-	if stands == "twotasks" || stands == "stoppedbeside" || stands == "returnwaits" || stands == "passedwaits" {
+	if stands == "twotasks" || stands == "stoppedbeside" || slices.Contains([]string{"returnwaits", "passedwaits", "inputreturned"}, stands) {
 		two = newTasksPodRig(t, &proof, false)
 		two.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, project, nil)
 		two.boot()
@@ -124,6 +146,10 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if stands == "returnwaits" {
 			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 				steps: map[string]string{"a": "implementer:k reviewer:ar", "b": "implementer:k reviewer:br", "c": "tester"}}
+		}
+		if stands == "inputreturned" {
+			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
+				steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}}
 		}
 		two.giveTasksPlan(plan)
 	} else if steps == nil {
@@ -225,6 +251,24 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if !waits {
 			t.Fatalf("the second task passed its last check and does not wait for a check of the first task's later commit: %+v", two.taskRows())
 		}
+	case "inputreturned":
+		starts := two.takeStarts("a", "b")
+		for _, id := range []string{"a", "b"} {
+			step, _ := taskStepOf(starts[id].prompt)
+			two.workStep(starts[id].agent, step)
+		}
+		tester, tested := two.nextStep("the tester of the last task")
+		failed := api.HandoffCompleteRequest{Summary: "A fails; B passes. Repair A only.", Commit: two.repo.Head(t, tested.branch), Verdict: "fail", FailedTasks: []string{"a"}}
+		failed.Report = two.report(tester.session, "test")
+		if status, body := r.complete(tester, failed); status != http.StatusOK {
+			t.Fatalf("the failed report of the last task = %d %s", status, body)
+		}
+		tester.endTurn()
+		two.assertAttestationReturn()
+		last, _ = two.nextStep("the returned first task")
+		last.endTurn()
+		two.assertAttestationReturn()
+		fmt.Printf("OLD %s the tasks stand at %+v\n", name, two.taskRows())
 	case "signedwaits":
 		for i, step := range steps[:len(steps)-1] {
 			r.runStep(step, answerPass, stepPhase(t, steps[i+1]))
@@ -243,6 +287,13 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			}
 			return waits == string(record.StepWaitAttestation)
 		})
+	case "stoppedmerged":
+		for i, step := range steps[:len(steps)-1] {
+			r.runStep(step, answerPass, stepPhase(t, steps[i+1]))
+		}
+		last = r.worker(claim.RoleArchitect)
+		stopTask(t, r, last, "a")
+		stoppedMerged(r, name)
 	case "step", "stopped":
 		r.runStep("implementer", answerPass, phase.Testing)
 		last = idle(claim.RoleTester)
@@ -269,6 +320,39 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if !stopped {
 			t.Fatalf("the tester's claim did not fail in a minute of refused launches")
 		}
+	case "planned", "reviewing", "reviewed":
+		r.work(claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned", Commit: linePlannerCommit}, phase.Implementing)
+		if stands == "planned" {
+			last = idle(claim.RoleImplementer)
+			break
+		}
+		r.runStep("implementer", answerPass, phase.Testing)
+		r.runStep("tester", answerPass, phase.Reviewing)
+		if stands == "reviewing" {
+			last = idle(claim.RoleReviewer)
+			break
+		}
+		reviewer := r.worker(claim.RoleReviewer)
+		reviewer.take()
+		reviewAt(r, reviewer, record.ReviewApprove, stepRecordsHead)
+		r.waitPhase(phase.Accepting)
+		r.finish(reviewer, "review", api.HandoffCompleteRequest{Summary: "reviewed the head", Commit: stepRecordsHead}, phase.Accepting)
+		last = r.worker(claim.RoleArchitect)
+		if prompt, told := last.receiveWithin(20*time.Second, func(*stepClaimant) {}); told {
+			last.answer()
+			last.startTurn(prompt)
+			last.endTurn()
+		}
+		fmt.Printf("OLD %s the reviewer completed after its review, and the issue stands in %s\n", name, r.d.state().Issues[r.key].Phase)
+	case "backlog", "todountaken":
+		r.runStep("implementer", answerPass, phase.Testing)
+		idle(claim.RoleTester)
+		last = r.worker(claim.RoleArchitect)
+		r.personMoves("backlog", "issue.updated")
+		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the old daemon to take the move to backlog", func() bool {
+			return string(r.d.state().Issues[r.key].Status) == "backlog"
+		})
+		time.Sleep(5 * time.Second)
 	case "icebox":
 		r.runStep("implementer", answerPass, phase.Testing)
 		idle(claim.RoleTester)
@@ -389,6 +473,9 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		}
 	}
 	time.Sleep(2 * time.Second)
+	if paused {
+		pauseLine(t, r, name)
+	}
 	if two != nil {
 		r.claims = two.claims
 	}
@@ -397,7 +484,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	for _, token := range slices.Sorted(maps.Keys(r.claims)) {
 		worker, held := r.claims[token], r.d.claim(token)
 		fmt.Printf("OLD %s %s is %s at generation %d with a process %t, its stand-in ended %t\n", name, token, held.State, held.Generation, held.Locator != nil, worker.exited.Load())
-		if held.Locator == nil || worker.exited.Load() {
+		if held.Locator == nil || worker.exited.Load() || held.State == string(supervise.StateSuspended) || held.State == string(supervise.StateRetired) {
 			continue
 		}
 		worker.mu.Lock()
@@ -405,6 +492,11 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			Secret: worker.secret, BootToken: worker.bootToken, Model: worker.model, SetModel: worker.setModel, Open: slices.Clone(worker.open), Counts: maps.Clone(worker.counts),
 			Read: worker.read, OutsideForm: worker.outsideForm, Overflowed: worker.overflowed})
 		worker.mu.Unlock()
+	}
+	if stands == "todountaken" {
+		var moved createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": "todo"}, http.StatusOK, &moved)
+		fmt.Printf("OLD %s the person's todo stands in Dispatch at sequence %d, and the old daemon stops without its event; the daemon holds the status %s\n", name, moved.LastSeq, r.d.state().Issues[r.key].Status)
 	}
 	r.d.stop()
 	for _, text := range texts(`select json_build_object('ID', record->>'id', 'Kind', kind, 'Role', role, 'Run', run, 'Task', record->>'task', 'Result', record->>'result',
@@ -437,6 +529,8 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		`select 'start ' || (jsonb_strip_nulls(to_jsonb(s) - 'entry_task' - 'given_task'))::text from step_starts s order by started_at`,
 		`select 'phase ' || (jsonb_strip_nulls(to_jsonb(p) - 'entry_task' - 'handoff_report'))::text from phases p order by step_place`,
 		`select 'check ' || (jsonb_strip_nulls(to_jsonb(c)))::text from production_checks c`,
+		`select 'claim ' || token || ' ' || state || ' suspended by ' || coalesce(nullif(suspended_by, ''), '-') || ' place ' || (locator is not null) || ' session ' || session from claims order by token`,
+		`select 'pause ' || (jsonb_strip_nulls(to_jsonb(p)))::text from project_pauses p`,
 		`select 'outbox ' || id || ' ' || kind || ' ' || payload::text from outbox order by id`,
 	} {
 		for _, line := range texts(query) {
@@ -473,4 +567,72 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			identity.Migration, identity.Total, len(identity.Rows), identity.File, identity.Bytes, identity.SHA256)
 	}
 	fmt.Printf("OLD %s LEFT %d runs, %d live agents\n", name, len(facts.Runs), len(facts.Live))
+}
+
+const linePlannerCommit = "ba5e000000000000000000000000000000000000"
+
+func pauseLine(t *testing.T, r *ownerStepsRig, name string) {
+	t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "the move to the next release"}, true)
+	if status != http.StatusOK {
+		t.Fatalf("the operator's pause = %d %s", status, body)
+	}
+	states := func(where string) []string {
+		rows, err := r.st.Pool().Query(context.Background(), `select role || ' ' || state || ' by ' || coalesce(nullif(suspended_by, ''), '-') from claims where `+where+` order by token`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lines
+	}
+	if !testwait.Holds(4*time.Minute, 500*time.Millisecond, func() bool { return len(states(`state not in ('suspended', 'retired', 'failed')`)) == 0 }) {
+		t.Fatalf("the pause did not stop every agent in four minutes: %q", states("true"))
+	}
+	fmt.Printf("OLD %s PAUSED: %s; the agents are %q\n", name, body, states("true"))
+}
+
+func stoppedMerged(r *ownerStepsRig, name string) {
+	r.t.Helper()
+	read := func(query string, args ...any) []string {
+		rows, err := r.st.Pool().Query(context.Background(), query, args...)
+		if err != nil {
+			r.t.Fatalf("run %q: %v", query, err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			r.t.Fatalf("read %q: %v", query, err)
+		}
+		return lines
+	}
+	task := func() []string {
+		return read(`select task || ' ' || state || ' at ' || position from plan_tasks where issue = $1 order by task`, r.key)
+	}
+	testwait.WithinPolling(r.t, 45*time.Second, 100*time.Millisecond, "the only task to stop at its acceptance", func() bool {
+		return slices.Equal(task(), []string{"a stopped at 4"})
+	})
+	before := task()
+	r.github.merged(r.number)
+	r.github.mu.Lock()
+	r.github.find(r.number).mergeSHA = lineMergeCommit
+	r.github.mu.Unlock()
+	payload, err := json.Marshal(map[string]string{
+		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(r.number), "merged": "true",
+		"merge_commit_sha": lineMergeCommit, "head_sha": stepRecordsHead, "base_ref": "main", "head_ref": claim.IssueBranch(r.key), "head_repo": liveRepo,
+		"updated_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.publish(fmt.Sprintf("%s.pr.%d", r.githubSubjectPrefix(), r.number), "github", fmt.Sprintf("pr-%d-merged", r.number), string(payload))
+	testwait.WithinPolling(r.t, 45*time.Second, 100*time.Millisecond, "the old daemon to read the merge beside the stopped task", func() bool {
+		return slices.Equal(read(`select state || ' ' || coalesce(merge_sha, '') from pull_requests where issue = $1`, r.key), []string{"merged " + lineMergeCommit})
+	})
+	time.Sleep(20 * time.Second)
+	fmt.Printf("OLD %s the task before the merge %q, after it %q; issue %q; runs %q; checks %q\n", name, before, task(),
+		read(`select phase || ' ' || status || ' held from ' || coalesce(held_from, '-') || ' reason ' || coalesce(nullif(hold_reason, ''), '-') from issues where key = $1`, r.key),
+		read(`select kind || ' ' || coalesce(role, '') || ' ' || run from step_starts where issue = $1 order by started_at`, r.key),
+		read(`select merge_sha || ' closed ' || (closed_at is not null) from production_checks where issue = $1`, r.key))
 }
