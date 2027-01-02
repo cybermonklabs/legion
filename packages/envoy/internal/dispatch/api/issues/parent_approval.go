@@ -122,8 +122,7 @@ func (d parentApprovalDocument) named() model.AskApprovalDocument {
 }
 
 func (s *Server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.recordParentApproval)
+	if s.AnsweredUnderWriteSchema(w, r, s.recordParentApproval) {
 		return
 	}
 	input := core.V2Body[parentApprovalInput](r)
@@ -149,7 +148,7 @@ func (s *Server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 	if answer.created {
 		status = http.StatusCreated
 	}
-	core.WriteJSON(w, status, answer)
+	routing.WriteJSON(w, status, answer)
 }
 
 func (s *Server) takeParentApproval(ctx context.Context, key string, project core.ProjectTie, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {
@@ -311,8 +310,8 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 
 func lockParentApprover(ctx context.Context, tx pgx.Tx, key string, callerProject core.ProjectTie, session string) (string, error) {
 	forbidden := core.Errorf(apicode.ParentApproverRequired, "Only the session that holds the child's parent architect claim can approve it.")
-	var parent *string
-	if err := tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent); err != nil {
+	parent, err := issuekit.ParentOf(ctx, tx, key)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", core.Errorf(apicode.IssueNotFound, "Issue %s was not found.", key)
 		}

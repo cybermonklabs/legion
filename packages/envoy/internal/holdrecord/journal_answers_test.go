@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -157,7 +158,7 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := r.Config()
-		cfg.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cfg.HTTP = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 			if req.Method == http.MethodDelete {
 				return nil, errors.New("connection reset by peer")
 			}
@@ -173,7 +174,3 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 		}
 	})
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

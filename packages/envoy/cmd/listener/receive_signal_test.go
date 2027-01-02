@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -193,7 +194,7 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 			uri := testnats.URL(t)
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
-			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatalf("create the selection bucket: %v", err)
 			}
 			handle, received := recordingHandler()
@@ -636,7 +637,7 @@ func TestARefusedInPlaceResubscriptionKeepsTheLeaseAcrossMonitorRounds(t *testin
 	if after.AcquisitionID != before.AcquisitionID || after.Released {
 		t.Fatalf("the refusal changed the lease: before %+v, after %+v", before.leaseFields, after.leaseFields)
 	}
-	if line := disconnectLine(listener.Output.String(), "envoy-listener "+instance); line != "" {
+	if line := disconnectLine(listener.Output.String(), listenerConnectionName(instance, noSettings)); line != "" {
 		t.Fatalf("the receive connection changed during the in-place refusal: %s", line)
 	}
 	if code, raw := callListener(t, listener.port, http.MethodGet, "/livez", ""); code != http.StatusNoContent {

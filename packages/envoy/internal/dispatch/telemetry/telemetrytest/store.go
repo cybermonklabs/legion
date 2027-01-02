@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,22 +29,22 @@ import (
 )
 
 var (
-	Admin          = telemetry.Login{User: "admin", Password: "admin"}
-	Schema         = telemetry.Login{User: "legion_schema", Password: "schema"}
-	Reader         = telemetry.Login{User: "legion_read", Password: "read"}
-	DispatchReader = telemetry.Login{User: "legion_dispatch", Password: "dispatch"}
+	Admin          = eventstoreaccess.Login{User: "admin", Password: "admin"}
+	Schema         = eventstoreaccess.Login{User: "legion_schema", Password: "schema"}
+	Reader         = eventstoreaccess.Login{User: "legion_read", Password: "read"}
+	DispatchReader = eventstoreaccess.Login{User: "legion_dispatch", Password: "dispatch"}
 	// DispatchRows holds DispatchReader's role without its time limit, for a check of the rows a
 	// view gives, which a busy machine must not fail; a check of the limits reads as DispatchReader.
 	// Admin does not stand in for it: only the reader roles turn off the query condition cache,
 	// which can hide a row a test just inserted.
-	DispatchRows = telemetry.Login{User: "legion_dispatch_rows", Password: "rows"}
+	DispatchRows = eventstoreaccess.Login{User: "legion_dispatch_rows", Password: "rows"}
 	// ReaderPlans holds Reader's role without its limit on settings, for the tests whose queries set others.
-	ReaderPlans = telemetry.Login{User: "legion_read_plans", Password: "plans"}
+	ReaderPlans = eventstoreaccess.Login{User: "legion_read_plans", Password: "plans"}
 )
 
 func schemaGrants() []string {
-	statements := make([]string, 0, len(telemetry.SchemaGrants))
-	for _, grant := range telemetry.SchemaGrants {
+	statements := make([]string, 0, len(eventstoreaccess.SchemaGrants))
+	for _, grant := range eventstoreaccess.SchemaGrants {
 		statement := "GRANT " + grant.Privileges + " ON " + grant.On + " TO " + Schema.User
 		if grant.GrantOption {
 			statement += " WITH GRANT OPTION"
@@ -60,14 +62,16 @@ type Options struct {
 	WithoutCI, KeepSchema bool
 	NotificationLanes     []string
 	Replicas              int
+	Logger                *slog.Logger
 	// Migrations is the number of migrations the schema holds. A Start of the two replicas needs it:
 	// MigrateSchema checks that the first migration after a reset applied that many.
 	Migrations int
 
-	// OwnDDLWait makes MigrateSchema, on a store of two replicas, wait for the other replica
-	// itself (replicatedDDL) in place of ClickHouse's distributed DDL wait, which polls with a
-	// sleep of 50 ms more on each try. Without it, MigrateSchema sends each statement as
-	// production's telemetry.Migrate does, with ClickHouse's own wait.
+	// OwnDDLWait makes MigrateSchema, on a store of two replicas, wait for the other replica and
+	// for the hosts of an ON CLUSTER statement itself (replicatedDDL) in place of ClickHouse's
+	// distributed DDL wait, which polls with a sleep of 50 ms more on each try. Without it,
+	// MigrateSchema sends each statement as production's telemetry.Migrate does, with ClickHouse's
+	// own wait.
 	OwnDDLWait bool
 
 	replicaNative [2]string
@@ -116,6 +120,7 @@ type Store struct {
 	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
+	streams         testnatsstream.Settings
 	// reset holds whether Start dropped the store and no migration has run on it since.
 	reset bool
 	// migrations is Options.Migrations.
@@ -185,11 +190,13 @@ func Start(t testing.TB, options Options) *Store {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings, options.NotificationLanes...)
+	streams := streamSettings
+	streams.Logger = options.Logger
+	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streams, options.NotificationLanes...)
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
-	admin := telemetry.NewClient(clickHouse, Admin)
+	admin := eventstoreaccess.NewClient(clickHouse, Admin)
 	reset := false
 	if first := !prebuiltLeased.Swap(true); options.prebuilt && first {
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
@@ -221,7 +228,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait, streams: streams}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -239,13 +246,13 @@ var prebuiltLeased atomic.Bool
 // no Start keeps a pair one of whose replicas was stopped or killed after the migration.
 var liveMigrated atomic.Bool
 
-func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
+func PrebuiltStoreReady(ctx context.Context, admin *eventstoreaccess.Client) (bool, error) {
 	for _, statement := range []string{
 		"SYSTEM SYNC DATABASE REPLICA events",
 		"CREATE TABLE IF NOT EXISTS events.legion_schema_versions (version UInt64) ENGINE = ReplicatedReplacingMergeTree ORDER BY version",
 	} {
 		err := admin.Exec(ctx, statement)
-		if telemetry.IsCode(err, 159) || telemetry.IsCode(err, 529) {
+		if eventstoreaccess.IsCode(err, 159) || eventstoreaccess.IsCode(err, 529) {
 			return false, nil
 		}
 		if err != nil {
@@ -255,14 +262,14 @@ func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, err
 	return true, nil
 }
 
-func emptyStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
+func emptyStore(ctx context.Context, admin *eventstoreaccess.Client, servers []Server) error {
 	if err := admin.Exec(ctx, "DROP USER IF EXISTS "+Reader.User+", "+DispatchReader.User+", "+DispatchRows.User+", "+ReaderPlans.User); err != nil {
 		return fmt.Errorf("empty the store: drop the readers: %w", err)
 	}
 	// Each server lists the tables that hold rows on it, so a row one replica has not yet sent the
 	// other is found where it is.
 	for _, server := range servers {
-		client := telemetry.NewClient(server.URL, Admin)
+		client := eventstoreaccess.NewClient(server.URL, Admin)
 		if err := client.Exec(ctx, "DROP DATABASE IF EXISTS control SYNC"); err != nil {
 			return fmt.Errorf("empty the store on %s: drop control: %w", server.Name, err)
 		}
@@ -274,7 +281,7 @@ func emptyStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 }
 
 // EmptyTables removes every row of the events database but the versions of the migrations it has applied.
-func EmptyTables(ctx context.Context, admin *telemetry.Client) error {
+func EmptyTables(ctx context.Context, admin *eventstoreaccess.Client) error {
 	const filled = "SELECT DISTINCT table FROM system.parts WHERE active AND database = 'events' AND table != 'legion_schema_versions' FORMAT TabSeparated"
 	tables, err := admin.Query(ctx, filled)
 	if err != nil {
@@ -288,14 +295,14 @@ func EmptyTables(ctx context.Context, admin *telemetry.Client) error {
 	return nil
 }
 
-func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
+func ResetStore(ctx context.Context, admin *eventstoreaccess.Client, servers []Server) error {
 	liveMigrated.Store(false)
 	if err := clearStore(ctx, admin, servers); err != nil {
 		return err
 	}
 	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
 	for _, server := range servers {
-		if err := telemetry.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
+		if err := eventstoreaccess.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
 			return fmt.Errorf("make the store on %s: %s: %w", server.Name, database, err)
 		}
 	}
@@ -313,7 +320,7 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 // in backup (cmd/storestate), which the server restored when it started: with holdViews, on a
 // server that holds its refreshable views from its start, as RestoreHeldFixture does.
 func RestoreStore(ctx context.Context, server Server, backup string, holdViews bool) error {
-	if err := clearStore(ctx, telemetry.NewClient(server.URL, Admin), []Server{server}); err != nil {
+	if err := clearStore(ctx, eventstoreaccess.NewClient(server.URL, Admin), []Server{server}); err != nil {
 		return err
 	}
 	restore := RestoreFixture
@@ -381,9 +388,9 @@ func (s *Store) Continue(t testing.TB) {
 }
 
 // clearStore drops the store's databases on each server, and its logins and roles.
-func clearStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
+func clearStore(ctx context.Context, admin *eventstoreaccess.Client, servers []Server) error {
 	for _, server := range servers {
-		client := telemetry.NewClient(server.URL, Admin)
+		client := eventstoreaccess.NewClient(server.URL, Admin)
 		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
 			if err := client.Exec(ctx, statement); err != nil {
 				return fmt.Errorf("clear the store on %s: %s: %w", server.Name, statement, err)
@@ -409,7 +416,7 @@ func Unlocked(ctx context.Context, fn func(context.Context, func(context.Context
 // MigrateBefore applies the embedded migrations older than version with no key held, and refuses a
 // store that records version or a later one. A test then stores rows as the release before version
 // would and applies the rest with telemetry.Migrate.
-func MigrateBefore(ctx context.Context, client *telemetry.Client, version int) ([]int, error) {
+func MigrateBefore(ctx context.Context, client *eventstoreaccess.Client, version int) ([]int, error) {
 	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return migration.Version < version })
 }
 
@@ -423,7 +430,7 @@ const baseLacks = 2
 // change adds a file, the store holds every version of base, so that a file older than base's newest
 // runs after it, as a running store applies it. Where base has every version, or names no file, the
 // baseLacks newest stay out.
-func MigrateBase(ctx context.Context, client *telemetry.Client, base []string) ([]int, error) {
+func MigrateBase(ctx context.Context, client *eventstoreaccess.Client, base []string) ([]int, error) {
 	migrations, err := telemetry.EmbeddedSchema()
 	if err != nil {
 		return nil, err
@@ -444,7 +451,7 @@ func MigrateBase(ctx context.Context, client *telemetry.Client, base []string) (
 	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return held[migration.Version] })
 }
 
-func migrateRelease(ctx context.Context, client *telemetry.Client, holds func(pgmigrate.Migration) bool) ([]int, error) {
+func migrateRelease(ctx context.Context, client *eventstoreaccess.Client, holds func(pgmigrate.Migration) bool) ([]int, error) {
 	migrations, err := telemetry.EmbeddedSchema()
 	if err != nil {
 		return nil, err
@@ -468,7 +475,7 @@ func migrateRelease(ctx context.Context, client *telemetry.Client, holds func(pg
 
 func (s *Store) ProvisionCI(t testing.TB) {
 	t.Helper()
-	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings); err != nil {
+	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, s.streams); err != nil {
 		t.Fatalf("provision the CI stream on %s: %v", s.NATSURL, err)
 	}
 	s.durables[testnatsstream.CIStream] = testnatsstream.CIDurable
@@ -476,13 +483,13 @@ func (s *Store) ProvisionCI(t testing.TB) {
 
 var streamSettings = testnatsstream.Settings{Environment: testnats.SeedOnly("")}
 
-func (s *Store) Client(login telemetry.Login) *telemetry.Client {
+func (s *Store) Client(login eventstoreaccess.Login) *eventstoreaccess.Client {
 	for _, server := range s.servers {
 		if !s.down[server.Name] {
-			return telemetry.NewClient(server.URL, login)
+			return eventstoreaccess.NewClient(server.URL, login)
 		}
 	}
-	return telemetry.NewClient(s.URL, login)
+	return eventstoreaccess.NewClient(s.URL, login)
 }
 
 func (s *Store) Servers() []string {
@@ -497,12 +504,12 @@ func serverNames(servers []Server) []string {
 	return names
 }
 
-func (s *Store) ServerClient(t testing.TB, name string, login telemetry.Login) *telemetry.Client {
+func (s *Store) ServerClient(t testing.TB, name string, login eventstoreaccess.Login) *eventstoreaccess.Client {
 	t.Helper()
-	return telemetry.NewClient(s.server(t, name).URL, login)
+	return eventstoreaccess.NewClient(s.server(t, name).URL, login)
 }
 
-func (s *Store) QueryOn(t testing.TB, name string, login telemetry.Login, statement string) string {
+func (s *Store) QueryOn(t testing.TB, name string, login eventstoreaccess.Login, statement string) string {
 	t.Helper()
 	answer, err := s.ServerClient(t, name, login).Query(t.Context(), statement+" FORMAT TabSeparated")
 	if err != nil {
@@ -524,7 +531,7 @@ func (s *Store) FlushLogsOn(t testing.TB, name string) {
 	flushLogs(t, s.ServerClient(t, name, Admin))
 }
 
-func flushLogs(t testing.TB, admin *telemetry.Client) {
+func flushLogs(t testing.TB, admin *eventstoreaccess.Client) {
 	t.Helper()
 	read := func(statement string) string {
 		answer, err := admin.Query(t.Context(), statement+" FORMAT TabSeparated")
@@ -551,11 +558,13 @@ func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "sto
 // DropConnections readies a graceful stop of the store's server name that should not wait out idle
 // connections; StopServer drops none. A graceful stop waits for every open connection, up to
 // shutdown_wait_unfinished, and an idle HTTP keep-alive one ends only at keep_alive_timeout, 30
-// seconds: the test's client holds one, and so does the other replica's pool once a part fetch
-// from name ends. So each other running server drops its connection cache until it holds no fetch
-// and no HTTP session, and the test closes its idle connections. The drop takes at most
-// keep_alive_timeout in all; past that, or when a server does not answer it, it logs that and
-// returns, and the stop that follows waits for the connections.
+// seconds. The other replica's pool holds one once a part fetch from name ends. So does
+// http.DefaultTransport once a request through it reached name, as the /ping with which StartServer
+// waits for a server it started again does. So each other running server drops its connection cache
+// until it holds no fetch and no HTTP session, and the test closes the idle connections of
+// http.DefaultTransport, which http.DefaultClient uses. The drop takes at most keep_alive_timeout in
+// all; past that, or when a server does not answer it, it logs that and returns, and the stop that
+// follows waits for the connections.
 func (s *Store) DropConnections(t testing.TB, name string) {
 	t.Helper()
 	s.acted(t, name)
@@ -573,7 +582,7 @@ func dropConnections(t testing.TB, name string, server Server) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), keepAliveTimeout)
 	defer cancel()
-	client := telemetry.NewClient(server.URL, Admin)
+	client := eventstoreaccess.NewClient(server.URL, Admin)
 	for {
 		err := openConnections(ctx, client)
 		if err == nil {
@@ -588,7 +597,7 @@ func dropConnections(t testing.TB, name string, server Server) {
 	}
 }
 
-func openConnections(ctx context.Context, client *telemetry.Client) error {
+func openConnections(ctx context.Context, client *eventstoreaccess.Client) error {
 	if err := client.Exec(ctx, "SYSTEM DROP CONNECTIONS CACHE"); err != nil {
 		return err
 	}
@@ -709,20 +718,23 @@ func (s *Store) Migrate(t testing.TB) []int {
 // MigrateSchema applies the event store's migrations as the schema login, with telemetry.Migrate.
 // Each statement keeps ClickHouse's own wait for every replica, as in production, unless the store
 // was started with Options.OwnDDLWait. For a statement that adds an entry to the log of the
-// Replicated database events, ClickHouse waits for every replica by polling with a sleep of 50 ms
-// more on each try, so it answers about 50 ms after both replicas applied the statement, on each of
-// some 350 statements. With OwnDDLWait the statements therefore go through replicatedDDL. A
-// statement that ClickHouse's own parser, through formatQuerySingleLine, finds no ON CLUSTER in
-// goes to the first replica with distributed_ddl_task_timeout = 0, which applies it before it
-// answers; the proxy then waits for the other replica itself, and answers only after that replica,
-// in a state ClickHouse read from Keeper in that answer, holds the same database in Keeper, has a
-// log pointer that has reached the entry the first replica made, and wrote the status 0 in that
-// entry's finished node, which is the record ClickHouse's own wait reads. The wait ends, as
-// ClickHouse's does, after the schema login's distributed_ddl_task_timeout, and a statement whose
-// other replica does not reach the entry, records it as failed, or whose state cannot be read,
-// fails. Any other statement, ON CLUSTER or one the parser refuses, goes to ClickHouse unchanged
-// and keeps its own wait and the errors of its hosts. OwnDDLWait on a store with no other replica
-// fails.
+// Replicated database events, and for an ON CLUSTER statement, ClickHouse waits for every replica
+// or host by polling with a sleep of 50 ms more on each try, so it answers about 50 ms after the
+// last of them applied the statement, on each of some 470 statements. With OwnDDLWait the
+// statements therefore go through replicatedDDL, a proxy (ProxyStatements) that sends each to the
+// first replica with distributed_ddl_task_timeout = 0, after it checked that each other replica
+// holds the events database at the first replica's path in Keeper. A statement with no ON
+// CLUSTER, which is one in which the word CLUSTER does not appear or one that ClickHouse's own
+// parser, through formatQuerySingleLine, finds no ON CLUSTER in, the first replica applies before
+// it answers; the proxy then runs SYSTEM SYNC DATABASE REPLICA events on each other replica, which
+// returns once that replica applied the last entry of the database's log. An ON CLUSTER statement
+// ClickHouse puts in its distributed DDL queue and answers at once; the proxy then waits until each
+// host the statement's entry names wrote the status 0 in that entry's finished node, which is the
+// record ClickHouse's own wait reads for it. Each wait ends, as ClickHouse's does, after the schema
+// login's distributed_ddl_task_timeout, and a statement that a replica or host does not reach, or
+// that a host records as failed, fails. A statement the parser refuses goes to ClickHouse
+// unchanged and keeps its own wait and the errors of its hosts. OwnDDLWait on a store with no
+// other replica fails.
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
 	live := s.reset && s.managedReplicas && len(s.down) == 0
@@ -812,7 +824,7 @@ func (s *Store) GrantReaders(t testing.TB) {
 	}
 }
 
-func (s *Store) Query(t testing.TB, login telemetry.Login, statement string) string {
+func (s *Store) Query(t testing.TB, login eventstoreaccess.Login, statement string) string {
 	t.Helper()
 	answer, err := s.Client(login).Query(t.Context(), statement+" FORMAT TabSeparated")
 	if err != nil {
@@ -927,7 +939,7 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 func (s *Store) execOnEach(t testing.TB, statement string) {
 	t.Helper()
 	for _, server := range s.servers {
-		if err := telemetry.NewClient(server.URL, Admin).Exec(t.Context(), statement); err != nil {
+		if err := eventstoreaccess.NewClient(server.URL, Admin).Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s on %s: %v", statement, server.Name, err)
 		}
 	}

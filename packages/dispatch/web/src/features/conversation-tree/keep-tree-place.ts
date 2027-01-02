@@ -2,9 +2,11 @@ import { useEffect } from "react";
 
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { scrollingAncestor } from "../issue-page/scroll-box";
-import { rewatch, watchedIn } from "../shell/ViewportAnchor";
+import { rewatch, watchedIn } from "../shell/viewport-watch";
+import { useFieldInSight } from "./field-in-sight";
 
 export function useKeepTreePlace(tab: HTMLElement | null): void {
+  useFieldInSight(tab);
   useEffect(() => {
     if (tab === null) return;
     const scroller = scrollingAncestor(tab);

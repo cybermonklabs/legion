@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  PUT /api/v2/comments/{id}/body without an ETag in If-Match answers 428 PRECONDITION_REQUIRED in
+  place of 400. Dispatch's own pages always send the ETag.
+time: 2027-01-01T03:00:00Z
+custom:
+    Issue: INFRA-10465

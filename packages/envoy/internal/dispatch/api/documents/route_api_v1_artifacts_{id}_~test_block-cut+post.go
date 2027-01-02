@@ -7,13 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/_test/block-cut",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "Test hook: {block_id, excerpt, text, text_gone} sets, with no event and no version, the cut a reference read shows for one block of the document to excerpt byte for byte; with text, writes text as the block's latest recorded text and its SHA-256 as the block's; with text_gone, deletes every text recorded of the block. Answers {block_id, text_sha256}." +
 		"\n\n" +
 		"The block is one of the document's latest indexed version. A block_id that version's index holds no row of is " +
@@ -22,11 +23,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"refusal stores nothing. The hook is a fixture writer: a cut that is no prefix of its block's text, and a block " +
 		"with no text, are states no writer of the index stores, which the reference graph's read of a task-form comment " +
 		"answers all the same.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).seedBlockCut(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).seedBlockCut(arg0, arg1)
 	},
 	TestHook:   true,
-	WriteClass: core.ScopeProjectForAPI,
-	ID:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	WriteClass: routing.ScopeProject,
+	ID:         &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape:      core.RouteShape{Status: http.StatusOK, Response: blockCutAnswer{}, Request: blockCutInput{}},
 })

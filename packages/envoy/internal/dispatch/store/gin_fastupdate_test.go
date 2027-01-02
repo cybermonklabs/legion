@@ -35,6 +35,11 @@ func queueingGINIndexes(t *testing.T, database *Store, tables []string) []string
 
 // TestNoGINIndexOfATableThatTheKeyFillWritesQueuesItsEntries: the write that fills such a queue empties it before it
 // returns, which can take longer than a transaction of the fill may.
+//
+// Set fastupdate = off on each GIN index of a table that the fill writes, itself or by passing keys on. With the default,
+// new entries go into a queue, and the write that takes the queue past gin_pending_list_limit (4 MB) moves all of it into
+// the index before it returns. On a copy of production that took from half a second to several seconds, more than a
+// transaction of the fill usually has, and a save that meets the full queue waits as long.
 func TestNoGINIndexOfATableThatTheKeyFillWritesQueuesItsEntries(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

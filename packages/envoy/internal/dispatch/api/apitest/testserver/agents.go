@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -54,17 +53,11 @@ func RequireEnvoyRefilling(t *testing.T, table []core.ApiRouteForTest, route str
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET %s: status=%d body=%s, want 503 ENVOY_REFILLING", route, response.Code, response.Body.String())
 	}
-	path, _, _ := strings.Cut(route, "?")
-	wantType := ""
-	for _, declared := range table {
-		if declared.Method == http.MethodGet && declared.Pattern == path {
-			wantType = core.ApiRouteRefusalFormForTest(declared).ContentType()
-			break
-		}
+	form := apirefusal.V2
+	if RefusesInProblems(table, http.MethodGet, route) {
+		form = apirefusal.V2Problem
 	}
-	if wantType == "" {
-		t.Fatalf("GET %s has no declared route", route)
-	}
+	wantType := form.ContentType()
 	if got := response.Header().Get("Content-Type"); got != wantType {
 		t.Fatalf("GET %s: answered under %q, want its declared form %s", route, got, wantType)
 	}

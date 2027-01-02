@@ -25,11 +25,14 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	}
 	relays.looksAsHolder()
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	relays.eventsMu.Lock()
+	relays.term = endlessTerm()
+	relays.eventsMu.Unlock()
 	const sessionID = "ses_lost_settle"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	log, lines := newTestRelayLog(t)
 	relays.setLog(log)
-	unanswered, err := rig.consumers.Pull(testwait.Context(t), sessionID, fixedConsumerName(t, sessionID))
+	unanswered, err := rig.consumers.Pull(testwait.Context(t), sessionID, fixedConsumerName(t, sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}
@@ -102,8 +105,11 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 		start, pull, outcome := relays.restart(ctx, run)
 		if pull != nil {
 			pull.Stop()
-			if start.Created || !start.PriorCreated.Equal(replaced.Created) || start.PriorSent != 1 {
-				t.Errorf("the next start = %+v, want the created consumer kept, with what the one before, created at %s, had sent", start, replaced.Created)
+			relays.framesMu.Lock()
+			judged := run.relay.move
+			relays.framesMu.Unlock()
+			if start.Created || !judged.consumerCreated.Equal(replaced.Created) || judged.consumerDelivered != 1 {
+				t.Errorf("the next start = %+v, judged by %+v, want the created consumer kept, judged by what the one before, created at %s, had sent", start, judged, replaced.Created)
 			}
 			requireCounts(t, met, outcomeCounts{consumerRestartsMetric + `{reason="` + consumerRestartRedeliver + `"}`: 1})
 			if wrote := relayRecordsIn(lines.String(), relayEventConsumerRecreated, map[string]any{"session_id": sessionID}); len(wrote) != 1 {

@@ -122,7 +122,7 @@ at once.
 ## Envoy: the events between them
 
 Envoy is the event transport, built on NATS JetStream. Dispatch publishes each issue's events to a
-topic of the form `notifications.dispatch.issue.<KEY>.<event>`, and Envoy turns GitHub's webhooks
+topic of the form `notifications.dispatch.issue.<PROJECT>.<KEY>.<event>`, and Envoy turns GitHub's webhooks
 into events on topics for each repository and pull request. Legion's coordinator reads both streams
 with durable consumers, so an event that arrives while it is down is read when it comes back.
 
@@ -146,17 +146,14 @@ business.
    steps, the planner, implementer, tester and reviewer. A review that requests changes sends it
    back to the implementer, and through the steps after it again.
 6. Where the plan has the architect's acceptance step (in the default steps, once the reviewer
-   approves), the architect reads the evidence and accepts the change (or sends it back); once the
-   plan's last step passes, the retrospective runs. The merger then reads the pull request and merges it
-   itself, at the head it read, under a message it writes rather than GitHub's default; it lands
-   under the repository's own rules. The merge closes nothing by itself: the issue waits for its
-   checks, and the coordinator writes no status for the wait.
-7. After the merge, the issue waits for the checks of its Verification document that run after the
-   merge. The coordinator opens no production check and starts no look of one.
-8. When each check of its Verification document passes, the coordinator
-   asks Dispatch to close the issue. Dispatch closes it once its pull requests have merged, its
-   checks pass and no child, defect or ask of it is open: it is Done. A check that fails after the
-   merge is a defect Dispatch records, and the architect plans a new task of the same issue.
+   approves), the architect reads the evidence and accepts the change or sends it back.
+   The merger supplies its own merge message and merges the head it read under the repository's rules.
+   The retrospective can run alongside the merger.
+7. The coordinator asks Dispatch for verified close once the selected work settles.
+   Dispatch checks the results required by the approved Verification document at each delivering merge.
+   If a pass is missing, the architect receives the reason for refusal and can run and record the check or assign it to a task in the plan.
+8. Dispatch marks the issue Done once its required deliveries and checks stand and no child, defect or ask is open.
+   Dispatch records a check failure after delivery as a defect for the architect to address in a new task on the same issue.
    Repository work needs a new pull request on the same branch.
    A change with no own pull request and only an external record corrected can use
    [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).

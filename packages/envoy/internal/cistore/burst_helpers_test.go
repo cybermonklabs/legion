@@ -30,6 +30,7 @@ type writeKV struct {
 
 	mu      sync.Mutex
 	act     func(call int) error
+	answers func(call int) error
 	calls   int
 	getErr  error
 	getHold func()
@@ -67,7 +68,7 @@ func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (ui
 	defer k.inFlight.Done()
 	time.Sleep(k.delay)
 	k.mu.Lock()
-	act := k.act
+	act, answers := k.act, k.answers
 	k.calls++
 	call := k.calls
 	k.mu.Unlock()
@@ -84,8 +85,19 @@ func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (ui
 			k.written[key] = append(k.written[key], writtenState{revision, state})
 			k.mu.Unlock()
 		}
+		if answers != nil {
+			if err := answers(call); err != nil {
+				return 0, err
+			}
+		}
 	}
 	return revision, err
+}
+
+func (k *writeKV) onAnswer(answers func(call int) error) {
+	k.mu.Lock()
+	k.answers = answers
+	k.mu.Unlock()
 }
 
 func (k *writeKV) onWrite(act func(call int) error) {
@@ -152,8 +164,17 @@ func (h head) check(name string, runID uint64, status, conclusion, observedAt st
 func (h head) suite(id, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		SuiteID: id, AppID: "15368", Status: status, Conclusion: conclusion, ObservedAt: observedAt,
+		SuiteID: id, AppID: "15368", Status: status, Conclusion: conclusion, ObservedAt: observedAt, SuiteNoRuns: status == "completed",
 	}
+}
+
+func evidenceHead(h head) contracts.CIHead {
+	return contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+}
+
+func droppedRun(h head, number string, id uint64) contracts.CIObservation {
+	return contracts.CIObservation{Owner: h.owner, Repo: h.repo, Number: number, SHA: h.sha, AppID: contracts.GithubActionsAppID,
+		CheckName: "tester", CheckRunID: id, SuiteID: "9000", Status: "completed", Conclusion: "success"}
 }
 
 func queued(s *Store, key string) int {

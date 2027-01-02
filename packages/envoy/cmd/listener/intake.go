@@ -6,13 +6,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/reader"
@@ -29,7 +27,6 @@ const (
 	intakeInHandOther  = "ENVOY_INTAKE_IN_HAND_OTHER"
 	intakeFailureLimit = "ENVOY_INTAKE_FAILURE_LIMIT"
 	intakeSetAside     = "ENVOY_INTAKE_SET_ASIDE"
-	pubSubCIHandlers   = 8
 )
 
 type intakeSettings struct {
@@ -139,16 +136,11 @@ func (parts *listenerParts) startIntakeReader(ctx context.Context, settings inta
 	warned := met.NewCounter("envoy_intake_failed_for_an_hour_total", "Intake warnings after an hour of retryable failures")
 	warned.Declare([2]string{"lane", string(delivery.LaneCI)})
 	warned.Declare([2]string{"lane", string(delivery.LaneOther)})
-	ciLane := reader.Lane{Queue: ci, InHand: settings.ciInHand}
-	if strings.HasPrefix(settings.ci, "pubsub://") {
-		ciLane.MaxHandlers = pubSubCIHandlers
-	}
 	work := reader.New(reader.Config{
 		Handler: routes, GitHubSecret: githubSecret, SlackSecret: slackSecret,
-		CI: ciLane, Other: reader.Lane{Queue: other, InHand: settings.otherInHand},
+		CI: reader.Lane{Queue: ci, InHand: settings.ciInHand}, Other: reader.Lane{Queue: other, InHand: settings.otherInHand},
 		Failed: failed, SetAside: settings.setAside, FailureLimit: settings.failureLimit, Logger: log,
 		OnHourFailed: func(lane delivery.Lane) { warned.Inc([2]string{"lane", string(lane)}) },
-		Backlog:      backlog.ForQueues(os.Stdout, backlog.Listener, settings.ci, settings.other),
 	})
 	ctx, parts.stopIntake = context.WithCancel(ctx)
 	done := make(chan struct{})

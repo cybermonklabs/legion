@@ -22,15 +22,15 @@ It prints `WARNING: LIKELY CLEANUP/FINALIZER ISSUES`, then one `is reachable fro
 The rule covers the cleanup's argument as well as its closure, so an argument that reaches the object is the same defect: the room load `keepInstance` passed reached a document of its own, which is the finding this job made on a head where the closure itself was already weak, and the comment on that cleanup names the path it took (dispatch://INFRA-1085).
 A run that reports nothing is no proof on its own: the check runs at a garbage collection, so a short run can pass with the path present.
 `GOGC=10` beside the detector makes a single test likelier to fire it, not certain, so repeat the run before you read a quiet one as a clean one: with this fix reversed, `TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt` under `GOGC=10 GODEBUG=checkfinalizers=1` fired in 2 of 3 runs for the implementer and in 1 of 6 for the reviewer, and at the fixed head it was quiet in 9 of 9.
-CI runs it in the document package's race tests, `docs_test` with its numbered shards, `docs_room_bus_test`, `docs_room_bus_replay_test`, `docs_room_bus_relay_test` and `docs_room_bus_awareness_test`:
+CI runs it in the document package's race tests, the numbered shards of `docs_test`, `docs_room_bus_test`, `docs_room_bus_replay_test`, `docs_room_bus_relay_test` and `docs_room_bus_awareness_test`:
 `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
 The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_norace_test` checks settlement past ygo's default pending queue.
 
-- `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
+- `docs_norace_rebuild_test` checks upload rebuilds past the decode cap.
 
-- `docs_norace_unloadable_test` checks the read and the rebuild of a document whose history does not decode.
+- `docs_norace_unloadable_test` checks the read and the rebuild of a document that does not load, also where its latest saved version is past the cap of items.
 
 - `docs_norace_rebuild_past_cap_test`, `docs_norace_rebuild_past_cap_waiting_test` and `docs_norace_rebuild_unreadable_test` check document rebuilds past the cap of items.
 
@@ -44,6 +44,8 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_edit_rebuild_test` checks edit rebuilds and near-cap decisions, and `docs_edit_rebuild_refusal_test` checks refusals of a rebuild while a room may be open.
 
+- `docs_norace_joined_text_test` checks that text typed one letter at a time is joined before a document's items are counted.
+
 - `docs_alone_test` checks the transaction ID window and runs alone when Bazel executes it locally (`exclusive-if-local`).
 
 Each run of the package's tests carries a second check Go's detector does not make, in the binary's own output (the target's `test.log`):
@@ -55,7 +57,7 @@ So the check flushes the stopped timers before each look (`flushStoppedTimers` i
 A shut-down service that only a stopped timer holds passes.
 One that a running timer, a goroutine or a variable holds fails the run, and so does one that was never shut down.
 The check therefore does not show a stopped timer that keeps a service in memory for hours.
-A settlement timer's callback holds the service and the room's state weakly for that reason (`scheduleSettleAfterLocked` in `packages/envoy/internal/dispatch/docs/service.go`): held strongly, a stopped one keeps its shut-down service for as long as the timer was set for.
+A settlement timer's callback holds the service and the room's state weakly for that reason (`scheduleSettleAfterLocked` in `packages/envoy/internal/dispatch/docs/settlement_timer.go`): held strongly, a stopped one keeps its shut-down service for as long as the timer was set for.
 `TestAScheduledSettlementHoldsNeitherItsServiceNorItsRoom` guards that hold.
 
 `packages/envoy/internal/dispatch/docs` is the only package of this repository that registers a cleanup today, and no repository-wide check holds that true:

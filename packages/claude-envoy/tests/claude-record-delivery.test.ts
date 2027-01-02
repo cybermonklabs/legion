@@ -123,7 +123,10 @@ test("a message may be a repeat only where an ended process handed it over and n
   })
   await f.runtime.handOver(card("open card"))
   await f.runtime.handOver(card("shown card"))
-  await f.row("shown", await f.runtime.card(card("shown card"), "envoy:\n  id: shown\n  from: github"))
+  await f.row(
+    "shown",
+    await f.runtime.card(card("shown card"), "envoy:\n  id: shown\n  from: github"),
+  )
   const effect = await f.runtime.row(card("shown card"), () => undefined)
   const shown = { kind: "conversation", shown: true, effect } as const
   await f.runtime.complete(card("shown card"), shown)
@@ -600,6 +603,75 @@ test("a Stop that withdraws a Retry at the bridge calls a first attempt that com
       .map(({ identity, outcome }) => `${identity.person?.attempt} ${outcome.kind}`)
       .sort(),
   ).toEqual(["1 stop-not-known", "2 withdrawn"])
+})
+
+const POST = "44444444-4444-4444-8444-444444444444"
+const OTHER_POST = "55555555-5555-4555-8555-555555555555"
+
+test.each([
+  { native: "takes back at that Stop", isBefore: false, named: [OTHER_POST] },
+  { native: "gave back before it", isBefore: true, named: [OTHER_POST, POST] },
+])("a Stop counts the relay's copy of a message, behind another with a slow start, where the native path $native", async ({
+  isBefore,
+  named,
+}) => {
+  const f = await fixture()
+  const copy = attemptOfPost(1)
+  const slow = Promise.withResolvers<void>()
+  const ended = Promise.withResolvers<void>()
+  let isOnNative = true
+  const endsNatively = async (): Promise<void> => {
+    isOnNative = false
+    ended.resolve()
+    await settled()
+  }
+  const told: (string | undefined)[] = []
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => f.runtime,
+    notifier: { notification: async () => undefined },
+    router: () => ({
+      async prepareRecorded({ identity }) {
+        if (identity.person?.id === OTHER_POST) await slow.promise
+        return undefined
+      },
+      observe: () => undefined,
+      idle: async () => undefined,
+    }),
+    reply: async (_, { error }) => {
+      told.push(error)
+    },
+    endsOnNative: ({ person }) => (isOnNative && person?.id === POST ? ended.promise : undefined),
+    stderr: () => undefined,
+  })
+  const other = personPostFrame({
+    session: sessionId,
+    eventId: "event-other",
+    postId: OTHER_POST,
+    body: "Look at the tests.",
+  })
+  const both = [{ subject, raw: other }, copy].map((mail) => delivery.enqueue(mail, openDelivery))
+  await settled()
+  if (isBefore) await endsNatively()
+
+  const withdrawn = delivery.markWaitingPersonMessages().finish([])
+  if (!isBefore) {
+    const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject))
+    await f.runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
+    await endsNatively()
+  }
+  expect(await delivery.savedWithdrawals([...new Set([...withdrawn, POST])])).toEqual(named)
+  slow.resolve()
+  await Promise.all(both)
+  expect(told).toEqual([])
+  const { completions } = await f.runtime.read()
+  expect(completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])).toEqual(
+    expect.arrayContaining([
+      [POST, "withdrawn"],
+      [OTHER_POST, "withdrawn"],
+    ]),
+  )
+  expect(completions).toHaveLength(2)
 })
 
 test.each([

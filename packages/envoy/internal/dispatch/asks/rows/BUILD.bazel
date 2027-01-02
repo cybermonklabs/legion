@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "answer.go",
         "found.go",
+        "logins.go",
         "rewriting.go",
         "select.go",
         "waiting.go",
@@ -13,6 +14,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/asks/followrows",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

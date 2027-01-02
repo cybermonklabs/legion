@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -68,7 +69,7 @@ func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *Se
 		return SearchTermStatsRefreshOutcome{MissingInputs: gone}, nil
 	}
 	started := time.Now()
-	projects, err := SearchTermStatsProjects(ctx, pool)
+	projects, err := access.ProjectKeys(ctx, pool)
 	if err != nil {
 		slog.Warn("dispatch: list the projects whose search term statistics to refresh", "error", err)
 		return SearchTermStatsRefreshOutcome{}, fmt.Errorf("list the projects whose search term statistics to refresh: %w", err)
@@ -101,14 +102,6 @@ func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *Se
 		"projects", refreshed, "failed", len(projects)-refreshed, "items", items, "changes", changes,
 		"swept", swept, "duration", time.Since(started).Round(time.Millisecond))
 	return SearchTermStatsRefreshOutcome{}, errors.Join(failures...)
-}
-
-func SearchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
-	rows, err := pool.Query(ctx, `select key from projects order by key`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) (int64, error) {

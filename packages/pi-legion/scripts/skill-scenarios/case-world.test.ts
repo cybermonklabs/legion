@@ -536,9 +536,9 @@ test("a declared task phase that contradicts the case moment is refused", () => 
 });
 
 test("a case id without a known kind is refused", () => {
-  const { result, output } = build({ ...bundle, id: "W6-1-example" });
+  const { result, output } = build({ ...bundle, id: "W999-1-example" });
   expect(result.exitCode).toBe(1);
-  expect(result.stderr.toString()).toContain("W6-1-example: id names no case kind");
+  expect(result.stderr.toString()).toContain("W999-1-example: id names no case kind");
   expect(existsSync(output)).toBe(false);
 });
 
@@ -651,11 +651,12 @@ test("a merge-stacked case builds only with the record of its base pull request"
     baseIssue: "DEMO-6",
     baseNumber: 16,
     baseHead: "c".repeat(40),
-    baseSource: "gh pr view 16 at the cut: OPEN, its head legion/DEMO-6, its body names DEMO-6",
+    baseSource: "gh pr view 16 at the cut: CLOSED, its head legion/DEMO-6, its body names DEMO-6",
+    baseState: "closed" as const,
   };
   const withPull = (pull: object) => ({ ...stacked, world: { ...stacked.world, pull } });
   for (const [pull, refusal] of [
-    [stacked.world.pull, "world.pull: merge-stacked needs the open pull request of another issue"],
+    [stacked.world.pull, "world.pull: merge-stacked needs the recorded pull request of another issue"],
     [{ ...stacked.world.pull, baseIssue: "DEMO-6" }, "the record lacks baseNumber, baseHead"],
     [{ ...stacked.world.pull, ...record, baseIssue: "DEMO-7" }, "DEMO-7 is the case's own issue"],
     [{ ...stacked.world.pull, ...record, baseNumber: 17 }, "baseNumber 17 is the case's own"],

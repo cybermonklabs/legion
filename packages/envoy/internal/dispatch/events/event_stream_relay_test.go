@@ -12,17 +12,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -113,6 +109,27 @@ func appendOutOfOrder(t *testing.T, database *store.Store) (low, high int64, com
 		if err := open.Commit(t.Context()); err != nil {
 			t.Fatalf("commit the held event %d: %v", low, err)
 		}
+		wakeRelays(database)
+	}
+}
+
+func commitWithNoWake(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	writer, _ := openEventWriter(t.Context(), t, database)
+	id := insertHorizonEvent(t.Context(), t, writer)
+	if err := writer.Commit(t.Context()); err != nil {
+		t.Fatalf("commit event %d: %v", id, err)
+	}
+	return id
+}
+
+func requireRelayAsleep(t *testing.T, relay *EventStreamRelay, fake *relaytest.Clock, when string) {
+	t.Helper()
+	if wakePending(relay) {
+		t.Fatalf("the relay has a wake pending %s, want none", when)
+	}
+	if armed := fake.OwnArmed(t, "the relay "+when); len(armed) != 0 {
+		t.Fatalf("the relay has %v armed on its clock %s, want none: a timer it arms with no gap to close reads the log by itself, a poll", armed, when)
 	}
 }
 
@@ -171,19 +188,36 @@ func awaitRelayReadBelow(t *testing.T, relay *EventStreamRelay, reads <-chan rel
 	}
 }
 
+func wakeOnCommits(t *testing.T, relay *EventStreamRelay) {
+	t.Helper()
+	database := relay.deps.Pool.Config().ConnConfig.Database
+	testRelays.Lock()
+	defer testRelays.Unlock()
+	if testRelays.on == nil {
+		testRelays.on = map[string][]*EventStreamRelay{}
+	}
+	testRelays.on[database] = append(testRelays.on[database], relay)
+	testcleanup.Add(t, func() {
+		testRelays.Lock()
+		defer testRelays.Unlock()
+		testRelays.on[database] = slices.DeleteFunc(testRelays.on[database], func(other *EventStreamRelay) bool { return other == relay })
+	})
+}
+
 func newCountedRelay(t *testing.T, deps RelayDeps) (*EventStreamRelay, chan struct{}, *relaytest.Clock) {
 	t.Helper()
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := NewEventStreamRelay(deps, lifetime)
 	fake := relaytest.NewClock()
 	relay.clock = fake
+	wakeOnCommits(t, relay)
 	reads := make(chan struct{}, 1024)
 	relay.hooks.aroundPage = func() func() {
 		return func() { reads <- struct{}{} }
 	}
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.Returns(t, "the counted relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.Wait)
+		testwait.Returns(t, "the counted relay's generation goroutine to return once its lifetime ended", relay.Wait)
 	})
 	return relay, reads, fake
 }
@@ -274,7 +308,7 @@ func TestAWaitOnTheRelayNamesTheEventWriteThatHoldsTheHorizon(t *testing.T) {
 	reading := untilOn(t, relaytest.NewClock(), database, "nothing", func() bool { return true }).String()
 	for _, want := range []string{
 		"a client of the test's own database " + database.Pool.Config().ConnConfig.Database + " (",
-		fmt.Sprintf(", pid %d) whose transaction had stood for ", store.BackendPID(writer)),
+		fmt.Sprintf(", pid %d) whose transaction had stood for ", store.ConnForTest(writer).PgConn().PID()),
 	} {
 		if !strings.Contains(reading, want) {
 			t.Errorf("the wait's reading is %q, want %q in it", reading, want)
@@ -282,81 +316,36 @@ func TestAWaitOnTheRelayNamesTheEventWriteThatHoldsTheHorizon(t *testing.T) {
 	}
 }
 
-func recordRelayDials(relay *EventStreamRelay, deps RelayDeps) *relaytest.ListenerDials {
-	dials := &relaytest.ListenerDials{}
-	relay.dial = dials.Wrap(deps.Pool.Listener)
-	return dials
-}
-
-func relayBackends(t *testing.T, database *store.Store, dials *relaytest.ListenerDials) []int32 {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select pid from pg_stat_activity where pid = any($1) order by pid`, dials.PIDs())
-	if err != nil {
-		t.Fatalf("read the backends of the relay's listener connections: %v", err)
-	}
-	connected, err := pgx.CollectRows(rows, pgx.RowTo[int32])
-	if err != nil {
-		t.Fatalf("read the backends of the relay's listener connections: %v", err)
-	}
-	return connected
-}
-
-func waitRelayStopped(t *testing.T, database *store.Store, relay *EventStreamRelay, dials *relaytest.ListenerDials, when string) {
+func waitRelayStopped(t *testing.T, relay *EventStreamRelay, when string) {
 	t.Helper()
 	testwait.Returns(t, "every goroutine of the relay to return "+when, relay.running.Wait)
-	for _, conn := range dials.Dialed() {
-		if !conn.IsClosed() {
-			t.Fatalf("the relay's listener connection to backend %d is still open %s", conn.PgConn().PID(), when)
-		}
-	}
-	testwait.Until(t, "every backend of the relay's listener connections to exit "+when+" (the backends still connected)", func() ([]int32, bool) {
-		connected := relayBackends(t, database, dials)
-		return connected, len(connected) == 0
-	})
 }
 
-// TestEventStreamRelayReadsNothingWithoutASubscriber: a process nobody streams from holds no
-// LISTEN connection for the event log and reads none of it, before its first stream and after its
-// last one closes. A relay that kept running after its last subscriber left would read the log
-// after every commit until the process exited.
+// TestEventStreamRelayReadsNothingWithoutASubscriber: a process nobody streams from reads
+// none of the event log, before its first stream and after its last one closes. A relay that kept
+// running after its last subscriber left would read the log after every commit until the process
+// exited.
 func TestEventStreamRelayReadsNothingWithoutASubscriber(t *testing.T) {
 	t.Parallel()
 	database := openRelayLog(t)
-	deps := newRelayDeps(t, database)
-	relay, reads, fake := newCountedRelay(t, deps)
-	dials := recordRelayDials(relay, deps)
-	commit := func() {
+	relay, reads, fake := newCountedRelay(t, newRelayDeps(t, database))
+	idle := func(when string) {
 		t.Helper()
 		for range 3 {
 			commitHorizonEvent(t.Context(), t, database)
 		}
-	}
-	idle := func(when string) {
-		t.Helper()
-		dialed := len(dials.Dialed())
-		commit()
 		if count := len(reads); count != 0 {
 			t.Fatalf("the relay read the event log %d times %s", count, when)
 		}
-		if got := len(dials.Dialed()); got != dialed {
-			t.Fatalf("the relay dialed %d listener connections %s, want none", got-dialed, when)
-		}
-		if backends := relayBackends(t, database, dials); len(backends) != 0 {
-			t.Fatalf("the relay's listener connections hold backends %v %s, want none", backends, when)
-		}
 	}
 
-	if dialed := len(dials.Dialed()); dialed != 0 {
-		t.Fatalf("the relay dialed %d listener connections before anyone subscribed, want none", dialed)
-	}
 	idle("before anyone subscribed")
 
 	subscription, cancel, head := subscribeRelay(t, relay)
-	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", dials)
 	last := commitHorizonEvent(t.Context(), t, database)
 	receiveRelayedThroughOn(t, fake, database, subscription, head, last)
 	cancel()
-	waitRelayStopped(t, database, relay, dials, "after its last subscriber left")
+	waitRelayStopped(t, relay, "after its last subscriber left")
 	drainRelayReads(reads)
 
 	idle("after its last subscriber left")
@@ -368,14 +357,11 @@ func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 	t.Parallel()
 	const subscribers = 3
 	database := openRelayLog(t)
-	deps := newRelayDeps(t, database)
-	relay, reads, fake := newCountedRelay(t, deps)
-	dials := recordRelayDials(relay, deps)
+	relay, reads, fake := newCountedRelay(t, newRelayDeps(t, database))
 	subscriptions := make([]<-chan RelayedEvent, subscribers)
 	for index := range subscriptions {
 		subscriptions[index], _, _ = subscribeRelay(t, relay)
 	}
-	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", dials)
 	quietRelayReads(t, fake, relay, database, reads)
 
 	committed := commitHorizonEvent(t.Context(), t, database)
@@ -418,7 +404,7 @@ func TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent(t *tes
 // holding it stays open. That re-read asks only the horizon, on the horizon's own connections, and
 // reads the shared pool once the horizon has moved past the generation's cursor, so a gap a long
 // transaction holds open takes no connection a request needs. The reset check, a shared-pool
-// query, runs on the reads a notification wakes. Each fallback re-read is armed for its delay: the
+// query, runs on the reads a commit wakes. Each fallback re-read is armed for its delay: the
 // first delay, then each one doubled, while the horizon stands still.
 func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *testing.T) {
 	t.Parallel()
@@ -426,9 +412,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	deps := newRelayDeps(t, storetest.SecondProcess(t, database))
 	relay, reads, fake := newCountedRelay(t, deps)
 	held := reportRelayReads(relay)
-	dials := recordRelayDials(relay, deps)
 	subscription, _, opened := subscribeRelay(t, relay)
-	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", dials)
 	fake.MoveTo(t, "the relay's initial catch-up coalescing window", fake.Now().Add(relay.window()))
 	testwait.Receive(t, "the relay's initial catch-up read to finish", held)
 	quietRelayReads(t, fake, relay, database, reads)
@@ -470,69 +454,34 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	receiveRelayedThroughOn(t, fake, database, subscription, opened, high)
 }
 
-// TestEventStreamRelayCatchesUpWhenItsListenerReconnects covers the window a redial leaves: a
-// notification sent while the relay has no connection reaches nobody, and nothing sends it again.
-// What covers it is the catch-up the listener's onConnected runs after every LISTEN, from the
-// cursor the relay has published through rather than from the log's head -- a cursor reset there
-// would silently swallow exactly the events the window dropped from every open page's feed.
-func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
+// TestEventStreamRelayCatchesUpAtItsNextWake covers a commit that no wake follows, as where the
+// process's look at the log fails: the relay arms no timer of its own for it, and the next wake reads
+// from the cursor the relay has published through rather than from the log's head -- a cursor reset
+// there would silently swallow exactly those events from every open page's feed.
+func TestEventStreamRelayCatchesUpAtItsNextWake(t *testing.T) {
 	t.Parallel()
 	database := openRelayLog(t)
-	deps := newRelayDeps(t, database)
-	relay, _, fake := newCountedRelay(t, deps)
-	var down atomic.Bool
-	down.Store(true)
-	var dials relaytest.ListenerDials
-	relay.dial = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
-		if down.Load() {
-			return nil, errors.New("the listener has no connection")
-		}
-		return database.Pool.Listener(ctx)
+	relay, _, fake := newCountedRelay(t, newRelayDeps(t, database))
+	reads := reportRelayReads(relay)
+	subscription, _, _ := subscribeRelay(t, relay)
+	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up as it starts to leave no gap", func(read relayRead) bool {
+		return read.gap == GapNone
 	})
-	subscription, _, opened := subscribeRelay(t, relay)
 
-	committed := commitHorizonEvent(t.Context(), t, database)
-	backoff := fake.AwaitOneTimer(t, "the backoff the relay's listener waits after its dial failed")
-	if armed := fake.Armed(); len(armed) != 1 {
-		t.Fatalf("the relay had %v armed on its clock before it ever listened, want its listener's redial backoff alone", armed)
-	}
-	down.Store(false)
-	fake.MoveTo(t, "the backoff the relay's listener waits after its dial failed", backoff)
-	fake.AwaitArmedAt(t, "the catch-up the relay's redial wakes to wait its coalescing window", fake.Now().Add(relay.window()))
-	idle := backoff.Add(pglisten.DefaultListenIdle)
-	fake.AwaitArmedAt(t, "the redialed listener's wait for a notification, one idle period after its LISTEN", idle)
+	first, second := commitWithNoWake(t, database), commitWithNoWake(t, database)
+	requireRelayAsleep(t, relay, fake, "after two commits with no wake")
 	select {
 	case event := <-subscription:
-		t.Fatalf("the relay published event %d before its redial's catch-up read, while it had no listening connection", event.Event.ID)
+		t.Fatalf("the relay published event %d with no wake", event.Event.ID)
 	default:
 	}
-	fake.AwaitNoStatement(t, "the redial's catch-up coalescing window")
-	if armed, moved := fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-		window := now.Add(relay.window())
-		return window, slices.EqualFunc(armed, []time.Time{window, idle}, time.Time.Equal)
-	}); !moved {
-		t.Fatalf("the relay had %v armed on its clock as its redial's catch-up waited its %s coalescing window, want that window and its listener's wait for a notification until %v alone: "+
-			"a timer it armed while it had no connection reads the log by itself, a poll", armed, relay.window(), idle)
-	}
-	receiveRelayedThroughOn(t, fake, database, subscription, opened, committed)
 
-	dialed := dials.Dialed()
-	if len(dialed) == 0 {
-		t.Fatal("the relay published with no listener connection dialed")
+	relay.Wake()
+	for _, want := range []int64{first, second} {
+		if got := receiveRelayedOn(t, fake, database, subscription).Event.ID; got != want {
+			t.Fatalf("the relay published event %d at its next wake, want %d", got, want)
+		}
 	}
-	listening := dialed[len(dialed)-1].PgConn().PID()
-	var terminated bool
-	if err := database.Pool.QueryRow(context.Background(), `select pg_terminate_backend($1)`, int32(listening)).Scan(&terminated); err != nil || !terminated {
-		t.Fatalf("terminate the relay's LISTEN backend, pid %d: terminated %t (%v), want true", listening, terminated, err)
-	}
-	again := fake.AwaitOneTimer(t, "the backoff the relay's listener waits after its connection was terminated")
-	fake.MoveTo(t, "the backoff the relay's listener waits after its connection was terminated", again)
-	testwait.Until(t, "the relay to redial after its connection was terminated", func() (int, bool) {
-		n := len(dials.Dialed())
-		return n, n > len(dialed)
-	})
-	next := commitHorizonEvent(t.Context(), t, database)
-	receiveRelayedThroughOn(t, fake, database, subscription, committed, next)
 }
 
 // TestEventStreamRelayRecoversWhenTheEventLogIsReset: the browser suite empties the event log
@@ -549,9 +498,7 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 	t.Parallel()
 	database := openRelayLog(t)
-	deps := newRelayDeps(t, database)
-	relay, _, fake := newCountedRelay(t, deps)
-	dials := recordRelayDials(relay, deps)
+	relay, _, fake := newCountedRelay(t, newRelayDeps(t, database))
 	subscription, _, opened := subscribeRelay(t, relay)
 
 	committed := commitHorizonEvent(t.Context(), t, database)
@@ -565,7 +512,7 @@ func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 		t.Fatalf("event %d committed after the reset is not below the pre-reset %d: the reset reused no id, so this test proves nothing", refilled, committed)
 	}
 
-	requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t, fake, database, relay, dials, subscription, refilled, "the reset")
+	requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t, fake, database, relay, subscription, refilled, "the reset")
 }
 
 func TestAnObservationBegunBeforeAResetTheRelayFoundIsNotRecorded(t *testing.T) {
@@ -626,7 +573,7 @@ func TestAnObservationBegunBeforeAResetTheRelayFoundIsNotRecorded(t *testing.T) 
 	}
 }
 
-func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay, dials *relaytest.ListenerDials, subscription <-chan RelayedEvent, refilled int64, what string) {
+func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay, subscription <-chan RelayedEvent, refilled int64, what string) {
 	t.Helper()
 	var receipt relayReceipt
 	untilOn(t, fake, database, "the end of the subscription open across "+what+", whose reader waits on a stream whose next frame can only lie", func() bool {
@@ -641,7 +588,7 @@ func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake 
 	if receipt.open {
 		t.Fatalf("the relay published event %d into a subscription open across %s", receipt.event.Event.ID, what)
 	}
-	waitRelayStopped(t, database, relay, dials, "after "+what+" ended its generation")
+	waitRelayStopped(t, relay, "after "+what+" ended its generation")
 
 	reopened, _, head := subscribeRelay(t, relay)
 	if head != refilled {

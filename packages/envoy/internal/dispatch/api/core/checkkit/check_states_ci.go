@@ -163,11 +163,6 @@ func CiRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 		}
 	}
 	slices.SortFunc(head.Runs, func(a, b cichecks.Run) int { return cmp.Compare(a.ID, b.ID) })
-	for key := range record.TrimmedSuites() {
-		if id, err := strconv.ParseInt(key, 10, 64); err == nil {
-			head.HeldSuites[id] = true
-		}
-	}
 	for key, facts := range record.SuiteFacts {
 		id, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {
@@ -189,7 +184,7 @@ func CiRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 	return head
 }
 func verifiedCIRecord(state *cistore.State) bool {
-	return !state.Overflowed && state.RunsWhole && state.SettledHash != "" && state.SettledHash == state.Hash()
+	return !state.Overflowed && state.RunsWhole && state.VerifiedSettlementStands()
 }
 func listenerAbsenceVerified(reads []ciRecordRead) bool {
 	if len(reads) == 0 {
@@ -229,8 +224,8 @@ func ciRecordedRun(key string, check cistore.Check) cichecks.Run {
 	return run
 }
 
-func bridgeUnreadCase(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, words LineWords, unreadCase string) CheckStateCI {
-	return CheckStateCI{Ci: CiUnconcluded(check, name, &at, model.CIStateUnread, unreadCase, detail, words)}
+func bridgeUnreadCase(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, unreadCase string) CheckStateCI {
+	return CheckStateCI{Ci: CiUnconcluded(check, name, &at, model.CIStateUnread, unreadCase, detail)}
 }
 
 func recordedStart(started string, observed time.Time) time.Time {

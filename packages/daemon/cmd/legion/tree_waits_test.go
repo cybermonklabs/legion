@@ -24,6 +24,7 @@ func TestTreeWaits(t *testing.T) {
 		name, deps, mergeable, apps, status, want, evidence, pr string
 	}{
 		{"blocked", `["EX-3"]`, "true", "41", "queued", "recorded_prerequisites_open", "dispatch://EX-3", ""},
+		{"needs-blocked", `["EX-3"]`, "true", "41", "queued", "recorded_prerequisites_open", "dispatch://EX-3", ""},
 		{"conflict", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7"},
 		{"required", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
 		{"waiting", `[]`, "true", "41", "waiting", "required_check_pending", "", "https://github.com/example/project/pull/7"},
@@ -43,6 +44,10 @@ func TestTreeWaits(t *testing.T) {
 			if strings.HasPrefix(row.name, "sha256-") {
 				head = strings.Repeat("a", 64) // a pull request of a SHA-256 repository
 			}
+			waitsIn := "blocked_by"
+			if strings.HasPrefix(row.name, "needs-") {
+				waitsIn = "needs"
+			}
 			extra := ""
 			total := "1"
 			if row.name == "ambiguous" {
@@ -54,7 +59,7 @@ func TestTreeWaits(t *testing.T) {
 [ "$1" = api ] && [ "$2" = --path ] && [ "$#" = 3 ] || exit 3
 case "$3" in
   /api/v2/issues/EX-1\?exclude=artifacts) echo '{"key":"EX-1","parent":null}' ;;
-  /api/v2/issues/EX-2\?exclude=artifacts) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","blocked_by":` + row.deps + `,"resolved_repo":"example/project","external_links":[{"url":"https://github.com/example/project/pull/10","kind":"url"}]}' ;;
+  /api/v2/issues/EX-2\?exclude=artifacts) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","` + waitsIn + `":` + row.deps + `,"resolved_repo":"example/project","external_links":[{"url":"https://github.com/example/project/pull/10","kind":"url"}]}' ;;
   /api/v2/issues/EX-3\?exclude=artifacts) echo '{"key":"EX-3","status":"testing"}' ;;
   /api/v2/comments/ace2045a-ae93-4318-ae9a-e76a567631a1) echo '{"id":"ace2045a-ae93-4318-ae9a-e76a567631a1","issue_key":"EX-2","body":"Deliver a result","deleted_at":null,"replies":[]}' ;;
   *) exit 1 ;;
@@ -130,8 +135,8 @@ func TestTreeWaitsScope(t *testing.T) {
 printf '%s\n' "$3" >> reads
 case "$3" in
   /api/v2/issues/EX-1\?exclude=artifacts) echo '{"key":"EX-1","parent":null}' ;;
-  /api/v2/issues/EX-2\?exclude=artifacts) echo '{"key":"EX-2","parent":` + row.parent + `,"status":"in_progress","blocked_by":[]}' ;;
-  /api/v2/issues/EX-3\?exclude=artifacts) echo '{"key":"EX-3","parent":"EX-1","status":"todo","blocked_by":["EX-2"]}' ;;
+  /api/v2/issues/EX-2\?exclude=artifacts) echo '{"key":"EX-2","parent":` + row.parent + `,"status":"in_progress","needs":[]}' ;;
+  /api/v2/issues/EX-3\?exclude=artifacts) echo '{"key":"EX-3","parent":"EX-1","status":"todo","needs":["EX-2"]}' ;;
   /api/v2/comments/` + id + `) echo '{"id":"` + id + `","issue_key":"` + row.noteIssue + `","body":"Deliver a result","deleted_at":` + row.deleted + `,"replies":[]}' ;;
   *) exit 1 ;;
 esac

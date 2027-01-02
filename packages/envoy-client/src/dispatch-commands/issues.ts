@@ -5,13 +5,15 @@ import type {
   Issue,
   IssueComponents,
   IssueComponentsInput,
-  IssueDetails,
   IssueRouteStatus,
   IssueSummary,
   SearchResultKind,
 } from "@legion/contracts";
-import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
+import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
+import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
+import { goTrimSpace } from "@legion/contracts/go-blank";
+import { ownRepoLabel, repoLabelKey } from "@legion/contracts/own-repo-label";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
   AnswerCut,
@@ -19,18 +21,22 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  type IssueWith,
   writeOutcomeUnknown,
 } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
 import { pageSummaryText, searchAnswer } from "../search-answer";
+import { overCountMessage, ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { printsJson } from "./as-of";
 
 import {
   type CommandContext,
   type DispatchToolResult,
+  type DryRunContext,
+  type DryRunVerdict,
   defined,
   optionalBoolean,
   optionalComponents,
@@ -49,6 +55,7 @@ import {
   dispatchAnswered,
   refusalWithCode,
   searchNotRun,
+  unansweredDryRun,
   unsettledWithAccount,
   withAccount,
   writeMayHaveLanded,
@@ -63,15 +70,90 @@ import {
 } from "./older-server";
 import {
   claimText,
-  holdsSession,
   type LiveAgents,
   liveAgents,
   priorityText,
   progressText,
   routeText,
+  sessionsOf,
 } from "./render-issue";
 import { notSubscribed, withWriteRecipients } from "./results";
 import { checkStatusChange, issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
+
+const labelKey = (label: string) => repoLabelKey(goTrimSpace(label));
+
+const canBeOwnLabel = (key: string) => /^repo:[^/]+\/[^/]+$/.test(key);
+
+function labelProblems(labels: readonly string[], isExempt: (key: string) => boolean): string[] {
+  const flag = fieldFlag("dispatch_issue_update", "labels");
+  const others = labels.flatMap((label, index) =>
+    isExempt(labelKey(label)) ? [] : [{ text: goTrimSpace(label), item: `${flag}[${index}]` }]
+  );
+  return [
+    ...others.flatMap(({ text, item }) => {
+      if (text === "") return [`${item} must not be blank`];
+      if (text.length <= ISSUE_LABEL_MAX) return [];
+      return [`${item} ${overCapMessage(text.length, ISSUE_LABEL_MAX)}`];
+    }),
+    ...(others.length > MAX_ISSUE_LABELS
+      ? [overCountMessage(flag, others.length, MAX_ISSUE_LABELS)]
+      : []),
+  ];
+}
+
+function replacedLabelsRefusal(
+  issue: Pick<IssueWith, "labels" | "external_links">,
+  labels: readonly string[]
+): ToolInputError | undefined {
+  const own = ownRepoLabel(issue.labels ?? [], issue.external_links ?? []);
+  const problems = labelProblems(labels, (key) => key === own);
+  return problems.length === 0 ? undefined : new ToolInputError("dispatch_issue_update", problems);
+}
+
+function unreadIssueVerdict(
+  context: DryRunContext,
+  labels: readonly string[],
+  error: unknown
+): DryRunVerdict {
+  const unread = (then: string) =>
+    unansweredDryRun(context, `read ${stringArg(context.args, "issue")}`, messageFor(error), then);
+  const refused = (problems: readonly string[]): DryRunVerdict => ({
+    kind: "refused",
+    refusal: new ToolInputError(context.tool, problems),
+  });
+  const certain = labelProblems(labels, canBeOwnLabel);
+  if (certain.length > 0) {
+    return refused([
+      ...certain,
+      unread(
+        "It checked no repo:owner/name label, since the issue's own is exempt from the limits."
+      ),
+    ]);
+  }
+  const fitsAsOwn = labels
+    .map(labelKey)
+    .find((own) => canBeOwnLabel(own) && labelProblems(labels, (key) => key === own).length === 0);
+  return fitsAsOwn === undefined
+    ? refused([unread("The call refuses these labels, since it exempts one repo: label at most.")])
+    : {
+        kind: "passed",
+        warning: `dispatch: warning: ${unread(`The call refuses these labels unless ${fitsAsOwn} is the issue's own repository label.`)}`,
+      };
+}
+
+export async function issueUpdateDryRun(context: DryRunContext): Promise<DryRunVerdict> {
+  const { args, client } = context;
+  const labels = optionalStringArray(args, "labels") ?? [];
+  if (labelProblems(labels, () => false).length === 0) return { kind: "passed" };
+  let issue: IssueWith;
+  try {
+    issue = await client().getIssue(stringArg(args, "issue"), []);
+  } catch (error) {
+    return unreadIssueVerdict(context, labels, error);
+  }
+  const refusal = replacedLabelsRefusal(issue, labels);
+  return refusal === undefined ? { kind: "passed" } : { kind: "refused", refusal };
+}
 
 function componentsChange(input: IssueComponentsInput, after: IssueComponents): string {
   switch (input.mode) {
@@ -98,7 +180,7 @@ function linksWithout<Link extends { readonly url: string }>(
   return remaining;
 }
 
-function issueRevisionFence(issueKey: string, before: IssueDetails): number {
+function issueRevisionFence(issueKey: string, before: IssueWith): number {
   if (Number.isSafeInteger(before.last_seq) && before.last_seq >= 1) return before.last_seq;
   throw new Error(
     `Dispatch read ${issueKey} without a valid last_seq. Nothing was sent. Upgrade the server or use ${fieldFlag("dispatch_issue_update", "expected_sequence")} from your own read.`
@@ -298,13 +380,16 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     ? [...new Set(args.external_links as string[])]
     : undefined;
   const removeExternalLink = optionalString(args, "remove_external_link");
-  const options = issueStatusOptionsOf(args);
+  const option = issueStatusOptionsOf(args).at(0);
   if (args["ended"] === true) {
     return await endedCloseCommand(context, issueKey, reason, expectedSequence);
   }
-  let before: IssueDetails;
+  let before: IssueWith & Partial<IssueWith<"children">>;
   try {
-    before = await client.getIssue(issueKey);
+    before =
+      option === undefined
+        ? await client.getIssue(issueKey, [])
+        : await client.getIssue(issueKey, ["children"]);
   } catch (error) {
     throw refusalWithCode(error);
   }
@@ -328,8 +413,12 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
     );
   }
-  const issuesBefore =
-    options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
+  const labelsRefusal = replacedLabelsRefusal(before, labels ?? []);
+  if (labelsRefusal !== undefined) throw labelsRefusal;
+  const childrenChange =
+    option === undefined
+      ? undefined
+      : { option, issuesBefore: await issuesBeforeStatusChange(client, before, option) };
   const linked = existingLinks.map((link) => link.url);
   const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
   const sentLinks =
@@ -348,7 +437,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   // A fold posts no reason message ahead of its write, so only a close that posts one is checked
   // first. A fold never comes with include_children or unlink_children: the command refuses that.
   if (reason !== undefined && foldedInto === undefined) {
-    await checkStatusChange(context, options, closeBasis);
+    await checkStatusChange(context, option, closeBasis);
     try {
       const message = await client.message(issueKey, { body: reason, actor });
       closingNote = {
@@ -371,8 +460,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       throw withAccount(error, told);
     }
   }
-  if (issuesBefore !== undefined) {
-    return statusChangeCommand(context, before, options, issuesBefore, closingNote);
+  if (childrenChange !== undefined) {
+    return statusChangeCommand(context, before, childrenChange, closingNote);
   }
   const rank =
     rankBefore === undefined && rankAfter === undefined
@@ -792,10 +881,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   if (printsJson(args)) {
     return { text: JSON.stringify(listing), details: listing };
   }
-  const agents = await liveAgents(
-    client,
-    issues.some((row) => holdsSession(row.claim))
-  );
+  const agents = await liveAgents(client, sessionsOf(issues.map((row) => row.claim?.actor)));
   const isPartial = offset !== 0 || issues.length !== total;
   const showing = !isPartial
     ? ""

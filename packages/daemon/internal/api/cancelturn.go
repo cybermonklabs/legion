@@ -32,7 +32,7 @@ type CancelTurnRequest struct {
 	Turn string `json:"turn,omitempty"`
 }
 
-// CancelTurnResponse says whether the turn was cancelled. False means that it had ended already.
+// CancelTurnResponse says whether the turn was cancelled. False means that this turn does not run.
 type CancelTurnResponse struct {
 	Cancelled bool `json:"cancelled"`
 }
@@ -98,7 +98,7 @@ func (s *server) refuseOrder(w http.ResponseWriter, r *http.Request, m *supervis
 	case errors.Is(err, runtime.ErrOrderNotTaken):
 		code, message = orderNotTaken, fmt.Sprintf("the launcher of %s does not take this order, and nothing of the agent changed. %s", token, op.reaches)
 	case errors.As(err, &refused) && refused.Code == shimwire.OrderBusy:
-		code, message = claimInATurn, fmt.Sprintf("%s: %s. Wait until that turn has ended, or cancel it, and ask again", token, refused.Message)
+		code, message = claimInATurn, fmt.Sprintf("%s: %s. %s", token, refused.Message, s.waysOutOfTheTurn(token))
 	case errors.As(err, &refused) && refused.Code == shimwire.OrderStale:
 		message = fmt.Sprintf("%s moved while the request was made, and nothing of it changed. %s. %s", token, op.reaches, askAgainLater)
 	default:
@@ -106,4 +106,13 @@ func (s *server) refuseOrder(w http.ResponseWriter, r *http.Request, m *supervis
 	}
 	s.log.Warn("api: an agent did not follow an order of the controller", "claim", token, "order", op.name, "code", code, "error", err)
 	s.writeFailure(w, r, http.StatusConflict, code, message)
+}
+
+func (s *server) waysOutOfTheTurn(token claim.Token) string {
+	turn := s.agentOrders.OpenTurn(token)
+	if turn == "" {
+		return "Wait until that turn has ended, and ask again"
+	}
+	return fmt.Sprintf("Turn %s runs. Wait until it has ended, or cancel it with `legion controller cancel-turn --claim %s --turn %s`, and ask again",
+		turn, token, turn)
 }

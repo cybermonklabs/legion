@@ -124,7 +124,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 			runs := newTaskwayRuns()
 			runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: r.project,
-				outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true }}
+				outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: everyRoleOnClaudeCode}
 			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
 				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"},
 				Launches: []dispatch.WorkflowLaunch{{Number: first.Launch, Session: c.Session,
@@ -167,7 +167,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 				t.Fatalf("old recovery remains: pending=%+v ended=%+v", got.Pending, got.EndedWork)
 			}
 			var sent []notify.Message
-			notices := newTaskwayNotices(registry, taskway.NewAgents(), st, board, givesWork, func(_ context.Context, message notify.Message) error { sent = append(sent, message); return nil }, "LEGION", time.Now, quietLogger())
+			notices := newTaskwayNotices(registry, st, board, givesWork, nobodyWaits, func(_ context.Context, message notify.Message) error { sent = append(sent, message); return nil }, "LEGION", time.Now, quietLogger())
 			notices.pass(ctx)
 			if len(sent) != 1 || sent[0].Target != second.Session {
 				t.Fatalf("launch 2 has no due notice: %+v", sent)

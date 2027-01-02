@@ -47,18 +47,17 @@ func bodyBesideIDAndTime(response *httptest.ResponseRecorder, id string) string 
 // every public project; alice owns VAULT.
 //
 // The searches of one read go out searchesAtOnce at a time. That is below the server's meaning slots
-// (core.DefaultMeaningSlots), so no search waits for another's, and three searches with their
-// helpers and the writes of their records stay within one slot of the test connection budget
-// (testdb.SlotConnections). One form alone filters, so the server's one place for a filtered search
-// is free when it asks.
+// (core.DefaultMeaningSlots), so no search waits for another's. The connections of two searches and
+// those that the server keeps open beside them stay within one slot of the test connection budget
+// (testdb.SlotConnections); those of three do not. One form alone filters, so the server's one place
+// for a filtered search is free when it asks.
 func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	t.Parallel()
 	const alice, bob, rita = "alice", "bob", "rita@example.com"
 	f := testserver.SeedProjectAccess(t, true)
 	deps := api.ServerDepsForTest(f.Served)
 	testserver.SeedMember(t, f.Database, *deps, rita, "restricted", "OPEN")
-	apitest.SeedExec(t, f.Database, "the meaning vector fill done",
-		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, f.Database)
 	deps.MeaningVectorArms = true
 	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
 	graphs(t, f.Database)
@@ -80,7 +79,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		{testserver.WithAsOf(t, "/api/v1/search/results"+word+"&kind=issue", f.Cut), false},
 	}
 	type answer struct{ body, degraded string }
-	const searchesAtOnce = 3
+	const searchesAtOnce = 2
 	read := func(login string, readsVault bool) []answer {
 		t.Helper()
 		next := make(chan int, len(forms))
@@ -113,8 +112,8 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 				if shape != searchkit.SearchShapeNoneForTest {
 					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, searchkit.SearchShapeNoneForTest)
 				}
-			} else if !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
-				t.Fatalf("%s as %s ran as %q, want the arms over meaning_vectors", form.target, login, shape)
+			} else {
+				requireVectorArms(t, form.target, shape, true)
 			}
 		}
 		return answers
@@ -212,7 +211,7 @@ func TestAWalkAfterItsPartitionIsDetachedIsNotCurrent(t *testing.T) {
 	search := vectorPartsTx(t, db, "set local enable_sort = off", "select 1 from pg_class limit 1")
 	walk := func(tx pgx.Tx, project string) (bool, []string) {
 		t.Helper()
-		return vectorPartsRun(t, tx, vectorPartsItem(t, arm, searchkit.MeaningWalkItemForTest, "", vectorPartsModel, vectorPartsWalk(project, 10)...))
+		return vectorPartsRun(t, tx, vectorPartsItem(t, arm, searchkit.MeaningWalkItemForTest, vectorPartsModel, vectorPartsWalk(project, 10)...))
 	}
 	control := vectorPartsTx(t, db, "set local enable_sort = off")
 	if current, found := walk(control, "VLKA"); !current || !slices.Equal(found, []string{"VLKA-1"}) {
@@ -256,8 +255,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 	deps := api.ServerDepsForTest(f.Served)
 	deps.MeaningVectorArms = true
 	deps.Embedder.(*apitest.FakeEmbedder).Vectors[words] = apitest.QueryVector()
-	apitest.SeedExec(t, f.Database, "the meaning vector fill done",
-		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, f.Database)
 	apitest.SeedExec(t, f.Database, "take away the vectors of no issue", `delete from embeddings where kind = 'issue' and text_snapshot = 'an issue vector of VAULT'`)
 	apitest.SeedExec(t, f.Database, "label VAULT-1's vector", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id = 'VAULT-1'`)
 	ensure := func(t *testing.T) {
@@ -321,7 +319,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 				ensure(t)
 			}
 			target := "/api/v1/search/results?limit=50&q=" + words + row.narrowed
-			f.Served.ForceMeaningVectorWalk = row.walk
+			f.Served.Hooks.ForceMeaningVectorWalk = row.walk
 			before := read(t, target, row.login)
 			if before.degraded != "" || (len(before.vault) == 0) != (row.login == "bob") {
 				t.Fatalf("control: before the move the search finds %q of VAULT, marked %q", before.vault, before.degraded)
@@ -332,9 +330,9 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 
 			ended, atItsItem := 0, row.atItsItem != ""
 			moved := make(chan error, 1)
-			f.Served.MeaningQueueHelpers, f.Served.MeaningArmsAcquire = 1, time.Minute
-			f.Served.MeaningFirstHelperOffShared, f.Served.MeaningConn0OffShared = !atItsItem, atItsItem
-			f.Served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			f.Served.Hooks.MeaningQueueHelpers, f.Served.MeaningArmsAcquire = 1, time.Minute
+			f.Served.Hooks.MeaningFirstHelperOffShared, f.Served.Hooks.MeaningConn0OffShared = !atItsItem, atItsItem
+			f.Served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 				if ended > 0 || (core.MeaningItemSeenRoleForTest(&seen) == searchkit.MeaningFirstHelperForTest) != atItsItem {
 					return nil
 				}
@@ -368,8 +366,8 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 				return nil
 			}
 			after := read(t, target, row.login)
-			f.Served.MeaningQueueHelpers, f.Served.MeaningArmsAcquire, f.Served.BeforeMeaningItem = 0, 0, nil
-			f.Served.MeaningFirstHelperOffShared, f.Served.MeaningConn0OffShared, f.Served.ForceMeaningVectorWalk = false, false, false
+			f.Served.Hooks.MeaningQueueHelpers, f.Served.MeaningArmsAcquire, f.Served.Hooks.BeforeMeaningItem = 0, 0, nil
+			f.Served.Hooks.MeaningFirstHelperOffShared, f.Served.Hooks.MeaningConn0OffShared, f.Served.Hooks.ForceMeaningVectorWalk = false, false, false
 			if ended != 1 {
 				t.Fatalf("control: %d sessions ended under the search, want its reader's", ended)
 			}

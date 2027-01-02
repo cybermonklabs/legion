@@ -4,9 +4,11 @@
 import {
   discardPending,
   dismissBanner,
+  offerReload,
   openWithFloats,
   openWithRefusedMoves,
   refuseChanges,
+  refuseStartNext,
   reloadWithBanner,
   routeFloats,
   updateBanner,
@@ -222,24 +224,23 @@ async function withTable(
     const page = await context.newPage();
     await routeFloats(page, refused);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await offerReload(page);
     await read(page, refused, other);
   } finally {
     await context.close();
   }
 }
 
+// SLOW(>=2s): the foot settled at two sizes in each of four sets of floats.
 test("the floats leave the foot of the issues table clear with the selection bar hidden @foot", async ({
   blockState,
   browser,
 }) => {
   await withTable(browser, await blockState(listsSeed), async (page, refused) => {
-    const { select, toolbar, toStart } = tableControls(page);
+    const { toolbar, toStart } = tableControls(page);
     await readEverySize(page, "issues-table", ["banner"]);
     await toStart();
-    await select(refused).check();
-    await toolbar.getByRole("button", { name: "Take out of epic" }).click({ timeout: 5_000 });
-    await expect(pendingWrites(page)).toContainText(refused);
+    await refuseStartNext(page, refused);
     await toolbar.getByRole("button", { name: "Clear selection" }).click({ timeout: 5_000 });
     await expect(toolbar).toHaveCount(0);
     await readEverySize(page, "issues-table", ["pending", "banner"]);
@@ -250,33 +251,32 @@ test("the floats leave the foot of the issues table clear with the selection bar
   });
 });
 
+// SLOW(>=2s): the foot settled at two sizes before and after a refused write.
 test("the floats leave the foot of the issues table clear with the selection bar and the update banner shown @foot", async ({
   blockState,
   browser,
 }) => {
   await withTable(browser, await blockState(listsSeed), async (page, refused, other) => {
-    const { select, toolbar, toStart } = tableControls(page);
+    const { select, toStart } = tableControls(page);
     await select(refused).check();
     await readEverySize(page, "issues-table", ["banner", "bar"]);
     await toStart();
-    await toolbar.getByRole("button", { name: "Take out of epic" }).click({ timeout: 5_000 });
-    await expect(pendingWrites(page)).toContainText(refused);
+    await refuseStartNext(page, refused);
     await select(refused).setChecked(false);
     await select(other).check();
     await readEverySize(page, "issues-table", ["pending", "banner", "bar"]);
   });
 });
 
+// SLOW(>=2s): the foot settled at two sizes before and after a refused write is discarded.
 test("the floats leave the foot of the issues table clear with the selection bar shown and the update banner dismissed @foot", async ({
   blockState,
   browser,
 }) => {
   await withTable(browser, await blockState(listsSeed), async (page, refused, other) => {
-    const { select, toolbar } = tableControls(page);
+    const { select } = tableControls(page);
     await dismissBanner(page);
-    await select(refused).check();
-    await toolbar.getByRole("button", { name: "Take out of epic" }).click({ timeout: 5_000 });
-    await expect(pendingWrites(page)).toContainText(refused);
+    await refuseStartNext(page, refused);
     await select(refused).setChecked(false);
     await select(other).check();
     await readEverySize(page, "issues-table", ["pending", "bar"]);
@@ -299,8 +299,8 @@ test("both floats leave the foot of the Board clear on a phone and wide desktop 
       path: "/projects/CORE/issues",
       ready: async () => {
         await expect(
-          board.getByRole("article").filter({ hasText: "Filler issue number 39" })
-        ).toHaveCount(1);
+          board.getByRole("article").filter({ hasText: "Filler issue number" }).first()
+        ).toBeVisible();
       },
       first: async () => {
         await page.getByRole("button", { name: "Board" }).click();
@@ -945,9 +945,7 @@ test("a float that shows for a moment moves no content when it goes @foot", asyn
         );
       }
       await toStart();
-      await select(refused).check();
-      await toolbar.getByRole("button", { name: "Take out of epic" }).click({ timeout: 5_000 });
-      await expect(pendingWrites(page)).toContainText(refused);
+      await refuseStartNext(page, refused);
       await toolbar.getByRole("button", { name: "Clear selection" }).click({ timeout: 5_000 });
       await expect(toolbar).toHaveCount(0);
       await expectStillWhenItGoes(

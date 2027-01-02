@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,11 +40,11 @@ type depthOfLists struct {
 	past      int
 }
 
-var depthsOfLists = map[core.SearchKeywordListsForTest]depthOfLists{
+var depthsOfLists = map[searchkit.SearchKeywordLists]depthOfLists{
 	kindLists: {crowd: contracts.SearchKindDepth + 1, past: contracts.SearchKindDepth + 10,
 		reachable: map[string]int{hiddenRowsWide: contracts.SearchKindDepth, hiddenRowsNarrow: contracts.SearchKindDepth}},
-	oneList: {crowd: searchkit.SearchKeywordListScanForTest + 1, past: core.SearchKeywordListRows + 1,
-		reachable: map[string]int{hiddenRowsWide: core.SearchKeywordListRows, hiddenRowsNarrow: contracts.SearchKindDepth}},
+	oneList: {crowd: searchkit.SearchKeywordListScanForTest + 1, past: searchkit.SearchKeywordListRows + 1,
+		reachable: map[string]int{hiddenRowsWide: searchkit.SearchKeywordListRows, hiddenRowsNarrow: contracts.SearchKindDepth}},
 }
 
 type depthWorld struct {
@@ -57,7 +57,7 @@ type depthWorld struct {
 	hidden   map[string]bool
 	crowd    map[string][]string
 	paths    map[string]int
-	lists    core.SearchKeywordListsForTest
+	lists    searchkit.SearchKeywordLists
 }
 
 func depthFilled(t *testing.T, key string, extra func(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps)) storetest.Filled {
@@ -81,13 +81,13 @@ func depthFilled(t *testing.T, key string, extra func(t *testing.T, handler http
 	}}
 }
 
-func newDepthWorld(t *testing.T, side string, filled storetest.Filled, lists core.SearchKeywordListsForTest) *depthWorld {
+func newDepthWorld(t *testing.T, side string, filled storetest.Filled, lists searchkit.SearchKeywordLists) *depthWorld {
 	t.Helper()
 	database := storetest.OpenFilled(t, filled)
 	return depthWorldOn(t, side, database, testserver.TestServerOptions{}, lists)
 }
 
-func depthWorldOn(t *testing.T, side string, database *store.Store, options testserver.TestServerOptions, lists core.SearchKeywordListsForTest) *depthWorld {
+func depthWorldOn(t *testing.T, side string, database *store.Store, options testserver.TestServerOptions, lists searchkit.SearchKeywordLists) *depthWorld {
 	t.Helper()
 	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	options.Store, options.Embedder, options.SearchItemsWorkerRuns = database, hiddenRowsEmbedder{}, true
@@ -140,6 +140,7 @@ func (w *depthWorld) postCrowd(t *testing.T, project, name string) []string {
 
 func seedDepthCrowd(t *testing.T, database *store.Store, host, name string) []string {
 	t.Helper()
+	withoutListsAndThreads(t, database)
 	count := depthsOfLists[oneList].crowd
 	rows, err := database.Pool.Query(t.Context(), `
 		insert into comments (issue_key, author, body)
@@ -215,7 +216,7 @@ func (w *depthWorld) search(t *testing.T, target depthTarget) depthAnswer {
 	var answer depthAnswer
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target.target, "/api/v2/") {
-		page := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 		results, answer.total, answer.reachable, answer.capped, answer.degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -238,7 +239,7 @@ type depthTarget struct{ target, path string }
 func depthTargets(query, suffix string) []depthTarget {
 	var targets []depthTarget
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		every := fmt.Sprintf("%s?q=%s%s&limit=%d", route, query, suffix, apiMoveSearch.SearchMaxLimitForTest)
+		every := fmt.Sprintf("%s?q=%s%s&limit=%d", route, query, suffix, search.SearchMaxLimitForTest)
 		targets = append(targets, depthTarget{every, hiddenRowsWide}, depthTarget{every + hiddenRowsSince(route), hiddenRowsNarrow})
 	}
 	return targets
@@ -251,7 +252,7 @@ type depthStep struct {
 	crowds        []string
 }
 
-func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep, lists core.SearchKeywordListsForTest) {
+func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep, lists searchkit.SearchKeywordLists) {
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		fixture := depthWorldOn(t, "fixture", options.Store, options, lists)
 		twinDatabase := storetest.OpenFilled(t, filled)
@@ -376,7 +377,7 @@ func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepthOnTheOneKeywordList(t *testing
 	hiddenRowsTakeNoPlaceInTheKeywordDepth(t, oneList)
 }
 
-func hiddenRowsTakeNoPlaceInTheKeywordDepth(t *testing.T, lists core.SearchKeywordListsForTest) {
+func hiddenRowsTakeNoPlaceInTheKeywordDepth(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	crowd := depthsOfLists[lists].crowd
 	filled := depthFilled(t, fmt.Sprintf("the depth fixture with REVK's readable crowd of %d (TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth)", crowd),
@@ -425,7 +426,7 @@ func TestACrowdMadeReadableFillsAKindsKeywordDepthOnTheOneKeywordList(t *testing
 	aCrowdMadeReadableFillsTheKeywordDepth(t, oneList)
 }
 
-func aCrowdMadeReadableFillsTheKeywordDepth(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aCrowdMadeReadableFillsTheKeywordDepth(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	depth := depthsOfLists[lists]
 	w := newDepthWorld(t, "control", depthFilled(t, "the depth fixture (TestACrowdMadeReadableFillsAKindsKeywordDepth)", nil), lists)
@@ -465,7 +466,7 @@ func TestRowsDeletedWhileReadableTakeNoPlaceInAKindsKeywordDepthOnTheOneKeywordL
 	rowsDeletedWhileReadableTakeNoPlace(t, oneList)
 }
 
-func rowsDeletedWhileReadableTakeNoPlace(t *testing.T, lists core.SearchKeywordListsForTest) {
+func rowsDeletedWhileReadableTakeNoPlace(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	depth := depthsOfLists[lists]
 	options := hiddenRowsServerOptions(t, storetest.Open(t))
@@ -545,7 +546,7 @@ func TestHiddenRowsChangeNoCountPastAKindsKeywordDepthOnTheOneKeywordList(t *tes
 	hiddenRowsChangeNoCountPastTheKeywordDepth(t, oneList)
 }
 
-func hiddenRowsChangeNoCountPastTheKeywordDepth(t *testing.T, lists core.SearchKeywordListsForTest) {
+func hiddenRowsChangeNoCountPastTheKeywordDepth(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	pastDepthReadable := depthsOfLists[lists].past
 	filled := pastDepthFilled(t, pastDepthReadable)
@@ -622,14 +623,14 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayReadOnTheOneKeywordList(t *testing
 	testserver.WithMeaningVectorArms(t, theCountCapCountsOnlyRowsItsReaderMayRead(oneList))
 }
 
-func theCountCapCountsOnlyRowsItsReaderMayRead(lists core.SearchKeywordListsForTest) func(*testing.T, testserver.TestServerOptions) {
+func theCountCapCountsOnlyRowsItsReaderMayRead(lists searchkit.SearchKeywordLists) func(*testing.T, testserver.TestServerOptions) {
 	return func(t *testing.T, options testserver.TestServerOptions) {
 		options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 		requireTheCountCapOfReadableRows(t, options, lists)
 	}
 }
 
-func requireTheCountCapOfReadableRows(t *testing.T, options testserver.TestServerOptions, lists core.SearchKeywordListsForTest) {
+func requireTheCountCapOfReadableRows(t *testing.T, options testserver.TestServerOptions, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	options.Embedder = hiddenRowsEmbedder{}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)

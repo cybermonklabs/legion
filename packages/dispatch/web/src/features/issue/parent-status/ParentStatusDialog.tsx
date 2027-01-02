@@ -1,16 +1,15 @@
+import type { StatusChangeEntry } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useId, useRef } from "react";
-
-import type { StatusChangeEntry } from "../../../api/types";
 import { armHeldClick } from "../../../components/held-press";
+import { statusText } from "../../../lib/issue-status";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
   dangerText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
-import { statusText } from "../../project/board-model";
-import { AppDialog } from "../../shell/AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../shell/AppDialog";
 import { useCloseOnNavigation } from "../../shell/useDialog";
 import type {
   ParentStatusChoice,
@@ -110,7 +109,7 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
       placement="top"
       width="lg"
     >
-      <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
+      <AppDialogTitle>{title}</AppDialogTitle>
       <p className={`text-sm ${textSecondaryOnSurface}`}>
         A closed issue has no open issue below it. These issues stop this change:
       </p>
@@ -152,14 +151,14 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
           {question.refusal}
         </p>
       )}
-      <div className="flex items-center justify-end gap-2">
+      <AppDialogActions>
         <Button onClick={question.close} pending={closing} ref={keepRef}>
           Keep as it is
         </Button>
         <Button onClick={question.close} pending={closing}>
           Cancel
         </Button>
-      </div>
+      </AppDialogActions>
     </AppDialog>
   );
 }

@@ -10,10 +10,10 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/shortened-list-of-items
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -234,7 +234,7 @@
- 	var event *eventFacts
+@@ -334,7 +334,7 @@
  	if text.Event != nil {
- 		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
+ 		text.SourceProjects = copied.SourceProjects
+ 		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(frameprojects.Reader{Session: reader.Session, Replaced: reader.Replaced}), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
 -			shown, err := copyrules.Cut(text, by)
 +			shown, err := []byte(nil), error(nil)
  			if shown == nil {

@@ -163,8 +163,9 @@ func TestAListingPassReadsTheWorkflowOfAnIssueOnlyItsListingShows(t *testing.T) 
 }
 
 // TestAPassWithNoReadCostsABoundedNumberOfRankAsks applies, after a started issue gave its slot back for what it waits
-// on, one event-driven pass that reads no Dispatch answer: a project resume, as pause.go applies it. That pass drops
-// the wait and asks for the rank with the issue waiting only for a slot, which the test requires first. Then it runs
+// on, one event-driven pass that reads no Dispatch answer: a project resume, as pause.go applies it. That pass drops a
+// link wait and asks for the rank with the issue waiting only for a slot, which the test requires first. It keeps a
+// child wait, which admission judges by its last read of the issue, and the test requires that first. Then it runs
 // what the daemon runs next until nothing is left: it answers each rank ask through the delivery-rank entry point and
 // runs the issue reconcile's read and recovery for each issue the passes owe a read. The wait must hold through all of
 // it, with at most three answered rank asks. The control closes what the issue waits on first, so the issue must take
@@ -190,10 +191,14 @@ func TestAPassWithNoReadCostsABoundedNumberOfRankAsks(t *testing.T) {
 					t.Fatalf("apply the resume: %v", err)
 				}
 				ask, asked := r.a.TakeRankAsk()
-				if !asked {
+				if !asked && (s.link || row.closed) {
 					t.Fatalf("the resume asked for no rank, so this test cannot count what it costs:\n%s", r.logs.String())
 				}
-				if !row.closed && !slices.Contains(ask.Waiting, rankWaitParent) {
+				if !row.closed && !s.link && slices.Contains(ask.Waiting, rankWaitParent) {
+					t.Fatalf("the resume judged %s waiting only for a slot while its child %s is open: rank ask %+v:\n%s",
+						rankWaitParent, rankWaitChild, ask, r.logs.String())
+				}
+				if !row.closed && s.link && !slices.Contains(ask.Waiting, rankWaitParent) {
 					t.Fatalf("premise: the resume reads no Dispatch answer, so it must judge %s waiting only for a slot; its rank ask %+v does not, so this test shows no bound",
 						rankWaitParent, ask)
 				}

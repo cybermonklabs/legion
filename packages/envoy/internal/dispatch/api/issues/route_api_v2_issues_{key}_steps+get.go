@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/steps", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/steps", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/steps"),
 		Description: "The runs of the steps of the issue's workflow, as the Legion daemon wrote them, task by task - " +
 			"the tasks of the issue's newest plan first, in the plan's order, then each other task with a run, in the " +
@@ -22,10 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"read too; an issue no step ran on reads []. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueStepsV2,
-		Resource: "steps", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       issueStepsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepRecord]{}},
-		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Resource: "steps", Kind: routing.KindCollection, Key: "{id}",
+		Query:    issueStepsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepRecord]{}},
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

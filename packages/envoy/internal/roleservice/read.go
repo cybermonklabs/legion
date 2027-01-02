@@ -133,7 +133,7 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	if err != nil {
 		return nil, sure, err
 	}
-	text, err = frameprojects.WithoutListenerFields(text)
+	text, _, err = frameprojects.WithoutListenerFields(text)
 	return text, sure, err
 }
 
@@ -180,7 +180,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
-	ctx, end, group, err := e.begin(ctx, role, false)
+	ctx, end, group, err := e.begin(ctx, role, true)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
@@ -190,7 +190,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 		return native.RoleCatchupAnswer{}, err
 	}
 	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, page: map[rolemailbox.ID]native.RoleMailCopy{}}
-	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, ask.After)
+	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role), ask.After)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}

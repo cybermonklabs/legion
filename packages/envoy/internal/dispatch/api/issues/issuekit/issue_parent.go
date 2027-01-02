@@ -69,19 +69,25 @@ func RefuseUnseenDependencies(ctx context.Context, q core.Queryer, caller core.P
 	if parent != "" {
 		keys = append([]string{parent}, waits.Targets...)
 	}
+	if len(keys) == 0 {
+		return nil
+	}
+	sees, err := core.DependencySight(ctx, caller)
+	if err != nil {
+		return err
+	}
 	named, err := core.ReadDependencyKeys(ctx, q, keys)
 	if err != nil {
 		return err
 	}
-	seen, credential := core.ReferenceSeen(ctx), core.ListedCredential(ctx, caller)
 	if parent != "" {
-		if !named[0].SeenBy(caller, credential, seen) {
+		if !sees(named[0]) {
 			return parentNotFound(parent)
 		}
 		named = named[1:]
 	}
 	for _, target := range named {
-		if !target.SeenBy(caller, credential, seen) {
+		if !sees(target) {
 			return waits.NotFound(target.Key)
 		}
 	}
@@ -100,8 +106,8 @@ func MovesSeenParent(ctx context.Context, q core.Queryer, key string, parent *st
 	if !named || parent != nil || !core.ViewerHidesRows(ctx) {
 		return named, nil
 	}
-	var current *string
-	if err := q.QueryRow(ctx, parentKeyRead, key).Scan(&current); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	current, err := ParentOf(ctx, q, key)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
 	return core.ParentSeen(ctx, current), nil
@@ -121,6 +127,12 @@ func LockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...strin
 }
 
 const parentKeyRead = `select parent_key from issues where key = $1`
+
+// ParentOf answers the parent of issue key, and pgx.ErrNoRows where no issue has that key.
+func ParentOf(ctx context.Context, q core.Queryer, key string) (parent *string, err error) {
+	err = q.QueryRow(ctx, parentKeyRead, key).Scan(&parent)
+	return parent, err
+}
 
 func lockIssueOwnersAndRead(ctx context.Context, tx pgx.Tx, key string, others []string, read string, dest ...any) error {
 	owners := make([]store.Owner, 0, len(others)+1)
@@ -155,7 +167,7 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		if checkChain {
 			err = tx.QueryRow(ctx, read, key).Scan(&parent, &closed, &chain)
 		} else {
-			err = tx.QueryRow(ctx, parentKeyRead, key).Scan(&parent)
+			parent, err = ParentOf(ctx, tx, key)
 		}
 		if err != nil {
 			return nil, err
@@ -334,18 +346,21 @@ func waitsOfParent(child, parent string) [2]waitPath {
 	}
 }
 
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput, removed []string) error {
-	targets := waits.Targets
+func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput, added, removed []string) error {
 	if err := RefuseBlockedByTargets(ctx, tx, issue, project, caller, waits); err != nil {
 		return err
 	}
-	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, targets); err != nil {
+	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, added); err != nil {
 		return err
 	}
-	if err := core.RemoveBlockers(ctx, tx, issue, removed); err != nil {
-		return err
+	if len(removed) > 0 {
+		if _, err := tx.Exec(ctx, `
+			delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
+		`, issue, removed); err != nil {
+			return err
+		}
 	}
-	if len(targets) == 0 {
+	if len(added) == 0 {
 		return nil
 	}
 	_, err := tx.Exec(ctx, `
@@ -354,7 +369,7 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, iss
 		where not exists (
 			select 1 from issue_links held
 			where held.issue_key = $1 and held.kind = 'blocked_by' and held.target_key = wanted.target_key)
-	`, issue, targets)
+	`, issue, added)
 	return err
 }
 
@@ -428,24 +443,4 @@ func mergeNeeds(seen, adds, removes []string) (core.IssueNeedsChange, error) {
 		return core.IssueNeedsChange{}, apiform.CountExceeded(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
 	}
 	return change, nil
-}
-
-func writeNeedsChange(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, adds core.IssueWaitsInput, change core.IssueNeedsChange) error {
-	if err := RefuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
-		return err
-	}
-	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, change.Added); err != nil {
-		return err
-	}
-	if err := core.RemoveBlockers(ctx, tx, issue, change.Removed); err != nil {
-		return err
-	}
-	if len(change.Added) == 0 {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `
-		insert into issue_links (issue_key, kind, target_key)
-		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
-	`, issue, change.Added)
-	return err
 }

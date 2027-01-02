@@ -3,8 +3,15 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -194,6 +201,96 @@ func TestTheLoginOfARunCarriesTheKeyOfTheRoleAndThePodsToken(t *testing.T) {
 	}
 	if gone := r.login.Identity(); gone == nil || gone.PodToken != "head.body.renewed" {
 		t.Errorf("the state while the token file is unreadable carries %+v, want the token last read", gone)
+	}
+}
+
+// The daemon knows the agent of a pane by this key, so each run needs one of its own.
+func TestTheLauncherOfAPaneMakesAKeyForEachRun(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "process-key.pem")
+	open := func(generation uint64) (*AgentLogin, string) {
+		var wire bytes.Buffer
+		m := &manager{cfg: Config{roleFixedRoot: t.TempDir(), Stderr: io.Discard}, role: "architect", private: t.TempDir(),
+			requests: map[string]request{}, guard: &pidGuard{}, writer: shimwire.NewWriter(&wire)}
+		env := []string{"PATH=/usr/bin:/bin", shimwire.ProcessKeyFileVariable + "=" + file}
+		login := NewAgentLogin(m, shimwire.LauncherStart{ID: "start", Generation: generation, Argv: []string{"/bin/sh"}, Env: env,
+			Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "architect", RoleType: "architect", Directory: "/workspace"}})
+		if key := login.ProcessKey(); key != "" {
+			t.Errorf("run %d names the key %q before it opened, want none", generation, key)
+		}
+		if _, err := login.Open(t.Context(), env); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(login.Close)
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := thumbprintOfPEM(t, raw)
+		m.child = &child{generation: generation, pid: 42, login: login}
+		if err := m.state(); err != nil {
+			t.Fatal(err)
+		}
+		var state shimwire.LauncherState
+		if err := json.Unmarshal(wire.Bytes(), &state); err != nil {
+			t.Fatal(err)
+		}
+		if state.Child == nil || state.Child.ProcessKey != key {
+			t.Errorf("the state of run %d is %s, want the key %q, which the file holds", generation, wire.Bytes(), key)
+		}
+		return login, key
+	}
+	first, key := open(1)
+	if got := first.ProcessKey(); got != key {
+		t.Errorf("the login has the key %q, want %q, which the file holds", got, key)
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the key file has the mode %v (%v), want 0600", info.Mode(), err)
+	}
+	if hello := first.Identity(); hello != nil {
+		t.Errorf("the state of a pane carries %+v, want no login of a pod", hello)
+	}
+	if second, next := open(2); second.ProcessKey() != next || next == key {
+		t.Errorf("the next run has the key %q and its file %q after %q, want a new key in both", second.ProcessKey(), next, key)
+	}
+	var today *AgentLogin
+	if key := today.ProcessKey(); key != "" {
+		t.Errorf("a run of today's way has the key %q, want none", key)
+	}
+}
+
+func thumbprintOfPEM(t *testing.T, raw []byte) string {
+	t.Helper()
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		t.Fatalf("the key file holds no PEM block")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, err := parsed.(*ecdsa.PrivateKey).PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.RawURLEncoding.EncodeToString
+	sum := sha256.Sum256(fmt.Appendf(nil, `{"crv":"P-256","kty":"EC","x":"%s","y":"%s"}`, b64(point[1:33]), b64(point[33:])))
+	return b64(sum[:])
+}
+
+func TestARunWritesWhereItsLoginIsForBeforeItsKeyIsMade(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t, dispatchURLVariable+"=http://dispatch.test")
+	if err := execfile.Write(r.binary, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().Truncate(time.Millisecond)
+	if _, err := r.login.Open(t.Context(), r.env); err == nil {
+		t.Fatal("the run started without a key")
+	}
+	got, err := r.commands.m.dispatchLogin()
+	if err != nil || got.Dispatch != "http://dispatch.test" || got.AgentSecrets != "http://broker.test" || got.Made.Before(before) || got.Made.After(time.Now()) {
+		t.Errorf("the next launcher reads the login %+v, %v, want the two addresses of the run and the time of its start", got, err)
 	}
 }
 
@@ -502,6 +599,17 @@ func TestTheKeyDirectoryOfARoleIsTheOneItsOwnNamespaceBinds(t *testing.T) {
 	}
 	if AgentSecretsTokenDir != FixedRoot+"/"+agentSecretsTokenDirName {
 		t.Errorf("the token directory %s is no longer %s under the fixed root", AgentSecretsTokenDir, agentSecretsTokenDirName)
+	}
+	if AgentSecretsExchangeDir != FixedRoot+"/"+agentSecretsExchangeDirName {
+		t.Errorf("the exchange token directory %s is no longer %s under the fixed root", AgentSecretsExchangeDir, agentSecretsExchangeDirName)
+	}
+	root := t.TempDir()
+	exchange := filepath.Join(root, agentSecretsExchangeDirName, AgentSecretsExchangeFile)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(exchange), 0o700), os.WriteFile(exchange, []byte("token"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if got := exchangeTokenFileOf(Config{roleFixedRoot: root}); got != exchange {
+		t.Errorf("a pod with an exchange token trades %s, want %s, which the container mounts", got, exchange)
 	}
 }
 

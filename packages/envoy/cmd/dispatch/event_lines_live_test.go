@@ -245,7 +245,7 @@ func (r *eventLinesRig) behind(t *testing.T) {
 	seen := map[time.Time]struct{}{}
 	testwait.Until(t, "the batch to read the behind route's event three times, each leaving it unpublished (the reads seen)", func() (int, bool) {
 		var next *time.Time
-		if err := r.database.Pool.QueryRow(context.Background(), `select next_attempt_at from events where id = $1::bigint`, eventID).Scan(&next); err != nil {
+		if err := r.database.Pool.QueryRow(context.Background(), `select next_attempt_at from event_delivery where id = $1::bigint`, eventID).Scan(&next); err != nil {
 			t.Fatalf("read event %s: %v", eventID, err)
 		}
 		if next != nil {

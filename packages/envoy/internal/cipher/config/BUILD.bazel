@@ -1,9 +1,9 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "config",
     srcs = [
-        "actor_pilot.go",
         "config.go",
         "edge.go",
         "nats.go",
@@ -61,7 +61,6 @@ go_test(
     name = "config_test",
     size = "small",  # keep
     srcs = [
-        "actor_pilot_test.go",
         "config_test.go",
         "edge_test.go",
         "file_refusal_test.go",
@@ -122,4 +121,28 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_fanout_answer_any_account",
+    size = "small",
+    timeout = "short",
+    filter = "TestParseNATSServicesReadsBothFanoutKindsFromOneServiceAccount",
+    library = ":config",
+    message = "another account than fan-out's signs in for it",
+    patch = "faults/fanout-answer-any-account.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":config_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/cipher/config/faults/"],
+    runs = [":control_fanout_answer_any_account"],
 )

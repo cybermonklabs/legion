@@ -1,6 +1,5 @@
+import type { DisplayTree } from "@legion/contracts";
 import { cutText } from "@legion/contracts/text-cut";
-
-import type { DisplayTree } from "../../api/types";
 
 export function sameDisplayTree(a: DisplayTree | undefined, b: DisplayTree | undefined): boolean {
   if (a === b) return true;

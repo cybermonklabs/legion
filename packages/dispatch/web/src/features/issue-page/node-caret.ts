@@ -1,7 +1,6 @@
+import type { DisplayTree } from "@legion/contracts";
 import type { EditorView, holdEditsToBlock as holdEditsInEditor } from "@legion/proof-editor";
 import { isListTabExit } from "@legion/proof-editor/list-tab-exit";
-
-import type { DisplayTree } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { changeTheBoxRange } from "../doc/readers-place";
 import { refocusWhenSettled } from "../doc/refocus-when-settled";
@@ -132,7 +131,8 @@ export function tabStopsFrom(
       !box.contains(stop) ||
       stop === editable ||
       block.contains(stop) ||
-      shownBar?.contains(stop) === true
+      shownBar?.contains(stop) === true ||
+      (!editable.contains(stop) && stop.closest('[role="alert"]') !== null)
     ) {
       return true;
     }

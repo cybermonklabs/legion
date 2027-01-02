@@ -174,6 +174,101 @@ func TestTheConsumersCreationTimeSurvivesTheBucketAndIsAbsentWhereUnknown(t *tes
 	}
 }
 
+func promisedEntry(token string, start uint64) SessionEntry {
+	entry := SessionEntry{MachineID: "example-listener", AdmissionToken: token, Delivery: DeliveryConsumer, ConsumerStart: start, Projects: []string{}}
+	entry.MarkConsumerUnconfirmed()
+	return entry
+}
+
+func TestARegistrationKeepsAnEarlierStartThatTheRecordItReplacesPromised(t *testing.T) {
+	t.Parallel()
+	reg := givenUpRegistry(t, setupNATS(t))
+	created := time.Date(2026, 12, 30, 4, 5, 6, 0, time.UTC)
+	unmarked, anotherToken, anotherStart, anotherStay := promisedEntry("before", 3), promisedEntry("before", 3), promisedEntry("before", 2), promisedEntry("before", 3)
+	unmarked.ConsumerUnconfirmed, anotherToken.AdmissionToken, anotherStart.ConsumerStart, anotherStay.ConsumerStay = "", "between", 3, 2
+	for _, row := range []struct {
+		name, sessionID string
+		before          SessionEntry
+		promised        uint64
+	}{
+		{"it promised an earlier start", "ses_promised_earlier", promisedEntry("before", 3), 3},
+		{"it promised a later start", "ses_promised_later", promisedEntry("before", 9), 0},
+		{"it holds no mark", "ses_not_marked", unmarked, 0},
+		{"its mark names another registration", "ses_marked_before_another", anotherToken, 0},
+		{"its mark names another start", "ses_marked_at_another_start", anotherStart, 0},
+		{"it promised an earlier start in another stay", "ses_promised_in_another_stay", anotherStay, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := reg.Put(row.sessionID, row.before); err != nil {
+				t.Fatalf("write the record before: %v", err)
+			}
+			next := SessionEntry{MachineID: "example-listener", AdmissionToken: "after", Delivery: DeliveryConsumer, ConsumerStart: 7, ConsumerCreatedAt: created, Projects: []string{}}
+			if _, err := reg.PutWithin(t.Context(), row.sessionID, next, nil); err != nil {
+				t.Fatalf("write the registration: %v", err)
+			}
+			stored, err := reg.RefreshFromLeader(t.Context(), row.sessionID)
+			if err != nil {
+				t.Fatalf("read the registration: %v", err)
+			}
+			wantStart, wantCreated := next.ConsumerStart, created
+			if row.promised > 0 {
+				wantStart, wantCreated = row.promised, time.Time{}
+			}
+			if stored.PromisedStart() != row.promised || stored.ConsumerStart != wantStart || !stored.ConsumerCreatedAt.Equal(wantCreated) {
+				t.Errorf("the registration promises the start %d, with the start %d and the consumer created at %v; want %d, %d and %v",
+					stored.PromisedStart(), stored.ConsumerStart, stored.ConsumerCreatedAt, row.promised, wantStart, wantCreated)
+			}
+		})
+	}
+}
+
+func TestAMarkThatAnEarlierBuildCarriesOverCountsOnlyForTheRegistrationItNames(t *testing.T) {
+	t.Parallel()
+	type earlierEntry struct {
+		SessionID      string   `json:"session_id"`
+		MachineID      string   `json:"machine_id"`
+		UpdatedAt      int64    `json:"updated_at"`
+		AdmissionToken string   `json:"admission_token"`
+		Delivery       string   `json:"delivery"`
+		ConsumerStart  uint64   `json:"consumer_start"`
+		Projects       []string `json:"projects"`
+	}
+	const sessionID = "ses_marked_before_an_earlier_build"
+	marked := promisedEntry("before", 3)
+	marked.SessionID, marked.UpdatedAt = sessionID, 1
+	stored, err := encodeSessionEntry(marked)
+	if err != nil {
+		t.Fatalf("encode the entry: %v", err)
+	}
+	for _, row := range []struct {
+		name     string
+		write    func(*earlierEntry)
+		promised uint64
+	}{
+		{"it renews the registration", func(entry *earlierEntry) { entry.UpdatedAt = 2 }, 3},
+		{"it registers the session", func(entry *earlierEntry) { entry.AdmissionToken = "after" }, 0},
+		{"it writes a start of its own and does not know the token", func(entry *earlierEntry) { entry.ConsumerStart = 2 }, 0},
+	} {
+		var earlier earlierEntry
+		kept, err := store.DecodeKeeping(stored, &earlier, store.JSONKeys(reflect.TypeFor[earlierEntry]()))
+		if err != nil {
+			t.Fatalf("%s: read %s: %v", row.name, stored, err)
+		}
+		row.write(&earlier)
+		rewritten, err := store.EncodeKeeping(earlier, kept)
+		if err != nil {
+			t.Fatalf("%s: write the entry: %v", row.name, err)
+		}
+		back, err := DecodeEntry(sessionID, rewritten)
+		if err != nil || back.ConsumerUnconfirmed != marked.ConsumerUnconfirmed {
+			t.Fatalf("%s: control: DecodeEntry(%s) = %+v, %v; want the mark carried over", row.name, rewritten, back, err)
+		}
+		if promised := back.PromisedStart(); promised != row.promised {
+			t.Errorf("%s: the record promises the start %d, want %d", row.name, promised, row.promised)
+		}
+	}
+}
+
 func TestSessionRegistryRoundTripsRegistrationMetadata(t *testing.T) {
 	t.Parallel()
 	reg := givenUpRegistry(t, setupNATS(t))

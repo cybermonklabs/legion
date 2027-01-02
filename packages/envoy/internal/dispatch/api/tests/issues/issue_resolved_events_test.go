@@ -193,7 +193,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	}
 
 	testwait.UntilPolling(t, 10*time.Millisecond, "the outbox to publish every event of the write (the count still unpublished)", func() (int64, bool) {
-		unpublished := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and published_at is null`, head)
+		unpublished := apitest.CountRows(t, rig.Database, `select count(*) from event_delivery where id > $1 and published_at is null`, head)
 		return unpublished, unpublished == 0
 	})
 	ownQuiet := published.QuietOf(t, own.Id)
@@ -511,7 +511,7 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 			return secondWrite{answer: answer}, true
 		default:
 		}
-		waiting := apitest.LockWaiters(t, database) > 0
+		waiting := apitest.LockWaiters(t, database) > 0 || database.Pool.WritersInMemoryForTest() > 0
 		return secondWrite{waiting: waiting}, waiting
 	})
 	if first.answer != nil {

@@ -6,10 +6,12 @@ import {
   forgetFrom,
   giveNext,
   hostSince,
+  leaveOut,
   put,
   putBefore,
   putNext,
   type Row,
+  readAgain,
   refusedSince,
   takeWord,
 } from "../native/row";
@@ -184,6 +186,19 @@ test("what is forgotten from a place on leaves what stands before it, and keeps 
   const row = put(EMPTY_ROW, [numbered("a", 1), numbered("b", 2), numbered("c", 3)], byNumber);
   expect(keys(forgetFrom(row, 1, always))).toEqual(["a"]);
   expect(giveNext(forgetFrom(row, 1, always), 0).give?.item.name).toBe("a");
+});
+
+test("RD7: a new reading that leaves both out takes away what only waited, and not what the host has put off before", () => {
+  const given = giveNext(put(EMPTY_ROW, [numbered("a", 1)], byNumber), 0).row;
+  const putOff = takeWord(given, 1, "not-now", 0, always).row;
+  const shown = put(
+    { ...readAgain(putOff, always), paused: false },
+    [numbered("a", 1), numbered("b", 2)],
+    byNumber
+  );
+  const left = leaveOut(readAgain(shown, always), always);
+  expect(keys(left)).toEqual(["a"]);
+  expect(giveNext(left, 5_000).give?.item.name).toBe("a");
 });
 
 test("a notice ends with handled-before, and only a word that refuses it counts as a refusal", () => {

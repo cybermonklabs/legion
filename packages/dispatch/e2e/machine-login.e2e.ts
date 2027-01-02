@@ -1,6 +1,7 @@
 /** @stack real device grants decided on the real broker */
+
+import type { RecordResponse } from "@legion/contracts";
 import type { Browser } from "@playwright/test";
-import type { RecordResponse } from "../web/src/api/types";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import type { FakeMachineLogin, FakeSignIn } from "./fake-broker";
 import {
@@ -192,6 +193,20 @@ test("the machine-login page finds a pending login by its typed code and Approve
       denyBoxApprove(browser, page));
     await test.step("the owner confirms with scopes [approve], and Settings marks the sign-in", () =>
       confirmBoxApprove(page));
+  });
+});
+
+test("the machine-login page is headed Machine logins, with the code form under Log in a machine and the list under Live logins", async ({
+  browser,
+}) => {
+  await withAlice(browser, async (page) => {
+    await page.goto("/credentials/machine");
+    await expect(page.getByRole("heading", { level: 1, name: "Machine logins" })).toBeVisible();
+    await expect(page).toHaveTitle("Machine logins · Dispatch");
+    const form = page.getByRole("region", { name: "Log in a machine" });
+    await expect(form.getByLabel("Code shown on the machine")).toBeVisible();
+    await expect(form.getByRole("button", { name: "Look up" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Live logins" })).toBeVisible();
   });
 });
 

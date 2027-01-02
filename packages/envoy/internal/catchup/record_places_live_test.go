@@ -19,6 +19,7 @@ import (
 func TestServiceRecordRequestsKeepTheirReadinessAndWritePlaces(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	cluster.CreateStream(t, nats.StreamConfig{Name: "KV_" + native.PresenceBucket, Subjects: []string{"$KV." + native.PresenceBucket + ".>"}, Replicas: 3, Storage: nats.FileStorage, AllowDirect: true})
+	cluster.AwaitBucket(t, native.PresenceBucket)
 	conn := testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1))
 	service := &Service{requestPlaces: stores.NewPlaces()}
 	for _, kind := range []string{"readiness", "write"} {
@@ -34,7 +35,7 @@ func TestServiceRecordRequestsKeepTheirReadinessAndWritePlaces(t *testing.T) {
 				if kind == "readiness" {
 					place, err = service.requestPlaces.Take(t.Context(), stores.Readiness)
 				} else {
-					place, err = service.requestPlaces.TakeWrite(t.Context())
+					place, err = service.requestPlaces.TakeWrite(t.Context(), stores.Readiness)
 				}
 				require.NoError(t, err)
 				held = append(held, place)

@@ -46,7 +46,7 @@ func (s *Server) Horizon() *events.Horizon {
 	s.HorizonOnce.Do(func() {
 		pool, err := s.Deps.Store.Pool.Horizon()
 		if err != nil && !errors.Is(err, store.ErrPoolClosed) {
-			slog.Error("dispatch: could not open the event horizon's pool; the event log's live readers observe through the shared request pool, behind the API's requests, until the process restarts",
+			slog.Error("dispatch: could not open the event horizon's pool; the event log's live readers observe through the system pool, behind the API's requests, until the process restarts",
 				"error", err)
 		}
 		if err == nil {

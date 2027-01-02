@@ -57,6 +57,11 @@ func (r ReasoningRig) Post(path string, body map[string]any, login string) *http
 	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, r.Routes.Under(r.Issue, path), body, login)
 }
 
+func (r ReasoningRig) PostLens(body map[string]any, login string) *httptest.ResponseRecorder {
+	r.t.Helper()
+	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, r.Routes.Lenses(r.Issue), body, login)
+}
+
 func (r ReasoningRig) As() apitest.Sender {
 	return func(method, path string, body any) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(r.t, r.Handler, method, path, body, "alice")
@@ -69,7 +74,7 @@ func (r ReasoningRig) Invoke(on, kind, login string, extra map[string]any) issue
 	for key, value := range extra {
 		body[key] = value
 	}
-	response := r.Post("/lenses", body, login)
+	response := r.PostLens(body, login)
 	if response.Code != http.StatusCreated {
 		r.t.Fatalf("invoke a %s lens on %s as %s: status=%d body=%s", kind, on, login, response.Code, response.Body.String())
 	}

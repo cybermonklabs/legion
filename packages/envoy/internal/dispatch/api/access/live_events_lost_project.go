@@ -32,32 +32,39 @@ func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNo
 	return false
 }
 
+type accessChange struct {
+	staysPublic bool
+	privateNow  *string
+}
+
+func projectAccessChange(event model.Event) (accessChange, error) {
+	stored, err := storedPayload(model.ProjectAccessChanged, event)
+	change := accessChange{staysPublic: stored.Visibility == model.ProjectPublic}
+	if stored.Visibility == model.ProjectPrivate && stored.Change == model.AccessVisibilityChanged {
+		change.privateNow = &stored.Project
+	}
+	return change, err
+}
+
+func projectCreation(event model.Event) (accessChange, error) {
+	created, err := storedPayload(model.ProjectCreated, event)
+	return accessChange{staysPublic: created.Visibility == model.ProjectPublic}, err
+}
+
 func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model.Event, after int64) (again, ok bool) {
-	var privateNow *string
-	var staysPublic bool
-	var err error
-	switch event.Type {
-	case model.ProjectAccessChangedEventType:
-		var change model.ProjectAccessEventPayload
-		change, err = storedPayload(model.ProjectAccessChanged, event)
-		staysPublic = change.Visibility == model.ProjectPublic
-		if change.Visibility == model.ProjectPrivate && change.Change == model.AccessVisibilityChanged && !slices.Contains(d.toldHidings, event.ID) {
-			privateNow = &change.Project
-		}
-	case model.ProjectCreatedEventType:
-		var created model.ProjectCreatedPayload
-		created, err = storedPayload(model.ProjectCreated, event)
-		staysPublic = created.Visibility == model.ProjectPublic
-	case model.AccessGroupChangedEventType:
-		staysPublic = true
-	default:
+	read := judgedByPayload[event.Type].change
+	if read == nil {
 		return false, true
 	}
+	change, err := read(event)
 	if err != nil {
 		d.server.Log().Warn("dispatch: decode event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
 	}
-	if staysPublic && access.SeesEveryRow(d.viewer) {
+	if change.staysPublic && access.SeesEveryRow(d.viewer) {
 		return false, true
+	}
+	if slices.Contains(d.toldHidings, event.ID) {
+		change.privateNow = nil
 	}
 	current, _, err := (&Server{Server: d.server}).renewedSocketView(ctx, d.stream)
 	if err != nil {
@@ -65,5 +72,5 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 		return true, false
 	}
 	d.ctx = current
-	return true, d.follow(ctx, after, privateNow)
+	return true, d.follow(ctx, after, change.privateNow)
 }

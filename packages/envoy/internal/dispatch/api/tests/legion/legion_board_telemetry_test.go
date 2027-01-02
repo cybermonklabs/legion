@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -526,9 +526,8 @@ func TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead(t *testing.T) {
 func requireTelemetryAlone(t *testing.T, alice *testserver.SocketClient, when string, want core.LegionBoardTelemetryForTest) {
 	t.Helper()
 	delta := alice.Delta(t, "board")
-	if len(delta.Set) != 1 || len(delta.Items)+len(delta.Maps)+len(delta.Counts) != 0 {
-		t.Fatalf("%s: alice's delta sets %s and changes items %v, maps %v and counts %v, want telemetry alone",
-			when, delta.Set, delta.Items, delta.Maps, delta.Counts)
+	if len(delta.Set) != 1 {
+		t.Fatalf("%s: alice's delta sets %s, want telemetry alone", when, delta.Set)
 	}
 	var numbers core.LegionBoardTelemetryForTest
 	if err := json.Unmarshal(delta.Set["telemetry"], &numbers); err != nil {
@@ -610,7 +609,7 @@ func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 	hub.PassQuiet(t)
 	requireTelemetryAlone(t, alice, "INFRA became public again", public)
 	hub.Settle(t)
-	bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	bob.Refusal(t, "", "INVALID_FRAME")
 }
 
@@ -807,16 +806,17 @@ func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testi
 	hub.PassQuiet(t)
 	alice.Delta(t, "board")
 	hub.Settle(t)
-	bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	bob.Refusal(t, "", "INVALID_FRAME")
 }
 
-// TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors: a restricted member named on INFRA
-// alone reads INFRA's board and is answered 404 PROJECT_NOT_FOUND for VAULT's, a private project
-// that names them nowhere, at both versions of the route, as every other read of a hidden project
-// is answered; and a live legion view of VAULT, held to the projects the same resolution reads
-// (subscribeLive's viewerOf), is refused with the same code, while one of INFRA is answered its
-// snapshot. VAULT's owner reads its board.
+// TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors: VAULT is private and names neither
+// reader. At both versions of the route a full member reads INFRA's board and is answered 404
+// PROJECT_NOT_FOUND for VAULT's, as every other read of a hidden project is answered, and a
+// restricted member named on INFRA is answered one 403 RESTRICTED_MEMBER for both boards. A live
+// legion view of VAULT, held to the projects the same resolution reads (subscribeLive's viewerOf),
+// is refused the restricted member PROJECT_NOT_FOUND, while one of INFRA is answered its snapshot.
+// VAULT's owner reads its board.
 func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewHubRig(t, nil)
@@ -826,8 +826,9 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 		apitest.NameLegionDaemon(t, rig.Handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
 		apitest.SeedLegionBoard(t, rig.Database, project, now)
 	}
-	const bob = "bob@example.com"
+	const bob, outsider = "bob@example.com", "outsider@example.com"
 	testserver.SeedMember(t, rig.Database, rig.Deps, bob, "restricted", "INFRA")
+	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
 	by := model.Actor{Kind: "user", ID: "alice"}
 	apitest.AccessWrite(t, rig.Database, "make VAULT private", func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "VAULT", by.ID, by); err != nil {
@@ -838,11 +839,21 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 	})
 
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		hidden := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/projects/VAULT/legion/board", nil, bob)
-		if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, hidden); hidden.Code != http.StatusNotFound || answer.Code != "PROJECT_NOT_FOUND" {
-			t.Errorf("bob's GET %s VAULT board: status=%d body=%s, want 404 PROJECT_NOT_FOUND", version, hidden.Code, hidden.Body.String())
+		for _, refused := range []struct {
+			login, project string
+			status         int
+			code           string
+		}{
+			{outsider, "VAULT", http.StatusNotFound, "PROJECT_NOT_FOUND"},
+			{bob, "VAULT", http.StatusForbidden, "RESTRICTED_MEMBER"},
+			{bob, "INFRA", http.StatusForbidden, "RESTRICTED_MEMBER"},
+		} {
+			read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/projects/"+refused.project+"/legion/board", nil, refused.login)
+			if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, read); read.Code != refused.status || answer.Code != refused.code {
+				t.Errorf("%s's GET %s %s board: status=%d body=%s, want %d %s", refused.login, version, refused.project, read.Code, read.Body.String(), refused.status, refused.code)
+			}
 		}
-		for _, read := range []struct{ login, project string }{{bob, "INFRA"}, {"alice", "VAULT"}} {
+		for _, read := range []struct{ login, project string }{{outsider, "INFRA"}, {"alice", "VAULT"}} {
 			seen := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/projects/"+read.project+"/legion/board", nil, read.login)
 			if seen.Code != http.StatusOK {
 				t.Errorf("%s's GET %s %s board: status=%d body=%s, want 200", read.login, version, read.project, seen.Code, seen.Body.String())

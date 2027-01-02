@@ -334,6 +334,13 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 			t.Errorf("a Legion daemon, %s, a record on its project's private subject: action %d (%q), want %d (%q)", name, got.action, got.reason, frameDrop, withheldPrivateProject)
 		}
 	}
+	asksLogin := protectedBy(t, dispatchComment(t, "INFRA", "a comment", infraEvent, ""), `["login:INFRA"]`)
+	for name, copied := range map[string]*privateProjects{"no list read": nil, "nothing private": public} {
+		got := copied.handOffVerdict(storedScope(payloadSession, infraEvent, asksLogin))
+		if got.action != frameDrop || got.reason != withheldPrivateProject {
+			t.Errorf("a Legion daemon, %s, an event that asks for a login: action %d (%q), want %d (%q)", name, got.action, got.reason, frameDrop, withheldPrivateProject)
+		}
+	}
 
 	private := func(copied *privateProjects, session string) func(string, []byte) frameVerdict {
 		return func(subject string, data []byte) frameVerdict {
@@ -426,7 +433,8 @@ func TestRecordedPrivateVisibilityUsesTheStoredProjectionError(t *testing.T) {
 	t.Parallel()
 	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "issue.updated")
 	rules := newRulesBothWays(t, payloadSession)
-	if err := rules.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
+	checkedAt := time.Now()
+	if err := rules.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: checkedAt.UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
@@ -448,6 +456,7 @@ func TestRecordedPrivateVisibilityUsesTheStoredProjectionError(t *testing.T) {
 				data = []byte(strings.TrimSuffix(string(data), "}") + `,"x":1,"X":2}`)
 			}
 			relays := &sessionRelays{sessions: rules.sessions, private: newPrivateProjects(nil, nil)}
+			relays.private.now = func() time.Time { return checkedAt }
 			if row.list == visible.ListWhole {
 				relays.private.view.Store(&privateProjectsView{known: true, readAt: relays.private.now()})
 			}

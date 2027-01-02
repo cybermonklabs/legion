@@ -1,5 +1,10 @@
-import type { AskApproval } from "../../api/types";
+import type { AskApproval } from "@legion/contracts";
+import { compareTimestamps } from "../../lib/timestamps";
 import { approvalDocuments } from "../doc/approval-documents";
+
+export function editedAfter(read: string | null, listed: string | null): boolean {
+  return read !== null && (listed === null || compareTimestamps(read, listed) > 0);
+}
 
 export interface VersionsRead {
   readonly artifact: { readonly id: string };

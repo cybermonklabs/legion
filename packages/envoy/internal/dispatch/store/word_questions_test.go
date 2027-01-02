@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-const wordQuestionsVersion = 20261119050003
-
 const (
 	WordQuestionFromDefine = "define"
 	WordQuestionDone       = "done"
@@ -42,48 +40,10 @@ func records(t *testing.T, store *Store) []recordRow {
 	return out
 }
 
-func wordRecordsCursor(t *testing.T, store *Store) *int64 {
-	t.Helper()
-	var cursor *int64
-	if err := store.Pool.QueryRow(context.Background(), `select event_id from word_records_cursor`).Scan(&cursor); err != nil {
-		t.Fatalf("read the cursor: %v", err)
-	}
-	return cursor
-}
-
-func TestMigrationCreatesTheWordRecords(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.migrate(ctx, migrationsThrough(t, wordQuestionsVersion-1)); err != nil {
-		t.Fatalf("migrate through %d: %v", wordQuestionsVersion-1, err)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, wordQuestionsVersion)); err != nil {
-		t.Fatalf("migrate through %d: %v", wordQuestionsVersion, err)
-	}
-	if cursor := wordRecordsCursor(t, store); cursor != nil {
-		t.Errorf("cursor = %d, want null before the first pass", *cursor)
-	}
-	insert := `insert into word_questions (source, text_key, event_id, written_at, day, kind, verdict, state)
-		values ('event', $1, 1, now(), current_date, 'comment', $2, 'done')`
-	if _, err := store.Pool.Exec(ctx, insert, "event:1", "asks_word_meaning"); err != nil {
-		t.Fatalf("insert a record: %v", err)
-	}
-	if _, err := store.Pool.Exec(ctx, insert, "event:2", "asks_about_weather"); err == nil {
-		t.Error("a verdict the prompt does not give was stored")
-	}
-	if _, err := store.Pool.Exec(ctx, insert, "event:1", "none"); err == nil {
-		t.Error("a second record of one text was stored")
-	}
-	if rows := records(t, store); len(rows) != 1 || !rows[0].AboutWords {
-		t.Errorf("records = %+v, want one about words", rows)
-	}
-}
-
 func TestADefineUseIsItsReadersWordsAndNoOneElses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, wordQuestionsVersion)
+	store := openTestStore(t)
 	day := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
 	uses := []DefineUse{
 		{DefinitionID: "def-1", Person: "alice", Project: "WCK", Words: []string{"Store"}, Answers: "ask:00000000-0000-0000-0000-000000000001", Model: "stand-in", At: day},

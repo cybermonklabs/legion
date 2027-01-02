@@ -59,6 +59,10 @@ The ports are picked free on that address just before compose binds them, since 
 Its Postgres is a docker container of its own ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_docker_postgres`), and its Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, every process carrying its mark (`LEGION_E2E_RUN`).
 The Postgres container publishes no host port: the run reaches it at its address on Docker's default bridge network, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine, and refuses a `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket.
 Each container's name ends in the driver's pid, which [`lib/leftovers.sh`](lib/leftovers.md) reads its owner from.
+The run asks once whether a Docker daemon answers ([`choose_rig_backend`](lib/rig-services.md)) and refuses to start where none does within `rig_docker_wait`, since its Postgres, NATS and listener are containers.
+Each later Docker call goes through `rig_docker` and ends at its bound: the Postgres container's start at `rig_service_wait`, the compose project's `up` at `rig_service_wait` plus `rig_docker_wait`, its `down` at `rig_service_wait`, the listener image's build at `rig_build_wait`, and every other call at `rig_docker_wait`.
+A compose `up` that its bound ends leaves whether docker still makes its containers unknown, and the teardown says so.
+The listener image is built only when docker answers that it has no such image; any other failure to read the image refuses the run.
 Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).
 
 The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
@@ -95,7 +99,7 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   [The tree-stop scenario](#the-tree-stop-scenario) says how the run shows it.
 
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1: in task form for `--expect two-merges`, and in positional form for `--expect refused` and the review control; the deployment's `instructions` tell the architect to register it unchanged.
-The design gate is off, so `register_gate` opens the issue's work at once.
+The design gate is off, so the issue's work needs no approval, and Dispatch reads the approval of the issue's documents itself, so there is nothing to register.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.
 The positive run requires `done` within 90 minutes and listener receipts for both GitHub merges.
@@ -105,7 +109,7 @@ The positive run requires `done` within 90 minutes and listener receipts for bot
 The run makes three issues with the shared runner: the roots P and Q, and C, which the rig's person (`dispatch_human`) puts under P before any of them starts.
 It stops the daemon before that move and starts it again after, so no consumer takes Dispatch's `issue.updated` of it, and takes that message out of the stream while the daemon is down ([`lib/tree-stop-events.ts`](lib/tree-stop-events.md) `withhold`), which proves it is held by the stream's own answer that the sequence is gone.
 C still reaches the daemon under P, since every Dispatch issue event carries the issue's parent and the person's start of C comes next.
-In this scenario the daemon's `admission_cap` is 3, so P, C and Q can each hold a slot, and the deployment's `instructions` tell every role to stand by: no plan, no gate, no write to any repository and no change to any issue.
+In this scenario the daemon's `admission_cap` is 3, so P, C and Q can each hold a slot, and the deployment's `instructions` tell every role to stand by: no plan, no write to any repository and no change to any issue.
 
 The run starts P, then C, then Q, and waits for a live session of each.
 The runner starts P and Q; the person starts C (status `todo` and the `legion` label), since Dispatch takes that change of a child in a Legion tree from a person and refuses it from an agent session other than the tree's architect, such as the runner's (`STATUS_WRITE_NOT_PERMITTED`).

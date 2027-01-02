@@ -1,13 +1,19 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"maps"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,6 +74,11 @@ func TestADisconnectedOwnerRefusesARebuildWhileARemotePageIsOpen(t *testing.T) {
 	}
 }
 
+func markOutage(t *testing.T, service *Service, room string) {
+	t.Helper()
+	newRoomSync(service).awareness(t.Context(), `{"s":"another-process","r":"`+room+`","q":true,"o":true}`)
+}
+
 func TestAnOutageMarkRefusesARebuildOfItsOwnDocumentAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -78,20 +89,82 @@ func TestAnOutageMarkRefusesARebuildOfItsOwnDocumentAlone(t *testing.T) {
 	if err := service.Evict(testwait.Context(t), room); err != nil {
 		t.Fatal(err)
 	}
-	mark := func(marked string) {
-		newRoomSync(service).awareness(t.Context(), `{"s":"another-process","r":"`+marked+`","q":true,"o":true}`)
-	}
 
-	mark("00000000-0000-0000-0000-000000000009")
+	markOutage(t, service, "00000000-0000-0000-0000-000000000009")
 	if _, err := attemptRebuild(service, room, capRebuildUpload, func() {}); err != nil {
 		t.Fatalf("rebuild a document after another document's outage mark: %v", err)
 	}
 	history := historyCountOf(t, service, room)
 
-	mark(room)
+	markOutage(t, service, room)
 	_, err := attemptRebuild(service, room, capRebuildUpload, func() {})
 
 	rebuildRefused(t, service, room, "a document that a cut-off process has open", err, roomOpenElsewhere, closeThenUpload, history)
+}
+
+type rebuildStore struct {
+	VersionedStore
+	taking func()
+}
+
+func (s rebuildStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error) {
+	s.taking()
+	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed, claim)
+}
+
+type pausedGiveUp struct {
+	store.Queryer
+	pause func()
+}
+
+func (q pausedGiveUp) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	q.pause()
+	return q.Queryer.QueryRow(ctx, sql, args...)
+}
+
+func TestARebuildIsRefusedWhereAnotherProcessOpensTheDocumentDuringItsWaitForAGiveUp(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	room, ctx := createDocument(t, database, "before\n"), testwait.Context(t)
+	_, url := testnats.Start(t)
+	taking := make(chan struct{})
+	deps := testServiceDeps(database)
+	deps.Persistence = rebuildStore{NewPgVersioned(database), sync.OnceFunc(func() { close(taking) })}
+	deps.Rooms, deps.Settle = roombus.Over(newBusRooms(t, url, "process-a")), time.Hour
+	service := newSeamService(t, deps)
+	seedServiceText(t, service, room, "before\n")
+	if err := service.Evict(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	takeQueryOwner(t, service, room)
+	history := historyCountOf(t, service, room)
+	paused, ended := make(chan struct{}), make(chan error, 1)
+	pause := sync.OnceFunc(func() {
+		close(paused)
+		select {
+		case <-taking:
+		case <-ctx.Done():
+		}
+	})
+	persistence := service.persistence.pgVersioned()
+	hearsRemote := persistence.openElsewhere
+	persistence.openElsewhere = func(asked string) bool {
+		if err := testwait.Receive(t, "the give-up to end", ended); err != nil {
+			t.Errorf("give the document up: %v", err)
+		}
+		var free int
+		if err := database.Pool.QueryRow(ctx, `select 1 from doc_room_state where artifact_id = $1 for update skip locked`, room).Scan(&free); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("the rebuild looked for another process's page before it took the document: its ownership row was not locked (%v)", err)
+		}
+		markOutage(t, service, room)
+		return hearsRemote(asked)
+	}
+	go func() { ended <- service.roomOwners.Release(ctx, pausedGiveUp{database.Pool, pause}, room) }()
+	testwait.Receive(t, "the give-up to reach its statement", paused)
+
+	_, err := attemptRebuild(service, room, capRebuildUpload, func() {})
+
+	rebuildRefused(t, service, room, "a document opened during the wait", err, roomOpenElsewhere, closeThenUpload, history)
 }
 
 func TestAStandaloneRebuildWithoutABusReplacesAnUnownedDocument(t *testing.T) {

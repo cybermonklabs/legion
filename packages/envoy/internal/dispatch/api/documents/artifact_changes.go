@@ -14,12 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.changedDocument(w, r)
+	artifact, ok := s.changedDocument(w, r, apicode.NotDocument)
 	if !ok {
 		return
 	}
@@ -34,57 +35,57 @@ func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidVersion, fmt.Sprintf("from (%d) must be below to (%d)", from, to))
 		return
 	}
-	s.writeArtifactChanges(w, r, artifact.ID, from, to)
+	s.writeArtifactChanges(w, r, artifact.ID, from, to, apicode.NotFound, apicode.NotDocument)
 }
 
-func (s *Server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
+func (s *Server) changedDocument(w http.ResponseWriter, r *http.Request, file apicode.Code) (model.Artifact, bool) {
 	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false
 	}
 	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
+		core.WriteError(w, r, file, "artifact is not a document")
 		return model.Artifact{}, false
 	}
 	return artifact, true
 }
 
-func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int) {
-	before, after, err := s.twoVersions(r.Context(), artifactID, from, to)
+func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int, missing, file apicode.Code) {
+	before, after, err := s.twoVersions(r.Context(), artifactID, from, to, missing, file)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changes, err := compareVersions(before, after, comparisonHooks{})
+	changes, err := compareVersions(r.Context(), before, after, comparisonHooks{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
-	core.WriteJSON(w, http.StatusOK, changes)
+	routing.WriteJSON(w, http.StatusOK, changes)
 }
 
-func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to int) (versions.Stored, versions.Stored, error) {
+func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to int, missing, file apicode.Code) (versions.Stored, versions.Stored, error) {
 	stored, err := versions.Texts(ctx, s.Deps.Store.Pool, artifactID, []int{from, to})
 	if err != nil {
 		return versions.Stored{}, versions.Stored{}, err
 	}
 	for _, number := range []int{from, to} {
 		if _, held := stored[number]; !held {
-			return versions.Stored{}, versions.Stored{}, core.Errorf(apicode.NotFound, "the document has no version %d", number)
+			return versions.Stored{}, versions.Stored{}, core.Errorf(missing, "the document has no version %d", number)
 		}
 	}
 	for _, number := range []int{from, to} {
 		if !stored[number].File {
 			continue
 		}
-		holdsBytes, err := s.versionHoldsBytes(ctx, artifactID, number)
+		holdsBytes, err := versionHoldsBytes(ctx, s.Deps.Store.Pool, artifactID, number)
 		if err != nil {
 			return versions.Stored{}, versions.Stored{}, err
 		}
 		if holdsBytes {
-			return versions.Stored{}, versions.Stored{}, core.Errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
+			return versions.Stored{}, versions.Stored{}, core.Errorf(file, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
 		}
 		return versions.Stored{}, versions.Stored{}, documentkit.Of(s.Server).BytelessVersionRefusal(artifactID, number, nil)
 	}
@@ -137,10 +138,10 @@ type cutBlock struct {
 	node *pmdoc.Node
 }
 
-func compareVersions(before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
+func compareVersions(ctx context.Context, before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
 	changes := documents.ArtifactChanges{Sections: []documents.ArtifactSectionChange{}, Blocks: []documents.ArtifactBlockChange{}}
 	if before.Text != after.Text {
-		read, _, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) ([2]cutVersion, error) {
+		read, _, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) ([2]cutVersion, error) {
 			earlier, err := readCutVersion(before, hooks)
 			if err != nil {
 				return [2]cutVersion{}, err

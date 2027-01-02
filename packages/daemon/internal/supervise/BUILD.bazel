@@ -116,6 +116,7 @@ go_test(
         "displaced_test.go",
         "early_refusal_test.go",
         "end_cause_test.go",
+        "end_left_tree_test.go",
         "end_task_test.go",
         "end_test.go",
         "endedwork_test.go",
@@ -181,6 +182,7 @@ go_test(
         "podstart_test.go",
         "podupdate_test.go",
         "prepare_retry_test.go",
+        "process_key_test.go",
         "process_lifetime_test.go",
         "profile_switch_test.go",
         "project_release_test.go",
@@ -207,10 +209,12 @@ go_test(
         "reopen_resumes_session_test.go",
         "repairagain_test.go",
         "repoint_test.go",
+        "reportswait_test.go",
         "restart_news_copy_test.go",
         "restored_doubt_test.go",
         "restored_turn_test.go",
         "resume_directory_test.go",
+        "resume_imported_failed_test.go",
         "resume_task_news_test.go",
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",
@@ -283,6 +287,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
     embed = [":supervise"],
     services = ["postgres"],  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     tools = ["jj"],  # keep
@@ -315,7 +320,9 @@ go_test(
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/githubrate",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testpool",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],

@@ -18,7 +18,7 @@ func PlanChangedForRun(ctx context.Context, at time.Time, by model.Actor, node f
 		return Uncaused{}, err
 	}
 	write := PlanUncaused([]Node{changed}, nil)
-	write.changes = []runChange{{kind: changed.Kind, id: changed.ID, at: at, by: by}}
+	write.changes = []runChange{{kind: changed.Type.Kind(), id: changed.ID, at: at, by: by}}
 	return write, nil
 }
 
@@ -35,13 +35,13 @@ func changedByRunMarks(run string, nodes []Node, changes []runChange, tuples []T
 	var marks []Tuple
 	mark := func(kind, id string, at time.Time, who model.Actor, event int64) {
 		marks = append(marks, Tuple{
-			FromKind: kind, FromID: id, Kind: TupleChangedByRun, ToKind: KindInteraction, ToID: run,
+			FromKind: kind, FromID: id, Kind: LinkChangedByRun, ToKind: KindInteraction, ToID: run,
 			At: at, Who: who, SourceEvent: event, Asserted: true,
 		})
 	}
 	for _, node := range nodes {
 		if node.Changed {
-			mark(node.Kind, node.ID, node.MadeAt, node.MadeBy, node.SourceEvent)
+			mark(node.Type.Kind(), node.ID, node.MadeAt, node.MadeBy, node.SourceEvent)
 		}
 	}
 	for _, change := range changes {

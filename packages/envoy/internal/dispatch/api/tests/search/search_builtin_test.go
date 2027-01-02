@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,7 +37,7 @@ func requireBuiltinRanker(t *testing.T, database *store.Store) store.SearchRead 
 	return how
 }
 
-func builtinReadAnswered(t *testing.T, database *store.Store, parameters searchkit.SearchParametersForTest) searchkit.SearchBM25ReadForTest {
+func builtinReadAnswered(t *testing.T, database *store.Store, parameters searchkit.SearchParameters) searchkit.SearchBM25ReadForTest {
 	t.Helper()
 	ctx := t.Context()
 	apitest.DrainSearchItems(t, ctx, database)
@@ -84,8 +84,8 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 
 	search := func(list string, asked ...string) []string {
 		t.Helper()
-		kinds, _ := apiMoveSearch.ParseSearchKindsForTest(asked)
-		return idsListed(builtinReadAnswered(t, database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Limit: searchkit.SearchDefaultLimitForTest,
+		kinds, _ := apisearch.ParseSearchKindsForTest(asked)
+		return idsListed(builtinReadAnswered(t, database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Limit: searchkit.SearchDefaultLimit,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})), list, asked...)
 	}
 	if got, want := search(searchkit.SearchListKeywordForTest, "issue"), []string{named, bodied, newerTie, olderTie, titled, repeated}; !slices.Equal(got, want) {
@@ -267,8 +267,8 @@ func TestABuiltinReadPastItsBoundAnswersSearchTimeout(t *testing.T) {
 	}
 	testserver.AwaitBackgroundWrites(t, served)
 	record := oneSearchRecord(t, database, "words = $1", "lighthouse keeper")
-	if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
-		return step.Name == searchkit.SearchStepBM25ReadForTest && step.Outcome == core.SearchOutcomeTimedOutForTest && step.Path == searchkit.SearchBuiltinPathForTest
+	if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStep) bool {
+		return step.Name == searchkit.SearchStepBM25ReadForTest && step.Outcome == core.SearchOutcomeTimedOut && step.Path == searchkit.SearchBuiltinPathForTest
 	}) {
 		t.Errorf("the record's steps %+v hold no %s step that timed out on the path %s", record.Steps, searchkit.SearchStepBM25ReadForTest, searchkit.SearchBuiltinPathForTest)
 	}

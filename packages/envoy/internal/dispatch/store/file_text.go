@@ -25,7 +25,8 @@ type FileSearch int
 
 const (
 	// FileSearchOff writes no file's search item, and deletes the item of a file whose queue row
-	// the search items worker takes.
+	// the search items worker takes: the worker takes a file's queue row as that of an item that is
+	// gone, so no path to search_items needs a test of its own.
 	FileSearchOff FileSearch = iota
 	// FileSearchUploads writes the item of a file whose queue row the search items worker takes, as
 	// the write of a file's text queues it, and owes no item of the files stored before.
@@ -39,7 +40,7 @@ const (
 // not_text, and the file text $4 in state text, null otherwise (FileTextColumns). It writes only a
 // row that still owes that version, so a result read from an older version's bytes, written after
 // the trigger moved the row to a newer one, writes nothing. An upload queues it after its
-// version's insert, in the version's transaction (api's storeArtifact), and the extractor runs it
+// version's insert, in the version's transaction (core's storeArtifact), and the extractor runs it
 // after it has read a claimed version's bytes (ExtractFileTexts).
 const WriteFileText = `
 	update file_text set state = $3, text = $4, claimed_at = null
@@ -55,7 +56,7 @@ func FileTextColumns(content []byte) (state string, text *string) {
 }
 
 // FileObjectOpener opens the object a file store holds under the hash sha: its body, which the
-// caller closes, and the length the store declares for it. api's RunFileTextExtractor makes one
+// caller closes, and the length the store declares for it. documents.RunFileTextExtractor makes one
 // of the deployment's files.Store, or passes nil where none is configured. It is a function here
 // rather than that store, so this package, which packages/envoy/infra builds as a module of its
 // own, links none of the S3 and Cloud Storage clients that the file store's package does.
@@ -68,8 +69,8 @@ const (
 
 // FileTextLane is the owed rows of file_text one lane of the extractor claims, by when each became
 // owed (owed_at, the database's now() of the version's insert): the rows owed at or after Since
-// (the fresh lane), or, with Backlog, the rows owed before it (the backlog lane). api's
-// RunFileTextExtractor runs both lanes at once, Since the moment its extractor started on the
+// (the fresh lane), or, with Backlog, the rows owed before it (the backlog lane).
+// documents.RunFileTextExtractor runs both lanes at once, Since the moment its extractor started on the
 // database's clock (FileTextLaneStart). So a version owed while it runs - one the release before
 // this one inserted during a roll - is claimed and read by the fresh lane, and never waits behind
 // the backlog lane's batches over the files stored before migration 20261224024627, each a read of
@@ -280,7 +281,7 @@ const oweFileSearchItemsMissingQuery = `
 // text was written before migration 20261229151922's trigger, the files that a process with another
 // FileSearch left out, and the files whose item a release before this one deleted: its search items
 // worker reads no file, so during a roll it deletes the item of a file whose queue row it takes,
-// which the trigger does not queue again. api's RunFileTextExtractor runs it at its start and after
+// which the trigger does not queue again. documents.RunFileTextExtractor runs it at its start and after
 // each change of the live processes, once none of another build serves. A file whose queue row is
 // still to be written is owed too, which costs one more write of its item and nothing wrong.
 // kept for one release: file-search-roll-repair
@@ -390,7 +391,7 @@ func (s *Store) claimFileTexts(ctx context.Context, lane FileTextLane) ([]fileTe
 }
 
 // errNoFileBytes is a version whose row holds no bytes where no file store can serve them: none
-// is configured, or the row names no hash to read the object by (api's bytelessVersionRefusal).
+// is configured, or the row names no hash to read the object by (api's BytelessVersionRefusal).
 var errNoFileBytes = errors.New("the version's row holds no bytes and names no object a file store holds")
 
 // readFileText reads claim's version's bytes and answers WriteFileText's state and text for them.

@@ -79,7 +79,7 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 	releaseTeller := sync.OnceFunc(func() { close(teller.release) })
 	t.Cleanup(releaseTeller)
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{left.Repo: mergebot.ModeStage}, MergeBotGroupSizes: mergebot.GroupSizes{left.Repo: 4}},
-		database.Pool, nil, core.Deps{Store: database}, conflicts.NewClient("http://127.0.0.1:1", nil), mergeBotWriter{})
+		database.Pool, nil, core.Deps{Store: database}, conflicts.NewClient("http://127.0.0.1:1", nil), mergeBotWriter{}, nil)
 	bot.Teller = teller
 
 	state := shutdownStateOf(t, router)
@@ -97,7 +97,7 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 	go func() {
 		defer close(done)
 		ids <- goroutinetest.ID()
-		shutdown(state.planShutdown(new(sync.WaitGroup), func() {}), exitDeadline)
+		shutdown(state.planShutdown(new(sync.WaitGroup), func() {}).withTimingDefaults(), exitDeadline)
 	}()
 	t.Cleanup(func() {
 		releaseTeller()

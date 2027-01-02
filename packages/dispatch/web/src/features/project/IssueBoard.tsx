@@ -3,19 +3,16 @@ import {
   closestCorners,
   DndContext,
   type DragEndEvent,
+  type DragStartEvent,
   MouseSensor,
   pointerWithin,
   TouchSensor,
-  useDroppable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
-  memo,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -28,33 +25,19 @@ import { NavigationType, useNavigationType } from "react-router-dom";
 
 import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
-import type { UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
-import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
-import { armHeldClick } from "../../components/held-press";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
-import { IssueCard } from "../../components/list/IssueCard";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
-import { StatusPill } from "../../components/list/status";
-import { MultiSelect } from "../../components/MultiSelect";
-import { Pill } from "../../components/Pill";
-import { useNestedPanels } from "../../components/useNestedPanels";
+import { useUserPreference } from "../../hooks/userPreference";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { type IssueStatus, issueStatuses } from "../../lib/issue-status";
 import { usePageAddress } from "../../lib/page-address";
-import { selectedCardBorder, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  card,
-  listFocusRing,
-  surfaceMutedBg,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { issuePriority } from "../issue/issue-priority";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
@@ -62,9 +45,8 @@ import { closeRefPreview } from "../refs/RefPreview";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
-import { useUserPreference } from "../shell/userPreference";
+import { BoardColumnView, BoardLaneRow, cardsIn } from "./BoardColumnView";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
-import { useBoardCellRead } from "./board-cell-read";
 import { useBoardClaimRoster } from "./board-claim-roster";
 import {
   announceMove,
@@ -76,24 +58,17 @@ import {
 } from "./board-keys";
 import {
   type BoardColumn,
-  type BoardLane,
   dropTarget,
-  type IssueStatus,
-  issueStatuses,
-  laneColumnId,
   laneDropTarget,
   laneFromKey,
   laneKey,
-  laneLabel,
   type PriorityLane,
   priorityLanes,
-  statusLabel,
 } from "./board-model";
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
-import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
+import { flagField, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
-import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
 const boardCollisionDetection: CollisionDetection = (args) => {
@@ -112,154 +87,6 @@ function cardAround(node: Element | null): HTMLElement | null {
 function columnAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, COLUMN_SELECTOR);
 }
-
-const BoardColumnView = memo(function BoardColumnView({
-  column,
-  lane,
-  scope,
-  userState,
-}: {
-  column: BoardColumn;
-  lane?: PriorityLane;
-  userState: UserState | undefined;
-  scope: BoardReadScope;
-}): ReactNode {
-  const { isOver, setNodeRef } = useDroppable({
-    id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
-  });
-  const end = useRef<HTMLButtonElement>(null);
-  const read = useBoardCellRead(end, scope.project, scope.filters, {
-    status: column.status,
-    ...(lane === undefined ? {} : { lane }),
-  });
-
-  return (
-    <section
-      aria-label={statusLabel(column.status)}
-      className={`w-72 shrink-0 snap-start ${listFocusRing}`}
-      data-board-column={column.status}
-      data-board-lane={lane === undefined ? undefined : laneKey(lane)}
-      ref={setNodeRef}
-      tabIndex={-1}
-    >
-      <header
-        className={`min-h-[52px] rounded-lg border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
-        data-testid="board-column-header"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
-          <Pill>{column.total ?? "–"}</Pill>
-        </div>
-      </header>
-      {column.total !== 0 && column.issues.length === 0 ? (
-        <LoadingSkeleton label={`Loading ${statusLabel(column.status)} cards`} />
-      ) : column.issues.length === 0 ? (
-        <div
-          className={`mt-3 min-h-40 rounded-lg border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
-            isOver ? selectedCardBorder : borderStrong
-          }`}
-          {...{ elementtiming: "board-empty" }}
-        >
-          Nothing here
-        </div>
-      ) : (
-        <SortableContext
-          items={column.issues.map((issue) => issue.key)}
-          strategy={verticalListSortingStrategy}
-        >
-          <div className="mt-3 space-y-3">
-            {column.issues.map((issue, index) => (
-              <IssueCard
-                firstScreen={index === 0}
-                issue={issue}
-                key={issue.key}
-                unread={issueIsUnread(issue, userState?.[issue.key]?.last_read_seq ?? 0)}
-              />
-            ))}
-          </div>
-        </SortableContext>
-      )}
-      {read.hasMore ? (
-        <div className="mt-3 grid">
-          <Button
-            data-board-next
-            onClick={(event) => {
-              armHeldClick(event);
-              void read.loadMore({ cancelRefetch: false });
-            }}
-            pending={read.reading !== undefined}
-            ref={end}
-          >
-            {read.reading === "next-page"
-              ? `Loading more ${statusLabel(column.status)} cards…`
-              : read.reading === "refresh"
-                ? `Refreshing ${statusLabel(column.status)} cards…`
-                : `Load more ${statusLabel(column.status)} cards`}
-          </Button>
-        </div>
-      ) : null}
-    </section>
-  );
-});
-
-const BoardLaneRow = memo(function BoardLaneRow({
-  boardLane,
-  dragging,
-  isCollapsed,
-  userState,
-  scope,
-}: {
-  boardLane: BoardLane;
-  dragging: boolean;
-  isCollapsed: (status: IssueStatus) => boolean;
-  userState: UserState | undefined;
-  scope: BoardReadScope;
-}): ReactNode {
-  const count = boardLane.columns.reduce((total, column) => total + (column.total ?? 0), 0);
-  const drawsCard = boardLane.columns.some(
-    (column) => column.issues.length > 0 && !isCollapsed(column.status)
-  );
-  return (
-    <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
-      <h2
-        className={`mb-2 flex items-center gap-2 text-xs font-semibold ${textSecondaryOnSurface}`}
-      >
-        {laneLabel(boardLane.lane)}
-        <Pill>{boardLane.columns.every((column) => column.total !== undefined) ? count : "–"}</Pill>
-      </h2>
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
-      <div
-        aria-label={drawsCard ? undefined : `${laneLabel(boardLane.lane)} lane columns`}
-        className={`overflow-x-auto pb-3 ${dragging ? "" : "snap-x snap-mandatory"}`}
-        data-layout-scroll="board"
-        data-testid="board-lane-scroll-container"
-        role={drawsCard ? undefined : "group"}
-        tabIndex={drawsCard ? -1 : undefined}
-      >
-        <div className="flex w-max items-stretch gap-4">
-          {boardLane.columns.map((column) =>
-            isCollapsed(column.status) ? (
-              <CollapsedColumn
-                column={column}
-                key={column.status}
-                lane={boardLane.lane}
-                scope={scope}
-              />
-            ) : (
-              <BoardColumnView
-                column={column}
-                key={column.status}
-                lane={boardLane.lane}
-                scope={scope}
-                userState={userState}
-              />
-            )
-          )}
-        </div>
-      </div>
-    </section>
-  );
-});
 
 function QuestionOpening({ tookFocusFrom }: { tookFocusFrom: RefObject<Element | null> }): null {
   useLayoutEffect(() => {
@@ -288,7 +115,7 @@ export function IssueBoard({
   const queryClient = useQueryClient();
   const openedLabels = useOpenedGroups();
   const filters = useIssueFilters();
-  const { activeFilterCount, activeFilters, labels, setLabels } = filters;
+  const { activeFilterCount, labels, setLabels } = filters;
   const scope = useMemo<BoardReadScope>(
     () => ({
       project,
@@ -324,8 +151,6 @@ export function IssueBoard({
     (open) => (open ? "expanded" : "collapsed"),
     { failed: noIdentityFiltersExpanded, pending: noIdentityFiltersExpanded }
   );
-  const filterPanel = useNestedPanels<"labels">(filtersExpanded);
-  const labelsPanel = filterPanel("labels");
   const { data: availableLabels = [] } = useQuery({
     ...projectLabelsQuery(project),
     enabled: filtersExpanded,
@@ -340,7 +165,18 @@ export function IssueBoard({
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
   );
-  const [dragging, setDragging] = useState(false);
+  const [dragged, setDragged] = useState<string | null>(null);
+  const [focused, setFocused] = useState<string | null>(null);
+  const [wanted, setWanted] = useState<string | null>(null);
+  const dragging = dragged !== null;
+  const kept = useMemo(
+    () => [dragged, focused, wanted].filter((key) => key !== null),
+    [dragged, focused, wanted]
+  );
+  const onCardFocus = useCallback((key: string) => {
+    setFocused(key);
+    setWanted(null);
+  }, []);
   const boardRef = useRef<HTMLElement>(null);
   const clickBelongsToDrop = useRef(false);
   const { pathname } = usePageAddress();
@@ -374,25 +210,29 @@ export function IssueBoard({
       window.removeEventListener("click", cancelTrailingClick, { capture: true });
     };
   }, []);
-  const liftCard = () => {
+  const liftCard = ({ active }: DragStartEvent) => {
     clickBelongsToDrop.current = true;
     closeRefPreview();
-    setDragging(true);
+    setDragged(String(active.id));
   };
   const landCard = () => {
     clickBelongsToDrop.current = true;
-    setDragging(false);
+    setDragged(null);
   };
-  const columnsForLane = (lane?: PriorityLane): BoardColumn[] =>
-    issueStatuses.map((status) => {
-      const view =
-        projection.snapshot[boardCellId({ status, ...(lane === undefined ? {} : { lane }) })];
-      return { status, issues: view?.cards ?? [], total: view?.count };
-    });
-  const columns = lanes ? [] : columnsForLane();
-  const boardLanes = lanes
-    ? priorityLanes.map((lane) => ({ lane, columns: columnsForLane(lane) }))
-    : [];
+  const { columns, boardLanes } = useMemo(() => {
+    const columnsForLane = (lane?: PriorityLane): BoardColumn[] =>
+      issueStatuses.map((status) => {
+        const view =
+          projection.snapshot[boardCellId({ status, ...(lane === undefined ? {} : { lane }) })];
+        return { status, issues: view?.cards ?? [], total: view?.count };
+      });
+    return {
+      columns: lanes ? [] : columnsForLane(),
+      boardLanes: lanes
+        ? priorityLanes.map((lane) => ({ lane, columns: columnsForLane(lane) }))
+        : [],
+    };
+  }, [lanes, projection.snapshot]);
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     landCard();
     if (over === null) return;
@@ -434,7 +274,8 @@ export function IssueBoard({
   const projectReads = { queryKey: boardProjectKey(project) };
   const nextFocus = useRef<{
     held: HTMLElement;
-    column: string;
+    laneId: string | null;
+    status: IssueStatus;
     shown: number;
     move?: { key: string; status: IssueStatus; lane: PriorityLane | undefined };
   } | null>(null);
@@ -497,6 +338,7 @@ export function IssueBoard({
     const endWhereReaderLeft = ({ target }: FocusEvent) => {
       const claim = moveFocus.current;
       if (claim?.ended && target !== claim.held) moveFocus.current = null;
+      if (target !== nextFocus.current?.held) nextFocus.current = null;
     };
     document.addEventListener("focusin", endWhereReaderLeft, true);
     return () => document.removeEventListener("focusin", endWhereReaderLeft, true);
@@ -505,6 +347,21 @@ export function IssueBoard({
   useLayoutEffect(() => {
     readMoveFocusLoss();
   });
+  const boardCard = (key: string) => boardNode(`[data-board-card="${key}"]`);
+  const focusCard = (key: string) => {
+    const card = boardCard(key);
+    if (card == null) setWanted(key);
+    else card.focus();
+  };
+  const focusWanted = useEffectEvent((key: string) => {
+    const card = boardCard(key);
+    card?.focus();
+    card?.scrollIntoView({ block: "center", inline: "nearest" });
+    setWanted(null);
+  });
+  useLayoutEffect(() => {
+    if (wanted !== null) focusWanted(wanted);
+  }, [wanted]);
   const focusFirstNew = useEffectEvent(() => {
     const next = nextFocus.current;
     if (next === null) return;
@@ -512,12 +369,12 @@ export function IssueBoard({
       nextFocus.current = null;
       return;
     }
-    const cards = boardNode(next.column)?.querySelectorAll<HTMLElement>(CARD_SELECTOR);
-    const firstNew = cards?.[next.shown];
+    const cards = focusedLaneColumns(next.laneId).find(({ status }) => status === next.status);
+    const firstNew = cards?.issues[next.shown];
     if (firstNew !== undefined) {
       nextFocus.current = null;
       if (next.move === undefined) {
-        firstNew.focus();
+        focusCard(firstNew.key);
       } else {
         const { key, status, lane } = next.move;
         moveWithFocus(key, { status, insertionIndex: next.shown }, lane, "keys");
@@ -553,7 +410,22 @@ export function IssueBoard({
             ?.issues.findIndex((issue) => issue.key === key) ?? -1);
     return { status, index: index === -1 ? null : index };
   };
+  const crossPage = (
+    column: BoardColumn,
+    laneId: string | null,
+    move?: { key: string; status: IssueStatus; lane: PriorityLane | undefined }
+  ): boolean => {
+    const more = boardNode(`${laneColumnSelector(column.status, laneId)} [data-window-next]`);
+    const held = document.activeElement;
+    if (more == null || more.dataset.windowNext === "refresh" || !(held instanceof HTMLElement)) {
+      return false;
+    }
+    nextFocus.current = { held, laneId, move, shown: column.issues.length, status: column.status };
+    if (more.dataset.windowNext === "ready") more.click();
+    return true;
+  };
   const rove = (key: RoveKey) => {
+    nextFocus.current = null;
     const laneId = currentLaneId();
     const laneColumns = focusedLaneColumns(laneId);
     const active = currentFocus();
@@ -564,28 +436,21 @@ export function IssueBoard({
       active !== null &&
       cell !== undefined &&
       active.index !== null &&
-      active.index === cell.issues.length - 1
+      active.index === cell.issues.length - 1 &&
+      crossPage(cell, laneId)
     ) {
-      const column = laneColumnSelector(active.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
-      const held = document.activeElement;
-      if (more != null && held instanceof HTMLElement) {
-        nextFocus.current = { held, column, shown: cell.issues.length };
-        more.click();
-        return;
-      }
+      return;
     }
     const target = focusTarget(laneColumns, isCollapsed, active, key);
     const issue =
       target.index === null
         ? undefined
         : laneColumns.find((entry) => entry.status === target.status)?.issues[target.index];
-    (issue === undefined
-      ? boardNode(laneColumnSelector(target.status, laneId))
-      : boardNode(`[data-board-card="${issue.key}"]`)
-    )?.focus();
+    if (issue === undefined) boardNode(laneColumnSelector(target.status, laneId))?.focus();
+    else focusCard(issue.key);
   };
   const move = (direction: MoveDirection) => {
+    nextFocus.current = null;
     const pressed = cardAround(document.activeElement);
     const key = pressed?.dataset.boardCard;
     if (pressed === null || key === undefined) {
@@ -595,20 +460,12 @@ export function IssueBoard({
     const laneColumns = focusedLaneColumns(laneId);
     const lane = laneId === null ? undefined : laneFromKey(laneId);
     const from = laneColumns.find((column) => column.issues.some((card) => card.key === key));
-    if (direction === "down" && from?.issues.at(-1)?.key === key) {
-      const column = laneColumnSelector(from.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
-      const held = document.activeElement;
-      if (more != null && held instanceof HTMLElement) {
-        nextFocus.current = {
-          held,
-          column,
-          shown: from.issues.length,
-          move: { key, status: from.status, lane },
-        };
-        more.click();
-        return;
-      }
+    if (
+      direction === "down" &&
+      from?.issues.at(-1)?.key === key &&
+      crossPage(from, laneId, { key, status: from.status, lane })
+    ) {
+      return;
     }
     const target = keyboardMove(laneColumns, key, direction);
     if (target === undefined) {
@@ -645,7 +502,7 @@ export function IssueBoard({
     lane: PriorityLane | undefined,
     madeBy: "drag" | "keys"
   ): void {
-    const pressed = boardNode(`[data-board-card="${key}"]`);
+    const pressed = boardCard(key);
     const press = {};
     lastPressedKey.current = key;
     if (moveFocus.current?.key !== key) moveFocus.current = null;
@@ -880,7 +737,6 @@ export function IssueBoard({
   const controls = (
     <>
       <ControlRow
-        chips={activeFilters}
         className="mb-4"
         search={{
           label: "Search issues",
@@ -889,35 +745,28 @@ export function IssueBoard({
           placeholder: "Search by key or title",
           value: filters.search,
         }}
-        trigger={{
-          children: () => (
-            <>
-              <MultiSelect
-                {...labelsPanel}
-                emptyMessage="No labels yet."
-                label="Labels"
-                onChange={setLabels}
-                options={availableLabels}
-                searchLabel="Search labels"
-                selected={labels}
-              />
-              <IssueFlagChips />
-              <Chip
-                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                selected={filters.unclaimed}
-              >
-                Unclaimed
-              </Chip>
-              <Chip onClick={() => filters.setRoots(!filters.roots)} selected={filters.roots}>
-                Roots only
-              </Chip>
-            </>
-          ),
+        filter={{
           count: activeFilterCount,
+          fields: () => [
+            {
+              emptyMessage: "No labels yet.",
+              id: "labels",
+              kind: "many",
+              label: "Labels",
+              name: "Filter by label",
+              onChange: (next) => setLabels([...next]),
+              options: availableLabels,
+              searchLabel: "Search labels",
+              selected: labels,
+            },
+            flagField("needs-you", "Needs you", filters.needsYou, filters.setNeedsYou),
+            flagField("unread", "Unread", filters.unread, filters.setUnread),
+            flagField("unclaimed", "Unclaimed", filters.unclaimed, filters.setUnclaimed),
+            flagField("roots", "Roots", filters.roots, filters.setRoots),
+          ],
           focusOnOpen: pressedOpen,
           onOpenChange: openFilterPanel,
           open: filtersExpanded,
-          stacked: true,
         }}
       />
       <UnclaimedUnchecked reason={projection.claimWarning} />
@@ -1006,7 +855,9 @@ export function IssueBoard({
                   boardLane={boardLane}
                   dragging={dragging}
                   isCollapsed={isCollapsed}
+                  kept={kept}
                   key={laneKey(boardLane.lane)}
+                  onCardFocus={onCardFocus}
                   scope={scope}
                   userState={userState.data}
                 />
@@ -1026,7 +877,9 @@ export function IssueBoard({
                   ) : (
                     <BoardColumnView
                       column={column}
+                      kept={cardsIn(column, kept)}
                       key={column.status}
+                      onCardFocus={onCardFocus}
                       scope={scope}
                       userState={userState.data}
                     />

@@ -278,8 +278,9 @@ Probe the Plan.
 			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			apitest.RequireRefusedNaming(t, fmt.Sprintf("Plan cursor for another %s, trees=%v", change.name, trees),
-				response, http.StatusBadRequest, "INVALID_QUERY")
+			t.Run(fmt.Sprintf("Plan cursor for another %s, trees=%v", change.name, trees), func(t *testing.T) {
+				apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
+			})
 		}
 	}
 }
@@ -428,8 +429,9 @@ func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
 		}
 		owed := httptest.NewRecorder()
 		handler.ServeHTTP(owed, request)
-		apitest.RequireRefusedNaming(t, fmt.Sprintf("unindexed Plan, trees=%v", trees), owed,
-			http.StatusConflict, "BLOCK_INDEX_OWED")
+		t.Run(fmt.Sprintf("unindexed Plan, trees=%v", trees), func(t *testing.T) {
+			apitest.RequireRefused(t, owed, http.StatusConflict, "BLOCK_INDEX_OWED")
+		})
 		if owed.Header().Get("Retry-After") == "" {
 			t.Errorf("unindexed Plan, trees=%v: no Retry-After", trees)
 		}
@@ -444,5 +446,54 @@ func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
 			node.Document.ArtifactID == plan.ID && node.Document.Version == 1
 	}) {
 		t.Fatalf("Plan after reconciliation did not schedule the indexed task: %+v", answer.Nodes)
+	}
+}
+
+func TestATreeBranchAtABlockOfAnOwedVersionAsksForARetry(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateTestProject(t, handler, "TPLB")
+	issue := apitest.CreateAtCutIssue(t, handler, "TPLB", "Notes waiting for their index", nil)
+	other := apitest.CreateAtCutIssue(t, handler, "TPLB", "Another issue", nil)
+	owing := func(issue, name string) (id, refKey string) {
+		document := testserver.CreateIssueDocument(t, handler, issue, name,
+			":::decision{#fresh}\nThe newest version decides.\n:::\n\n"+apitest.DeferralList(apitest.ItemsOverTheBlockBound, "note"))
+		if indexed := apitest.BlockIndexVersion(t, database, document.ID); indexed != nil {
+			t.Fatalf("the fixture indexed version %d of %s before reconciliation", *indexed, name)
+		}
+		return document.ID, document.RefKey
+	}
+	_, notes := owing(issue, "notes.md")
+	retired, retiredKey := owing(issue, "retired.md")
+	apitest.RetireTestDocument(t, database, retired)
+	_, foreign := owing(other, "foreign.md")
+	read := func(branch, login string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/tree?branch="+url.QueryEscape(branch), nil, login)
+	}
+	for _, block := range []string{"#fresh", "#absent"} {
+		if response := read(notes+block, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"BLOCK_INDEX_OWED"`) ||
+			response.Header().Get("Retry-After") == "" {
+			t.Errorf("the branch at %s before reconciliation: status=%d, Retry-After=%q, body=%s; want retryable BLOCK_INDEX_OWED",
+				block, response.Code, response.Header().Get("Retry-After"), response.Body)
+		}
+	}
+	for what, branch := range map[string]string{
+		"a block of a retired document":                      retiredKey + "#fresh",
+		"a block of another issue's document owed its index": foreign + "#fresh",
+	} {
+		if response := read(branch, "alice"); response.Code != http.StatusNotFound {
+			t.Errorf("the branch at %s: status=%d body=%s, want 404", what, response.Code, response.Body)
+		}
+	}
+	apitest.WithHiddenDocument(t, database, notes, func() {
+		if response := read(notes+"#fresh", "bob"); response.Code != http.StatusNotFound {
+			t.Errorf("the branch at a block that bob may not see: status=%d body=%s, want 404", response.Code, response.Body)
+		}
+	})
+	testserver.ReconcileBlockIndexPass(t, deps)
+	for block, want := range map[string]int{"#fresh": http.StatusOK, "#absent": http.StatusNotFound} {
+		if response := read(notes+block, "alice"); response.Code != want {
+			t.Errorf("the branch at %s after reconciliation: status=%d body=%s, want %d", block, response.Code, response.Body, want)
+		}
 	}
 }

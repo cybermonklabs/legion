@@ -4,12 +4,15 @@ package presence_test
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -141,4 +144,30 @@ func TestAnAnswerWithoutAMessageIsAnOutageOfTheServiceRecord(t *testing.T) {
 	record, err := presence.ReadServiceRecord(testnats.Context(t), js, native.ReadServiceKey)
 	require.ErrorIs(t, err, jetstream.ErrInvalidJetStreamResponse)
 	require.Zero(t, record)
+}
+
+func TestTheLastServiceRecordIsNeverThatOfAnotherKey(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	conn := testnats.Connect(t, uri)
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
+	ctx := testnats.Context(t)
+	revisions := map[string]uint64{}
+	for _, key := range []string{native.ReadServiceKey, native.ListenersKey} {
+		revision, err := presence.WriteServiceRecord(ctx, conn, key, presence.ServiceRecord{})
+		require.NoError(t, err)
+		revisions[key] = revision
+	}
+	subject := func(key string) string { return directGet + ".$KV." + native.PresenceBucket + "." + key }
+	relay := testnats.StartUnansweredRelayOn(t, uri, subject(native.ReadServiceKey))
+	misled := testnats.Connect(t, relay.URL())
+	record, err := presence.LastServiceRecord(ctx, misled, native.ReadServiceKey)
+	require.NoError(t, err)
+	require.Equal(t, revisions[native.ReadServiceKey], record.Revision)
+
+	relay.Misdirect(0, math.MaxInt, subject(native.ListenersKey))
+	record, err = presence.LastServiceRecord(ctx, misled, native.ReadServiceKey)
+	var outage *presence.Outage
+	require.ErrorAs(t, err, &outage, "the read answered %+v", record)
+	require.ErrorIs(t, err, bus.ErrOtherAnswer)
 }

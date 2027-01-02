@@ -3,13 +3,13 @@
 # must fail: TestARefusedBuildOrStoreStopsTheMailAlone
 --- a/packages/envoy/internal/catchup/heartbeat_mail.go
 +++ b/packages/envoy/internal/catchup/heartbeat_mail.go
-@@ -60,9 +60,6 @@
- 	defer cancel()
- 	mail, err := unlessEnded(ctx, func() (native.HeartbeatMail, error) {
+@@ -79,9 +79,6 @@
+ 	}
+ 	got, err := unlessEnded(ctx, func() (got stands, err error) {
  		defer func() { <-s.mailPlaces }()
 -		if err := s.askGate(ctx, p); err != nil {
--			return native.HeartbeatMail{}, err
+-			return got, err
 -		}
- 		return s.calls.MailStands(ctx, p.store.Conn, sid)
+ 		got.mail, got.read, err = s.calls.MailStands(ctx, p.conns(), sid)
+ 		return got, err
  	}, nil)
- 	if err != nil {

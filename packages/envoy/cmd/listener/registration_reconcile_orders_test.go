@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func storedReconcileKnown(t *testing.T, url, sessionID string) (session.KnownSession, uint64) {
@@ -268,6 +270,71 @@ func TestAnUncertainRegistrationNeedsFullTopicEvidenceBefore200(t *testing.T) {
 	}
 }
 
+func TestTheLogOfAnUnconfirmedRegistrationSaysWhetherTheRecordMovedOrItsLeaderReadFailed(t *testing.T) {
+	t.Parallel()
+	const kept, unrelated, added = "notifications.team.unconfirmed-kept", "notifications.team.unconfirmed-unrelated", "notifications.team.unconfirmed-added"
+	for _, row := range []struct {
+		name   string
+		unread error
+	}{
+		{"the record moved", nil},
+		{"the leader read failed", natsgo.ErrTimeout},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newCauseSession(t, "unconfirmed")
+			var lost atomic.Bool
+			known := &bucketWriteProbe{
+				beforeSend: func(kind, key string) error {
+					if key == s.id && kind != "Delete" && lost.CompareAndSwap(true, false) {
+						return natsgo.ErrTimeout
+					}
+					return nil
+				},
+				readLeader: func(key string) error {
+					if key == s.id && readBy("leaderHoldsAdmissionWithinBound") {
+						return row.unread
+					}
+					return nil
+				},
+			}
+			r := newReconcileRig(t, nil, known)
+			r.registerOK(t, s, kept, unrelated)
+			_, admitted := storedReconcileKnown(t, r.c.url, s.id)
+			b := r.c.second(t, causeRigConfig{})
+			body, err := json.Marshal(map[string]any{"session_id": s.id, "topics": []string{unrelated}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			removal := make(chan *httptest.ResponseRecorder, 1)
+			r.c.a.deps.afterRegistrationUnlock = func(string) {
+				removal <- b.send(http.MethodPost, "/v1/interests/unsubscribe", string(body), nil)
+				lost.Store(true)
+			}
+			answer := testwait.Receive(t, "the registration's answer", r.register(t, s, kept, unrelated, added))
+			requireStatus(t, testwait.Receive(t, "the unsubscribe that moves the record", removal), http.StatusOK, "the unsubscribe that moves the record")
+			requireStatus(t, answer, http.StatusServiceUnavailable, "the registration whose record moved")
+			var refused listenerwire.APIError
+			if err := json.Unmarshal(answer.Body.Bytes(), &refused); err != nil {
+				t.Fatal(err)
+			}
+			if want := contracts.BusUnansweredPrefix + ": the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound"; refused.Code != listenerwire.CodeBusUnanswered || refused.Error != want {
+				t.Errorf("the registration answers %q under the code %q, want %q under %q", refused.Error, refused.Code, want, listenerwire.CodeBusUnanswered)
+			}
+			_, moved := storedReconcileKnown(t, r.c.url, s.id)
+			if moved <= admitted {
+				t.Fatalf("the record stands at revision %d, admitted at %d, want it moved", moved, admitted)
+			}
+			want := fmt.Sprintf("the record moved: admitted at revision %d, the leader holds revision %d", admitted, moved)
+			if row.unread != nil {
+				want = "the leader read failed: " + row.unread.Error()
+			}
+			wantRecord(t, r.c.a.harness.logs.String(), "listener could not reconcile the known-session record's topics with the session's interest row; the registration is refused with the retryable 503",
+				map[string]any{"session_id": s.id, "cause": want})
+		})
+	}
+}
+
 func TestARegistrationIsConfirmedOnlyByARecordOfItsWholeScope(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.whole-scope"
@@ -316,6 +383,85 @@ func TestARegistrationIsConfirmedOnlyByARecordOfItsWholeScope(t *testing.T) {
 				t.Errorf("control: the record of the registration's whole scope did not confirm it: %v", err)
 			}
 		})
+	}
+}
+
+func TestARegistrationWhoseBucketWasMadeAgainIsRefusedAsAStoreConflict(t *testing.T) {
+	t.Parallel()
+	const topic, made = "notifications.team.bucket-made-again", "the registration in the bucket made again"
+	for _, row := range []struct {
+		name    string
+		follows bool
+	}{
+		{"on the store that admitted it, which has followed the bucket", true},
+		{"on a store that was opened on the bucket made again", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newCauseSession(t, "bucket_made_again")
+			r := newReconcileRig(t, nil, nil)
+			r.registerOK(t, s, topic)
+			requested, _ := storedReconcileKnown(t, r.c.url, s.id)
+			client := r.c.a.harness.client
+			ctx := testwait.Context(t)
+			known := openKnownSessionsOn(t, client.Conn, time.Now)
+			admission, err := known.AdmitRegistration(ctx, s.id, requested.Principal, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+				t.Fatalf("delete the known-session bucket: %v", err)
+			}
+			opened := openKnownSessionsOn(t, client.Conn, time.Now)
+			again, err := opened.AdmitRegistration(ctx, s.id, requested.Principal, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := requested
+			stored.Title = made
+			if err := opened.RecordRegistrationWithin(ctx, again, stored, nil); err != nil {
+				t.Fatalf("record the registration in the bucket made again: %v", err)
+			}
+			if row.follows {
+				testwait.Eventually(t, "the store that admitted the registration to follow the bucket", func() bool {
+					record, found := known.Get(s.id)
+					return found && record.Title == made
+				})
+			} else {
+				known = opened
+			}
+			err = completeRegisteredTopics(ctx, &listenerDeps{known: known, registry: r.c.a.deps.registry}, requested, admission.WroteRow(), true, true, nil)
+			if code := registrationCompletionCode(ctx, err); err == nil || code != listenerwire.CodeStoreConflict {
+				t.Errorf("a record of the bucket made again answers the registration with %v under the code %q, want a refusal under %q", err, code, listenerwire.CodeStoreConflict)
+			}
+		})
+	}
+}
+
+func TestARegistrationWhoseRecordLosesEveryWriteIsRefusedAsAStoreConflict(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.record-outrun"
+	s := newCauseSession(t, "record_outrun")
+	r := newReconcileRig(t, nil, nil)
+	r.registerOK(t, s, topic)
+	requested, _ := storedReconcileKnown(t, r.c.url, s.id)
+	outrun := &bucketWriteProbe{beforeSend: func(_, key string) error {
+		if key != s.id {
+			return nil
+		}
+		return natsgo.ErrKeyRevisionMismatch
+	}}
+	known := openKnownSessionsOn(t, r.c.a.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(outrun.wrap))
+	ctx := testwait.Context(t)
+	if _, err := r.c.a.harness.registry.Remove(ctx, s.id, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("take the topics off the interest row: %v", err)
+	}
+	err := completeRegisteredTopics(ctx, &listenerDeps{known: known, registry: r.c.a.deps.registry}, requested, session.Admission{}, false, false, nil)
+	if code := registrationCompletionCode(ctx, err); err == nil || code != listenerwire.CodeStoreConflict {
+		t.Errorf("a record that other writers changed under every write answers the registration with %v under the code %q, want a refusal under %q", err, code, listenerwire.CodeStoreConflict)
+	}
+	if conflicts := outrun.conflicts.Load(); conflicts < 2 {
+		t.Errorf("control: %d writes of the record lost, want every try of them", conflicts)
 	}
 }
 
@@ -589,7 +735,7 @@ func TestAnExpiryOnlyRevisionCannotProveAnUncertainChangedRowFencedAnOlderWriter
 	for _, mode := range []string{"precommit_timeout", "control_committed_write", "control_settled_permanent_refusal"} {
 		t.Run(mode, func(t *testing.T) {
 			r := newReconcileRig(t, nil, nil)
-			r.c.a.relays.setOwned(false)
+			r.c.a.relays.clearOwned(nil)
 			s := newCauseSession(t, "expiry_only_post_row", kept, topicT)
 			s.caller = &ciphertoken.Caller{
 				Session: s.id, Service: "expiry-fence-service",
@@ -602,7 +748,7 @@ func TestAnExpiryOnlyRevisionCannotProveAnUncertainChangedRowFencedAnOlderWriter
 				t.Fatalf("the fixture must use a recorded service principal, fixed projects and no key: %+v", original)
 			}
 			b := r.c.second(t, causeRigConfig{})
-			b.relays.setOwned(false)
+			b.relays.clearOwned(nil)
 			if _, err := r.c.a.harness.registry.Remove(testwait.Context(t), s.id, []string{topicT}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Fatalf("remove T from the row before known-record reconciliation: %v", err)
 			}
@@ -622,7 +768,7 @@ func TestAnExpiryOnlyRevisionCannotProveAnUncertainChangedRowFencedAnOlderWriter
 				t.Fatalf("the older writer did not pause over the original full record: revision %d, %+v", pauseRevision, atPause)
 			}
 			expiry := r.c.second(t, causeRigConfig{})
-			expiry.relays.setOwned(false)
+			expiry.relays.clearOwned(nil)
 			var attempts, expiryWrites atomic.Int32
 			hookErrors := make(chan error, 1)
 			b.known.SetRegistrationWriteFault(func(ctx context.Context, target string, _ []byte) error {

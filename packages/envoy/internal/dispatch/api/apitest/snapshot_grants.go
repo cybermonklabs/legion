@@ -5,6 +5,7 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,37 @@ func (h *AfterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 
 func (h *AfterTheViewerRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if read, _ := ctx.Value(viewerReadKey{}).(bool); read && h.Armed.CompareAndSwap(true, false) {
+		h.Act()
+		h.Ran.Store(true)
+	}
+}
+
+type AfterTheBatchOf struct {
+	SQL   string
+	Armed atomic.Bool
+	Ran   atomic.Bool
+	Act   func()
+}
+
+type batchOfKey struct{}
+
+func (*AfterTheBatchOf) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*AfterTheBatchOf) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (h *AfterTheBatchOf) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return queued.SQL == h.SQL }) {
+		return context.WithValue(ctx, batchOfKey{}, true)
+	}
+	return ctx
+}
+
+func (*AfterTheBatchOf) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (h *AfterTheBatchOf) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	if of, _ := ctx.Value(batchOfKey{}).(bool); of && h.Armed.CompareAndSwap(true, false) {
 		h.Act()
 		h.Ran.Store(true)
 	}

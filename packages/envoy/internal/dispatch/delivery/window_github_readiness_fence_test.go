@@ -18,11 +18,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/webhooktest"
 )
@@ -51,7 +57,7 @@ func earlierApprovalReadiness(t *testing.T) (r *WindowReconcile, fake *windowTes
 	pull = readinessTestPull("MERGEABLE", "base")
 	alice = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
 		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "approved-7"}}
-	pull["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{alice}
+	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{alice}}
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
 		"parameters": map[string]any{"required_approving_review_count": 1}}}
 	fake.pulls = []map[string]any{pull}
@@ -74,17 +80,6 @@ func readinessFenceDismissals(t *testing.T, r *WindowReconcile) []windowReadines
 	}
 	return fence.Dismissals
 }
-
-func readinessPolicy(t *testing.T, context string) *contracts.Envelope {
-	t.Helper()
-	return readinessDelivery(t, "repository_ruleset", map[string]any{
-		"action": "edited", "repository": map[string]any{"full_name": "acme/widgets", "default_branch": "main"},
-		"repository_ruleset": map[string]any{"id": 71, "target": "branch", "enforcement": "active", "updated_at": "2026-09-03T12:03:00Z",
-			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}},
-			"rules":      []any{readinessBranchRule(context)}},
-	})
-}
-
 func readinessBranchRule(context string) map[string]any {
 	return map[string]any{"type": "required_status_checks", "ruleset_id": 71,
 		"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": context, "integration_id": 15368}}}}
@@ -102,12 +97,6 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
-	p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
-		map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
-			"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "head-7"}},
-		map[string]any{"id": "review-702", "databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:01:00Z",
-			"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}},
-	}
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
 		"parameters": map[string]any{"required_approving_review_count": 1}}}
 	fake.pulls = []map[string]any{p}
@@ -154,174 +143,9 @@ func TestADismissalWhoseEventNamesAnotherHeadIsHeld(t *testing.T) {
 		})
 	}
 }
-
-func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
-	primeReadiness(t, r)
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, readinessPolicy(t, "ci-new")); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["rules"] != nil {
-		t.Fatalf("a GET started after delivery accepted the previous rules: %v", err)
-	}
-	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
-	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
-		t.Fatalf("a branch read reflecting the webhook did not restore the rules: %v", err)
-	}
-}
-
-func TestReadinessRecoversAnOmittedRulesetAtItsRevision(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	const revision = "2026-09-03T12:03:00Z"
-	const repo = "acme/widgets"
-	r, fake := newReadinessTestReconcile(t)
-	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	fake.readinessBranchRules = []any{readinessBranchRule("ci-current")}
-	primeReadiness(t, r)
-	var current atomic.Bool
-	fake.app.handle("GET /repos/"+repo+"/rulesets/71", func(w http.ResponseWriter, _ *http.Request) {
-		at := "2026-09-03T12:02:00Z"
-		if current.Load() {
-			at = revision
-		}
-		mustEncode(t, w, map[string]any{
-			"id": 71, "target": "branch", "enforcement": "active", "updated_at": at,
-			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}}},
-			"rules":      fake.readinessBranchRules,
-		})
-	})
-	full := readinessPolicy(t, "ci-current")
-	var body map[string]any
-	if err := json.Unmarshal([]byte(full.GithubBody), &body); err != nil {
-		t.Fatal(err)
-	}
-	e := contracts.GithubBodyMarker(*full, contracts.GithubEnvelopeInput{
-		Event: "repository_ruleset", Delivery: "repository_ruleset", Body: body,
-	}, len(full.GithubBody), "body exceeds the hub limit")
-	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{repo},
-		heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, &e); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["rules"] != nil {
-		t.Fatalf("an older ruleset revision restored the rules: %v", err)
-	}
-	current.Store(true)
-	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
-		t.Fatalf("the delivered ruleset revision did not restore the rules: %v", err)
-	}
-}
-
-func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name             string
-		include, exclude []string
-		applicable       bool
-	}{
-		{"release-only", []string{"refs/heads/release/*"}, nil, false},
-		{"excludes-main", []string{"~ALL"}, []string{"refs/heads/m*"}, false},
-		{"applies-to-main", []string{"refs/heads/m*"}, nil, true},
-		{"globstar-applies-to-main", []string{"refs/**/main"}, nil, true},
-		{"character-set-applies-to-main", []string{"refs/heads/[z-m]ain"}, nil, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			r, fake := newReadinessTestReconcile(t)
-			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-			active := readinessBranchRule("ci-ok")
-			if tc.applicable {
-				active["parameters"].(map[string]any)["required_status_checks"].([]any)[0].(map[string]any)["integration_id"] = 12345
-			} else {
-				active["ruleset_id"] = 72
-			}
-			fake.readinessBranchRules = []any{active}
-			primeReadiness(t, r)
-			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-			e := readinessDelivery(t, "repository_ruleset", map[string]any{
-				"action": "edited", "repository": map[string]any{"full_name": "acme/widgets", "default_branch": "main"},
-				"repository_ruleset": map[string]any{"id": 71, "target": "branch", "enforcement": "active", "updated_at": "2026-09-03T12:03:00Z",
-					"conditions": map[string]any{"ref_name": map[string]any{"include": tc.include, "exclude": tc.exclude}},
-					"rules":      []any{readinessBranchRule("ci-ok")}},
-			})
-			if _, err := in.route(ctx, nil, e); err != nil {
-				t.Fatal(err)
-			}
-			err := r.sweepGitHubReadiness(ctx)
-			got := readGitHubReadinessTest(t, r)["rules"]
-			if !tc.applicable {
-				if err != nil || got == nil {
-					t.Fatalf("a rule that does not target main left its rules unread: %v", err)
-				}
-				return
-			}
-			if !errors.Is(err, errReadinessIncomplete) || got != nil {
-				t.Fatalf("an applicable rule's missing App pin went unnoticed: %v (rules %v)", err, got)
-			}
-			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
-			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
-				t.Fatalf("the witnessed App pin did not restore main's rules: %v", err)
-			}
-		})
-	}
-}
-
-func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, oldContext string
-		oldApp           int
-	}{
-		{"changed_context", "ci-old", 15368},
-		{"changed_app", "ci-new", 12345},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			r, fake := newReadinessTestReconcile(t)
-			p := readinessTestPull("MERGEABLE", "base")
-			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-new", "COMPLETED", "SUCCESS", 100)
-			fake.pulls = []map[string]any{p}
-			oldRule := readinessBranchRule(tc.oldContext)
-			oldCheck := oldRule["parameters"].(map[string]any)["required_status_checks"].([]any)[0].(map[string]any)
-			oldCheck["integration_id"] = tc.oldApp
-			fake.readinessBranchRules = []any{oldRule}
-			primeReadiness(t, r)
-			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-			if _, err := in.route(ctx, nil, readinessPolicy(t, "ci-new")); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := in.route(ctx, nil, readinessQueuedRun(t, 123, "ci-new", 15368)); err != nil {
-				t.Fatal(err)
-			}
-			fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
-			err := r.sweepGitHubReadiness(ctx)
-			got := readGitHubReadinessTest(t, r)
-			if !errors.Is(err, errReadinessIncomplete) || got["rules"] == nil || got["head_checks"] != nil {
-				t.Fatalf("the verified policy accepted the old success instead of the queued run: rules=%v checks=%v err=%v",
-					got["rules"], got["head_checks"], err)
-			}
-			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-new", "QUEUED", "", 123)
-			if _, err := r.refreshGitHubReadiness(ctx); err != nil {
-				t.Fatal(err)
-			}
-			checks, _ := readGitHubReadinessTest(t, r)["head_checks"].(map[string]any)
-			runs, _ := checks["contexts"].([]any)
-			if len(runs) != 1 || runs[0].(map[string]any)["run"] != float64(123) {
-				t.Fatalf("the read did not record the required queued run: %v", checks)
-			}
-		})
-	}
-}
-
 func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"dismissal", "policy"} {
+	for _, kind := range []string{"dismissal"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
 			r, fake := newReadinessTestReconcile(t)
@@ -337,24 +161,24 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 			if err := json.Unmarshal(raw, &p); err != nil {
 				t.Fatal(err)
 			}
-			started, err := r.windowClock(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
 			repo, err := settingRepo("acme/widgets")
 			if err != nil {
 				t.Fatal(err)
 			}
 			scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
-			o := r.githubReadiness(ctx, scope, p, started, &windowPassCost{})
+			// A read keeps the rules read before its facts (readReadinessBatch).
+			cost := &windowPassCost{}
+			r.readinessRules(ctx, scope, "main", cost)
+			started, err := r.windowClock(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := r.githubReadiness(ctx, scope, p, started, cost)
 			if o == nil || o.Review != "APPROVED" || o.Rules == nil {
 				t.Fatalf("the pending first read must be positive: %+v", o)
 			}
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			e := readinessDismissal(t)
-			if kind == "policy" {
-				e = readinessPolicy(t, "ci-new")
-			}
 			if _, err := in.route(ctx, nil, e); err != nil {
 				t.Fatal(err)
 			}
@@ -368,6 +192,716 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 				t.Fatalf("%s accepted a positive first read that began before the event: positive=%t, err=%v", kind, positive, err)
 			}
 		})
+	}
+}
+
+// A readiness pass reads a branch's rules once and keeps them for each later batch of the pass. A
+// ruleset wake after that read invalidates each pull request's facts; a later batch that reads a
+// pull request after the wake still holds the rules read before it, so it stores nothing: the
+// facts stay owed to the readiness repair, which reads them under the rules GitHub applies now.
+//
+// Fails where the store compares the invalidation only with when the batch read the pull request,
+// so facts under rules read before the wake replace the owed facts and the repair passes them over.
+func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	raw, err := json.Marshal(fake.pulls[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p windowGitHubPull
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
+	cost := &windowPassCost{}
+	r.readinessRules(ctx, scope, "main", cost)
+	first, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := r.githubReadiness(ctx, scope, p, first, cost)
+	if read == nil || read.Rules == nil {
+		t.Fatalf("setup: the first batch read no rules: %+v", read)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	wake := readinessDelivery(t, "repository_ruleset", map[string]any{"action": "edited",
+		"repository_ruleset": map[string]any{"id": 71, "target": "branch"},
+		"repository":         map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}})
+	if _, err := in.route(ctx, nil, wake); err != nil {
+		t.Fatal(err)
+	}
+	// Past the settle margin, the wake's own invalidation of the facts refuses the read.
+	settleRulesetWake(t, r)
+	later, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := r.githubReadiness(ctx, scope, p, later, cost)
+	if o == nil || o.Rules == nil || !o.Rules.ReadAt.Equal(read.Rules.ReadAt) || !o.Rules.ReadAt.Before(later) {
+		t.Fatalf("setup: the later batch at %s did not keep the rules the first batch read at %s: %+v", later, read.Rules.ReadAt, o)
+	}
+	if _, err := r.storeReadinessSubject(ctx, scope, p, later, o, nil); err != nil {
+		t.Fatal(err)
+	}
+	var owed bool
+	if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_invalidated_at >=
+			coalesce((github_readiness->>'read_at')::timestamptz, '-infinity'), false)
+		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&owed); err != nil || !owed {
+		t.Fatalf("facts read under rules read before the ruleset wake were stored as current: owed=%t, %v", owed, err)
+	}
+}
+
+// deliverRulesetWake routes a repository_ruleset delivery of acme/widgets, which wakes the
+// window and the readiness repair (writeRulesetWake).
+func deliverRulesetWake(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	if err := rulesetWake(t, r)(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// rulesetWake is the route of a repository_ruleset delivery of acme/widgets (deliverRulesetWake),
+// for a test to run where it chooses.
+func rulesetWake(t *testing.T, r *WindowReconcile) func(context.Context) error {
+	t.Helper()
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	wake := readinessDelivery(t, "repository_ruleset", map[string]any{"action": "edited",
+		"repository_ruleset": map[string]any{"id": 71, "target": "branch"},
+		"repository":         map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}})
+	return func(ctx context.Context) error {
+		_, failures := in.route(ctx, nil, wake)
+		return joined(failures)
+	}
+}
+
+// queuedBehind waits until a backend queues behind the locks holder holds, or until finished, the
+// buffered channel of the call expected to queue, holds its answer. It fails the test where the
+// call answered without queuing.
+func queuedBehind[T any](t *testing.T, holder pgx.Tx, what string, finished chan T) {
+	t.Helper()
+	waiting := testwait.Until(t, what+" to queue behind the held lock, or to answer (the count of waiters)", func() (int, bool) {
+		if len(finished) > 0 {
+			return 0, true
+		}
+		n, err := storetest.LockWaiters(t.Context(), holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, n > 0
+	})
+	if waiting == 0 {
+		t.Fatalf("%s answered without waiting for the held lock: %v", what, <-finished)
+	}
+}
+
+// settleRulesetWake moves each ruleset wake of acme/widgets an hour back, past its settle margin,
+// as if that margin had passed.
+func settleRulesetWake(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_readiness_policy_fences
+		set recorded_at = recorded_at - interval '1 hour' where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// releaseBeforePolicy is a row of merge_window_readiness_policy_fences as the release before this
+// reader, legion-envoy-v67.4.1, decodes it: each row is a delivered ruleset policy
+// (readReadinessPolicies there), its witness a windowReadinessPolicy of action and ruleset.
+type releaseBeforePolicy struct {
+	Action      string            `json:"action"`
+	ID          int64             `json:"id"`
+	Enforcement string            `json:"enforcement"`
+	Rules       []json.RawMessage `json:"rules"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+}
+
+// acceptedByReleaseBefore is legion-envoy-v67.4.1's check of a policy row against the branch's
+// effective rules of that ruleset (windowReadinessPolicy.matches and verifyReadinessPolicies
+// there), copied: a row with no positive ruleset id never matches, a deleted, disabled or evaluate
+// ruleset matches while GitHub applies no rule of it. The copy is stricter for an active ruleset,
+// which here never matches, as a wake's fence holds no rules to compare; the release re-reads from
+// GitHub only a positive, not deleted ruleset with no rules and an update time. The two-build case
+// TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence runs the release itself.
+func acceptedByReleaseBefore(p releaseBeforePolicy, effective int) bool {
+	if p.ID <= 0 {
+		return false
+	}
+	if p.Action == "deleted" || p.Enforcement == "disabled" || p.Enforcement == "evaluate" {
+		return effective == 0
+	}
+	return false
+}
+
+// A ruleset wake's fence is a row of a table the release before this reader also reads, as a
+// delivered ruleset policy that the branch's effective rules must show. Rolled back to that
+// release, a row it cannot accept fails each of its rules reads, so every pull request's rules stay
+// unread. The fence is the policy of a deleted ruleset no rule of GitHub's carries, which that
+// release accepts, and a later wake keeps it so.
+//
+// Fails where the wake's fence is a row the release before rejects, as a ruleset id of 0 is.
+func TestARulesetWakesFenceIsAPolicyTheReleaseBeforeAccepts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	effective := func(id int64) int {
+		n := 0
+		for _, rule := range fake.readinessBranchRules {
+			if ruleset, _ := rule.(map[string]any)["ruleset_id"].(int); int64(ruleset) == id {
+				n++
+			}
+		}
+		return n
+	}
+	for wake := range 2 {
+		deliverRulesetWake(t, r)
+		rows, err := r.pool.Query(ctx, `select ruleset_id, witness from merge_window_readiness_policy_fences
+			where repo = 'acme/widgets' order by ruleset_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type fence struct {
+			id      int64
+			witness releaseBeforePolicy
+		}
+		fences, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fence, error) {
+			var f fence
+			err := row.Scan(&f.id, &f.witness)
+			return f, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fences) != 1 {
+			t.Fatalf("after wake %d the repository holds %d fence rows, want the wake's one: %+v", wake+1, len(fences), fences)
+		}
+		f := fences[0]
+		if f.witness.ID != f.id || !acceptedByReleaseBefore(f.witness, effective(f.witness.ID)) {
+			t.Fatalf("after wake %d the release before rejects the wake's fence of ruleset %d, witness %+v: "+
+				"it would fail each rules read with \"effective branch rules do not show the delivered policy of ruleset %d\"",
+				wake+1, f.id, f.witness, f.witness.ID)
+		}
+	}
+}
+
+// readinessRequired is the required checks of the rules #7's stored GitHub facts were read under,
+// none where they hold no rules.
+func readinessRequired(t *testing.T, r *WindowReconcile) []string {
+	t.Helper()
+	var required []string
+	if err := r.pool.QueryRow(t.Context(), `select array(select jsonb_array_elements_text(f.github_readiness#>'{rules,required}'))
+		from pull_request_window_facts f where repo = 'acme/widgets' and number = 7`).Scan(&required); err != nil {
+		t.Fatal(err)
+	}
+	return required
+}
+
+func readinessTestSubject(t *testing.T, pull map[string]any) windowGitHubPull {
+	t.Helper()
+	raw, err := json.Marshal(pull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p windowGitHubPull
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// GitHub's rules endpoint can answer the rules from before a change for a time after the ruleset
+// delivery reached Dispatch. So until a settle margin after the wake has passed, a readiness read
+// stores no facts: they stay owed to the readiness repair, which waits for the margin to pass and
+// reads them then.
+//
+// Fails where a read that started after the wake, within its settle margin, stores facts under the
+// rules the endpoint still answered, or where the repair sets no time to read them after the margin.
+func TestReadinessFenceRefusesRulesReadWithinTheSettleOfARulesetWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	primeReadiness(t, r)
+	deliverRulesetWake(t, r)
+	_ = r.sweepGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("a read within the settle margin of the wake stored the rules the endpoint still answered: %v", required)
+	}
+	if next, _ := r.refreshGitHubReadiness(ctx); next.IsZero() {
+		t.Fatal("within the settle margin of the wake the repair set no time to read the owed facts again")
+	}
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("the repair within the settle margin stored the rules %v", required)
+	}
+	settleRulesetWake(t, r)
+	fake.mu.Lock()
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
+	fake.mu.Unlock()
+	_, _ = r.refreshGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-new"}) {
+		t.Fatalf("after the settle margin the repair stored the rules %v, want [ci-new]", required)
+	}
+}
+
+// GitHub's answers of a readiness batch (a review decision, the runs a check rollup keeps) answer
+// the rules GitHub applied when it answered. A pass reads the rules a pull request's facts are kept
+// with before it reads the facts: rules that change between the two reads leave facts that answer
+// newer rules than the ones kept with them, which the window finds other than the rules it reads
+// now, never facts kept with rules newer than the ones they answer.
+//
+// Fails where the pass reads the rules after the facts, so facts GitHub answered under the old
+// rules are kept with the new rules' Version.
+func TestReadinessReadsTheRulesBeforeThePullRequestFacts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.readinessQueryTime = func(_, query string) {
+		if strings.Contains(query, "p0:pullRequest(number:$n0)") {
+			fake.mu.Lock()
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
+			fake.mu.Unlock()
+		}
+	}
+	fake.mu.Unlock()
+	_ = r.sweepGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-old"}) {
+		t.Fatalf("facts read under the rules of ci-old are kept with the rules %v; want [ci-old], read before the facts", required)
+	}
+}
+
+// A pull request with no facts row has nothing for a ruleset wake to invalidate. A read of it that
+// started before the wake answers the rules from before the change, so the wake fences the
+// repository: no read that started before it stores facts, and the pull request stays owed to the
+// readiness repair, which reads it once the settle margin has passed.
+//
+// Fails where the store compares a read only with its row's own invalidation, which the row the
+// read creates after the wake does not have, or where the repair passes over the pull request.
+func TestReadinessFenceRefusesAFirstReadStartedBeforeARulesetWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	scope, p, started, o := readFirstObservation(t, r, fake)
+	deliverRulesetWake(t, r)
+	if _, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil); err != nil {
+		t.Fatal(err)
+	}
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("a first read that started before the ruleset wake stored facts under the rules %v", required)
+	}
+	settleRulesetWake(t, r)
+	_, _ = r.refreshGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-old"}) {
+		t.Fatalf("after the settle margin the repair stored the rules %v; want [ci-old], read after the wake", required)
+	}
+}
+
+// A ruleset wake locks the repository's row before the pull requests' facts rows, as a push to the
+// default branch does (recordWindowPush, then invalidateWindowReadiness), so a wake that meets such
+// a push waits for it, and neither fails.
+//
+// Fails where the wake locks the facts rows first: it then waits for the push's row while the push
+// waits for the facts rows, and Postgres ends one of them.
+func TestARulesetWakeLocksInThePushOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	primeReadiness(t, r)
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-old"}) {
+		t.Fatalf("setup: #7's facts hold the rules %v, want [ci-old]", required)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set reviews_read = true where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	push, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = push.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := push.Exec(ctx, `update merge_window_repositories set code_owners_owed = not code_owners_owed where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	route := rulesetWake(t, r)
+	routed := make(chan error, 1)
+	go func() { routed <- route(ctx) }()
+	queuedBehind(t, push, "the ruleset wake", routed)
+	if _, err := push.Exec(ctx, `select from pull_request_window_facts where repo = 'acme/widgets' order by number for update`); err != nil {
+		t.Fatalf("the push's lock of the facts rows, with the ruleset wake waiting: %v", err)
+	}
+	if err := push.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the ruleset wake after the push commits", routed); err != nil {
+		t.Fatalf("the ruleset wake that waited for the push: %v", err)
+	}
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("the ruleset wake left #7's facts with the rules %v", required)
+	}
+}
+
+// A readiness write holds the repository's row shared from before it inserts a pull request's first
+// facts row until it commits, and a ruleset wake locks that row before it drops the rules of the
+// facts rows: a wake that meets such a write waits for it, then drops the rules of the row the write
+// inserted, which the wake's update would not see before the write commits.
+//
+// Fails where the wake updates the facts rows before it waits for the repository's row.
+func TestARulesetWakeDropsTheRulesOfAFirstWriteItWaitedFor(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	primeReadiness(t, r)
+	var observation []byte
+	if err := r.pool.QueryRow(ctx, `select github_readiness from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&observation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `delete from pull_request_window_facts where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	census, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = census.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := census.Exec(ctx, `select from merge_window_repositories where repo = 'acme/widgets' for share`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := census.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		values ('acme/widgets', 7, $1::jsonb->>'head', $1)`, observation); err != nil {
+		t.Fatal(err)
+	}
+	route := rulesetWake(t, r)
+	routed := make(chan error, 1)
+	go func() { routed <- route(ctx) }()
+	queuedBehind(t, census, "the ruleset wake", routed)
+	if err := census.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the ruleset wake after the first write commits", routed); err != nil {
+		t.Fatal(err)
+	}
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("the ruleset wake left the rules %v on the facts row a first write inserted while the wake waited", required)
+	}
+}
+
+// A ruleset wake (writeRulesetWake) that has not committed holds a readiness write of a pull request
+// with no facts row: the write waits for the wake, then reads its fence and stores nothing.
+//
+// Fails where the write takes no lock that orders it with the wake, so it reads no fence of the wake,
+// which has not committed, and stores facts under the rules it read before the wake.
+func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	scope, p, started, o := readFirstObservation(t, r, fake)
+	wake, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wake.Rollback(context.WithoutCancel(ctx)) }()
+	if err := writeRulesetWake(ctx, wake, windowSource{repo: "acme/widgets", p: map[string]string{"kind": "ruleset"},
+		wakes: []string{"acme/widgets"}}); err != nil {
+		t.Fatal(err)
+	}
+	stored := make(chan error, 1)
+	go func() {
+		_, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil)
+		stored <- err
+	}()
+	queuedBehind(t, wake, "the readiness write", stored)
+	if err := wake.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the readiness write after the wake commits", stored); err != nil {
+		t.Fatal(err)
+	}
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("a first write that waited for a ruleset wake stored facts under the rules %v, read before the wake", required)
+	}
+}
+
+// readFirstObservation reads #7's GitHub facts as a first read does, with no facts row: the rules,
+// then the facts (githubReadiness). It answers what storeReadinessSubject takes to store them.
+func readFirstObservation(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) (windowReadinessRepo, windowGitHubPull, time.Time, *mergewindow.GitHubReadiness) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := r.pool.Exec(ctx, `delete from pull_request_window_facts where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	p := readinessTestSubject(t, fake.pulls[0])
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, cost := windowReadinessRepo{windowRepo: repo, trunk: "main"}, &windowPassCost{}
+	rulesStarted, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := r.readRules(ctx, repo, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost.rememberReadinessRules(repo, "main", rules, nil, rulesStarted)
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := r.githubReadiness(ctx, scope, p, started, cost)
+	if o == nil || o.Rules == nil {
+		t.Fatalf("setup: the read read no rules: %+v", o)
+	}
+	return scope, p, started, o
+}
+
+// renameWindowRepository renames the repository of a row of merge_window_repositories from from to
+// to. Renamed away, a repository has no row, as before a pass records it.
+func renameWindowRepository(t *testing.T, r *WindowReconcile, from, to string) {
+	t.Helper()
+	tag, err := r.pool.Exec(t.Context(), `update merge_window_repositories set repo = $2 where repo = $1`, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("setup: renamed %d rows of %s, want one", tag.RowsAffected(), from)
+	}
+}
+
+// A readiness write of a repository whose row no pass has recorded yet has no row to hold against
+// a ruleset wake of the repository, which may be dropping its facts now: it stores nothing, and the
+// pull request stays uncovered for a later pass. Once the row is recorded, the same write stores.
+//
+// Fails where the write stores facts with no repository row to order it with a ruleset wake.
+func TestAReadinessWriteOfARepositoryWithNoRowStoresNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	scope, p, started, o := readFirstObservation(t, r, fake)
+	stored := func() bool {
+		t.Helper()
+		var stored bool
+		if err := r.pool.QueryRow(ctx, `select exists(select from pull_request_window_facts where repo = 'acme/widgets' and number = 7)`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	renameWindowRepository(t, r, "acme/widgets", "acme/widgets-unrecorded")
+	covered, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if covered || stored() {
+		t.Fatalf("with no row of its repository a readiness write covered #7 (%t) or stored its facts (%t)", covered, stored())
+	}
+	renameWindowRepository(t, r, "acme/widgets-unrecorded", "acme/widgets")
+	if _, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil); err != nil {
+		t.Fatal(err)
+	}
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-old"}) {
+		t.Fatalf("control: with the repository's row recorded the write stored the rules %v, want [ci-old]", required)
+	}
+}
+
+// A pass records a repository's merge window row under the lock that the record of the
+// repository's default branch holds alone (writeRepositoryBranch). A ruleset wake shares that lock
+// before it locks any row: a wake that meets a record creating the row waits for it, then locks the
+// row, so a readiness write that holds the row next waits for the wake and reads its fence.
+//
+// Fails where the wake locks the rows of its repositories without waiting for a record that is
+// creating one: the new row then holds no lock of the wake for a readiness write to wait on.
+func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The fence of an earlier wake, past its settle margin: the test holds its row to stop the wake
+	// before it writes its own fence. The wake is the test's one delivery, as each has one id.
+	if _, err := r.pool.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
+		values ('acme/widgets', $1, clock_timestamp() - interval '1 hour', '{}')`, mergewindow.RulesetWakeFenceID); err != nil {
+		t.Fatal(err)
+	}
+	scope, p, started, o := readFirstObservation(t, r, fake)
+	renameWindowRepository(t, r, "acme/widgets", "acme/widgets-unrecorded")
+	record, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = record.Rollback(context.WithoutCancel(ctx)) }()
+	if err := store.LockAdvisory(ctx, record, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: "acme/widgets"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := record.Exec(ctx, `update merge_window_repositories set repo = 'acme/widgets' where repo = 'acme/widgets-unrecorded'`); err != nil {
+		t.Fatal(err)
+	}
+	fence, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fence.Rollback(context.WithoutCancel(ctx)) }()
+	tag, err := fence.Exec(ctx, `select from merge_window_readiness_policy_fences where repo = 'acme/widgets' and ruleset_id = $1 for update`,
+		mergewindow.RulesetWakeFenceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("setup: the test holds %d fence rows, want one", tag.RowsAffected())
+	}
+	route := rulesetWake(t, r)
+	routed := make(chan error, 1)
+	go func() { routed <- route(ctx) }()
+	waiters := func(holder pgx.Tx) int {
+		t.Helper()
+		n, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	behind := testwait.Until(t, "the ruleset wake to queue behind the record or the fence, or to answer", func() (string, bool) {
+		switch {
+		case len(routed) > 0:
+			return "its answer", true
+		case waiters(record) > 0:
+			return "the record", true
+		case waiters(fence) > 0:
+			return "the fence", true
+		}
+		return "", false
+	})
+	if behind != "the record" {
+		t.Fatalf("the ruleset wake went on to %s without waiting for the record that creates its repository's row", behind)
+	}
+	if err := record.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	queuedBehind(t, fence, "the ruleset wake after the record", routed)
+	stored := make(chan error, 1)
+	go func() {
+		_, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil)
+		stored <- err
+	}()
+	if err := fence.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the ruleset wake after the fence's holder commits", routed); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the readiness write", stored); err != nil {
+		t.Fatal(err)
+	}
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("a first write of a repository whose row was recorded during a ruleset wake stored the rules %v, read before the wake", required)
+	}
+}
+
+// A failed read of the rules leaves a pull request's facts uncovered. Where a ruleset wake owes the
+// read, the facts stay owed: the readiness repair runs again on its own, at the time it asked for,
+// with no wake to come, and the read after the rules answer stores them.
+//
+// Fails where the observation the failed read stores, with no rules and newer than the wake, drops
+// the pull request from the repair, or where the repair asks for no later run.
+func TestReadinessRepairReadsAgainAfterAFailedRulesReadOfAWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
+	primeReadiness(t, r)
+	deliverRulesetWake(t, r)
+	settleRulesetWake(t, r)
+	fake.mu.Lock()
+	fake.rulesRefused = true
+	fake.mu.Unlock()
+	before := r.clock.Now()
+	next, _ := r.refreshGitHubReadiness(ctx)
+	if next.IsZero() || next.After(r.clock.Now().Add(windowReadinessRetryAfter)) || next.Before(before) {
+		t.Fatalf("after a failed rules read the repair asked to run again at %v; want within %s after %s", next, windowReadinessRetryAfter, before)
+	}
+	if required := readinessRequired(t, r); len(required) != 0 {
+		t.Fatalf("setup: a failed rules read stored the rules %v", required)
+	}
+	fake.mu.Lock()
+	fake.rulesRefused = false
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
+	fake.mu.Unlock()
+	clk.Set(next)
+	_, _ = r.refreshGitHubReadiness(ctx)
+	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-new"}) {
+		t.Fatalf("after the rules answered, the repair stored the rules %v; want [ci-new], read again", required)
+	}
+}
+
+// Before a pull request's first observation the intake keeps a check status only of a check the
+// rules the window recorded require. A ruleset change can require other checks, so the wake makes
+// those recorded rules unread, and the intake keeps every status until the window records the rules
+// GitHub applies now.
+//
+// Fails where the intake still filters by the rules recorded before the change, so the status of a
+// check the change made required is dropped.
+func TestReadinessKeepsANewlyRequiredStatusAfterARulesetWake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set required_checks = '{pr-title}',
+		required_check_apps = '{"pr-title":[15368]}'::jsonb, merge_queue = false, reviews_read = true
+		where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	deliverRulesetWake(t, r)
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, readinessQueuedRun(t, 41, "new-check", 15368)); err != nil {
+		t.Fatal(err)
+	}
+	var statuses []windowReadinessStatus
+	if err := r.pool.QueryRow(ctx, `select github_readiness_fence->'statuses'
+		from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&statuses); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(statuses, func(s windowReadinessStatus) bool { return s.Run == 41 }) {
+		t.Fatalf("after the ruleset wake the intake kept %+v; want new-check's run 41", statuses)
 	}
 }
 
@@ -385,7 +919,11 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	p := readinessTestPull("MERGEABLE", "base")
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	p["potentialMergeCommit"].(map[string]any)["oid"] = "test-merge-2"
+	fake.mu.Lock()
 	fake.pulls[0] = p
+	// A rewrite of main left base outside its history, so the test merge on base answers nothing.
+	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
+	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["merge_checks"] != nil {
 		t.Fatalf("a test merge with the wrong parent cleared the mask: %v", err)
 	}
@@ -466,6 +1004,412 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessCompletesBesideACheckRecordWithNoApp: the CI record of #7's head holds a run
+// of its required check with no App id, as a check run GitHub sent without its App leaves, and the
+// rule names no App. GitHub's rollup shows run 7001 of that check by App 15368. A record that names
+// no App matches only GitHub's run with the same run id, so a record of run 7001 leaves the rollup
+// current, #7's head checks are read and the read completes. A record of an earlier run may come
+// from another App whose run the rollup does not show, and a record of a later run is newer than
+// the rollup: each holds the rollup behind, #7's head checks stay unread and the read stays
+// incomplete. Each read lists every open pull request, so it records the first coverage and the
+// window is read.
+func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		run      uint64
+		complete bool
+	}{
+		{"a record of the same run", 7001, true},
+		{"a record of an earlier run", 1, false},
+		{"a record of a later run", 7002, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 7001)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{map[string]any{"type": "required_status_checks", "ruleset_id": 71,
+				"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}}}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			settlement, err := json.Marshal(cirecord.Summary{CheckRuns: []cirecord.CheckRunRef{{Name: "ci-ok", ID: row.run, Conclusion: "success"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+				values ('acme/widgets', 7, 'head-7', $1::jsonb, '{}')
+				on conflict (repo, number, head_sha) do update set settlement = excluded.settlement, unread = false`, string(settlement)); err != nil {
+				t.Fatal(err)
+			}
+			err = r.sweepGitHubReadiness(ctx)
+			if row.complete && err != nil || !row.complete && !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the read of GitHub's readiness ended with %v, want it complete = %t", err, row.complete)
+			}
+			snapshot, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.Unread == "GitHub not read yet" {
+				t.Fatalf("the window's unread fact = %q, want it read", snapshot.Unread)
+			}
+			if got := readGitHubReadinessTest(t, r)["head_checks"]; (got != nil) != row.complete {
+				t.Fatalf("#7's head checks = %v, want them read = %t", got, row.complete)
+			}
+		})
+	}
+}
+
+// TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp: the CI record holds failing run
+// 100 of lint with no App id. A rollup that shows only passing run 110 of App 22 is behind, because
+// run 100 can come from another App. The rollup that also shows run 100 with its failure has
+// caught up.
+func TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp(t *testing.T) {
+	t.Parallel()
+	rules := &mergewindow.GitHubReadinessRules{Required: []string{"lint"}}
+	settlement, err := json.Marshal(cirecord.Summary{CheckRuns: []cirecord.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
+		{Name: "lint", App: 22, Run: 110, State: "COMPLETED", Conclusion: "SUCCESS"}}}
+	if readinessChecksNotBehind(checks, rules, settlement, nil) {
+		t.Error("a passing run of App 22 hid the missing failing run 100")
+	}
+	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 11, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
+	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
+		t.Error("the rollup with the exact run and conclusion did not catch up")
+	}
+}
+
+// TestReadinessChecksHoldAPinnedCheckBehindARecordWithNoApp: the rule pins lint to App 22, and the
+// CI record holds failing run 100 of lint with no App id, which can be App 22's run. A rollup that
+// shows only App 22's earlier passing run 90 is behind. The rollup that also shows run 100 with its
+// failure has caught up.
+func TestReadinessChecksHoldAPinnedCheckBehindARecordWithNoApp(t *testing.T) {
+	t.Parallel()
+	rules := &mergewindow.GitHubReadinessRules{Required: []string{"lint"},
+		Checks: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"lint": {22}}}}
+	settlement, err := json.Marshal(cirecord.Summary{CheckRuns: []cirecord.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
+		{Name: "lint", App: 22, Run: 90, State: "COMPLETED", Conclusion: "SUCCESS"}}}
+	if readinessChecksNotBehind(checks, rules, settlement, nil) {
+		t.Error("App 22's earlier passing run 90 hid the failing run 100 of an unknown App")
+	}
+	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 22, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
+	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
+		t.Error("the rollup with the exact run and conclusion did not catch up")
+	}
+}
+
+func readinessLintRule() map[string]any {
+	return map[string]any{"type": "required_status_checks", "ruleset_id": 71,
+		"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "lint"}}}}
+}
+
+func readinessRollupOf(runs ...cirecord.CheckRunRef) map[string]any {
+	nodes := make([]any, len(runs))
+	for i, run := range runs {
+		nodes[i] = map[string]any{"__typename": "CheckRun", "id": fmt.Sprintf("run-%d", run.ID), "databaseId": run.ID, "name": run.Name,
+			"status": "COMPLETED", "conclusion": strings.ToUpper(run.Conclusion), "checkSuite": map[string]any{"app": map[string]any{"databaseId": run.AppID}}}
+	}
+	return map[string]any{"commit": map[string]any{"oid": "head-7"},
+		"contexts": map[string]any{"totalCount": len(nodes), "pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}
+}
+
+func recordReadinessLintRun(t *testing.T, pool *store.Pool, run cirecord.CheckRunRef, generation uint64) {
+	t.Helper()
+	failed, passed := []string{}, []string{run.Name}
+	if run.Conclusion == "failure" {
+		failed, passed = passed, failed
+	}
+	payload, err := json.Marshal(cirecord.Summary{Kind: "checks", Repo: "acme/widgets", Number: "7", SHA: "head-7", CheckRuns: []cirecord.CheckRunRef{run},
+		Generation: generation, Failed: cirecord.StatusGroup{Count: len(failed), Checks: failed}, Passed: cirecord.StatusGroup{Count: len(passed), Checks: passed}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordWindowEnvelope(t.Context(), pool, []string{"acme/widgets"}, string(payload)); err != nil {
+		t.Fatalf("record run %d of %s: %v", run.ID, run.Name, err)
+	}
+}
+
+func answerReadinessCheckRun(t *testing.T, w http.ResponseWriter, app int64) {
+	t.Helper()
+	if app == 0 {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+		return
+	}
+	mustEncode(t, w, map[string]any{"id": 100, "name": "lint", "head_sha": strings.Repeat("7", 40), "status": "completed", "conclusion": "failure",
+		"app": map[string]any{"id": app}})
+}
+
+// TestReadinessChecksStayBehindARunWithNoAppANewerRunReplaced: the CI writer records failing run
+// 100 of lint with no App id, then passing run 110 of App 22. GitHub's rollup shows only run 110,
+// and the rule names no App for lint. Run 100 can be another App's failure that the rollup does
+// not show yet, so the read of #7 stays incomplete, with its head checks unread, until GitHub names
+// run 100's App by its id. App 22: run 110 replaced run 100, and the read completes. App 11: the
+// read stays incomplete until the rollup shows App 11's run 100. No answer: the read stays
+// incomplete, and the next read asks again. Fails when the writer drops run 100 once run 110
+// arrives, or when the read never asks GitHub for the run's App.
+func TestReadinessChecksStayBehindARunWithNoAppANewerRunReplaced(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		app      int64
+		complete bool
+	}{
+		{"GitHub names App 22", 22, true},
+		{"GitHub names App 11", 11, false},
+		{"GitHub does not answer", 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			var app, asked atomic.Int64
+			app.Store(row.app)
+			fake.app.handle("GET /repos/acme/widgets/check-runs/100", func(w http.ResponseWriter, _ *http.Request) {
+				asked.Add(1)
+				answerReadinessCheckRun(t, w, app.Load())
+			})
+			passed := cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessRollupOf(passed)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{readinessLintRule()}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			recordReadinessLintRun(t, r.pool, cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure"}, 1)
+			recordReadinessLintRun(t, r.pool, passed, 2)
+			err := r.sweepGitHubReadiness(ctx)
+			if row.complete && err != nil || !row.complete && !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the read beside run 100 with no App ended with %v, want it complete = %t", err, row.complete)
+			}
+			if got := readGitHubReadinessTest(t, r)["head_checks"]; (got != nil) != row.complete {
+				t.Fatalf("#7's head checks = %v, want them read = %t", got, row.complete)
+			}
+			if asked.Load() == 0 {
+				t.Fatal("the read did not ask GitHub for the App of run 100")
+			}
+			switch row.app {
+			case 22:
+				return
+			case 11:
+				p["statusCheckRollup"] = readinessRollupOf(cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure", AppID: 11}, passed)
+			default:
+				app.Store(22)
+			}
+			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+				t.Fatalf("the next read did not read #7's head checks: %v", err)
+			}
+		})
+	}
+}
+
+// TestReadinessChecksEventHoldsALateRunWithNoAppAsTheReadDoes: the CI writer records passing run
+// 110 of lint by App 22, and the read of #7 reads its head checks from GitHub's rollup, which
+// shows run 110 alone. Failing run 100 of lint with no App id arrives after it. The writer keeps
+// run 100 beside run 110, and the checks event leaves #7's head checks unread, as the read does
+// while GitHub has not named run 100's App. Once GitHub names App 22, the read reads the head
+// checks again, and a later checks event keeps them. Fails when the writer drops the late run, or
+// when the checks event takes a settlement the read holds behind as caught up.
+func TestReadinessChecksEventHoldsALateRunWithNoAppAsTheReadDoes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	var app atomic.Int64
+	fake.app.handle("GET /repos/acme/widgets/check-runs/100", func(w http.ResponseWriter, _ *http.Request) {
+		answerReadinessCheckRun(t, w, app.Load())
+	})
+	passed := cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
+	p := readinessTestPull("MERGEABLE", "base")
+	p["statusCheckRollup"] = readinessRollupOf(passed)
+	fake.pulls = []map[string]any{p}
+	fake.readinessBranchRules = []any{readinessLintRule()}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recordReadinessLintRun(t, r.pool, passed, 2)
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+		t.Fatalf("the read beside run 110 did not read #7's head checks: %v", err)
+	}
+	recordReadinessLintRun(t, r.pool, cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure"}, 1)
+	if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil {
+		t.Fatalf("the checks event of run 100 with no App kept #7's head checks %v", got)
+	}
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["head_checks"] != nil {
+		t.Fatalf("the read beside run 100 with no App ended with %v, want it incomplete with #7's head checks unread", err)
+	}
+	app.Store(22)
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+		t.Fatalf("the read after GitHub named App 22 did not read #7's head checks: %v", err)
+	}
+	recordReadinessLintRun(t, r.pool, passed, 3)
+	if got := readGitHubReadinessTest(t, r)["head_checks"]; got == nil {
+		t.Fatal("a checks event after GitHub named run 100's App left #7's head checks unread")
+	}
+}
+
+// TestReadinessChecksLearnTheAppOfALoneRunWithNoApp: the CI writer records passing run 100 of
+// lint with no App id, and no other run of lint. GitHub's rollup shows only App 22's later run
+// 110, and the rule names no App for lint. The read asks GitHub for run 100's App by its id. App
+// 22: run 110 replaced run 100, and the read completes. App 11: the read stays incomplete until
+// the rollup shows App 11's run 100. Fails when the read holds #7's head checks behind a run that
+// GitHub's rollup no longer shows without asking GitHub for the run's App.
+func TestReadinessChecksLearnTheAppOfALoneRunWithNoApp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		app      int64
+		complete bool
+	}{
+		{"GitHub names App 22", 22, true},
+		{"GitHub names App 11", 11, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			var asked atomic.Int64
+			fake.app.handle("GET /repos/acme/widgets/check-runs/100", func(w http.ResponseWriter, _ *http.Request) {
+				asked.Add(1)
+				answerReadinessCheckRun(t, w, row.app)
+			})
+			later := cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessRollupOf(later)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{readinessLintRule()}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			recordReadinessLintRun(t, r.pool, cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "success"}, 1)
+			err := r.sweepGitHubReadiness(ctx)
+			if row.complete && err != nil || !row.complete && !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the read beside lone run 100 with no App ended with %v, want it complete = %t", err, row.complete)
+			}
+			if got := readGitHubReadinessTest(t, r)["head_checks"]; (got != nil) != row.complete {
+				t.Fatalf("#7's head checks = %v, want them read = %t", got, row.complete)
+			}
+			if asked.Load() == 0 {
+				t.Fatal("the read did not ask GitHub for the App of lone run 100")
+			}
+			if row.complete {
+				return
+			}
+			p["statusCheckRollup"] = readinessRollupOf(cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "success", AppID: 11}, later)
+			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+				t.Fatalf("the read after the rollup showed App 11's run 100 did not read #7's head checks: %v", err)
+			}
+		})
+	}
+}
+
+// TestTheWindowStillJudgesLintByTheRunThatReplacedARunWithNoApp: the CI writer records failing run
+// 100 of lint with no App id, then passing run 110 of App 22. The window's check lists and runs,
+// which the snapshot reads and the release before reads after a rollback, judge lint by run 110
+// alone. Fails when the writer keeps run 100 among the runs that decide the window's checks.
+func TestTheWindowStillJudgesLintByTheRunThatReplacedARunWithNoApp(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	recordReadinessLintRun(t, pool, cirecord.CheckRunRef{Name: "lint", ID: 100, Conclusion: "failure"}, 1)
+	recordReadinessLintRun(t, pool, cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}, 2)
+	var stored cirecord.Summary
+	if err := pool.QueryRow(ctx, `select settlement from pull_request_window_checks
+		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	failed, passed, _, _ := windowCheckResults(stored)
+	runs := legacyWindowCheckRuns(stored)
+	if len(failed) != 0 || !slices.Equal(passed, []string{"lint"}) || !slices.Equal(runs, []mergewindow.CheckRun{{Name: "lint", Conclusion: "success", App: 22}}) {
+		t.Fatalf("the window judges lint failed %v and passed %v by the runs %+v, want it passed by run 110 of App 22 alone", failed, passed, runs)
+	}
+}
+
+// TestGitHubReadinessHoldsChecksBehindARunOnlyDispatchCIRecordHolds: Dispatch's own CI record
+// serves (ci-lane serve), so Dispatch's reads write it and no longer the listener's record, and it
+// holds a run of lint that GitHub's rollup does not show yet: running run 110, where the rollup shows
+// passing run 100; or failing run 100 with no App id beside passing run 110 of App 15368, where the
+// rollup shows run 110 alone. The read of #7 stays incomplete, with its head checks unread, until
+// the rollup shows that run. Fails when the read compares GitHub's rollup with the listener's record
+// alone.
+func TestGitHubReadinessHoldsChecksBehindARunOnlyDispatchCIRecordHolds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		record           cievents.Head
+		behind, caughtUp []cirecord.CheckRunRef
+	}{
+		{"a running run", windowRecord(2, windowRecordRun{"lint", 110, ""}),
+			[]cirecord.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "success", AppID: 15368}},
+			[]cirecord.CheckRunRef{{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}}},
+		{"a run with no App beside a newer run", cievents.Head{Known: true, Generation: 2, Runs: []cievidence.CheckRun{
+			{ID: 100, Name: "lint", CheckSuiteID: 2, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionFailure, StartedAt: windowRunStart},
+			{ID: 110, Name: "lint", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart}}},
+			[]cirecord.CheckRunRef{{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}},
+			[]cirecord.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure", AppID: 11}, {Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessRollupOf(row.behind...)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{readinessLintRule()}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			recordWindowView(t, ctx, r.pool, 7, "head-7", row.record)
+			err := r.sweepGitHubReadiness(ctx)
+			if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil || !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the read kept #7's head checks %v from a rollup behind Dispatch's CI record (sweep %v)", got, err)
+			}
+			p["statusCheckRollup"] = readinessRollupOf(row.caughtUp...)
+			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+				t.Fatalf("the read after the rollup caught up with Dispatch's CI record did not read #7's head checks: %v", err)
+			}
+		})
+	}
+}
+
+// TestReadinessChecksEventHoldsChecksBehindARunOnlyDispatchCIRecordHolds: Dispatch's own CI record
+// serves, and the read of #7 reads its head checks from GitHub's rollup of lint's run 110, which
+// that record holds too. The record then holds re-run 120 of lint, and the listener's settlement of
+// run 110 arrives after it. The checks event leaves #7's head checks unread, because the rollup does
+// not show run 120. Fails when the checks event compares the rollup with the listener's settlement
+// alone.
+func TestReadinessChecksEventHoldsChecksBehindARunOnlyDispatchCIRecordHolds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	passed := cirecord.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 15368}
+	p := readinessTestPull("MERGEABLE", "base")
+	p["statusCheckRollup"] = readinessRollupOf(passed)
+	fake.pulls = []map[string]any{p}
+	fake.readinessBranchRules = []any{readinessLintRule()}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recordWindowView(t, ctx, r.pool, 7, "head-7", windowRecord(2, windowRecordRun{"lint", 110, "success"}))
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+		t.Fatalf("the read beside run 110 did not read #7's head checks: %v", err)
+	}
+	recordWindowView(t, ctx, r.pool, 7, "head-7", windowRecord(3, windowRecordRun{"lint", 120, ""}))
+	recordReadinessLintRun(t, r.pool, passed, 3)
+	if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil {
+		t.Fatalf("the listener's settlement of run 110 kept #7's head checks %v beside run 120 of Dispatch's CI record", got)
+	}
+}
+
 func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -484,9 +1428,10 @@ func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *te
 		}
 	}
 	setOpinion := func(id int, login, at string) {
-		p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
-			map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": "APPROVED", "submittedAt": at,
-				"author": map[string]any{"login": login}, "commit": map[string]any{"oid": "head-7"}},
+		p["latestOpinionatedReviews"] = map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false},
+			"nodes": []any{map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": "APPROVED", "submittedAt": at,
+				"author": map[string]any{"login": login}, "commit": map[string]any{"oid": "head-7"}}},
 		}
 	}
 	deliver(701, "alice", "changes_requested", "2026-09-03T12:01:00Z")
@@ -546,7 +1491,8 @@ func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
 				"author": map[string]any{"login": "alice-renamed", "id": "user-alice"}, "commit": map[string]any{"oid": "head-7"}}
 			fake.mu.Lock()
 			fake.reviewPageHead = tc.pageHead
-			page := withReviewPage(p, windowMorePages())["latestOpinionatedReviews"].(map[string]any)
+			page := map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-0"}}
+			p["latestOpinionatedReviews"] = page
 			page["nodes"] = []any{map[string]any{"databaseId": 703, "state": "APPROVED", "submittedAt": "2026-09-03T12:03:00Z",
 				"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}}}
 			if tc.pastBound {
@@ -594,8 +1540,23 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	merge := p["potentialMergeCommit"].(map[string]any)
 	merge["oid"] = "test-merge-2"
+	// A test merge on a commit that GitHub does not place in main's history answers nothing.
+	fake.mu.Lock()
+	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
+	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["conflict"] != "UNKNOWN" {
-		t.Fatalf("a stale test merge cleared the conflict invalidation: %v", err)
+		t.Fatalf("a stale test merge outside main's history cleared the conflict invalidation: %v", err)
+	}
+	// base is in main's history, so GitHub's answer is its conflict result at base: the facts keep
+	// it there, marked as older than the tip that the read saw.
+	fake.mu.Lock()
+	fake.comparisonOf = nil
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("the test merge on base, in main's history, left the sweep incomplete: %v", err)
+	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["base"] != "base" || got["base_behind_read"] != true {
+		t.Fatalf("the test merge on base, in main's history, was not kept at base: %v", got)
 	}
 	merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
 	err := r.sweepGitHubReadiness(ctx)
@@ -675,8 +1636,6 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			r, fake := newReadinessTestReconcile(t)
 			p := readinessTestPull("MERGEABLE", "base")
 			p["headRefOid"] = headSHA
-			reviews := p["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)
-			reviews[0].(map[string]any)["commit"] = map[string]any{"oid": headSHA}
 			p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
 			merge := p["potentialMergeCommit"].(map[string]any)
 			merge["oid"] = mergeSHA
@@ -686,6 +1645,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
 			}
 			fake.pulls = []map[string]any{p}
+			fake.rest[7] = windowRESTPullAt(7, "the work", "main", headSHA)
 			fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
 			primeReadiness(t, r)
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
@@ -874,6 +1834,17 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// The pass records no rules on the repository's row: the window's decision pass records the
+	// rules it reads there (mergewindow's recordBranchRules), where the intake reads them before a
+	// pull request's first observation.
+	rules, err := r.branchRules().ReadBranchRules(ctx, "acme/widgets", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set required_checks = $2, required_check_apps = $3::jsonb,
+		merge_queue = $4, reviews_read = true where repo = $1`, "acme/widgets", rules.Required, rules.Checks.CheckApps, rules.Checks.MergeQueue); err != nil {
+		t.Fatal(err)
+	}
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	for _, e := range []*contracts.Envelope{
 		readinessQueuedRun(t, 31, "optional", 15368),
@@ -895,21 +1866,39 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	}
 }
 
-func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
+func TestOfTheListenersReadinessTheIntakeTakesARulesetsAlone(t *testing.T) {
 	t.Parallel()
-	e := readinessQueuedRun(t, 31, "pr-title", 15368)
-	raw, err := json.Marshal(e)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const topic = "notifications.github.acme.widgets.readiness"
-	msg := &natsgo.Msg{Subject: topic, Data: raw}
-	key, _, wanted := intakeKey(msg, []string{"acme/widgets"}, nil)
-	if !wanted || key != "readiness acme/widgets" || e.Topic != topic {
-		t.Fatalf("readiness publication=%q, intake key=%q, wanted=%t; want the dedicated repository readiness lane", e.Topic, key, wanted)
-	}
-	if _, _, wanted := intakeKey(msg, []string{"acme/other"}, nil); wanted {
-		t.Fatal("the readiness intake accepted a delivery for a repository it does not read")
+	repository := map[string]any{"full_name": "acme/widgets"}
+	for _, tc := range []struct {
+		event  string
+		body   map[string]any
+		wanted bool
+	}{
+		{event: "check_run", body: map[string]any{"action": "created", "repository": repository,
+			"check_run": map[string]any{"id": 31, "name": "ci", "status": "queued", "head_sha": "head-7", "app": map[string]any{"id": 15368}}}},
+		{event: "status", body: map[string]any{"repository": repository, "sha": "head-7", "context": "ci", "state": "pending"}},
+		{event: "repository_ruleset", body: map[string]any{"action": "edited", "repository": repository,
+			"repository_ruleset": map[string]any{"id": 71, "target": "branch"}}, wanted: true},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			t.Parallel()
+			e, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: tc.event, Delivery: tc.event, Body: tc.body})
+			if !ok || e.Topic != topic {
+				t.Fatalf("the listener's readiness envelope: made=%t, topic %q; want one on %s", ok, e.Topic, topic)
+			}
+			raw, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantKey := ""
+			if tc.wanted {
+				wantKey = "readiness acme/widgets"
+			}
+			if key, _, wanted := intakeKey(&natsgo.Msg{Subject: topic, Data: raw}, []string{"acme/widgets"}, nil); wanted != tc.wanted || key != wantKey {
+				t.Fatalf("the intake's key = %q, wanted=%t; want %q, %t", key, wanted, wantKey, tc.wanted)
+			}
+		})
 	}
 }
 

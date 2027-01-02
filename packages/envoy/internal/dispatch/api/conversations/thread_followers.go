@@ -16,39 +16,22 @@ import (
 
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
-
-func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, askID string, err error) {
-	var rootID, ask *string
-	if err := q.QueryRow(ctx, `
-		with recursive up as (
-			select id, reply_to, ask_id, 0 as depth from comments where id = $1
-			union
-			select c.id, c.reply_to, c.ask_id, u.depth + 1
-			from up u
-			join comments c on c.id = u.reply_to
-			where u.depth < $2
-		)
-		select (select id::text from up where reply_to is null order by depth limit 1),
-		       (select ask_id::text from up where ask_id is not null order by depth limit 1)
-	`, commentID, threadreach.MaxDepth).Scan(&rootID, &ask); err != nil {
-		return "", "", fmt.Errorf("find the thread of comment %s: %w", commentID, err)
-	}
-	if ask != nil {
-		return "", *ask, nil
-	}
-	if rootID == nil {
-		return "", "", nil
-	}
-	return *rootID, "", nil
-}
 
 func ThreadRootless(commentID string) error {
 	return core.Errorf(apicode.ThreadRootless,
-		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth)
+		"comment %s's thread has no root comment within %d replies above it", commentID, recipients.MaxDepth)
 }
 
+// SetThreadFollow stores that a session follows a thread, or left it, and answers whether it did. It
+// stores nothing where that is so already, with the comments of the session counted: a session that
+// wrote in the thread follows it with no link, and a comment after a leave ends the leave. The
+// trigger comment_thread_follows_link turns the stored row into the session's next link, and takes
+// who and why from the session's last event in the thread. So the caller appends that event, and then
+// runs linkThreadFollow: at the commit the link would come too late for a read of the followers in
+// the same transaction.
 func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
 	state, err := conversationkit.ReadThreadFollowState(ctx, tx, root, sessionID)
 	if err != nil {
@@ -65,6 +48,13 @@ func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fol
 		return false, fmt.Errorf("record session %s's place in the thread of comment %s: %w", sessionID, root, err)
 	}
 	return true, nil
+}
+
+func linkThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string) error {
+	if _, err := tx.Exec(ctx, `set constraints comment_thread_follows_link immediate`); err != nil {
+		return fmt.Errorf("link session %s to the thread of comment %s: %w", sessionID, root, err)
+	}
+	return nil
 }
 
 type CommentThreadFollower struct {
@@ -87,7 +77,7 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 	if !s.ReadsProjectOf(w, r, s.ProjectOfComment, missing) {
 		return
 	}
-	root, askID, err := ThreadRootOf(ctx, pool, id)
+	root, askID, err := conversationkit.ThreadRootOf(ctx, pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -107,15 +97,21 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
+	routing.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
 const commentIssueReachQuery = `
-	select i.key, i.route, ` + threadreach.IssueSessionClaimantSQL + `
+	select i.key, i.route, ` + recipients.IssueSessionClaimantSQL + `
 	from comments c
 	join issues i on i.key = c.issue_key
 	where c.id = $1
 `
+
+var (
+	threadRecipientsQuery = recipients.Recipients("$1::uuid[]")
+	threadLeavesQuery     = recipients.Leaves("$1::uuid[]")
+	specCreditsQuery      = recipients.PrimaryDocumentAuthors("$1::text[]")
+)
 
 func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]CommentThreadFollower, error) {
 	followers := []CommentThreadFollower{}
@@ -124,7 +120,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 	var route *string
 	thread := []string{root}
 	batch := &pgx.Batch{}
-	batch.Queue(threadreach.RecipientsQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
+	batch.Queue(threadRecipientsQuery, thread).Query(func(rows pgx.Rows) error {
 		var follower CommentThreadFollower
 		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
 			followers = append(followers, follower)
@@ -132,7 +128,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 		})
 		return err
 	})
-	batch.Queue(threadreach.LeavesQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
+	batch.Queue(threadLeavesQuery, thread).Query(func(rows pgx.Rows) error {
 		var sessionID string
 		_, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
 			left[sessionID] = true
@@ -149,7 +145,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("read who follows the thread of comment %s: %w", root, err)
 	}
-	if issueKey != "" && threadreach.ReachesSpecCredits(route, claimant) {
+	if issueKey != "" && recipients.ReachesSpecCredits(route, claimant) {
 		var err error
 		if followers, err = specCredits(ctx, q, issueKey, followers); err != nil {
 			return nil, err
@@ -175,7 +171,7 @@ func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers
 	for _, follower := range followers {
 		listed[follower.SessionID] = true
 	}
-	rows, err := q.Query(ctx, threadreach.PrimaryDocumentAuthorsQuery, []string{issueKey})
+	rows, err := q.Query(ctx, specCreditsQuery, []string{issueKey})
 	if err != nil {
 		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
 	}
@@ -183,7 +179,7 @@ func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers
 	if _, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
 		if !listed[sessionID] {
 			listed[sessionID] = true
-			followers = append(followers, CommentThreadFollower{SessionID: sessionID, How: threadreach.HowSpec})
+			followers = append(followers, CommentThreadFollower{SessionID: sessionID, How: recipients.HowSpec})
 		}
 		return nil
 	}); err != nil {
@@ -261,6 +257,9 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event(actor), actor, model.ThreadFollowerEventPayload{
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
+	if err == nil {
+		err = linkThreadFollow(ctx, tx, root, sessionID)
+	}
 	if err == nil && read != nil {
 		err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))
 	}
@@ -277,7 +276,7 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 }
 
 func FollowableThread(ctx context.Context, q core.Queryer, version core.ApiVersion, commentID, sessionID string, follow bool) (string, error) {
-	root, askID, err := ThreadRootOf(ctx, q, commentID)
+	root, askID, err := conversationkit.ThreadRootOf(ctx, q, commentID)
 	switch {
 	case err != nil:
 		return "", err

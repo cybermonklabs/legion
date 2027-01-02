@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -14,26 +15,27 @@ import (
 )
 
 var anonymousCensus = map[string]int{
-	"GET /auth/start":            http.StatusServiceUnavailable,
-	"GET /auth/callback":         http.StatusServiceUnavailable,
-	"POST /auth/logout":          http.StatusUnauthorized,
-	"GET /auth/whoami":           http.StatusUnauthorized,
-	"POST /auth/github/start":    http.StatusUnauthorized,
-	"GET /auth/github/callback":  http.StatusBadRequest,
-	"GET /auth/github/complete":  http.StatusOK,
-	"POST /auth/github/complete": http.StatusServiceUnavailable,
-	"POST /api/csp-reports":      http.StatusUnsupportedMediaType,
-	"POST /api/v2/rum/forward":   http.StatusUnauthorized,
-	"GET /api/github/rest/":      http.StatusUnauthorized,
-	"GET /":                      http.StatusNotFound,
-	"GET /auth/_dev/signin":      http.StatusNotFound,
-	"GET /ws/doc/x":              http.StatusUnauthorized,
-	"GET /ws/live":               http.StatusUnauthorized,
-	"GET /api/v1":                http.StatusOK,
-	"GET /api/v2":                http.StatusOK,
-	"GET /api/v2/block-schema":   http.StatusOK,
-	"GET /api/v2/lens-kinds":     http.StatusOK,
-	"GET /api/v2/openapi":        http.StatusOK,
+	"GET /auth/start":                http.StatusServiceUnavailable,
+	"GET /auth/callback":             http.StatusServiceUnavailable,
+	"POST /auth/logout":              http.StatusUnauthorized,
+	"GET /auth/whoami":               http.StatusUnauthorized,
+	"POST /auth/github/start":        http.StatusUnauthorized,
+	"GET /auth/github/callback":      http.StatusBadRequest,
+	"GET /auth/github/complete":      http.StatusOK,
+	"POST /auth/github/complete":     http.StatusServiceUnavailable,
+	"POST /api/csp-reports":          http.StatusUnsupportedMediaType,
+	"POST /api/v2/rum/forward":       http.StatusUnauthorized,
+	"POST /api/internal/rum/forward": http.StatusUnauthorized,
+	"GET /api/github/rest/":          http.StatusUnauthorized,
+	"GET /":                          http.StatusNotFound,
+	"GET /auth/_dev/signin":          http.StatusNotFound,
+	"GET /ws/doc/x":                  http.StatusUnauthorized,
+	"GET /ws/live":                   http.StatusUnauthorized,
+	"GET /api/v1":                    http.StatusOK,
+	"GET /api/v2":                    http.StatusOK,
+	"GET /api/v2/block-schema":       http.StatusOK,
+	"GET /api/v2/lens-kinds":         http.StatusOK,
+	"GET /api/v2/openapi":            http.StatusOK,
 }
 
 func TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential(t *testing.T) {
@@ -66,7 +68,7 @@ func TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential(t *testing
 			t.Fatalf("GET %s answered %d %s (%v), want the table's index", index, response.Code, response.Body.String(), err)
 		}
 		for _, entry := range append(read.Routes, read.Items...) {
-			if entry.Auth == "public" {
+			if slices.Contains(strings.Split(entry.Auth, " or "), "public") {
 				asked[entry.Method+" "+entry.Path] = true
 			}
 		}

@@ -123,6 +123,11 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	}
 }
 
+const (
+	eventsCausedByMigration         = 20270101082900
+	graphTuplesLeftOutRowsMigration = 20270101153000
+)
+
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
 // the window writer put into embeddings before, and it must leave each window with its vector or in
@@ -132,6 +137,16 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
+	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}); err != nil {
+		t.Fatalf("add what this build's append of an event and its writers of graph_tuples ask for: %v", err)
+	}
+	for _, later := range []int{20261231131700, 20270101132051} {
+		migration, err := store.MigrationText(later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		membershipExec(t, database, migration)
+	}
 	service := blockIndexServiceOn(t, database)
 	embedding := embedqueue.DevDepsForTest(database)
 	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
@@ -214,8 +229,19 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	if err := testwait.Receive(t, "the repair's call that was open when the triggers stopped", spanning); err != nil {
 		t.Fatal(err)
 	}
+	membershipExec(t, database, `drop table document_version_totals`)
+	membershipExec(t, database, `alter table artifact_version_forms drop column schema_digest`)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("run the migrations after the one that stops the triggers: %v", err)
+	}
+	if left := membershipReasons(t, database); len(left) == 0 {
+		t.Fatal("no owner waits for the repair when the older upkeep goes")
+	}
+	if _, err := database.RetireSearchUpkeep(ctx); err != nil {
+		t.Fatalf("drop the older upkeep beside the repair: %v", err)
+	}
+	if standing, err := store.RetiredUpkeepStanding(ctx, database.Pool); err != nil || len(standing) != 0 {
+		t.Fatalf("after the removal %q of the older upkeep stand, %v", standing, err)
 	}
 	finishMembership(t, database, service)
 	if got := searchableWindows(t, database); !slices.Equal(got, want) {
@@ -623,6 +649,8 @@ func TestWindowMembershipRepairKeepsTheWindowsItCannotCorrect(t *testing.T) {
 		{name: "a stored text that does not parse, with no live state", source: "no state", stored: unparsable, refused: refusedParse},
 		{name: "an index of another text", source: "no state", stored: "Another paragraph.\n", refused: refusedIndex},
 		{name: "an index of another text, before its settlement", source: "readable", stored: "Another paragraph.\n", pending: true},
+		{name: "a text of an older renderer, with a later change of content", source: "readable", stored: "Indexed first  paragraph.\n\nIndexed second paragraph.\n",
+			index: `with older as (` + versionOfAnOlderRenderer + `) ` + laterChangeOfContent, refused: refusedIndex},
 		{name: "a block that a current index and the live text do not name", source: "readable", stored: paragraphs + "\nA paragraph of no ID.\n",
 			refused: refusedUnnamed},
 		{name: "a block that a current index and the live text do not name, retired", source: "readable", stored: paragraphs + "\nA paragraph of no ID.\n",
@@ -803,6 +831,9 @@ func TestWindowMembershipRepairWritesWhatTheWindowPassWrites(t *testing.T) {
 		}},
 		{"a stored text in a spelling that this renderer does not write", "- alpha\n- beta\n", "readable", func(t *testing.T, document string) {
 			respellLatestVersion(t, database, document, "* alpha\n* beta\n", pmdoc.RendererVersion)
+		}},
+		{"a text that an older renderer wrote with other blank space", spacedToday, "readable", func(t *testing.T, document string) {
+			storeSpacedOlder(t, database, document)
 		}},
 		{"retired, with no live state and no indexed version", both, "no state", func(t *testing.T, document string) {
 			retireCommitted(t, database, document)
@@ -1220,6 +1251,143 @@ func TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed(t *testi
 				t.Errorf("the complete repair keeps the owners %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// TestWindowMembershipRepairWaitsForTheRoomOfAnUnchangedDocument: the text that an open room gives can hold an edit that
+// is not stored yet, so it proves no document unchanged. A stored change decides at once.
+func TestWindowMembershipRepairWaitsForTheRoomOfAnUnchangedDocument(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ changed, behind bool }{
+		"no change":                 {},
+		"a later change of content": {changed: true},
+		"an index that is behind":   {behind: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			holdRoomsResident(t, service)
+			document := writeIndexedDocument(t, database, service, "held", spacedToday)
+			settle(t, database, document)
+			storeSpacedOlder(t, database, document)
+			newRoomPeer(t, service, document, 1, reuseAlice, nil)
+			if tc.changed {
+				membershipExec(t, database, laterChangeOfContent, document)
+			}
+			if tc.behind {
+				membershipExec(t, database, `update document_block_versions set version = null where artifact_id = $1`, document)
+			}
+			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
+
+			settled, err := service.repairWindowOwner(t.Context(), "document", document)
+			want := ""
+			if tc.changed {
+				want = string(refusedIndex)
+			}
+			if reason, listed := membershipReasons(t, database)[document]; settled || !listed || reason != want || (err != nil) != tc.changed {
+				t.Fatalf("beside the open room the repair answered %t, %v and lists the document %t with the reason %q, want it listed with %q", settled, err, listed, reason, want)
+			}
+			if tc.changed {
+				return
+			}
+			if err := service.Evict(t.Context(), document); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			if tc.behind {
+				reconcileBlockIndex(t, service, "")
+			}
+			if settled, err := service.repairWindowOwner(t.Context(), "document", document); err != nil || !settled {
+				t.Fatalf("after the room closed the repair answered %t, %v, want the document settled", settled, err)
+			}
+			requireEveryBlockCovered(t, service, document, spacedBlocks)
+		})
+	}
+}
+
+// TestWindowMembershipRepairTriesOnceWhatTheReleaseBeforeRefused: that release took the text of an older renderer for a
+// changed one. It can also refuse an owner, and end the repair, after a worker of this release has started.
+func TestWindowMembershipRepairTriesOnceWhatTheReleaseBeforeRefused(t *testing.T) {
+	t.Parallel()
+	for name, started := range map[string]bool{"before this release starts": false, "while this release runs": true} {
+		for _, earlier := range []string{
+			"a block of the index is not found in the text of its version",
+			"a block of the latest version has no ID in the live text or in the index",
+			"the live text is not the latest version, and no settlement will bring it into one",
+		} {
+			t.Run(name+", "+earlier, func(t *testing.T) {
+				t.Parallel()
+				database, writer := activeMembershipService(t)
+				service := blockIndexProcess(t, database, "")
+				logs, logger := testLogger(slog.LevelWarn)
+				service.logger = logger
+				unchanged := writeIndexedDocument(t, database, writer, "unchanged", spacedToday)
+				changed := writeIndexedDocument(t, database, writer, "changed", spacedToday)
+				for _, document := range []string{unchanged, changed} {
+					settle(t, database, document)
+					storeSpacedOlder(t, database, document)
+				}
+				membershipExec(t, database, laterChangeOfContent, changed)
+				drainMembershipWriters(t, database)
+				repair := WindowMembershipRepair{seeded: started}
+				membershipExec(t, database, `update embedding_window_membership_repair set seed_kind = 4, after_id = null where id`)
+				membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id, reason) select 'document', id, $2 from unnest($1::uuid[]) id`,
+					[]string{unchanged, changed}, earlier)
+				membershipExec(t, database, `update embedding_window_membership_repair set completed_at = now() where id`)
+
+				step := func() {
+					t.Helper()
+					if _, err := service.ReconcileWindowMembership(t.Context(), &repair); err != nil {
+						t.Fatal(err)
+					}
+				}
+				testwait.Eventually(t, "the repair to decide both documents", func() bool {
+					step()
+					return repair.done
+				})
+				if failed := "left an owner owed"; strings.Contains(logs.String(), failed) {
+					t.Errorf("a try of an owner failed, so a worker whose passes all end early would never decide it:\n%s", logs.String())
+				}
+				want := map[string]string{changed: string(refusedIndex)}
+				if got := membershipReasons(t, database); !reflect.DeepEqual(got, want) {
+					t.Errorf("the repair keeps the owners %v, want %v", got, want)
+				}
+				requireEveryBlockCovered(t, service, unchanged, spacedBlocks)
+
+				var ended, still time.Time
+				completed := `select completed_at from embedding_window_membership_repair where id`
+				if err := database.Pool.QueryRow(t.Context(), completed).Scan(&ended); err != nil {
+					t.Fatalf("the repair has no end: %v", err)
+				}
+				repair = WindowMembershipRepair{}
+				step()
+				if err := database.Pool.QueryRow(t.Context(), completed).Scan(&still); err != nil || !repair.done || !still.Equal(ended) {
+					t.Errorf("a later process finds the repair done %t at %s (%v), want it done at %s", repair.done, still, err, ended)
+				}
+			})
+		}
+	}
+}
+
+// TestWindowMembershipRepairEndsBesideEachReasonOfThisRelease: a reason with the text of one that the release before
+// stored would be tried again without end.
+func TestWindowMembershipRepairEndsBesideEachReasonOfThisRelease(t *testing.T) {
+	t.Parallel()
+	database, service := activeMembershipService(t)
+	drainMembershipWriters(t, database)
+	membershipExec(t, database, `update embedding_window_membership_repair set seed_kind = 4, after_id = null where id`)
+	reasons := []lastingRefusal{refusedLiveText, refusedRetiredIndex, refusedLoad, refusedParse, refusedIndex, refusedUnnamed}
+	for _, reason := range reasons {
+		membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id, reason) values ('document', gen_random_uuid(), $1)`, string(reason))
+	}
+	var repair WindowMembershipRepair
+	testwait.Eventually(t, "the repair to end", func() bool {
+		if _, err := service.ReconcileWindowMembership(t.Context(), &repair); err != nil {
+			t.Fatal(err)
+		}
+		return repair.done
+	})
+	if kept := membershipReasons(t, database); len(kept) != len(reasons) {
+		t.Errorf("the repair keeps the owners %v, want one with each of the %d reasons", kept, len(reasons))
 	}
 }
 

@@ -118,6 +118,8 @@ type FindSessionRequest struct {
 	ID       string        `json:"id,omitempty"`
 	Dirs     []SearchedDir `json:"dirs,omitempty"`
 	DirsOnly bool          `json:"dirsOnly,omitempty"`
+	// WithConversation takes only a transcript that Claude Code resumes.
+	WithConversation bool `json:"withConversation,omitempty"`
 }
 
 type FindSessionAnswer struct {

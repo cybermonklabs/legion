@@ -9,11 +9,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func lockProvenSessions(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
+	lock := store.AdvisoryLock{Key: `hashtext('dispatch-proven-sessions'), hashtext($1)`, Arg: project}
+	if err := store.LockAdvisory(ctx, tx, lock); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s: %w", project, err)
 	}
 	return nil
@@ -50,18 +52,20 @@ func (s *Server) setProjectProvenSessions(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, project)
+	routing.WriteJSON(w, http.StatusOK, project)
 }
 
 func (s *Server) storeProjectProvenSessions(ctx context.Context, key string, actor model.Actor, on bool) error {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockProvenSessions(ctx, tx, key); err != nil {
+			return err
+		}
+		return store.LockOwner(ctx, tx, store.ProjectOwner(key))
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockProvenSessions(ctx, tx, key); err != nil {
-		return err
-	}
 	project := model.Project{Key: key}
 	event, err := s.writeProjectProvenSessions(ctx, tx, actor, &project, on)
 	if err != nil || event == nil {
@@ -75,9 +79,6 @@ func (s *Server) storeProjectProvenSessions(ctx context.Context, key string, act
 }
 
 func (s *Server) writeProjectProvenSessions(ctx context.Context, tx pgx.Tx, actor model.Actor, project *model.Project, on bool) (*model.Event, error) {
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project.Key)); err != nil {
-		return nil, err
-	}
 	read, err := s.LoadProject(ctx, tx, project.Key)
 	if err != nil {
 		return nil, err

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -163,10 +164,10 @@ func qmSeedBlockAndCopyTuple(t *testing.T, db *store.Store, artifactID, blockID,
 	`, nodeAddr)
 	apitest.SeedExec(t, db, "document_blocks "+blockID, `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
-		values ($1::uuid, $2, $3, $4, 'sha', 'excerpt', 1, now(), 'block', $5)
+		values ($1::uuid, $2, $4, $3, 'sha', 'excerpt', 1, now(), 'block', $4)
 		on conflict (artifact_id, block_id) do update
 		set type = excluded.type, node_kind = excluded.node_kind, node_address = excluded.node_address
-	`, artifactID, blockID, artifactID+"/"+blockID, blockType, nodeAddr)
+	`, artifactID, blockID, blockType, nodeAddr)
 	apitest.SeedExec(t, db, "copied_from tuple "+nodeAddr, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('block', $1, 'copied_from', 'ask', $2, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, $3)
@@ -669,6 +670,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			where kind = 'artifact' and id = $1
 		`, specARef)
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "made_by on non-author node")
+		apitest.SeedExec(t, db, "restore the visibility of both projects", `update projects set visibility = 'public' where key in ('STAY1', 'STAY2')`)
 	})
 
 	t.Run("ineligible shapes answer with no ETag", func(t *testing.T) {
@@ -1631,5 +1633,98 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 				t.Errorf("bob's %s tag from before the spec was hidden: status=%d ETag=%q, want 200 with a fresh ETag", kind, res.Code, res.Header().Get("ETag"))
 			}
 		})
+	}
+}
+
+// TestACopyOfAHiddenQuestionReadsAsOneOfNoQuestion plants copies that no route makes: blocks of a project's documents that were copied
+// from questions of another project, as an old or a restored database can hold them. Once that project is private, who doesn't see it
+// reads each of them as the copy of a question that doesn't exist, also with a tag from before, and a refused state names no question.
+func TestACopyOfAHiddenQuestionReadsAsOneOfNoQuestion(t *testing.T) {
+	t.Parallel()
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{})
+	db, handler := srv.Database, srv.Handler
+	open := testserver.QmCreateIssue(t, handler, db, "OPEN", "An issue of everybody", "# Open")
+	veiled := testserver.QmCreateIssue(t, handler, db, "VEIL", "An issue of a project that turns private", "# Veiled")
+	document := testserver.CreateProjectDocument(t, handler, "VEIL", "veiled-notes.md", "# Notes\n")
+	testserver.AwaitSettled(t, db, document.ID)
+	asked := func(block, document, issue string) string {
+		t.Helper()
+		id := uuid.NewString()
+		apitest.QmInsertVersion(t, db, document, "# Asked\n\n"+apitest.QuestionBlockText(block, "Of "+block+"?"))
+		apitest.SeedExec(t, db, "the question "+block, `
+			insert into asks (id, issue_key, artifact_id, author, question, block_artifact_id, block_id)
+			values ($1::uuid, nullif($2, ''), case when $2 = '' then $3::uuid end, '{"kind":"user","id":"alice"}'::jsonb, $4, $3::uuid, $4)
+		`, id, issue, document, block)
+		return id
+	}
+	onIssue, onDocument := asked("vq1", veiled.PrimaryArtifactID, veiled.Key), asked("vq2", document.ID, "")
+	ofHiddenDocument, ofHiddenIssue := asked("vq3", document.ID, open.Key), asked("vq4", open.PrimaryArtifactID, veiled.Key)
+
+	copyOf := func(label, ask string) string {
+		t.Helper()
+		copied := qmNewDocument(t, handler, db, open.Key, label)
+		version := apitest.QmInsertVersion(t, db, copied, "# Copy\n\n"+apitest.QuestionBlockText("c1", "Copied?"))
+		qmSeedBlockAndCopyTuple(t, db, copied, "c1", "ask", apitest.QmArtifactRefKey(t, db, copied)+"#c1", ask, true)
+		apitest.SeedExec(t, db, "the block index of "+copied, `
+			insert into document_block_versions (artifact_id, version) values ($1::uuid, $2)
+			on conflict (artifact_id) do update set version = excluded.version`, copied, version)
+		return copied
+	}
+	copies := []struct{ name, document, ask, reference, tag string }{
+		{"a question on an issue", copyOf("of-issue", onIssue), onIssue, "dispatch://" + veiled.Key + "/ask/" + onIssue, ""},
+		{"a question on a document", copyOf("of-document", onDocument), onDocument, "dispatch://VEIL/artifact/" + document.Slug + "/ask/" + onDocument, ""},
+		{"a question of an open issue in a hidden document", copyOf("of-hidden-document", ofHiddenDocument), ofHiddenDocument, "dispatch://" + open.Key + "/ask/" + ofHiddenDocument, ""},
+		{"a question of a hidden issue in an open document", copyOf("of-hidden-issue", ofHiddenIssue), ofHiddenIssue, "dispatch://" + veiled.Key + "/ask/" + ofHiddenIssue, ""},
+	}
+	shown := func(index int) questionMapAnswer {
+		return questionMapAnswer{Document: copies[index].document, Questions: []questionMapEntry{{BlockID: "c1", Ask: copies[index].ask, Reference: copies[index].reference}}}
+	}
+	for index := range copies {
+		tag, held := requireFreshTag(t, srv, "bob", "artifact", copies[index].document, "the copy of "+copies[index].name+" while every project is public")
+		requireQuestionMap(t, held, shown(index), "the copy of "+copies[index].name+" while every project is public")
+		require304(t, srv, "bob", "artifact", copies[index].document, tag, "the copy of "+copies[index].name+" while every project is public")
+		copies[index].tag = tag
+	}
+
+	refusal := func(document, login string) *httptest.ResponseRecorder {
+		t.Helper()
+		address := apitest.QmArtifactRefKey(t, db, document) + "#c1"
+		return apitest.NodeRoutes{Version: "v1"}.WriteStateAs(t, handler, open.Key, address, graphstore.StateProposed, login)
+	}
+	for _, copied := range copies {
+		written := refusal(copied.document, "bob")
+		t.Run("a state on the copy of "+copied.name+" while every project is public", func(t *testing.T) {
+			apitest.RequireRefused(t, written, http.StatusConflict, apicode.AskHoldsState.V1Name(), copied.reference)
+		})
+	}
+
+	testserver.MakeProjectPrivate(t, db, *api.ServerDepsForTest(srv.Served), "VEIL")
+	refused := func(document string) string {
+		t.Helper()
+		res := refusal(document, "bob")
+		var slug string
+		if err := db.Pool.QueryRow(t.Context(), `select slug from artifacts where id = $1::uuid`, document).Scan(&slug); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%d %s", res.Code, strings.NewReplacer(apitest.QmArtifactRefKey(t, db, document), "THE-COPY", slug, "THE-COPY").Replace(res.Body.String()))
+	}
+	answer := func(document string, tags ...string) string {
+		t.Helper()
+		res, _ := srv.Poll(t, "bob", "artifact", document, tags...)
+		return fmt.Sprintf("%d ETag=%q %s", res.Code, res.Header().Get("ETag"), strings.ReplaceAll(res.Body.String(), document, "THE-COPY"))
+	}
+	ofNothing := copyOf("of-nothing", uuid.NewString())
+	want, wantRefused := answer(ofNothing), refused(ofNothing)
+	for index, copied := range copies {
+		for what, got := range map[string]string{"without a tag": answer(copied.document), "with the tag from before": answer(copied.document, copied.tag)} {
+			if got != want {
+				t.Errorf("who doesn't see the project reads the copy of %s %s as\n%s\nwant what the copy of no question reads as:\n%s", copied.name, what, got, want)
+			}
+		}
+		if got := refused(copied.document); got != wantRefused {
+			t.Errorf("who doesn't see the project writes a state on the copy of %s and gets\n%s\nwant what the copy of no question gives:\n%s", copied.name, got, wantRefused)
+		}
+		_, held := requireFreshTag(t, srv, "alice", "artifact", copied.document, "the project's owner reads the copy of "+copied.name)
+		requireQuestionMap(t, held, shown(index), "the project's owner reads the copy of "+copied.name)
 	}
 }

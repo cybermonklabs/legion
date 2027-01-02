@@ -21,17 +21,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -47,38 +46,6 @@ import (
 
 const statusChangeRule = "Dispatch keeps a parent's status in line with its children's: a closed issue has no open " +
 	"issue below it."
-
-type statusChangeRig struct {
-	testserver.RuleRig
-	served        *api.ServerForTest
-	documentClock *clocktest.Fake
-}
-
-func newStatusChangeRig(t *testing.T, on bool) statusChangeRig {
-	t.Helper()
-	return newStatusChangeRigWith(t, testserver.TestServerOptions{ParentStatusRuleProjects: listedForTest(on, apitest.RuleProject)})
-}
-
-func newStatusChangeRigWith(t *testing.T, options testserver.TestServerOptions) statusChangeRig {
-	t.Helper()
-	documentClock := clocktest.New(time.Now())
-	options.DocumentClock = documentClock
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
-	apitest.CreateTestProject(t, handler, apitest.RuleProject)
-	return statusChangeRig{RuleRig: testserver.RuleRig{Handler: handler, Database: database, Deps: deps}, served: served, documentClock: documentClock}
-}
-
-func (rig statusChangeRig) afterStep(t *testing.T, hook func(ctx context.Context, step int)) {
-	(*api.ServerStatusChangeAfterStepForTest(rig.served)) = hook
-	testcleanup.Add(t, func() { (*api.ServerStatusChangeAfterStepForTest(rig.served)) = nil })
-}
-
-func (rig statusChangeRig) Quiet(t *testing.T) map[string]string {
-	t.Helper()
-	apitest.AwaitNoSettlementOwedOn(t, rig.Database, rig.documentClock)
-	testserver.AwaitBackgroundWrites(t, rig.served)
-	return apitest.DatabaseFingerprint(t, rig.Database)
-}
 
 type wantChange struct {
 	key, status, parent string
@@ -166,22 +133,6 @@ func requireStatusChange(t *testing.T, request string, response *httptest.Respon
 	}
 }
 
-func storedComments(t *testing.T, database *store.Store, keys ...string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select issue_key || ' ' || (author ->> 'kind') || ':' || (author ->> 'id') || ': ' || body
-		from comments where issue_key = any($1) order by created_at, id
-	`, keys)
-	if err != nil {
-		t.Fatalf("read the comments: %v", err)
-	}
-	comments, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the comments: %v", err)
-	}
-	return comments
-}
-
 func optionComment(key, body string) string {
 	return key + " " + core.ParentStatusRuleActorForTest.Kind + ":" + core.ParentStatusRuleActorForTest.ID + ": " + body + " " + statusChangeRule
 }
@@ -204,7 +155,7 @@ func requireComments(t *testing.T, database *store.Store, keys []string, want ..
 	if want == nil {
 		want = []string{}
 	}
-	if got := storedComments(t, database, keys...); !slices.Equal(got, want) {
+	if got := issuestatetest.StoredComments(t, database, keys...); !slices.Equal(got, want) {
 		t.Errorf("the comments on %v are\n%s\nwant\n%s", keys, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
@@ -221,7 +172,7 @@ func requireComments(t *testing.T, database *store.Store, keys []string, want ..
 // If this test fails because it is brittle, delete it.
 func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 	t.Parallel()
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 
 	t.Run("done closes every open issue under the issue, deepest first", func(t *testing.T) {
 		root := rig.File(t, "Root closed with its tree", "in_progress", "")
@@ -322,7 +273,7 @@ func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 // names (graphstore.AuthorOf), so the store census reads no author off its row either.
 func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	t.Parallel()
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 	ctx := context.Background()
 	root := rig.File(t, "Root closed with its child", "in_progress", "")
 	child := rig.File(t, "Child closed with it", "todo", root)
@@ -348,8 +299,8 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	}
 	event := apitest.CommentCreatedEvent(t, rig.Database, id)
 	switch {
-	case node.Supertag != graphstore.KindComment:
-		t.Errorf("the node's supertag is %q, want %s", node.Supertag, graphstore.KindComment)
+	case node.Type.Supertag() != graphstore.KindComment:
+		t.Errorf("the node's supertag is %q, want %s", node.Type.Supertag(), graphstore.KindComment)
 	case node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive:
 		t.Errorf("the node is %s/%s, want %s/%s", node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
 	case !node.MadeAt.Equal(createdAt):
@@ -364,14 +315,14 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 		if tuple.FromKind != graphstore.KindComment || tuple.FromID != id {
 			continue
 		}
-		if tuple.Kind == graphstore.TupleAuthoredBy {
+		if tuple.Name() == graphstore.TupleAuthoredBy {
 			t.Errorf("the comment states it was authored by %s %q, and Dispatch's system actor is nobody the store names",
 				tuple.ToKind, tuple.ToID)
 		}
-		if tuple.ToKind == graphstore.KindValue && (tuple.Kind == graphstore.AttributeVisibility || tuple.Kind == graphstore.AttributeState) {
-			attributes[tuple.Kind] = true
+		if tuple.ToKind == graphstore.KindValue && (tuple.Name() == graphstore.AttributeVisibility || tuple.Name() == graphstore.AttributeState) {
+			attributes[tuple.Name()] = true
 			if tuple.SourceEvent != event {
-				t.Errorf("the comment's %s tuple carries cause %d, want its comment.created, %d", tuple.Kind, tuple.SourceEvent, event)
+				t.Errorf("the comment's %s tuple carries cause %d, want its comment.created, %d", tuple.Name(), tuple.SourceEvent, event)
 			}
 		}
 	}
@@ -452,7 +403,7 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 
 	t.Run("include_children out of work moves the child before the parent", func(t *testing.T) {
 		named, child := family(t, "Put back on the backlog", true)
-		seq := issueLastSeqs(t, rig.Database, named, child)
+		seq := issuestatetest.IssueLastSeqs(t, rig.Database, named, child)
 		label := "a scoped include_children moving a child of another project to backlog"
 		body := map[string]any{"status": "backlog", core.OptionIncludeChildrenForTest: true}
 		dryRun(t, label, named, child, body, map[string]any{
@@ -469,7 +420,7 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 
 	t.Run("include_children into work moves the child after the parent", func(t *testing.T) {
 		named, child := family(t, "Picked up", false)
-		seq := issueLastSeqs(t, rig.Database, named, child)
+		seq := issuestatetest.IssueLastSeqs(t, rig.Database, named, child)
 		label := "a scoped include_children moving a child of another project to todo"
 		body := map[string]any{"status": "todo", core.OptionIncludeChildrenForTest: true}
 		dryRun(t, label, named, child, body, map[string]any{
@@ -486,7 +437,7 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 
 	t.Run("unlink_children leaves the child with no parent", func(t *testing.T) {
 		named, child := family(t, "Closed without its child", true)
-		seq := issueLastSeqs(t, rig.Database, named, child)
+		seq := issuestatetest.IssueLastSeqs(t, rig.Database, named, child)
 		label := "a scoped unlink_children unlinking a child of another project"
 		body := map[string]any{"status": "done", core.OptionUnlinkChildrenForTest: true}
 		dryRun(t, label, named, child, body, map[string]any{
@@ -555,12 +506,12 @@ var statusChangeSession = map[string]any{"kind": "session", "id": "ses_status_ch
 func tokenCallersServer(t *testing.T, on bool) statusChangeServer {
 	t.Helper()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: listedForTest(on, apitest.BrokerTestProject), Oidc: issuer.Verifier(t)})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: issuestatetest.ListedForTest(on, apitest.BrokerTestProject), Oidc: issuer.Verifier(t)})
 	agent := testserver.NewBrokerCaller(t)
 	const sessionToken, personToken = "a-token-acting-as-its-session", "a-token-scoped-to-its-person"
 	rig.Broker.Says(sessionToken, apitest.LiveNamedToken(agent.Jkt))
 	scoped := apitest.LiveNamedToken(agent.Jkt)
-	scoped.ProjectScope, scoped.Projects = ciphertoken.ProjectScopePerson, nil
+	scoped.ProjectScope, scoped.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Broker.Says(personToken, scoped)
 	server := statusChangeServer{
 		name: "the token server", project: apitest.BrokerTestProject, database: rig.Database,
@@ -597,7 +548,7 @@ func cookieServer(t *testing.T, on bool) statusChangeServer {
 	database := storetest.Open(t)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store: database, ParentStatusRuleProjects: listedForTest(on, apitest.RuleProject), Identity: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: sessions},
+		Store: database, ParentStatusRuleProjects: issuestatetest.ListedForTest(on, apitest.RuleProject), Identity: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: sessions},
 	})
 	const login = "alice@d.example"
 	generation, err := sessions.EnsureSession(context.Background(), login)
@@ -629,7 +580,7 @@ func iapServer(t *testing.T, on bool) statusChangeServer {
 	database := storetest.Open(t)
 	judged := clocktest.New(time.Now())
 	iap := apitest.NewIAPSocketKeys(t, database, judged)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, ParentStatusRuleProjects: listedForTest(on, apitest.RuleProject), Identity: iap.Identity})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, ParentStatusRuleProjects: issuestatetest.ListedForTest(on, apitest.RuleProject), Identity: iap.Identity})
 	server := statusChangeServer{
 		name: "the IAP server", project: apitest.RuleProject, database: database,
 		beside: func(t *testing.T, method, path string, body map[string]any, authorization string) *httptest.ResponseRecorder {
@@ -736,7 +687,7 @@ func TestATokenBesideABrowserIdentityIsTheTokens(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T) {
 	t.Parallel()
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 	started := func(
 		t *testing.T, label string, actor map[string]any, send func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder,
 	) (string, string) {
@@ -820,7 +771,7 @@ func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T
 // call names has one after them, which names the call and lists each unlink.
 func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 	t.Parallel()
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 	named := rig.File(t, "Parent closed without its children", "in_progress", "")
 	triaged := rig.File(t, "Child in triage", model.IssueStatusTriage, named)
 	backlog := rig.File(t, "Child on the backlog", "backlog", named)
@@ -867,7 +818,7 @@ func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 // moves.
 func TestIncludeParentIsAcceptedAndIgnored(t *testing.T) {
 	t.Parallel()
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 	for index, body := range []map[string]any{
 		{"status": "todo", "include_parent": true},
 		{"status": "todo", "include_parent": false},
@@ -962,7 +913,7 @@ var statusChangeCases = []statusChangeCase{
 // would refuse answers 409 PARENT_STATUS_CONFLICT as with it on, and the real call is taken.
 func TestADryRunWritesNothing(t *testing.T) {
 	t.Parallel()
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 	for index, test := range statusChangeCases {
 		t.Run(test.option, func(t *testing.T) {
 			named, body, _ := test.seed(t, rig.RuleRig, "Dry run of "+test.option)
@@ -1039,7 +990,7 @@ func TestADryRunWritesNothing(t *testing.T) {
 	})
 
 	t.Run("a call the rule refuses, with the rule off", func(t *testing.T) {
-		off := newStatusChangeRig(t, false)
+		off := issuestatetest.NewStatusChangeRig(t, false)
 		named := off.File(t, "Parent closed over an open child", "in_progress", "")
 		child := off.File(t, "Open child", "todo", named)
 		dry := apitest.StatusChangeOf(named, map[string]any{"status": "done", "dry_run": true})
@@ -1092,14 +1043,14 @@ func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 // and no step after it runs. A call refused before its first step answers changed [].
 func TestAStatusChangeRefusedMidwayNamesWhatItChanged(t *testing.T) {
 	t.Parallel()
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 	named := rig.File(t, "Parent closed with its children", "in_progress", "")
 	first := rig.File(t, "First child", "todo", named)
 	second := rig.File(t, "Second child", "todo", named)
 	seq := apitest.IssueLastSeq(t, rig.Database, first)
 	var late string
 	hooked := 0
-	rig.afterStep(t, func(ctx context.Context, step int) {
+	rig.AfterStep(t, func(ctx context.Context, step int) {
 		hooked++
 		if step != 0 {
 			return
@@ -1505,7 +1456,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 
 	t.Run("a stale expected_sequence refuses each option and its dry run", func(t *testing.T) {
 		for _, on := range []bool{true, false} {
-			rig := newStatusChangeRig(t, on)
+			rig := issuestatetest.NewStatusChangeRig(t, on)
 			for _, test := range statusChangeCases {
 				t.Run(fmt.Sprintf("%s with the rule on %t", test.option, on), func(t *testing.T) {
 					named, body, _ := test.seed(t, rig.RuleRig, "Fenced "+test.option)
@@ -1530,7 +1481,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		}
 	})
 
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 
 	t.Run("a stale done on an issue closed since the read is ISSUE_CHANGED, not ISSUE_CLOSED", func(t *testing.T) {
 		named := rig.File(t, "Issue closed since the read", "in_progress", "")
@@ -1635,7 +1586,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		settle("the closed issue's documents")
 		testserver.AwaitSettled(t, database, spec, notes.ID)
 		peer.CloseAndWait(t)
-		staleAnchorQuote(t, database, anchored.ID)
+		issuestatetest.StaleAnchorQuote(t, database, anchored.ID)
 
 		check := testserver.RuleRig{Database: database}
 		seq := apitest.IssueLastSeq(t, database, named)
@@ -1668,7 +1619,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		first := rig.File(t, "First child", "backlog", named)
 		second := rig.File(t, "Second child", "backlog", named)
 		seq := map[string]int{named: apitest.IssueLastSeq(t, rig.Database, named), first: apitest.IssueLastSeq(t, rig.Database, first)}
-		rig.afterStep(t, func(ctx context.Context, step int) {
+		rig.AfterStep(t, func(ctx context.Context, step int) {
 			if step != 1 {
 				return
 			}
@@ -1700,7 +1651,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		seq := map[string]int{
 			named: apitest.IssueLastSeq(t, rig.Database, named), child: apitest.IssueLastSeq(t, rig.Database, child), first: apitest.IssueLastSeq(t, rig.Database, first),
 		}
-		rig.afterStep(t, func(ctx context.Context, step int) {
+		rig.AfterStep(t, func(ctx context.Context, step int) {
 			if step == 0 {
 				apitest.SetIssueStatus(t, rig.Handler, second, "done")
 			}
@@ -1729,10 +1680,10 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 	named := rig.File(t, "Parent whose plan is read under its locks", "in_progress", "")
 	child := rig.File(t, "Child whose lock a writer holds", "todo", named)
-	apitest.AwaitNoSettlementOwedOn(t, rig.Database, rig.documentClock)
+	apitest.AwaitNoSettlementOwedOn(t, rig.Database, rig.DocumentClock)
 	var number int
 	if err := rig.Database.Pool.QueryRow(ctx, `
 		update projects set next_number = next_number + 1 where key = $1 returning next_number - 1
@@ -1777,70 +1728,33 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 }
 
 type repeatRig struct {
-	statusChangeRig
-	sweeps *sweptAsks
-	clock  *clocktest.Fake
+	issuestatetest.StatusChangeRig
+	clock *clocktest.Fake
 }
 
 func newRepeatRig(t *testing.T) repeatRig {
 	t.Helper()
 	fake := clocktest.New(time.Now())
-	rig := newStatusChangeRigWith(t, testserver.TestServerOptions{
+	rig := issuestatetest.NewStatusChangeRigWith(t, testserver.TestServerOptions{
 		ParentStatusRuleProjects: []string{apitest.RuleProject}, Clock: fake, BodyDrainClock: clocktest.New(time.Now().Add(apitest.PastTheRun)),
 	})
-	(*api.ServerRequestKeyRenewalForTest(rig.served)) = apitest.PastTheRun
-	sweeps := &sweptAsks{API: api.ServerDepsForTest(rig.served).Docs, swept: map[string][][]string{}}
-	api.ServerDepsForTest(rig.served).Docs = sweeps
-	api.ServerDepsForTest(rig.served).ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
+	(*api.ServerRequestKeyRenewalForTest(rig.Served)) = apitest.PastTheRun
+	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
-	return repeatRig{statusChangeRig: rig, sweeps: sweeps, clock: fake}
+	return repeatRig{StatusChangeRig: rig, clock: fake}
 }
 
-type sweptAsks struct {
-	docs.API
-	mu    sync.Mutex
-	swept map[string][][]string
-}
-
-func (s *sweptAsks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
-	if stripUnindexed {
-		ids := make([]string, 0, len(asks))
-		for _, ask := range asks {
-			ids = append(ids, ask.ID)
-		}
-		s.mu.Lock()
-		s.swept[issueKey] = append(s.swept[issueKey], ids)
-		s.mu.Unlock()
-	}
-	return s.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
-}
-
-func (rig repeatRig) sweptOf(issue string) [][]string {
-	rig.sweeps.mu.Lock()
-	defer rig.sweeps.mu.Unlock()
-	return slices.Clone(rig.sweeps.swept[issue])
-}
-
-func (rig repeatRig) requireSweptOnce(t *testing.T, issue, ask string) {
+func (rig repeatRig) requireAskResolvedOnce(t *testing.T, issue string) {
 	t.Helper()
-	if swept := rig.sweptOf(issue); len(swept) != 1 || !slices.Contains(swept[0], ask) {
-		t.Errorf("the ask sweeps of %s wrote %v, want one sweep that wrote the withdrawn ask %s", issue, swept, ask)
+	if resolved := apitest.IssueEventCount(t, rig.Database, issue, "ask.resolved"); resolved != 1 {
+		t.Errorf("%s holds %d ask.resolved events, want one for the ask that its close withdrew", issue, resolved)
 	}
-}
-
-func issueLastSeqs(t *testing.T, database *store.Store, keys ...string) map[string]int {
-	t.Helper()
-	seq := make(map[string]int, len(keys))
-	for _, key := range keys {
-		seq[key] = apitest.IssueLastSeq(t, database, key)
-	}
-	return seq
 }
 
 func (rig repeatRig) seqs(t *testing.T, keys ...string) map[string]int {
 	t.Helper()
-	return issueLastSeqs(t, rig.Database, keys...)
+	return issuestatetest.IssueLastSeqs(t, rig.Database, keys...)
 }
 
 func (rig repeatRig) stopAfterStep(t *testing.T, write apitest.RuleWrite, key string, step int) (resume func() *httptest.ResponseRecorder) {
@@ -1848,7 +1762,7 @@ func (rig repeatRig) stopAfterStep(t *testing.T, write apitest.RuleWrite, key st
 	stopped := make(chan struct{})
 	release, releaseOnce := apitest.HeldUntilReleased(t)
 	var once sync.Once
-	rig.afterStep(t, func(_ context.Context, index int) {
+	rig.AfterStep(t, func(_ context.Context, index int) {
 		if index != step {
 			return
 		}
@@ -1926,15 +1840,16 @@ func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
 	var row statusChangeKeyRow
 	var recovery []byte
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select attempt, status, leased_at is null, `+issues.RecoveryPointReadForTest+` from request_keys where idempotency_key = $1
+		select attempt, status, leased_at is null, `+core.RecoveryPointReadForTest+` from request_keys where idempotency_key = $1
 	`, key).Scan(&row.attempt, &row.status, &row.released, &recovery); err != nil {
 		t.Fatalf("read the key %s: %v", key, err)
 	}
 	if recovery != nil {
-		row.point = &core.StatusChangeRecoveryForTest{}
-		if err := json.Unmarshal(recovery, row.point); err != nil {
+		point, err := core.RecoveryHandleDecodeForTest(core.RecoveryHandle[core.StatusChangeRecoveryForTest]{}, recovery)
+		if err != nil {
 			t.Fatalf("decode the recovery point of %s: %v", key, err)
 		}
+		row.point = &point
 	}
 	return row
 }
@@ -2023,13 +1938,11 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 // progress in its key's recovery point. A repeat whose holder died before the point's mark takes
 // the key over as a new attempt, counts the events the point holds as the call's own in its fence,
 // makes only the steps the point does not hold, and answers as the uninterrupted call would, with
-// the first run's entries before its own; when the point holds the named issue's close, that
-// close's ask sweep runs once, over the asks it withdrew, whatever the answer. A repeat of a call
-// whose point carries the mark, or that answered a success beside its point, is answered from the
-// point with no step and no fence. A stored refusal and a keyed dry run are replayed as they were
-// stored; a holder inside its lease is KEY_IN_FLIGHT
-// (TestAStatusChangeRefusedByItsRequestKeyAnswersChanged). A repeat judged once its body arrived
-// (answerDrainedRepeat) is judged the same way.
+// the first run's entries before its own. A repeat of a call whose point carries the mark, or that
+// answered a success beside its point, is answered from the point with no step and no fence. A
+// stored refusal and a keyed dry run are replayed as they were stored; a holder inside its lease is
+// KEY_IN_FLIGHT (TestAStatusChangeRefusedByItsRequestKeyAnswersChanged). A repeat judged once its
+// body arrived (answerDrainedRepeat) is judged the same way.
 // If this test fails because it is brittle, delete it.
 func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	t.Parallel()
@@ -2139,7 +2052,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		reached := make(chan struct{})
 		release, _ := apitest.HeldUntilReleased(t)
 		var once sync.Once
-		rig.afterStep(t, func(ctx context.Context, _ int) {
+		rig.AfterStep(t, func(ctx context.Context, _ int) {
 			once.Do(func() {
 				close(reached)
 				select {
@@ -2171,9 +2084,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		apitest.RequireEachClosedOnce(t, rig.Database, named, first, second)
 	})
 
-	t.Run("a repeat of a call that finished is answered from its point with no fence, after the close's sweep", func(t *testing.T) {
+	t.Run("a repeat of a call that finished is answered from its point with no fence", func(t *testing.T) {
 		named := rig.File(t, "Issue closed with an open ask", "in_progress", "")
-		ask := apitest.CreateIssueAsk(t, rig.Handler, named, "Ship the close?")
+		apitest.CreateIssueAsk(t, rig.Handler, named, "Ship the close?")
 		seq := apitest.IssueLastSeq(t, rig.Database, named)
 		const key = "repeat-finished"
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "expected_sequence": seq})
@@ -2181,7 +2094,6 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if first.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", write, first.Code, first.Body.String())
 		}
-		rig.requireSweptOnce(t, named, ask)
 		again := rig.KeyedStatusChange(t, write, key)
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, projectedStatusChange(t, first).(map[string]any))
 		if got, want := apitest.DecodeBody[map[string]json.RawMessage](t, again)["write_recipients"], apitest.DecodeBody[map[string]json.RawMessage](t, first)["write_recipients"]; want == nil || !bytes.Equal(got, want) {
@@ -2190,8 +2102,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if !apitest.Replayed(again) {
 			t.Error("the repeat of the finished call is not marked replayed")
 		}
-		rig.requireSweptOnce(t, named, ask)
 		apitest.RequireEachClosedOnce(t, rig.Database, named)
+		rig.requireAskResolvedOnce(t, named)
 	})
 
 	t.Run("a marked point with no answer is answered from the point after another writer's write", func(t *testing.T) {
@@ -2290,21 +2202,18 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		}
 	})
 
-	t.Run("a point that holds the named issue's close sweeps its withdrawn ask once, refused or not", func(t *testing.T) {
+	t.Run("a repeat over a point that holds the named issue's close closes nothing again, refused or not", func(t *testing.T) {
 		for _, refused := range []bool{false, true} {
 			t.Run(fmt.Sprintf("another writer's event on the issue %t", refused), func(t *testing.T) {
 				named := rig.File(t, fmt.Sprintf("Issue closed before its holder died, refused %t", refused), "in_progress", "")
 				child := rig.File(t, fmt.Sprintf("Child closed first, refused %t", refused), "todo", named)
-				ask := apitest.CreateIssueAsk(t, rig.Handler, named, "Close it with its child?")
+				apitest.CreateIssueAsk(t, rig.Handler, named, "Close it with its child?")
 				seq := rig.seqs(t, named, child)
 				key := fmt.Sprintf("repeat-closed-%t", refused)
 				write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "include_children": true, "expected_sequence": seq[named]})
 				resume := rig.stopAfterStep(t, write, key, 1)
 				closed := apitest.IssueLastSeq(t, rig.Database, named)
 				rig.lapse(t, key)
-				if swept := rig.sweptOf(named); len(swept) != 0 {
-					t.Fatalf("the close of %s was swept %v before its mark", named, swept)
-				}
 				if refused {
 					apitest.CreateThreadComment(t, rig.Handler, named, map[string]any{"body": "Closed while its call was cut off."}, "alice")
 				}
@@ -2318,12 +2227,11 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				} else {
 					requireStatusChange(t, write.String()+" repeated", repeat, http.StatusOK, wantAnswer(changed[1], changed...))
 				}
-				rig.requireSweptOnce(t, named, ask)
 				if stopped := resume(); stopped.Code != http.StatusConflict {
 					t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 				}
-				rig.requireSweptOnce(t, named, ask)
 				apitest.RequireEachClosedOnce(t, rig.Database, named, child)
+				rig.requireAskResolvedOnce(t, named)
 			})
 		}
 	})
@@ -2380,7 +2288,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		rig.lapse(t, key)
 		var late string
 		var once sync.Once
-		rig.afterStep(t, func(_ context.Context, step int) {
+		rig.AfterStep(t, func(_ context.Context, step int) {
 			if step != 0 {
 				return
 			}
@@ -2413,7 +2321,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		seq := rig.seqs(t, named, child)
 		const key = "repeat-last-step-left"
 		var once sync.Once
-		rig.afterStep(t, func(_ context.Context, step int) {
+		rig.AfterStep(t, func(_ context.Context, step int) {
 			if step == 1 {
 				once.Do(func() { apitest.SetIssueStatus(t, rig.Handler, last, "todo") })
 			}
@@ -2444,7 +2352,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		first := rig.File(t, "Child closed before the refusal", "todo", named)
 		second := rig.File(t, "Child that gains an open child midway", "todo", named)
 		var once sync.Once
-		rig.afterStep(t, func(_ context.Context, step int) {
+		rig.AfterStep(t, func(_ context.Context, step int) {
 			if step == 0 {
 				once.Do(func() {
 					if created := rig.Send(t, apitest.CreateUnder(second, "Filed midway")); created.Code != http.StatusCreated {
@@ -2533,8 +2441,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		server := httptest.NewServer(rig.Handler)
 		testcleanup.Add(t, server.Close)
 		found := make(chan struct{}, 1)
-		(*api.ServerRepeatFoundInFlightForTest(rig.served)) = func() { found <- struct{}{} }
-		testcleanup.Add(t, func() { (*api.ServerRepeatFoundInFlightForTest(rig.served)) = nil })
+		(*api.ServerRepeatFoundInFlightForTest(rig.Served)) = func() { found <- struct{}{} }
+		testcleanup.Add(t, func() { (*api.ServerRepeatFoundInFlightForTest(rig.Served)) = nil })
 		awaitFound := func(t *testing.T) {
 			t.Helper()
 			testwait.Receive(t, "the repeat to find its key in flight", found)
@@ -2561,7 +2469,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			reached := make(chan struct{})
 			release, releaseOnce := apitest.HeldUntilReleased(t)
 			var once sync.Once
-			rig.afterStep(t, func(_ context.Context, step int) {
+			rig.AfterStep(t, func(_ context.Context, step int) {
 				once.Do(func() {
 					if created := rig.Send(t, apitest.CreateUnder(second, "Filed while a repeat arrives")); created.Code != http.StatusCreated {
 						t.Errorf("file an issue under %s: status=%d body=%s", second, created.Code, created.Body.String())
@@ -2640,7 +2548,7 @@ var statusChangeFixtures = filepath.Join("../../testdata", "status-change")
 func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 	t.Parallel()
 	const rewrite = "go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update"
-	rig := newStatusChangeRig(t, true)
+	rig := issuestatetest.NewStatusChangeRig(t, true)
 	type answer struct {
 		name     string
 		response *httptest.ResponseRecorder
@@ -2667,7 +2575,7 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 	rig.File(t, "First child closed", "todo", refused)
 	second := rig.File(t, "Second child refused", "todo", refused)
 	var once sync.Once
-	rig.afterStep(t, func(_ context.Context, step int) {
+	rig.AfterStep(t, func(_ context.Context, step int) {
 		once.Do(func() {
 			if created := rig.Send(t, apitest.CreateUnder(second, "Filed between two steps")); created.Code != http.StatusCreated {
 				t.Fatalf("file an issue under %s: status=%d body=%s", second, created.Code, created.Body.String())

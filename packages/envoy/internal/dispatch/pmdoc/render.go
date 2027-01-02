@@ -16,6 +16,7 @@ const RendererVersion = 14
 
 type renderer struct {
 	renderCounts
+	written                            *Node
 	b                                  bytes.Buffer
 	inlineCodeFence                    string
 	inlineCodePadded                   bool
@@ -121,7 +122,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		r = &renderer{spanBudget: spanCells, written: written}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
@@ -136,6 +137,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	if r.err != nil {
 		return nil, r.err
 	}
+	r.written = written
 	if recordLayout {
 		r.layout.finish(doc, spanCells, r, blankEmptyCode)
 	}
@@ -1022,15 +1024,19 @@ func holdsNul(node *Node) bool {
 	if held && strings.IndexByte(id, 0) >= 0 || attrsHoldNul(a.Block) || attrsHoldNul(a.carried) {
 		return true
 	}
-	if c, ok := nodeAttrCodecs[node.Type]; ok && a.Core != nil && c.holdsNul(a.Core) {
-		return true
+	if a.Core != nil {
+		if c, ok := nodeAttrCodecs[node.Type]; ok && c.holdsNul(a.Core) {
+			return true
+		}
 	}
 	for _, mark := range node.Marks {
 		if attrsHoldNul(mark.Attrs.carried) {
 			return true
 		}
-		if c, ok := markAttrCodecs[mark.Type]; ok && mark.Attrs.Core != nil && c.holdsNul(mark.Attrs.Core) {
-			return true
+		if mark.Attrs.Core != nil {
+			if c, ok := markAttrCodecs[mark.Type]; ok && c.holdsNul(mark.Attrs.Core) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1171,12 +1177,25 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
+	var joined strings.Builder
+	joinedAt := -1
+	endJoin := func() {
+		if joinedAt >= 0 {
+			out[joinedAt].Text = joined.String()
+		}
+	}
 	appendText := func(text string, marks []Mark) {
 		if text == "" {
 			return
 		}
 		if last := len(out) - 1; last >= 0 && out[last].Type == "text" && marksEqual(out[last].Marks, marks) {
-			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks}
+			if joinedAt != last {
+				endJoin()
+				joined.Reset()
+				joined.WriteString(out[last].Text)
+				joinedAt = last
+			}
+			joined.WriteString(text)
 			return
 		}
 		out = append(out, &Node{Type: "text", Text: text, Marks: marks})
@@ -1217,5 +1236,6 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			out = append(out, node)
 		}
 	}
+	endJoin()
 	return out
 }

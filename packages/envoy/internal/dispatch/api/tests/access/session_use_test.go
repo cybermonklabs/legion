@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -73,11 +72,11 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 		answer.Session, answer.Projects, answer.IssuedProjects = "ses_loses", token.projects, token.issued
 		rig.Broker.Says(token.name, answer)
 		testserver.PresentWhoami(t, rig, caller, token.name)
-		testserver.WantSessionUse(t, rig.Database, "ses_loses", "", "", apitest.BrokerTestPerson, "SOLO")
+		testserver.WantSessionUse(t, rig.Database, "ses_loses", "", "", apitest.BrokerTestPerson, apitest.BrokerTestProject, "SOLO")
 		withoutList("ses_loses", token.name, token.without)
 	}
 	if err := core.ServerRecordNamedSessionForTest(rig.Served.Server, t.Context(), model.Actor{
-		Owner: new(apitest.BrokerTestPerson), Credential: &model.Credential{LostProjects: true},
+		Owner: new(apitest.BrokerTestPerson), Credential: &model.Credential{LostProjects: []string{"SOLO"}},
 	}, "ses_named"); err != nil {
 		t.Fatal(err)
 	}
@@ -194,12 +193,8 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	testserver.WantSessionUse(t, rig.Database, "ses_broker_of_dave", "", "", "dave", "SOLO")
 
 	apitest.SeedExec(t, rig.Database, "make dave a limited member", `update people set member_kind = 'restricted' where email = 'dave'`)
-	comment("ses_of_dave_before_limit", dave)
-	testserver.WantSessionUse(t, rig.Database, "ses_of_dave_before_limit", "", "", "dave", apitest.BrokerTestProject)
 	testserver.PresentWhoami(t, rig, caller, "daves-broker-token")
 	testserver.WantSessionUse(t, rig.Database, "ses_broker_of_dave", "SOLO", "broker", "dave", "SOLO")
-
-	storetest.CompleteSessionHistory(t, rig.Database)
 	comment("ses_of_dave_before_limit", dave)
 	testserver.WantSessionUse(t, rig.Database, "ses_of_dave_before_limit", apitest.BrokerTestProject, "personal", "dave", apitest.BrokerTestProject)
 	comment("ses_of_dave", dave)

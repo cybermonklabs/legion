@@ -1,22 +1,17 @@
+import type { IssueComponents, IssueComponentsInput, IssueDetails } from "@legion/contracts";
+import type { ArchitectureTree } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
-
 import { issuePatchRequest } from "../../api/client";
-import type {
-  ArchitectureTree,
-  IssueComponents,
-  IssueComponentsInput,
-  IssueDetails,
-} from "../../api/types";
 import { componentsWritten } from "../../api/write-events";
+import type { IssueStatus } from "../../lib/issue-status";
 import { predictTree } from "../architecture/logic/architecture-model";
-import type { IssueStatus } from "../project/board-model";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 export interface IssueComponentsWrite {
   error: string | null;
   pending: boolean;
-  stopped: boolean;
+  stopped: Error | undefined;
   submit: (input: IssueComponentsInput) => Promise<boolean>;
 }
 
@@ -101,17 +96,16 @@ export function useIssueComponents(
         queryClient.invalidateQueries({ queryKey: ["issue"] }),
       ]),
   });
+  const doubted = doubtedNote(
+    mutation.error,
+    `the components of ${issue.key}`,
+    "saved",
+    "They are read again from Dispatch, and saving them again sends a new write."
+  );
   return {
-    error:
-      mutation.error === null
-        ? null
-        : mutation.error instanceof SendStoppedError
-          ? stoppedWriteNote(`the components of ${issue.key}`, "saved", {
-              anew: "They are read again from Dispatch, and saving them again sends a new write.",
-            })
-          : mutation.error.message,
+    error: doubted ?? mutation.error?.message ?? null,
     pending: mutation.isPending,
-    stopped: mutation.error instanceof SendStoppedError,
+    stopped: doubted === undefined ? undefined : (mutation.error ?? undefined),
     submit: async (input) => {
       try {
         await mutation.mutateAsync(input);

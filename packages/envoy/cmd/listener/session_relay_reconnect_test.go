@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -72,7 +73,7 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 			}
 		}
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -157,7 +158,7 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			link := testnats.StartProxy(t, url)
 			direct := testnats.Connect(t, url)
 			if mode == consumernames.ModeFresh {
-				if _, err := consumernames.CreateSessionBucket(giveUp, direct, bus.ConnRequester{Conn: direct}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+				if _, err := consumernames.CreateSessionBucket(giveUp, direct, bustest.ConnRequester{Conn: direct}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 					t.Fatalf("create the selection bucket: %v", err)
 				}
 			}
@@ -168,7 +169,7 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 				return nil
 			})}
 			rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, url, link.URL(), []bus.ConnectOption{bus.WithConsumerNames(mode)}, dial), url, relayPauseFirst, relayPauseMax, nil)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			sessionID := "ses_relay_inplace_" + id.New()
 			agent := contracts.LegacyAgentSubject(sessionID)
 			readConsumer := func() *jetstream.ConsumerInfo {
@@ -299,7 +300,7 @@ func TestRelayRestartsKeepTheConsumerOfASessionWithAnUnconfirmedMessage(t *testi
 		return nil
 	})}
 	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, url, url, nil, dial), url, relayPauseFirst, relayPauseMax, nil)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	sessionID := "ses_relay_unconfirmed_" + id.New()
 	standIn := startSessionStandIn(t, url, sessionID, answerReceived)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-0"))
@@ -374,7 +375,7 @@ func pulledByAnEndedListener(ctx context.Context, rig *relayRig, sessionID strin
 	if err != nil {
 		return bus.SessionMessage{}, fmt.Errorf("read the consumer of %s: %w", sessionID, err)
 	}
-	ended, err := rig.consumers.Pull(ctx, sessionID, info.Name)
+	ended, err := rig.consumers.Pull(ctx, sessionID, info.Name, nil)
 	if err != nil {
 		return bus.SessionMessage{}, fmt.Errorf("pull as the listener that ends: %w", err)
 	}
@@ -405,7 +406,7 @@ func TestACopyFromAConsumerMadeAgainUnderARunningPullCountsFromOne(t *testing.T)
 			}
 		})
 	})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	for copies := range 2 {
 		frames := standIn.receive(t, 1)
 		requireFrames(t, frames, held)
@@ -423,7 +424,7 @@ func TestAMessageAnEndedListenerPulledAndNeverSentComesAsAFirstDelivery(t *testi
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	held, heldSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, held)
 	if delivered := frames[0].msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {

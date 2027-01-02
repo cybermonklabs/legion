@@ -54,7 +54,7 @@ var listenerCloudWatchDescriptions = map[string]string{
 	"webhook-refused": "Envoy listener refused a webhook delivery (`<source> publish refused`, answered 422, so " +
 		"every attempt is refused) or a CI write (`github ci record refused`, its `suite`, `suite event`, " +
 		"`status` or `head` form, or `github CI job attempt` or `github dropped CI run note` refused). " +
-		"A CI record past its bound with nothing to trim overflows, never settles and is answered 200. " +
+		"A CI record past its bound once packed overflows, never settles and is answered 200. " +
 		"A GitHub delivery is counted at its first refusal in each listener task; " +
 		"Dispatch's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged " +
 		"`redelivery <delivery>: <action> refused` and not counted. Read " +
@@ -107,16 +107,16 @@ var listenerCloudWatchDescriptions = map[string]string{
 		"of the earlier build deletes the row at a deregistration, holding that session until its next " +
 		"registration, or until it is gone after an unclean stop. Read the session's registration " +
 		"errors and the interest bucket's health, and %s for the line's session_id, writer and cause.",
-	"handover-pending": "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
-		"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
-		"record while its subject holds unread mail, its mail check times out or it returns ErrUnreadableSubject. Nothing verifies " +
-		"that both sessions are one principal, so the mail waits until the handover record ends or " +
-		"the replaced session registers again as the successor's principal. The successor was told once. " +
-		"Each five-minute pass logs again on unread mail or either check failure while its parent context is active. " +
-		"Find why envoy_known_sessions lost the record. Write no known-session " +
-		"record by hand: nothing verifies that a written copy is the session's last registration. " +
-		"Read %s for the line's role, session ids, " +
-		"record_ends_at and mail_check.",
+	"handover-pending": "An Envoy listener held a role handover (`listener held a handover: the replaced session has no " +
+		"known-session record`): the replaced session has no envoy_known_sessions record, and holds " +
+		"unread mail or the mail check failed. The mail does not reach the successor while the handover " +
+		"waits. The successor's agent looks up in Dispatch what was sent to that session. An empty " +
+		"result does not mean that nothing waits: mail sent straight through Envoy and wakes from the " +
+		"secrets broker are not there, so it asks other agents again. A record also ends by age, 30 days " +
+		"after the session was last seen: no fault. It is lost only if that was within 30 days, or if " +
+		"many handovers wait at once. `GET /v1/interests/<previous_session_id>` gives about that time: " +
+		"as last_seen, or as updated_at where it has no last_seen; for 0 or a 404, take its newest " +
+		"`listener subscribe` line. Write no record by hand. Read %s for the role and session ids.",
 }
 
 var ListenerLogSignals = listenerCloudWatchSignals()

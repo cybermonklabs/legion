@@ -1,25 +1,18 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient } from "@tanstack/react-query";
-
 import { api, type WriteBounds } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
-import type { BroadcastCreated } from "../../api/types";
 import { movedToV2 } from "../writes/earlier-conversation-write";
 import type { Unseen } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
-import {
-  defineWriteKind,
-  ofKind,
-  type Write,
-  type WriteKind,
-  type Writes,
-} from "../writes/write-store";
+import { defineWriteKind, ofKind, type WriteKind } from "../writes/write-kind";
+import type { Write } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 import { STOPPED_SEND_WORDS } from "../writes/write-words";
-import type { BroadcastRequest } from "./broadcast-plan";
+import type { BroadcastRequest, RestoredBroadcast } from "./broadcast-plan";
 
-export interface BroadcastSend {
-  readonly input: BroadcastRequest;
-  readonly key: string;
+export interface BroadcastSend extends RestoredBroadcast {
   readonly selected: readonly string[];
   readonly picked: boolean;
 }
@@ -105,7 +98,7 @@ const broadcastSend = defineBroadcastKind<Broadcast>({
   name: "broadcast",
 });
 
-export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key">) {
+export function broadcastWrite(send: RestoredBroadcast) {
   return {
     key: send.key,
     label: `Broadcast to ${send.input.session_ids.length}`,
@@ -113,6 +106,7 @@ export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key">) {
     method: "POST",
     presentation: "composer",
     target: "broadcast",
+    unseen: send.unseen,
     write: (bounds: WriteBounds) => api.createBroadcast(send.input, bounds),
   } as const;
 }

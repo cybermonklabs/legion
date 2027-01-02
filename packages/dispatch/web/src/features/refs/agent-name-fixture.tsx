@@ -1,9 +1,8 @@
+import type { Agent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import type { Agent } from "../../api/types";
 import { useAgentRows } from "./agent-registry";
 
 export function listed(

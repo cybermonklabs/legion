@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, Comment } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,13 +8,15 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import type { Artifact, Comment } from "../../api/types";
+import type { AwayDraft } from "../conversation/unsent-drafts";
 import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { SelectedWordsBar } from "../threads/SelectedWordsBar";
+import { MarginKeptDrafts } from "./CommentsTab";
 import { MarginSheet } from "./MarginSheet";
 import { marginReplySendKey } from "./margin-context";
 
@@ -36,6 +39,31 @@ const specArtifact: Artifact = {
   versions: [],
 };
 
+test("a kept quote keeps focus when another quote of the same words is discarded", () => {
+  const earlier: AwayDraft = {
+    anchor: { artifact: specArtifact.id, quote: "ledger", source_snapshot: "earlier" },
+    draft: { body: "Earlier reply", replacement: "" },
+    owner: { artifactId: specArtifact.id, kind: "artifact", project: "CORE" },
+    replyTo: null,
+  };
+  const later: AwayDraft = {
+    ...earlier,
+    anchor: { artifact: specArtifact.id, quote: "ledger", source_snapshot: "later" },
+    draft: { body: "Later reply", replacement: "" },
+  };
+  const discard = () => {};
+  const view = render(
+    <MarginKeptDrafts drafts={[earlier, later]} hidden={false} onDiscard={discard} />
+  );
+  const [first, second] = screen.getAllByRole("button", { name: "Discard my draft" });
+  expect(first).not.toBe(second);
+  second?.focus();
+  expect(second).toHaveFocus();
+  view.rerender(<MarginKeptDrafts drafts={[later]} hidden={false} onDiscard={discard} />);
+  expect(screen.getByText("Later reply")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Discard my draft" })).toHaveFocus();
+});
+
 test("an issue margin offers Comments and Pinned, Comments first", () => {
   const view = renderWithQueries(
     <MarginSheet
@@ -50,7 +78,6 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           onRetryAction: () => {},
           onUnpin: () => {},
           onUnpinConversation: () => {},
-          onRetryAnsweredAsk: undefined,
           onRetryComments: async () => {},
           onRetryIssue: async () => {},
           onToggleResolved: () => {},
@@ -60,10 +87,11 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
         composer: undefined,
         items: {
           actionFailures: new Map(),
+          answeredAsksFailure: undefined,
           answeredAsksPending: false,
           arriving: false,
           commentsPending: false,
-          commentsError: false,
+          commentsError: undefined,
           commentsFetching: false,
           decisions: [],
           historicalAsks: [],
@@ -75,9 +103,10 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           openAskCount: 3,
           onSelectCard: () => {},
           needsYou: [],
-          issueError: false,
+          issueError: null,
           issueFetching: false,
           pinned: [],
+          pinnedLoading: false,
           pinnedConversations: [],
           pendingActionIds: new Set<string>(),
           pinnedIds: [],
@@ -153,7 +182,6 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             onRetryAction: () => {},
             onUnpin: () => {},
             onUnpinConversation: () => {},
-            onRetryAnsweredAsk: undefined,
             onRetryComments: async () => {},
             onRetryIssue: async () => {},
             onToggleResolved: () => {},
@@ -162,6 +190,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
           },
           composer: {
             anchor: { artifact: specArtifact.id, mark_id: "mark-1", quote: "selected" },
+            artifact: specArtifact.id,
             kind: "comment",
             owner: { artifactId: specArtifact.id, kind: "artifact", project: "CORE" },
             seq: 1,
@@ -169,16 +198,17 @@ test("a document owner shows the Comments tab and comment composer only", () => 
           },
           items: {
             actionFailures: new Map(),
+            answeredAsksFailure: undefined,
             answeredAsksPending: false,
             arriving: false,
-            commentsError: false,
+            commentsError: undefined,
             commentsFetching: false,
             commentsPending: false,
             decisions: [],
             historicalAsks: [],
             keptDrafts: [],
             isClosed: false,
-            issueError: false,
+            issueError: null,
             issueFetching: false,
             issuePending: false,
             marginRef: { current: null },
@@ -193,6 +223,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             },
             pendingActionIds: new Set<string>(),
             pinned: [],
+            pinnedLoading: false,
             pinnedConversations: [],
             pinnedIds: [],
             resolvedThreads: [],
@@ -304,7 +335,6 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               onRetryAction: () => {},
               onUnpin: () => {},
               onUnpinConversation: () => {},
-              onRetryAnsweredAsk: undefined,
               onRetryComments: async () => {},
               onRetryIssue: async () => {},
               onToggleResolved: () => {},
@@ -314,16 +344,17 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
             composer: undefined,
             items: {
               actionFailures: new Map(),
+              answeredAsksFailure: undefined,
               answeredAsksPending: false,
               arriving: false,
-              commentsError: false,
+              commentsError: undefined,
               commentsFetching: false,
               commentsPending: false,
               decisions: [],
               historicalAsks: [],
               keptDrafts: [],
               isClosed: false,
-              issueError: false,
+              issueError: null,
               issueFetching: false,
               owner: { key: "CORE-1", kind: "issue" },
               issuePending: false,
@@ -333,6 +364,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               openAskCount: 0,
               pendingActionIds: new Set<string>(),
               pinned: [],
+              pinnedLoading: false,
               pinnedConversations: [],
               pinnedIds: [],
               resolvedThreads: [],
@@ -370,7 +402,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               expanded: true,
               reply: {
                 close: () => {},
-                focus: true,
+                focusTaken: () => {},
                 isOpen: true,
                 mutationKey: marginReplySendKey(root.id),
                 open: () => undefined,
@@ -472,7 +504,6 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               onRetryAction: () => {},
               onUnpin: () => {},
               onUnpinConversation: () => {},
-              onRetryAnsweredAsk: undefined,
               onRetryComments: async () => {},
               onRetryIssue: async () => {},
               onToggleResolved: () => {},
@@ -482,16 +513,17 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
             composer: undefined,
             items: {
               actionFailures: new Map(),
+              answeredAsksFailure: undefined,
               answeredAsksPending: false,
               arriving: false,
-              commentsError: false,
+              commentsError: undefined,
               commentsFetching: false,
               commentsPending: false,
               decisions: [],
               historicalAsks: [],
               keptDrafts: [],
               isClosed: false,
-              issueError: false,
+              issueError: null,
               issueFetching: false,
               owner: {
                 artifactId: "artifact-1",
@@ -508,6 +540,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               openAskCount: 0,
               pendingActionIds: new Set<string>(),
               pinned: [],
+              pinnedLoading: false,
               pinnedConversations: [],
               pinnedIds: [],
               resolvedThreads: [],
@@ -638,7 +671,6 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   onRetryAction: () => {},
                   onUnpin: () => {},
                   onUnpinConversation: () => {},
-                  onRetryAnsweredAsk: undefined,
                   onRetryComments: async () => {},
                   onRetryIssue: async () => {},
                   onToggleResolved: () => {},
@@ -648,16 +680,17 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                 composer: undefined,
                 items: {
                   actionFailures: new Map(),
+                  answeredAsksFailure: undefined,
                   answeredAsksPending: false,
                   arriving: false,
-                  commentsError: false,
+                  commentsError: undefined,
                   commentsFetching: false,
                   commentsPending: false,
                   decisions: [],
                   historicalAsks: [],
                   keptDrafts: [],
                   isClosed: false,
-                  issueError: false,
+                  issueError: null,
                   issueFetching: false,
                   owner: { key: "CORE-1", kind: "issue" },
                   issuePending: false,
@@ -667,6 +700,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   openAskCount: 1,
                   pendingActionIds: new Set<string>(),
                   pinned: [],
+                  pinnedLoading: false,
                   pinnedConversations: [],
                   pinnedIds: [],
                   resolvedThreads: [],
@@ -710,6 +744,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
               }}
             />
           </IssuePageKeys>
+          <SelectedWordsBar />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

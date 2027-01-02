@@ -50,12 +50,12 @@ func savesTheEnd() bool {
 	}
 }
 
-func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+func (p *slowEnd) Shows(conversation string, sent []string) (agentrun.Shown, error) {
 	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save
 	}
-	return p.Program.Shows(conversation, sought)
+	return p.Program.Shows(conversation, sent)
 }
 
 func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
@@ -76,7 +76,7 @@ func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
 						turn.Show()
 						return agentruntest.Outcome{CostUSD: 4}
 					}
-					return agentruntest.Outcome{CostUSD: 1}
+					return agentruntest.Outcome{CostUSD: 1}.WithoutRow()
 				}
 				r.launch()
 				r.turn("m1", "Do it.")
@@ -121,6 +121,115 @@ func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
 			})
 		})
 	}
+}
+
+// After a person's stop nothing starts by itself. So the launcher does not go on with a turn that Claude Code started since
+// then for the end of a job: the model took "go on with your work" for the work that the person had stopped. The conversation
+// has the result for the next message.
+func TestATurnOfTheProgramAfterAStopGetsNoNewTry(t *testing.T) {
+	t.Parallel()
+	holds := func(r *rig) {
+		go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold() })
+		pass(time.Second)
+	}
+	for name, test := range map[string]struct {
+		play   func(r *rig)
+		reason launcherwire.EndReason
+	}{
+		"it fails": {func(r *rig) {
+			r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+		}, launcherwire.EndReasonFailed},
+		"the launcher dies in it": {func(r *rig) { holds(r); r.dies() }, launcherwire.EndReasonInterrupted},
+		"a message comes in, and the launcher dies": {func(r *rig) {
+			holds(r)
+			r.view("write").asks("m-2", "And this.")
+			pass(time.Second)
+			r.dies()
+		}, launcherwire.EndReasonInterrupted},
+		"the program dies in it": {func(r *rig) { holds(r); r.crash(); r.launch() }, launcherwire.EndReasonInterrupted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering = true
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						return turn.Hold()
+					}
+					return turn.Reply("OK")
+				}
+				r.launch()
+				r.stopTurn(r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn)
+				pass(time.Second)
+				test.play(r)
+				pass(time.Hour)
+				wantReasons(t, r, launcherwire.EndReasonStopped, test.reason)
+				wantPrompts(t, r, "Do it.")
+				r.view("write").prompt("m-2", "And this.")
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "And this.")
+			})
+		})
+	}
+}
+
+// After a stop and a later message, the turn for the end of a job gets its new try. Told only to go on with its work, Claude
+// Haiku 5.5 then carried out what the person had stopped.
+func TestANewTrySaysThatAStoppedRequestIsOver(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				return turn.Hold()
+			}
+			return turn.Reply("OK")
+		}
+		r.launch()
+		r.stopTurn(r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn)
+		pass(time.Second)
+		r.turn("m-2", "How much is 6 times 7?").next()
+		pass(time.Second)
+		r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "How much is 6 times 7?", "A request that a person stopped is over: do not go on with it.")
+	})
+}
+
+// A client that got no answer to its stop sends it again. That is the same stop: it does not stop the turn for a job that
+// ended after the first one.
+func TestARepeatedStopStopsNothingThatCameAfterIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var program *slowEnd
+		r.wrap = func(inner agentrun.Program) agentrun.Program {
+			program = newSlowEnd(inner)
+			return program
+		}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				return turn.Hold().WithoutRow()
+			}
+			return turn.Reply("OK")
+		}
+		r.launch()
+		r.turn("m1", "Do it.")
+		pass(time.Millisecond)
+		stopped := r.running()
+		r.stopTurn(stopped)
+		<-program.reached
+		r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+		synctest.Wait()
+		r.stopTurn(stopped)
+		synctest.Wait()
+		close(program.save)
+		pass(time.Hour)
+		wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonFailed)
+	})
 }
 
 type worksAtOnce struct {
@@ -184,7 +293,7 @@ func TestTooManyUnsavedTurnsEndTheProgramAndAreSavedLate(t *testing.T) {
 			program = newSlowEnd(inner)
 			return program
 		}
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{}.WithoutRow() }
 		r.launch()
 		r.turn("m1", "Do it.")
 		<-program.reached

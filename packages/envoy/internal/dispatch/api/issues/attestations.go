@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -84,16 +85,11 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		}
 		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
 	}
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	project, ok := s.lockRecordedIssue(w, r, tx, key)
+	tx, project, ok := s.beginRecordWrite(w, r, key)
 	if !ok {
 		return
 	}
+	defer tx.Rollback(r.Context())
 	write.Project = project
 	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
 	switch {
@@ -108,7 +104,7 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, shownAttestation(r.Context(), written))
+	routing.WriteJSON(w, http.StatusOK, shownAttestation(r.Context(), written))
 }
 
 func shownAttestation(ctx context.Context, attestation workflowstore.Attestation) model.AttestationRecord {
@@ -131,5 +127,5 @@ func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	for index, attestation := range attestations {
 		records[index] = shownAttestation(r.Context(), attestation)
 	}
-	core.WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
+	routing.WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
 }

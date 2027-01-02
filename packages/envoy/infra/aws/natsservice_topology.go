@@ -190,7 +190,7 @@ func natsTopologyDefinitions(a *NatsTopologyArgs, urls []string, seed, logGroup,
 		host := strings.TrimSuffix(strings.TrimPrefix(url, "nats://"), fmt.Sprintf(":%d", rendering.NatsClientPort))
 		wait += `for attempt in $(seq 1 60); do getent ahostsv4 ` + core.ShellQuote(host) + ` >/dev/null && break; [ "$attempt" -lt 60 ] || { echo 'NATS Cloud Map did not return an IPv4 address' >&2; exit 1; }; sleep 2; done` + "\n"
 	}
-	args := " topology apply --servers " + core.ShellQuote(strings.Join(urls, ",")) + " --stores " + core.ShellQuote(strings.Join(a.Stores, ",")) + " --admit-wait 5m --placement-wait 10m"
+	args := " topology apply --set one --servers " + core.ShellQuote(strings.Join(urls, ",")) + " --stores " + core.ShellQuote(strings.Join(a.Stores, ",")) + " --admit-wait 5m --placement-wait 10m"
 	main := core.Object{
 		{Key: "name", Value: natsTopologyContainer}, {Key: "image", Value: a.Image}, {Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},

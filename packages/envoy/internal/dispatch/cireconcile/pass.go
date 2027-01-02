@@ -353,7 +353,7 @@ func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp b
 }
 
 const markHeadQuery = `
-	select check_states_owe_pull_request($1, $2)
+	select check_states_owe_ci_pull_request($1, $2)
 	from (select w.state, w.head_sha from pull_request_heads w
 	      where lower(w.repo) = lower($1) and w.number = $2
 	      order by w.repo
@@ -433,32 +433,39 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 // headWriteTimeout is the longest that one head's records are written under its lock. The next pass writes what is left.
 const headWriteTimeout = time.Minute
 
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context)) (bool, error) {
-	tx, err := r.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = rollbackOnItsOwnContext(ctx, tx) }()
-	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
-		return false, err
-	}
+const headCheckTimeout = 10 * time.Second
+
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(context.Context, pgx.Tx) (bool, error), write func(context.Context)) (wrote bool, err error) {
 	limit := cmp.Or(r.headWriteLimit, headWriteTimeout)
-	if err := store.AllowIdle(ctx, tx, limit); err != nil {
-		return false, err
-	}
-	current, err := check(tx)
-	if err != nil || !current {
-		return false, err
-	}
-	r.hooks.runAfterHeadLocked(repo, number, sha)
-	_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
-		write(ctx)
-		return ctx.Err()
+	err = r.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "ci-head-records", Subject: store.PullRequestHeadLockArg(repo, number), Hold: headCheckTimeout + limit,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			return delivery.LockPullRequestHead(ctx, tx, repo, number)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			defer func() { _ = rollbackOnItsOwnContext(ctx, tx) }()
+			if err := store.AllowIdle(ctx, tx, limit); err != nil {
+				return err
+			}
+			checking, stop := context.WithTimeout(ctx, headCheckTimeout)
+			current, err := check(checking, tx)
+			stop()
+			if err != nil || !current {
+				return err
+			}
+			r.hooks.runAfterHeadLocked(repo, number, sha)
+			_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
+				write(ctx)
+				return ctx.Err()
+			})
+			if err := rollbackOnItsOwnContext(ctx, tx); err != nil {
+				return fmt.Errorf("keep the lock of the pull request's head until the write ended: %w", err)
+			}
+			wrote = true
+			return nil
+		},
 	})
-	if err := rollbackOnItsOwnContext(ctx, tx); err != nil {
-		return false, fmt.Errorf("keep the lock of the pull request's head until the write ended: %w", err)
-	}
-	return true, nil
+	return wrote, err
 }
 
 const headLockRelease = 2 * time.Second
@@ -550,7 +557,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	r.recordAge = recordAge{}
 	r.serve(r.clock())
 	caller := ctx
-	ctx, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
+	ctx, attempt := githubreads.Begin(store.WithBackgroundPass(ctx), githubreads.CIReconcile)
 	defer githubreads.Finish(caller, attempt, r.GitHubReads, r.Logger)
 	if r.PassTimeout > 0 || !r.PassDeadline.IsZero() {
 		bounded, done := r.PassDeadline.WithTimeout(r.deadlineClock(), ctx, r.PassTimeout)
@@ -879,7 +886,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	c.heads++
 	c.mark(pull)
 	var changed, landed bool
-	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
+	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
 	}, func(ctx context.Context) {
 		changed, landed = r.record(ctx, writer, pull, answer)
@@ -1065,7 +1072,7 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 	c.heads++
 	c.mark(pull)
 	var changed, landed bool
-	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
+	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
 	}, func(ctx context.Context) {
 		changed, landed = r.record(ctx, writer, pull, answer)
@@ -1260,7 +1267,7 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		    and h.ci_record_expires_at is not distinct from due.observed
 		  returning h.repo, h.number
 		)
-		select check_states_owe_pull_request(advanced.repo, advanced.number) from advanced
+		select check_states_owe_ci_pull_request(advanced.repo, advanced.number) from advanced
 	`, UnreadPerPass, Interval.Seconds()); err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile did not mark the heads whose CI record is due to have expired", "error", err)

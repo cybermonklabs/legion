@@ -138,11 +138,12 @@ async function copyBetween(page: Page, from: Locator, to: Locator) {
     const html = item.types.includes("text/html")
       ? await (await item.getType("text/html")).text()
       : "";
-    const links = Array.from(
-      new DOMParser().parseFromString(html, "text/html").links,
-      (link) => link.getAttribute("href") ?? ""
-    );
-    return { links, text: await (await item.getType("text/plain")).text() };
+    const rich = new DOMParser().parseFromString(html, "text/html");
+    return {
+      links: Array.from(rich.links, (link) => link.getAttribute("href") ?? ""),
+      rich: rich.body.textContent ?? "",
+      text: await (await item.getType("text/plain")).text(),
+    };
   });
   return { ...copied, own };
 }
@@ -185,7 +186,14 @@ test("a copy that runs past one body, from a reply's head into its body or from 
   const commentPage = (id: string) =>
     new URL(`/issues/${issue.key}/comments/${id}`, page.url()).href;
 
+  const letters = (await reply.locator("[data-person-avatar]").textContent()) ?? "";
+  expect(letters, "the letters of the badge in the reply's head").toMatch(/^\p{L}+$/u);
   const fromHead = await copyBetween(page, reply, reply.locator(".dispatch-markdown"));
+  for (const form of ["own", "text", "rich"] as const) {
+    const words = fromHead[form].trimStart();
+    expect(words, `${form}: the author's name`).toContain(THREAD_SESSION.title);
+    expect(words.startsWith(letters), `${form}: the badge's letters lead "${words}"`).toBe(false);
+  }
   expect(fromHead.own).toContain(`Read ${citation} before you ship.`);
   expect(fromHead.text).toContain(`Read ${secondAddress} before you ship.`);
   expect(fromHead.text).not.toContain(citation);

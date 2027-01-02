@@ -33,7 +33,7 @@ require (
 	github.com/sjawhar/envoy v0.0.0
 	github.com/sjawhar/legion/atefake v0.0.0
 	github.com/spf13/cobra v1.10.2
-	github.com/spf13/pflag v1.0.10
+	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.20.1
 	github.com/swaggest/jsonschema-go v0.3.78
 	github.com/testcontainers/testcontainers-go v0.44.0
@@ -142,7 +142,7 @@ require (
 	github.com/fatih/semgroup v1.2.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
-	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
+	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
 	github.com/gitleaks/go-gitdiff v0.9.1 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
@@ -187,7 +187,7 @@ require (
 	github.com/magiconair/properties v1.8.10 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/mattn/go-runewidth v0.0.30 // indirect
+	github.com/mattn/go-runewidth v0.0.31 // indirect
 	github.com/mholt/archives v0.1.2 // indirect
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/minio/minlz v1.0.0 // indirect
@@ -286,7 +286,7 @@ replace github.com/sjawhar/envoy => ../envoy
 
 replace github.com/cybermonklabs/legion/packages/daemon/stockgit => ./stockgit
 
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.37.1
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.43
 
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 

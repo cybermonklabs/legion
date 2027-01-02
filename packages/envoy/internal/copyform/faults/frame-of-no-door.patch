@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -68,9 +68,6 @@
- //
- // An error means that no copy can be made of the message for anybody.
+@@ -74,9 +74,6 @@
+ // An error means that no copy can be made of the message for anybody. A message whose list of protecting
+ // projects cannot be read is such a one, since no copy could say who may see it.
  func Read(message Message, first string) (Form, error) {
 -	if reason := message.Frame.Refusal(); reason != "" {
 -		return Form{}, fmt.Errorf("copyform: the message at %d is refused: %s", message.Seq, reason)

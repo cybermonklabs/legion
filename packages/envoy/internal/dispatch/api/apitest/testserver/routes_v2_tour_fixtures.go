@@ -21,15 +21,20 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -43,7 +48,9 @@ import (
 type RouteTour struct {
 	Handler                     http.Handler
 	Database                    *store.Store
+	Docs                        *docs.Service
 	Served                      *api.ServerForTest
+	register                    RegisterServer
 	Routes                      map[string]core.ApiRouteForTest
 	Listener                    *apitest.FakeListener
 	MoveRegistrations           *sync.Map
@@ -58,9 +65,12 @@ type RouteTour struct {
 	RewriteModel                *modeltest.Model
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
+	commentIssue                apitest.TourIssue
 	RouteRequests               *apitest.RouteRequests
+	DocumentsDown               *atomic.Bool
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
+	beside                      []core.ApiRouteForTest
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -105,9 +115,46 @@ func (tour *RouteTour) WriterSession(request TourRequest) string {
 	return named.Actor.ID
 }
 
+type TourTables struct {
+	all, sessions map[string]string
+	proofs        map[apitest.DpopProof]bool
+	owners        map[string]bool
+}
+
+func (tour *RouteTour) tables(t *testing.T) TourTables {
+	t.Helper()
+	return TourTables{
+		all: apitest.DatabaseFingerprint(t, tour.Database), sessions: apitest.AgentSessionRows(t, tour.Database),
+		proofs: apitest.DpopProofRows(t, tour.Database), owners: apitest.SessionOwnerRows(t, tour.Database),
+	}
+}
+
+func (tour *RouteTour) TablesBeforeRefusal(t *testing.T) TourTables {
+	t.Helper()
+	AwaitBackgroundWrites(t, tour.Served)
+	AwaitRelayAndOutboxIdle(t, tour.Database)
+	if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
+		t.Fatalf("stamp the personal tokens' last use: %v", err)
+	}
+	return tour.tables(t)
+}
+
+func (before TourTables) HoldAfterRefusal(t *testing.T, tour *RouteTour, request TourRequest, sent *http.Request, what string) {
+	t.Helper()
+	AwaitBackgroundWrites(t, tour.Served)
+	AwaitRelayAndOutboxIdle(t, tour.Database)
+	after := tour.tables(t)
+	apitest.AllowTheUseOf(tour.WriterSession(request), before.all, after.all, before.sessions, after.sessions)
+	proof, carried := apitest.DpopProofOf(t, sent)
+	for _, problem := range apitest.RefusedWriteProblems(before.all, after.all, before.proofs, after.proofs, before.owners, after.owners,
+		proof, carried, tour.ExpectedTie(request.As.Token)) {
+		t.Errorf("%s %s", what, problem)
+	}
+}
+
 func (tour *RouteTour) ExpectedTie(token string) string {
 	answer, told := tour.BrokerAnswer(token)
-	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
+	if !told || answer.Person == "" || answer.ProjectScope == cipheroauth.ProjectScopeResults {
 		return ""
 	}
 	return answer.Session + " " + answer.Person
@@ -116,6 +163,12 @@ func (tour *RouteTour) ExpectedTie(token string) string {
 func NewRouteTour(t *testing.T) *RouteTour {
 	t.Helper()
 	return newRouteTourOn(t, nil, nil)
+}
+
+// NewRouteTourOnStore serves the normal routes on a populated test store.
+func NewRouteTourOnStore(t *testing.T, database *store.Store) *RouteTour {
+	t.Helper()
+	return newRouteTourOnStore(t, nil, nil, database)
 }
 
 func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
@@ -137,11 +190,16 @@ func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) 
 
 func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
+	return newRouteTourOnStore(t, register, queryTracer, nil)
+}
+
+func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, database *store.Store) *RouteTour {
+	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
 	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
-	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Serve})
+	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Counted(github.Serve)})
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	pemText := apitest.FixtureAppPEM(t)
@@ -166,13 +224,19 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
+	documentsDown := &atomic.Bool{}
 	eventStore := NewSightEventStore(t)
-	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
+	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
+		Store: database,
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true, Persistence: func(database *store.Store) docs.VersionedStore {
+			return apitest.SwitchedLoadStore{VersionedStore: docs.NewPgVersioned(database), Down: documentsDown}
+		}},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
-		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
 		GithubAPIBase:            githubURL,
+		GithubOAuth:              githuboauth.New(apitest.TourOAuthClient, "tour-oauth-secret", githubURL, githubURL),
 		AgentSecretsURL:          secrets.Server.URL,
 		BrokerTokens:             apitest.StubBrokerTokens(t, brokerTokens),
 		Oidc:                     serviceTokens.Verifier(t),
@@ -181,10 +245,9 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		SessionMoveConsumers:     []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 		PrivacyStores:            PrivacyTestStores(),
 		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
-		AgentStream:              agentStream,
+		AgentStream:              &apitest.TourStopSource{Memory: agentStream},
 		PodView:                  &apitest.FakePodReader{},
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		DashboardAssets:          HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
 		Tracer:                   tracer,
@@ -194,10 +257,11 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
 		Files:                    filestest.NewMemory(),
+		CheckInClock:             checkins.NewOffsetClock(clocktest.New(time.Now())),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
-		Handler: handler, Database: database, Served: served, Routes: tourRouteIndex(served),
+		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, register: register, Routes: tourRouteIndex(served),
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  serviceTokens,
 		AgentStream:    agentStream,
@@ -206,6 +270,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		RewriteModel:   stand,
 		Statements:     statements,
 		RouteRequests:  requests,
+		DocumentsDown:  documentsDown,
 		EventStore:     eventStore,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", apitest.RunLeft(t).Seconds()); err != nil {
@@ -217,7 +282,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range ServedRoutes(served) {
-		if core.ApiRouteV2BoundForTest(route) {
+		if Toured(route) {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
@@ -226,11 +291,15 @@ func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
 
 func (tour *RouteTour) RequireMounted(t *testing.T, method, pattern string) core.ApiRouteForTest {
 	t.Helper()
-	name := method + " /api/v2" + pattern
+	return tour.requireRoute(t, method+" /api/v2"+pattern)
+}
+
+func (tour *RouteTour) requireRoute(t *testing.T, name string) core.ApiRouteForTest {
+	t.Helper()
 	route, mounted := tour.Routes[name]
 	if !mounted {
-		t.Fatalf("the test calls %s, which is no /api/v2 route the tour walks: a route the server does not mount, "+
-			"a row of the INFRA-979 tree, or a test hook", name)
+		t.Fatalf("the test calls %s, which is no route the tour walks: a route the server does not mount, "+
+			"the second address of a row, a row of the INFRA-979 tree, or a test hook", name)
 	}
 	return route
 }
@@ -257,6 +326,21 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
+}
+
+// ShareCommentIssue keeps ordinary comment fixtures on one issue while each
+// request still gets its own comment. The setups that change a spec use Issue.
+func (tour *RouteTour) ShareCommentIssue(t *testing.T) {
+	t.Helper()
+	tour.commentIssue = tour.Issue(t)
+}
+
+func (tour *RouteTour) CommentIssue(t *testing.T) apitest.TourIssue {
+	t.Helper()
+	if tour.commentIssue.Key != "" {
+		return tour.commentIssue
+	}
+	return tour.Issue(t)
 }
 
 func (tour *RouteTour) Ask(t *testing.T, issue apitest.TourIssue) string {
@@ -366,8 +450,8 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 	forward := httputil.NewSingleHostReverseProxy(target)
 	recipients := `[{"session_id":"` + apitest.TourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
 		`"roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + apitest.SightHiddenSession + `","title":"` + SightHiddenSessionTitle +
-		`","dir":"/w/hidden","machine_id":"m2","roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + SightHiddenAgentSession +
-		`","title":"` + SightHiddenAgentTitle + `","dir":"/w/hidden","machine_id":"m3","roles":[],"capabilities":["aside","btw","steer"]}]`
+		`","dir":"` + SightHiddenSessionFolder + `","machine_id":"` + SightHiddenSessionMachine + `","roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + SightHiddenAgentSession +
+		`","title":"` + SightHiddenAgentTitle + `","dir":"` + SightHiddenAgentFolder + `","machine_id":"` + SightHiddenAgentMachine + `","roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Query().Get("view") == "live-move-registration":
@@ -398,7 +482,7 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 
 func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 	t.Helper()
-	repo := "tour/arch-" + uuid.NewString()[:8]
+	repo := fmt.Sprintf("tour/arch-%d", tour.Keys.Add(1))
 	answerJSON := func(status int, body any) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -413,7 +497,7 @@ func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 	}))
 	tour.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation),
 		answerJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	tour.Github.Answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{}))
+	tour.Github.Answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{"default_branch": "main"}))
 	tour.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", answerJSON(http.StatusOK, map[string]any{
 		"ref": "refs/heads/main", "object": map[string]string{"sha": apitest.ShaOne, "type": "commit"},
 	}))
@@ -423,7 +507,7 @@ func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 func OutageByItsDaemon(t *testing.T, tour *RouteTour, key string, body map[string]any) TourRequest {
 	t.Helper()
 	caller := NewBrokerCaller(t)
-	token := "a-tour-outage-daemon-token-" + key
+	token := "a-tour-outage-daemon-token-" + key + "-" + caller.Jkt
 	answer := LiveDaemonTokenOf(caller.Jkt, key)
 	tour.BrokerSays(token, answer)
 	return TourRequest{

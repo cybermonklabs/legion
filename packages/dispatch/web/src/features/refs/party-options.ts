@@ -1,4 +1,5 @@
-import type { IssueCollaboratorAgent } from "../../api/types";
+import type { IssueCollaboratorAgent } from "@legion/contracts";
+import { deliveryCapabilities } from "../conversation/delivery";
 import type { AgentText } from "./AgentName";
 import type { AgentRow } from "./agent-registry";
 import { REF_PICKER_DEFAULT_WORDS, type RefPickerWords } from "./ref-picker";
@@ -17,7 +18,7 @@ export interface MentionOption {
 
 type OptionRow = Pick<
   AgentRow,
-  "capabilities" | "dir" | "last_seen" | "roles" | "session_id" | "title"
+  "capabilities" | "dir" | "from_record" | "last_seen" | "roles" | "session_id" | "state" | "title"
 >;
 
 function optionOf(
@@ -27,7 +28,7 @@ function optionOf(
   title: string
 ): MentionOption {
   return {
-    capabilities: agent.capabilities ?? [],
+    capabilities: deliveryCapabilities(agent),
     detail: agent.dir,
     holder: text.sessionText(agent.session_id, agent.title),
     ...(agent.last_seen === null ? {} : { lastSeen: new Date(agent.last_seen).toISOString() }),

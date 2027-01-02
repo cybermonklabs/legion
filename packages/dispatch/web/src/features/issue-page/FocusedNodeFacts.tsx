@@ -1,3 +1,4 @@
+import type { Actor, CommentDelivery, MessageDelivery, UserState } from "@legion/contracts";
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,13 +11,11 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
@@ -26,6 +25,7 @@ import {
   pressClearance,
   pressClearanceAbove,
 } from "../../theme/shell-classes";
+import { recipient } from "../activity/activity-model";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -54,9 +54,8 @@ import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import type { FocusedNode } from "./focused-node";
-import { recipient } from "./history-model";
 import { LineAct } from "./LineAct";
 import { useMarginDrawer } from "./margin-slot";
 import { PAGE_WORDS } from "./NoTooltips";

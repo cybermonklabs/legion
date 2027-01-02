@@ -67,6 +67,47 @@ func TestReadOnSavepointEndsAgainOnlyAfterTheStatementsOwnBound(t *testing.T) {
 	}
 }
 
+type openedTx struct{ pgx.Tx }
+
+func (tx openedTx) Begin(context.Context) (pgx.Tx, error) { return tx, nil }
+
+func (openedTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+func (openedTx) Rollback(context.Context) error { return nil }
+
+func TestReadWithinCutsAReadOnlyAtItsOwnBound(t *testing.T) {
+	t.Parallel()
+	stays := func(context.CancelFunc) {}
+	leaves := func(leave context.CancelFunc) { leave() }
+	for _, tt := range []struct {
+		name           string
+		before, during func(leave context.CancelFunc)
+		code           string
+		cut            bool
+	}{
+		{"statement timeout", stays, stays, pgerrcode.QueryCanceled, true},
+		{"query canceled after the caller left", leaves, stays, pgerrcode.QueryCanceled, false},
+		{"query canceled as the caller leaves during the read", stays, leaves, pgerrcode.QueryCanceled, false},
+		{"different code", stays, stays, pgerrcode.UniqueViolation, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			tt.before(leave)
+			refused := sqlstateSiteError(tt.code)
+			cut, err := core.ReadWithin(ctx, openedTx{}, time.Minute, func(pgx.Tx) error {
+				tt.during(leave)
+				return refused
+			})
+			if cut != tt.cut || (err == nil) != tt.cut || (err != nil && !errors.Is(err, refused)) {
+				t.Errorf("ReadWithin of a read that answered %s = cut %v, %v, want cut %v and the read's error only where it is not cut", tt.code, cut, err, tt.cut)
+			}
+		})
+	}
+}
+
 func TestClosureBoundHitReadsTheBound(t *testing.T) {
 	t.Parallel()
 	live := context.Background()
@@ -108,16 +149,16 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 		err  error
 		wrap error
 	}{
-		{"statement timeout", live, canceled, searchkit.ErrSearchTimedOutForTest},
+		{"statement timeout", live, canceled, searchkit.ErrSearchTimedOut},
 		{"query canceled after caller left", ended, canceled, context.Canceled},
-		{"statement timeout past the caller's own deadline", pastDeadline, canceled, searchkit.ErrSearchTimedOutForTest},
-		{"out of time between statements", live, outOfTime, searchkit.ErrSearchTimedOutForTest},
+		{"statement timeout past the caller's own deadline", pastDeadline, canceled, searchkit.ErrSearchTimedOut},
+		{"out of time between statements", live, outOfTime, searchkit.ErrSearchTimedOut},
 		{"out of time after caller left", ended, outOfTime, context.Canceled},
 		{"context error", ended, context.Canceled, nil},
 		{"different code", live, sqlstateSiteError(pgerrcode.UniqueViolation), nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := searchkit.SearchFailedForTest(tt.ctx, tt.err)
+			got := searchkit.SearchFailed(tt.ctx, tt.err)
 			if tt.wrap == nil {
 				if got != tt.err {
 					t.Errorf("searchFailed = %v, want the original error %v", got, tt.err)
@@ -127,7 +168,7 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 			if !errors.Is(got, tt.wrap) || !errors.Is(got, tt.err) {
 				t.Errorf("searchFailed = %v, want it to wrap %v and keep the original error", got, tt.wrap)
 			}
-			if errors.Is(got, searchkit.ErrSearchTimedOutForTest) == errors.Is(got, context.Canceled) {
+			if errors.Is(got, searchkit.ErrSearchTimedOut) == errors.Is(got, context.Canceled) {
 				t.Errorf("searchFailed = %v, classified as both a timeout and a caller that left", got)
 			}
 		})
@@ -148,7 +189,7 @@ func TestSearchStatementEndedReadsA57014WhoeverCancelled(t *testing.T) {
 		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := searchkit.SearchStatementEndedForTest(tt.err); got != tt.want {
+			if got := searchkit.SearchStatementEnded(tt.err); got != tt.want {
 				t.Errorf("SearchStatementEnded(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})

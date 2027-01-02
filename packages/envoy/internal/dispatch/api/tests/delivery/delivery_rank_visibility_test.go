@@ -149,7 +149,7 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 						t.Run(caller.name, func(t *testing.T) {
 							response := caller.send(t, "/api/"+version+route.path, route.body)
 							if route.name == "project" && caller.name == "authorized_private_project_token" {
-								apitest.AssertRankRouteRefusal(t, response, http.StatusForbidden, "PROJECT_SCOPE")
+								apitest.RequireRefused(t, response, http.StatusForbidden, "PROJECT_SCOPE")
 								return
 							}
 							if route.name == "across" {
@@ -172,7 +172,7 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 			}
 			for _, project := range []string{apitest.PrivateTestProject, apitest.MissingProject} {
 				response := browser(stranger)(t, "/api/"+version+"/projects/"+project+"/delivery-rank", issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{}})
-				apitest.AssertRankRouteRefusal(t, response, http.StatusNotFound, "PROJECT_NOT_FOUND")
+				apitest.RequireRefused(t, response, http.StatusNotFound, "PROJECT_NOT_FOUND")
 				if got := deliveryRankBodyWithoutTime(t, response); project == apitest.PrivateTestProject {
 					absent["missing_project"] = got
 				} else if !reflect.DeepEqual(got, absent["missing_project"]) {

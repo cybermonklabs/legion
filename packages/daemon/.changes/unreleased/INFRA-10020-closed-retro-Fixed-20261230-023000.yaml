@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  A retro that is still queued when its issue closes now starts, for a root and for a child, also
+  after a restart of the daemon. Before, the close marked its worker as over and no later pass started
+  it, so the retro was lost. The close now leaves that worker and its pod alone, whoever closed the
+  issue. The retro keeps its turn where the daemon paces its starts, leaves the session of another
+  model for a new one as any task does, and gets its GitHub token. A child's retro also goes on when
+  the child's root closes afterwards, is parked or loses its label. A retro that is no longer current,
+  or whose team closed its plan, does not start. Neither does one whose tree the daemon has begun to
+  clean up: it is lost, and the daemon logs it.
+
+  A retro whose issue's pod was built without a place for its role waits until the daemon has replaced
+  that pod, and then starts. Before, the close ended that wait, so the pod was never replaced for it.
+  The new pod has a place for each retro of the issue that waits at that moment.
+
+  Once such a retro has reported, the daemon frees the pod of its issue. That now also holds for a
+  root, and for a child whose root has closed.
+
+  A launch that waits for a commit of its pull request is no longer read again once its team closed
+  its plan.
+time: 2026-12-30T02:30:00Z
+custom:
+  Issue: INFRA-10020

@@ -5,13 +5,11 @@
 # must fail: TestTheIdentityOfTheSessionRecords/IsGivenBesideARecord
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -377,8 +377,7 @@
- // store made again from the one it replaced. Config does not hold the identity.
- func (s Store) CarriesStreamID() bool {
+@@ -412,7 +412,6 @@
  	switch s.Name() {
--	case "KV_" + PrivateProjectsBucket,
--		"KV_" + SessionRecordsBucket:
-+	case "KV_" + PrivateProjectsBucket:
+ 	case native.MailboxStream,
+ 		"KV_" + PrivateProjectsBucket,
+-		"KV_" + SessionRecordsBucket,
+ 		"KV_" + native.FanoutBucket:
  		return true
  	}
- 	return false

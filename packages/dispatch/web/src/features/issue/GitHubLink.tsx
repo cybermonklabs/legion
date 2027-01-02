@@ -1,10 +1,10 @@
+import type { ExternalLink } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { api, isFinalGitHubProxyError } from "../../api/client";
 import { GITHUB } from "../../api/queries";
-import type { ExternalLink } from "../../api/types";
+import { sameRead } from "../../api/read-purpose";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
@@ -54,13 +54,18 @@ async function readEveryPage<T>(
   sources: Set<string>,
   pinned: boolean
 ): Promise<T[]> {
+  const same = sameRead();
+  const separator = path.includes("?") ? "&" : "?";
+  const readPage = (page: number) =>
+    same(() =>
+      api.githubRest(
+        `${path}${separator}per_page=${pageSize}&page=${page}`,
+        pinned ? { headers: { [SOURCE_HEADER]: GITHUB_SOURCE } } : {}
+      )
+    );
   const items: T[] = [];
   for (let page = 1; ; page += 1) {
-    const separator = path.includes("?") ? "&" : "?";
-    const response = await api.githubRest(
-      `${path}${separator}per_page=${pageSize}&page=${page}`,
-      pinned ? { headers: { [SOURCE_HEADER]: GITHUB_SOURCE } } : {}
-    );
+    const response = await readPage(page);
     sources.add(response.headers.get(SOURCE_HEADER) ?? "");
     const pageItems = ((await response.json()) as Record<string, unknown>)[field];
     if (!Array.isArray(pageItems)) {
@@ -82,6 +87,7 @@ async function readHeadLists(
   headSHA: string,
   pinned: boolean
 ): Promise<HeadLists> {
+  const same = sameRead();
   const sources = new Set<string>();
   const checkRuns = await readEveryPage<CheckRun>(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
@@ -89,18 +95,21 @@ async function readHeadLists(
     sources,
     pinned
   );
-  const workflowRuns = await readEveryPage<WorkflowRun>(
-    `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
-    "workflow_runs",
-    sources,
-    pinned
+  const workflowRuns = await same(() =>
+    readEveryPage<WorkflowRun>(
+      `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
+      "workflow_runs",
+      sources,
+      pinned
+    )
   );
   return { checkRuns, mixed: sources.size > 1, workflowRuns };
 }
 
 async function readHeadChecks(repositoryPath: string, headSHA: string): Promise<HeadLists> {
+  const same = sameRead();
   const head = await readHeadLists(repositoryPath, headSHA, false);
-  return head.mixed ? readHeadLists(repositoryPath, headSHA, true) : head;
+  return head.mixed ? same(() => readHeadLists(repositoryPath, headSHA, true)) : head;
 }
 
 const evaluatedEvents: Record<string, true> = {

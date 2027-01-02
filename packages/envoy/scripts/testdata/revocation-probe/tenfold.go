@@ -61,21 +61,21 @@ const (
 	checkSteady     = 64 * time.Second
 )
 
-// checkScheduled is, for each interval at which every token may be validated again (--scalar-cycle),
-// the validations of one steady phase. A broker's answer is used for at most six seconds, so programs
-// in use ask again every six, and loss mode does too; eight is what a tenfold run that names no interval
-// offers.
-var checkScheduled = map[time.Duration]int{8 * time.Second: 173600, 6 * time.Second: 231467}
+// checkCycles are the intervals at which every token may be validated again (--scalar-cycle). A broker's
+// answer is used for at most six seconds, so programs in use ask again every six, and loss mode does too;
+// eight is what a tenfold run that names no interval offers.
+var checkCycles = []time.Duration{8 * time.Second, 6 * time.Second}
 
 const (
 	defaultScalarCycle = 8 * time.Second
 	lossScalarCycle    = 6 * time.Second
 )
 
-// checkValidations is the validations that the check asks for in one steady phase. A run that names a
-// number of tokens (loss mode) is held to that number in place of checkPopulation, and to its part of them.
+// checkValidations is the validations that the check asks for in one steady phase: one of each token
+// every cycle. A run that names a number of tokens (loss mode) is held to that number in place of
+// checkPopulation.
 func checkValidations(cycle time.Duration, tokens int) float64 {
-	return float64(checkScheduled[cycle]) * float64(tokens) / checkPopulation
+	return float64(tokens) * checkSteady.Seconds() / cycle.Seconds()
 }
 
 // checkRate is checkValidations a second.
@@ -681,11 +681,11 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 			return controlFault
 		}
 	}
-	// Each process's scalar verifier introspects as Dispatch's and the listener's do, on a clone
-	// of http.DefaultTransport (newProductionTransport). The batch renewers keep the wide
-	// transport: no production consumer of the batch route exists in this tree to model.
+	// Each process's scalar verifier introspects as Dispatch's and the listener's do
+	// (newHolderTransport). The batch renewers have the same transport, though no production consumer
+	// of the batch route exists in this tree to model.
 	for i, b := range []*broker{w.a, w.b} {
-		transport := newProductionTransport()
+		transport := newHolderTransport()
 		transport.measure = newTransportMeasure()
 		transport.inject = inject
 		for _, token := range w.samples {

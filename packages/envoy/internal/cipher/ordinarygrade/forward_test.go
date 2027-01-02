@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -1078,10 +1080,6 @@ func TestForwardDiscoveryDistinguishesEmptyResultsFromMissingEvidence(t *testing
 	}
 }
 
-type forwardRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f forwardRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestForwardDownloadStripsCredentialsAndRedactsSignedURL(t *testing.T) {
 	t.Parallel()
 	r := newForwardRig(t, nil)
@@ -1101,7 +1099,7 @@ func TestForwardDownloadStripsCredentialsAndRedactsSignedURL(t *testing.T) {
 		"Set-Cookie": {"unexpected=credential"}, "Proof": {"private"}, "Authorization": {"Bearer private"},
 	}}
 	called := 0
-	transport := forwardRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		called++
 		if request.Method != http.MethodGet || len(request.Header) != 0 || request.URL.Query().Get("sig") != secret {
 			t.Fatal("storage request changed or acquired upstream headers")
@@ -1123,7 +1121,7 @@ func TestForwardDownloadStripsCredentialsAndRedactsSignedURL(t *testing.T) {
 		}
 	}
 	redirect.Header.Set("Location", "https://productionresultssa4.blob.core.windows.net/actions-results/log?sig="+secret)
-	_, err = r.forward.FollowDownload(context.Background(), p, redirect, forwardRoundTripFunc(func(q *http.Request) (*http.Response, error) {
+	_, err = r.forward.FollowDownload(context.Background(), p, redirect, roundtrip.Func(func(q *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("transport error for %s", q.URL)
 	}))
 	if err == nil || strings.Contains(err.Error(), secret) {
@@ -1149,7 +1147,7 @@ func TestForwardDownloadFollowsOnlyListedResultsAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := 0
-	transport := forwardRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		called++
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("binding log")), Request: request}, nil
 	})
@@ -1213,7 +1211,7 @@ func TestForwardRejectsSignedRedirectFromDifferentRequest(t *testing.T) {
 	redirect := &http.Response{Request: upstream, StatusCode: 302, Header: http.Header{
 		"Location": {"https://productionresultssa4.blob.core.windows.net/actions-results/log?sig=synthetic"},
 	}}
-	transport := forwardRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Fatal("storage contacted for crossed redirect")
 		return nil, nil
 	})

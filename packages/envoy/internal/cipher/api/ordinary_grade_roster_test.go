@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -105,7 +106,7 @@ func newRosterFixture(t *testing.T, configure func(*OrdinaryGradeSources)) *rost
 		}
 		return signed
 	}
-	transport := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		f.mu.Lock()
 		f.calls = append(f.calls, req.URL.RequestURI())
 		f.inFlight++
@@ -682,7 +683,11 @@ func TestOrdinaryGradeRosterTimeBudgetReportsUnreachedRowsAndReadsThemFirstNext(
 	// read gives the slot back, only the retry is armed, so the fake moves on that one timer only
 	// once the store holds no lease but the three admission leases, and the retry finds the slot
 	// free. The roster's own timer at the end of its read budget, 15 seconds after its start, is no
-	// read's and is not counted, though the fake still moves to it. It returns the answer, its
+	// read's and is not counted, though the fake still moves to it. Once the fake is there, it
+	// moves no more: the budget has ended every read, and the roster answers without another turn.
+	// A read the budget cut stops its reply timer only as it leaves the transport, after the
+	// timers the turn holds were read, so a turn that counted the leases once that read gave its
+	// lease back would move the fake to a reply that never comes. It returns the answer, its
 	// status, and how long the roster took on its clock.
 	roster := func() (OrdinaryGradeRoster, int, time.Duration) {
 		t.Helper()
@@ -692,6 +697,9 @@ func TestOrdinaryGradeRosterTimeBudgetReportsUnreachedRowsAndReadsThemFirstNext(
 		budgetEnd := started.Add(15 * time.Second)
 		answer, out := f.serveTurning(t, fake, f.rosterRequestUnder(t, ctx), 0,
 			"a read's reply and the next row's retry, or the retry and a free slot,", func(armed []time.Time) bool {
+				if !fake.Now().Before(budgetEnd) {
+					return false
+				}
 				waits := len(armed)
 				if slices.ContainsFunc(armed, budgetEnd.Equal) {
 					waits--

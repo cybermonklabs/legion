@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -97,7 +97,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, repo)
 			deps := (*api.ServerDepsForTest(f.Served))
 			deps.GitHub = h.GitHubClient()
-			gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
+			gate := apidelivery.NewGateReader(deps, h.Evaluator.Worker)
 			decision, err := gate.ResultsAt(t.Context(), f.Issue.Key, carried, repo, base, pull)
 			if err != nil || !decision.Read || !decision.AcceptancePassed || len(decision.Failing) != 0 {
 				t.Fatalf("the existing merge gate refused the real forward proof for %s: %+v %v", carried, decision, err)
@@ -161,19 +161,19 @@ func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
 	testserver.WriteTaskCarryHead(t, f, repo, apitest.TaskWorkflowHead, "")
 	input := f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-implementer")
-	f.ReportFor(t, input, f.Confirm(t, input, f.Team, implementer), implementer,
+	produced := f.ReportFor(t, input, f.Confirm(t, input, f.Team, implementer), implementer,
 		report.Facts{Summary: "Made the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	joined := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
 	receipt := f.ReportFor(t, joined, f.Confirm(t, joined, f.Team, worker), worker,
 		report.Facts{Summary: "Joined its input", Commit: apitest.TaskWorkflowHead, PullRequest: &report.ResultPullRequest{Repository: repo, Number: apitest.SettlementPull}})
-	gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 	carries := func(head string, want bool) {
 		t.Helper()
 		testserver.WriteTaskCarryHead(t, f, repo, head, "")
 		// The evidence names the receipt as deciding. Only the recheck under the issue lock can
 		// refuse it once a failed input leaves the report standing no longer.
-		err := apiMoveDelivery.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, h.Origin.SHA("main"), head,
+		err := apidelivery.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, h.Origin.SHA("main"), head,
 			testserver.JoinedCarryEvidence(t, gate, f.Issue.Key, receipt.ID), true)
 		if err != nil && (want || !errors.Is(err, core.ErrReportStaleForTest)) {
 			t.Fatal(err)
@@ -187,7 +187,8 @@ func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
 	carries(firstHead, true)
 	review := f.Take(t, "review", f.Team)
 	reviewer := f.Worker(t, "session-reviewer")
-	f.ReportReview(t, review, f.Confirm(t, review, f.Team, reviewer), reviewer, "fail")
+	failed := f.ReportReview(t, review, f.Confirm(t, review, f.Team, reviewer), reviewer, "fail")
+	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, []string{failed.ID})
 	if got := apitest.TaskAttemptIn(t, f.Workflow(t), joined); !got.Current || got.PassStands {
 		t.Fatalf("expected a selected but stale report after replacing its failed input: %+v", got)
 	}
@@ -235,7 +236,7 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 		t.Fatal(err)
 	}
 	transport.ContentsToken = token
-	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apidelivery.NewGateReader(deps, h.Evaluator.Worker)
 	active, err := gate.ResultsAt(t.Context(), f.Issue.Key, reported, repo, h.Origin.SHA("main"), apitest.SettlementPull)
 	if err != nil || !active.Read || !active.AcceptanceRequired || !active.AcceptancePassed || len(active.Failing) != 0 {
 		t.Fatalf("the gate refused the active producer at its reported revision: %+v %v", active, err)

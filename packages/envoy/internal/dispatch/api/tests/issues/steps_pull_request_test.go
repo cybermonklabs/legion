@@ -186,7 +186,7 @@ func TestAStepWriteRefusesAPullRequestOutsideItsForm(t *testing.T) {
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					response := apitest.SessionRequest(t, handler, http.MethodPut, version+"/issues/"+issue+"/steps/"+id, apitest.WithFields(apitest.StepIdentity(daemon), row.body))
-					apitest.ExpectRefusal(t, row.name, response, apicode.StepInput.Status(), apicode.StepInput.Name())
+					apitest.RequireRefused(t, response, apicode.StepInput.Status(), apicode.StepInput.Name())
 				})
 			}
 			if got := pullRequestsRead(t, handler, issue)["GET /api/v1/issues/{key}/steps"][id]; got != "null null" {

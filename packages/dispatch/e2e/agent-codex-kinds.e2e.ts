@@ -12,8 +12,9 @@ import {
   type AgentStreamPart,
   type AgentStreamToolResult,
   DELIVERY_CAPABILITIES,
+  type LiveClientFrame,
+  type LiveServerFrame,
 } from "@legion/contracts";
-import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { disconnectLiveSockets, publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
@@ -107,6 +108,17 @@ function texts(parts: readonly AgentStreamPart[]): string[] {
   return parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
 }
 
+// The page draws each picture of a result, or a note that it is left out, in place of its "[image]" line.
+function shownOutput(result: AgentStreamToolResult): string {
+  const lines = result.output.split("\n");
+  for (let left = (result.images?.length ?? 0) + (result.imagesOmitted ?? 0); left > 0; left -= 1) {
+    const line = lines.lastIndexOf("[image]");
+    if (line === -1) break;
+    lines.splice(line, 1);
+  }
+  return lines.join("\n");
+}
+
 function toolCard(
   call: Extract<AgentStreamPart, { type: "tool-call" }>,
   result: AgentStreamToolResult | undefined
@@ -115,10 +127,11 @@ function toolCard(
   if (headers === undefined) {
     throw new Error(`no header is written for tool call ${call.toolCallId}`);
   }
+  const output = result === undefined ? "" : shownOutput(result);
   return {
     args: call.argsText === "" ? NO_ARGUMENTS : call.argsText,
     header: result === undefined ? headers.running : headers.ended,
-    output: result === undefined || result.output === "" ? null : result.output,
+    output: output === "" ? null : output,
   };
 }
 
@@ -520,7 +533,7 @@ test("a Codex session's live view shows each kind of its conversation under its 
     session_id: codex.session_id,
     v: 1,
   });
-  await publishAgentStreamFrame(codex.session_id, replay([]), "replay");
+  await publishAgentStreamFrame(codex.session_id, { ...replay([]), earlier: null }, "replay");
 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();

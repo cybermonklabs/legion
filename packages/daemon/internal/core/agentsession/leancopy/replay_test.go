@@ -36,7 +36,7 @@ func schedules(t testing.TB) map[string]run {
 }
 
 func rebuild(step stepFn, r run, n int) agentsession.State {
-	s, err := agentsession.Init(nil)
+	s, err := agentsession.Init(agentsession.StateVersion, nil)
 	if err != nil {
 		panic(err)
 	}

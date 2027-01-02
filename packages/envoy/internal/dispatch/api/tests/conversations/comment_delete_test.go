@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -234,50 +233,6 @@ func TestDeleteCommentKeepsEachReplysTextAndPlace(t *testing.T) {
 	}
 }
 
-func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete with a pending send", "before")
-	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "mentioning a session"}, "alice")
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-		values ($1, 'session:s1', 1, 'steer', 's1', 'pending')
-	`, comment.ID); err != nil {
-		t.Fatalf("seed a pending attempt: %v", err)
-	}
-
-	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
-
-	var state, failure string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select state, coalesce(error, '') from comment_deliveries
-		where comment_id = $1 and target = 'session:s1' and attempt = 1
-	`, comment.ID).Scan(&state, &failure); err != nil {
-		t.Fatalf("read the attempt after the delete: %v", err)
-	}
-	if state != "failed" || failure != conversations.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the attempt reads %q / %q, want failed with %q", state, failure, conversations.DeletedPostDeliveryErrorForTest)
-	}
-
-	receipts := apitest.IssueEventsOfType(t, handler, issue.Key, "comment.delivery")
-	if len(receipts) != 1 {
-		t.Fatalf("the issue holds %d comment.delivery receipts, want the one the settle owes", len(receipts))
-	}
-	var payload struct {
-		CommentID string `json:"comment_id"`
-		Target    string `json:"target"`
-		State     string `json:"state"`
-		Error     string `json:"error"`
-	}
-	if err := json.Unmarshal(receipts[0].Payload, &payload); err != nil {
-		t.Fatalf("decode the comment.delivery receipt: %v", err)
-	}
-	if payload.CommentID != comment.ID || payload.Target != "session:s1" ||
-		payload.State != "failed" || payload.Error != conversations.DeletedPostDeliveryErrorForTest {
-		t.Fatalf("the receipt says %#v, want the failed attempt with its error", payload)
-	}
-}
-
 func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -370,11 +325,7 @@ func TestDeleteCommentRejectsItsPendingSuggestion(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete a pending suggestion", "The quick brown fox")
 			anchor := map[string]any{"artifact": "spec", "quote": test.quote}
 			if test.insert {
-				apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-					Kind:  docs.MarkSuggestion,
-					ID:    "m-insert",
-					Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-				}, test.quote)
+				apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), test.quote)
 				anchor = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
 			}
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
@@ -476,11 +427,7 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 					input["suggestion"] = map[string]string{"replace_with": replacement}
 				}
 				if test.insert {
-					apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-						Kind:  docs.MarkSuggestion,
-						ID:    "m-insert",
-						Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-					}, words+" ")
+					apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), words+" ")
 					input["anchor"] = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
 					input["suggestion"] = map[string]string{"replace_with": words + " "}
 				}

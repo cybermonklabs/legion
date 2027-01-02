@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type { Comment } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Comment } from "../../api/types";
+import { leftOpenBy } from "../writes/keyed-write";
 import {
   type CommentActionFailure,
   LOST_ACCEPT_WORDS,
@@ -110,6 +110,37 @@ test.each([
     }
   }
 );
+
+test.each([
+  { doubt: undefined, said: "This suggestion was already decided." },
+  {
+    doubt: "elsewhere",
+    said: "Dispatch has not confirmed this action: it may have been saved. This suggestion was already decided.",
+  },
+] as const)("an Accept of a suggestion already decided says: $said", async ({ doubt, said }) => {
+  const client = new DispatchQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const refusal = new ApiError(409, { code: "ALREADY_ACTIONED", error: "already actioned" });
+  const accept = spyOn(api, "acceptComment").mockRejectedValue(
+    doubt === undefined ? refusal : leftOpenBy(refusal, doubt)
+  );
+  const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    await act(async () => hook.result.current.mutateItem({ id: "first", kind: "accept" }));
+    await tick(1_000, 100);
+    expect([...hook.result.current.actionFailures.values()]).toEqual([
+      { decided: true, id: "first", kind: "accept", message: said, retryable: false },
+    ]);
+  } finally {
+    hook.unmount();
+    client.clear();
+    accept.mockRestore();
+  }
+});
 
 test("an Accept the server answers with its new text lost says so for that comment, with no Retry, and an Accept that kept its text says nothing", async () => {
   const client = new DispatchQueryClient({

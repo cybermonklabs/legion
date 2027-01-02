@@ -6,13 +6,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: core.CallerRule{Kind: core.CallerProjectRepositoryReaderForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
-		Read:  core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: routing.Caller{Kind: routing.CallerProjectRepositoryReader}, Versions: routing.OnlyV2,
+		Internal: core.InternalAddress{Programs: []core.Program{core.SecretsBroker}, Pattern: "/projects/{key}/repositories"},
+		Sight:    routing.SightOpenOnly,
+		Read:     core.ReadNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +
 			"repositories to: for each issue of any status, the repository it resolves to (its own, else the " +
 			"nearest one above it among its project's issues, else the project's default repository), and the " +
@@ -29,9 +31,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", core.ParentDepthCap) +
 			"answer 500 INTERNAL_ERROR, never a shorter list. This list grants no other route.",
 		Handler:  (&Server{Server: s}).getProjectRepositories,
-		Resource: "repositories", Kind: core.KindReportForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: projectRepositories{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, projectRepositoryReaderRefusal, core.ProjectMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Resource: "repositories", Kind: routing.KindReport,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectRepositories{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, projectRepositoryReaderRefusal, core.ProjectMissingRefusal},
 	}
 })

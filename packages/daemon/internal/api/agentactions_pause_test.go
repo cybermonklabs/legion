@@ -30,7 +30,7 @@ func TestWhilePausedTheAgentDoorRefusesRetryAndStillStops(t *testing.T) {
 	failure := h.pauseRefused("/legion/v1/agents/retry", ClaimRequest{GrantID: grant, Issue: "LEGION-209", Role: string(claim.RoleTester)},
 		nil, http.StatusConflict, projectPaused)
 	if failure.Pause == nil || failure.Pause.ID != began.ID || !strings.Contains(failure.Error, "the project is paused") ||
-		!strings.Contains(failure.Error, "the controller's resume operation of its legion tool") {
+		!strings.Contains(failure.Error, "the controller's resume operation of its legion tool") || !strings.Contains(failure.Error, "legion controller resume") {
 		t.Fatalf("the controller's retry of the tester refused %+v, want it to name pause %d and the controller's resume operation",
 			failure, began.ID)
 	}

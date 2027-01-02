@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -91,10 +91,9 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	t.Parallel()
 	w := newHiddenTwinWorld(t, "the setting off", hiddenRowsArmsOff, kindLists)
-	apitest.SeedExec(t, w.database, "the meaning vector fill done",
-		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, w.database)
 	graphs(t, w.database)
-	w.meaning, w.served.BeforeMeaningItem = hiddenRowsExactSlices, w.sawItem
+	w.meaning, w.served.Hooks.BeforeMeaningItem = hiddenRowsExactSlices, w.sawItem
 	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = true
 	hiddenRowsMeaningBounds(t, w)
 	w.addRowsOfAnotherProject(t)
@@ -107,7 +106,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 
 	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
 	const related = "/api/v1/projects/HOME/related"
-	w.relatedAnswer(t, http.MethodPost, related, check, hiddenRowsReader)
+	w.relatedAnswer(t, related, false, check, hiddenRowsReader)
 	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
 
 	send := func(t *testing.T, method, target string, body any, reader, header string) (*httptest.ResponseRecorder, map[string]bool) {
@@ -126,7 +125,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		response, read := send(t, http.MethodGet, target, nil, reader, header)
 		var results []displaymodel.SearchResult
 		if strings.HasPrefix(target, "/api/v2/") {
-			results = apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response).Items
+			results = apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response).Items
 		} else {
 			results = apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
 		}
@@ -136,7 +135,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		api.ServerDetachedForTest(w.served).Wait()
 		return named, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, target, response)).Shape, read
 	}
-	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, apiMoveSearch.SearchMaxLimitForTest)
+	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, apisearch.SearchMaxLimitForTest)
 	present := "/api/v1/search/results" + query
 	document := "document " + w.base.document
 	for _, row := range []struct {
@@ -149,7 +148,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		{"the header on the older route", "/api/v1/search" + query, "on", true, true},
 		{"the header on the v2 route", "/api/v2/search-results" + query, "on", true, true},
 		{"no header at a past time", testserver.WithAsOf(t, present, cut), "", false, false},
-		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", true, false},
+		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			named, shape, read := search(t, row.target, hiddenRowsReader, row.header)
@@ -191,7 +190,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	})
 	t.Run("the header before the fill is done", func(t *testing.T) {
 		apitest.SeedExec(t, w.database, "the meaning vector fill not done", `update meaning_vectors_fill set done = false`)
-		core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDoneForTest))
+		core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDone))
 		core.FillRecordReadRereadAtForTest(&w.served.MeaningVectorsFill).Store(0)
 		if _, shape, read := search(t, present, hiddenRowsReader, "on"); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) || len(read) != 0 {
 			t.Errorf("the search ran the shape %q and read the slices %v, want main's statement", shape, read)

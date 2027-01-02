@@ -136,7 +136,7 @@ func (r *repairRewriteRow) race(t *testing.T, ctx context.Context, caller string
 		switch caller {
 		case "reaper":
 			b.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) {
-				m.deleteConsumer(call, b.deps, sessionID, nil)
+				m.deleteConsumer(call, b.deps, sessionID, nil, nil)
 			}})
 		case "clean stop":
 			recorder := b.send(http.MethodDelete, "/v1/sessions/"+r.s.id, "", nil)
@@ -145,7 +145,7 @@ func (r *repairRewriteRow) race(t *testing.T, ctx context.Context, caller string
 			}
 			m.awaitDeletes(ctx)
 		default:
-			owned := &sessionRelays{}
+			owned := &sessionRelays{term: endlessTerm()}
 			owned.owned.Store(true)
 			sweep := &sessionConsumerSweep{delivery: m, deps: b.deps, sessions: repairSweepSessions{b.harness.sessions, r.s.id}, relays: owned, logger: b.harness.config.logger}
 			sweep.pass(ctx)
@@ -581,7 +581,11 @@ func repairRewriteRefusals(t *testing.T) {
 	r.deleter.rewrites.stopping()
 	r.deleter.rewrites.await(testwait.Context(t))
 	r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
-	_, outcomes := r.window.sent()
+	var outcomes map[string]int
+	testwait.Eventually(t, "the compare-and-swap that the context's end cut off to return", func() bool {
+		_, outcomes = r.window.sent()
+		return outcomes["refused"] >= int(attempts.Load())
+	})
 	if outcomes["refused"] < 2 {
 		t.Errorf("the rewrite loop had %d refused compare-and-swaps, want repeated refusals before its context ended", outcomes["refused"])
 	}
@@ -614,6 +618,7 @@ func repairRewriteRegistration(t *testing.T, creates bool) {
 	if err != nil {
 		t.Fatalf("read the consumer before B's registration: %v", err)
 	}
+	conn := r.connect(t)
 	var once sync.Once
 	var w *rewriteWindow
 	var before storedEntry
@@ -621,7 +626,7 @@ func repairRewriteRegistration(t *testing.T, creates bool) {
 	r.deleter.hooks.afterRepairPlan.set(func(string) {
 		once.Do(func() {
 			if creates {
-				if err := r.store.js.DeleteConsumer(bus.Stream, r.s.consumer); err != nil {
+				if err := deleteStoredConsumer(t, conn, r.s.consumer); err != nil {
 					t.Errorf("delete the consumer under B's registration repair: %v", err)
 					return
 				}

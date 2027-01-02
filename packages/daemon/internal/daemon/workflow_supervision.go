@@ -48,12 +48,13 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
+	if w.taskIssues != nil && state == supervise.StateIdle && c.ServedEntry > 0 &&
+		claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+		w.readAdmittedTask(c.Issue)
+	}
 	if w.agentRuns != nil && (supervise.ClaimOver(&c) || !c.ProcessEndedAt().IsZero() ||
 		c.Locator == nil && c.State == supervise.StateQueued) {
 		w.agentRuns.Forgot(c.Token, !supervise.ClaimOver(&c) && c.Locator != nil && !supervise.IsGone(state))
-	}
-	if w.agentRuns != nil {
-		w.agentRuns.registered(c)
 	}
 	if stopsChildArchitect(c) {
 		w.terminal(c, architectStopped)
@@ -69,12 +70,8 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	}
 }
 
-// architectStopped is the word under which the stop of a child's architect is keyed and logged beside the terminal
-// states. No claim is stored in it: the stop leaves the claim queued with its stop mark.
 const architectStopped supervise.ClaimState = "stopped"
 
-// stopsChildArchitect reports whether a person or the controller stopped c, a child's own architect, and the stop still
-// holds. An end that the daemon makes itself is followed by a start.
 func stopsChildArchitect(c supervise.Claim) bool {
 	return c.Role == claim.RoleArchitect && c.State == supervise.StateQueued && c.StopHolds() && !claim.IsTreeRoot(c.Issue, c.Tree)
 }
@@ -258,7 +255,10 @@ func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx, 
 	if err != nil {
 		return err
 	}
-	return w.records.Enqueue(ctx, tx, row)
+	if err := w.records.Enqueue(ctx, tx, row); err != nil || deaths || !claim.IsTreeRoot(c.Issue, c.Tree) {
+		return err
+	}
+	return w.tellRootArchitectCannotStart(ctx, tx, c)
 }
 
 func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {

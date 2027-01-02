@@ -7,12 +7,12 @@
 # must fail: TestAHeartbeatCrossesToTheReadServicesAnsweringLoginOnThePlacedLayout
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -53,7 +53,7 @@
- 		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
+@@ -80,7 +80,7 @@
  	}
+ 	subscribe = append(subscribe, catchupMoveEnds+" "+CatchupQueue)
  	return built(Permissions{
--		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
-+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject, "_R_.>"},
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>", "_R_.>"},
  		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
  	})
  }

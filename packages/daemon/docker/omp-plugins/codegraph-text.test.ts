@@ -58,7 +58,8 @@ const { BUILD_GATE } = await import(join(pluginSrc, "build_gate.ts"));
 // image's check, and the gate runs flock(1) from PATH: the rows that set PATH link the flock(1) on this test's own.
 BUILD_GATE.headroom_bytes = 0;
 const flock = Bun.which("flock");
-if (!flock) throw new Error("flock(1) is not on this test's PATH, and the plugin's build gate runs it.");
+if (!flock)
+  throw new Error("flock(1) is not on this test's PATH, and the plugin's build gate runs it.");
 // init and index refuse a project_path that is not an existing directory.
 const projectDir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "cg-project."));
 
@@ -136,7 +137,10 @@ describe("F rules catch the plugin's own maintenance advice", () => {
     ],
     ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 6],
     ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 7],
-    ["CodeGraph did not start the index: another build holds the lock. Retry once that build ends.", 7],
+    [
+      "CodeGraph did not start the index: another build holds the lock. Retry once that build ends.",
+      7,
+    ],
     ["Retry (once the lock is free).", 7],
     ['Use the "unlock" action.', 6],
     [
@@ -147,9 +151,33 @@ describe("F rules catch the plugin's own maintenance advice", () => {
       "CodeGraph's build lock /l was replaced during this init: another build may have run at the same time. Re-run index if the results look wrong.",
       3,
     ],
+    ["Use init on this project first.", 8],
+    ["Run the CodeGraph tool's init action in this worktree.", 8],
+    ["Call initialize before you query the graph.", 8],
+    ["If it is stale, delete /p/.codegraph/codegraph.lock.", 9],
+    ["rm -f /p/.codegraph/codegraph.lock", 9],
+    ["CodeGraph found a stale index lock. Run its unlock action.", 9],
+    ["Delete /p/.codegraph/writer.pid, then start the index.", 9],
   ] as const)
     test(`F${id} fires on: ${line}`, () => {
       expect(findForbiddenMatches(line).map(({ id }) => id)).toContain(id);
+    });
+  // Each rule reads an instruction, not a report of what a process did or could not do, a word inside a path, or a
+  // word in the next sentence.
+  for (const [line, id] of [
+    ["PID 42 has run CodeGraph's init action on /p/fix-init-race for 2 min.", 8],
+    ["PID 42 has already run init on /p.", 8],
+    ["Run the tests in /p/fix-init-race.", 8],
+    ["Use the file init.py in /p.", 8],
+    ["CodeGraph not initialized in /w/run init.", 8],
+    ['The runner prints "Run finished." Init was skipped.', 8],
+    ["The warm-up has run unlock on /p.", 9],
+    ["Delete nothing. The index holds a lock while it builds.", 9],
+    ["Lock file: /work/remove-lock/.codegraph/codegraph.lock.", 9],
+    ["CodeGraph could not remove the lock file: Permission denied.", 9],
+  ] as const)
+    test(`F${id} does not fire on: ${line}`, () => {
+      expect(findForbiddenMatches(line).map(({ id }) => id)).not.toContain(id);
     });
   for (const line of [
     LEGION_CODEGRAPH_RULE,
@@ -230,6 +258,7 @@ beforeAll(() => {
     join(stubDir, "codegraph"),
     `#!/bin/sh
 printf '%s\\n' "$@" >> "$CG_TEST_ARGV"
+[ -z "$CG_TEST_HANDOFF" ] || printf '%s\\n%s\\n' "\${CODEGRAPH_BUILD_LOCK_FD-unset}" "$("$CG_TEST_STAT" -L -c 3:%d:%i /proc/self/fd/3 2>/dev/null || echo 'no descriptor 3')" > "$CG_TEST_HANDOFF"
 printf '%s' "$CG_TEST_STDOUT"
 printf '%s' "$CG_TEST_STDERR" >&2
 exit "\${CG_TEST_EXIT:-0}"
@@ -455,6 +484,38 @@ describe("D — CLI argv remains unchanged", () => {
     expect(textOf(result)).toBe("");
     expect(result.details.exit_code).toBe(0);
   });
+});
+
+describe("D — a full build names its lock descriptor for the image's codegraph", () => {
+  // gVisor lists no flock(2) lock in fdinfo, so the image's codegraph takes its caller's lock only on the descriptor
+  // that CODEGRAPH_BUILD_LOCK_FD names, as FD:DEVICE:INODE. The stub records the variable beside the device and inode
+  // of its own descriptor 3. A stale variable in the plugin's environment does not reach the CLI.
+  const stat = Bun.which("stat");
+  for (const [action, params, holds] of [
+    ["index", { action: "index", project_path: projectDir, force: true }, true],
+    ["status", { action: "status", project_path: "/p" }, false],
+  ] as const)
+    test(`${action} ${holds ? "names the lock on descriptor 3" : "names none"}`, async () => {
+      if (!stat)
+        throw new Error("stat(1) is not on this test's PATH; the stub reads its descriptor 3.");
+      // The gate reads its lock path when the plugin loads.
+      const lock = BUILD_GATE.lock_path;
+      const seen = join(scratch, "handoff-seen");
+      rmSync(seen, { force: true });
+      const { result } = await withEnv(
+        { CODEGRAPH_BUILD_LOCK_FD: "9:1:1", CG_TEST_HANDOFF: seen, CG_TEST_STAT: stat },
+        () => stub(params, { stdout: "stub ran" })
+      );
+      expect(textOf(result)).toBe("stub ran");
+      const [named, held] = readFileSync(seen, "utf8").trimEnd().split("\n");
+      if (holds) {
+        const { dev, ino } = statSync(lock, { bigint: true });
+        expect(named).toBe(`3:${dev}:${ino}`);
+        expect(held).toBe(named);
+      } else {
+        expect(named).toBe("unset");
+      }
+    });
 });
 
 function formatted({

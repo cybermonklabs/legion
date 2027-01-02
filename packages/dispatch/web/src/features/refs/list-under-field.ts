@@ -1,8 +1,10 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
-import { caretLine } from "../conversation/textarea-edit";
+import { caretLine } from "../../lib/textarea-edit";
 import {
-  moveTheScroll,
+  moveTheBox,
+  moveTheScrollToShow,
+  nearestScroll,
   placeInView,
   placingRoom,
   scrollportHeight,
@@ -16,16 +18,16 @@ const LIMIT = "--picker-limit";
 const ROUNDING_PX = 1;
 
 const LEAST_PART = 1 / 4;
-const PART_UNDER_WHOLE_BOX = 1 / 2;
+const PART_UNDER_WHOLE_BOX = 2 / 5;
 
 export function showInList(option: HTMLElement): void {
   const list = option.closest<HTMLElement>('[role="listbox"]');
   if (list === null) return;
-  const at = option.getBoundingClientRect();
+  const room = list.clientHeight;
   const top = list.getBoundingClientRect().top + list.clientTop;
-  const bottom = top + list.clientHeight;
-  if (at.top < top) list.scrollTop -= top - at.top;
-  else if (at.bottom > bottom) list.scrollTop += at.bottom - bottom;
+  const row = option.getBoundingClientRect();
+  const beginning = { bottom: Math.min(row.bottom, row.top + room), top: row.top };
+  moveTheBox(list, nearestScroll(beginning, { bottom: top + room, top }));
 }
 
 function isWhole(list: HTMLElement): boolean {
@@ -88,7 +90,7 @@ function comeOutFromSticky(list: HTMLElement, field: HTMLTextAreaElement): boole
   const { height } = list.getBoundingClientRect();
   const { from, room } = roomUnder(list, field, { bottom, top });
   limitTo(list, Math.max(height * LEAST_PART, room), height);
-  moveTheScroll(field, from - top);
+  moveTheScrollToShow(field, from - top);
   return true;
 }
 

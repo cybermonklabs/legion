@@ -109,15 +109,15 @@ func seedIssue(t *testing.T, database *store.Store, projectKey, issueKey, title 
 	}
 }
 
-func contentHashOf(t *testing.T, database *store.Store, kind, id string) string {
+func queuedRow(t *testing.T, database *store.Store, kind, id string) pendingRow {
 	t.Helper()
-	var hash string
+	row := pendingRow{kind: kind, id: id}
 	if err := database.Pool.QueryRow(context.Background(),
-		`select content_hash from embeddings where kind = $1 and id = $2`, kind, id,
-	).Scan(&hash); err != nil {
-		t.Fatalf("read content_hash for %s %s: %v", kind, id, err)
+		`select content_hash, pending_since from embedding_queue where kind = $1 and id = $2`, kind, id,
+	).Scan(&row.contentHash, &row.pendingSince); err != nil {
+		t.Fatalf("read the queued row of %s %s: %v", kind, id, err)
 	}
-	return hash
+	return row
 }
 
 func pendingCount(t *testing.T, database *store.Store) int {
@@ -383,10 +383,7 @@ func TestRetryRowsMarksARowDeadAfterRepeatedPermanentFailuresAndStopsRetrying(t 
 	ctx := context.Background()
 	embedder := &fakeEmbedder{}
 	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: embedder}))
-	row := pendingRow{kind: "issue", id: "DEAD-1"}
-	if err := database.Pool.QueryRow(ctx, `select content_hash from embeddings where kind = 'issue' and id = 'DEAD-1'`).Scan(&row.contentHash); err != nil {
-		t.Fatalf("read content_hash: %v", err)
-	}
+	row := queuedRow(t, database, "issue", "DEAD-1")
 	for row.attempts, row.confirmedFailures = 0, 0; row.confirmedFailures < retry.DeadLetterAttempts; row.attempts, row.confirmedFailures = row.attempts+1, row.confirmedFailures+1 {
 		retryRows(ctx, deps, []pendingRow{row}, true)
 	}
@@ -1747,16 +1744,21 @@ func TestEnqueueNotifiesOnlyWhenItWritesARow(t *testing.T) {
 		return notification.Payload
 	}
 
-	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'NOTE-1', $1)`, "First text")
+	write := func(text string) {
+		t.Helper()
+		mustExec(t, database.Pool, `select embedding_windows_enqueue('document_block', 'notified',
+			jsonb_build_array(jsonb_build_object('suffix', 'b1', 'text', $1::text, 'covers', jsonb_build_array('b1'))))`, text)
+	}
+	write("First text")
 	if payload := nextPayload(); payload != "" {
 		t.Errorf("the first write's notification carries %q, want the enqueue's own empty payload", payload)
 	}
-	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'NOTE-1', $1)`, "First text")
+	write("First text")
 	mustExec(t, database.Pool, `select pg_notify($1, 'marker')`, WakeChannel)
 	if payload := nextPayload(); payload != "marker" {
 		t.Errorf("the notification read after the repeat write carries %q, want the test's marker: a write of the text the row already holds writes no row and announces nothing", payload)
 	}
-	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'NOTE-1', $1)`, "Changed text")
+	write("Changed text")
 	if payload := nextPayload(); payload != "" {
 		t.Errorf("the changed text's notification carries %q, want the enqueue's own empty payload", payload)
 	}

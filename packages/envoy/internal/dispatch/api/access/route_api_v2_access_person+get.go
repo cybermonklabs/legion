@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/access/person", Caller: core.CallerRule{Kind: core.CallerAccessAccountForAPI},
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/access/person", Caller: routing.Caller{Kind: routing.CallerAccessAccount},
+		Internal: core.InternalAddress{Programs: []core.Program{core.SecretsBroker}},
+		Sight:    routing.SightOpenOnly,
 		Description: "Read the member kind of the person ?person= names (full, restricted, or none for a person Dispatch " +
 			"holds no row of), the database time the answer rests on, and held, false, since this Dispatch holds no " +
 			"person's credentials: the answer the secrets broker reads. Only a verified service-account token whose " +
@@ -23,8 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:   personAccessAnswerQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.PersonAnswer{},
 			NoETag: "Its as_of is the database's now() of the read's own statement (access.PersonAnswer)."},
-		Resource: "person", Kind: core.KindSingletonForAPI,
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, AccessAccountRefusal, accessPersonMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Resource: "person", Kind: routing.KindSingleton,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, AccessAccountRefusal, accessPersonMissingRefusal},
 	}
 })

@@ -154,12 +154,12 @@ func FollowerSessionOf(sent string, follows bool) (string, error) {
 }
 
 func (h *Routes) writeFollower(w http.ResponseWriter, r *http.Request, who model.Actor, follow asking.Follow, read asking.ReadBack) bool {
-	events, err := h.Asks.Follow(r.Context(), follow, who, read)
+	events, committed, err := h.Asks.Follow(r.Context(), follow, who, read)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return false
 	}
-	h.Kit.Wrote(r.Context(), follow.AskID, nil, events...)
+	h.Kit.Wrote(r.Context(), follow.AskID, nil, committed, events...)
 	return true
 }
 

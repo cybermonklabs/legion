@@ -99,11 +99,14 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // a person's first sign-in makes their row. A person who is that kind already is answered as they
 // are, and nothing is written.
 //
-// A change to restricted takes, in the lock order every access write takes (the comment above
-// LockGroupName), the person's machine-login approval lock, then the owner lock of each project
-// they see as a full member (lockProjectsSeenAsFull), then their people row, as a lock wait
-// (store.ExecLockWaitTag): an owner write holds that row for share (OwnerAllowed) through its whole
-// transaction, whose own lock waits wait past the role's default. It is refused with a
+// A change to restricted is refused with store.ErrRowSecurityNotReady while a request can still run
+// without the row policies. It takes, in the lock order every access write takes (the comment above
+// LockGroupName), the person's machine-login approval lock, then the owner lock of each project they
+// see as a full member (lockProjectsSeenAsFull). It shares the row of the row security switch
+// (store.RequireRowSecurity) only after them: that lock gives tx a transaction id, and the feed's
+// horizon reads every lock of the server while an older id is open. Then it takes their people row,
+// as a lock wait (store.ExecLockWaitTag): an owner write holds that row for share (OwnerAllowed)
+// through its whole transaction, whose own lock waits wait past the role's default. It is refused with a
 // *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
 // transfer to them that committed meanwhile is read. Each project they no longer see once
 // restricted stays on the sessions tied to them as a project that they reached
@@ -129,6 +132,9 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		if seen, err = lockProjectsSeenAsFull(ctx, tx, login); err != nil {
 			return model.Member{}, err
 		}
+		if err := store.RequireRowSecurity(ctx, tx); err != nil {
+			return model.Member{}, err
+		}
 	}
 	locked, err := store.ExecLockWaitTag(ctx, tx, `select 1 from people where email = $1 for update`, login)
 	if err != nil {
@@ -138,7 +144,7 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		return model.Member{}, ErrMemberNotFound
 	}
 	var previous string
-	if err := tx.QueryRow(ctx, `select member_kind from people where email = $1`, login).Scan(&previous); err != nil {
+	if err := tx.QueryRow(ctx, memberKindQuery, login).Scan(&previous); err != nil {
 		return model.Member{}, fmt.Errorf("read a member's kind: %w", err)
 	}
 	answer := model.Member{Email: login, MemberKind: string(kind)}

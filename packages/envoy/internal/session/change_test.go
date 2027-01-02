@@ -298,7 +298,7 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 			if change.live || r.CacheSize() != 0 {
 				t.Fatalf("the swept row is still live: change %+v, cache size %d", change, r.CacheSize())
 			}
-			if got := r.LastSeen("ses_swept"); got != created.UnixMilli() {
+			if got := r.LastSeenEntry(t.Context(), "ses_swept").UpdatedAt; got != created.UnixMilli() {
 				t.Fatalf("LastSeen(ses_swept) = %d, want the retained heartbeat %d", got, created.UnixMilli())
 			}
 			r.sweep()

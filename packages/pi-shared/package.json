@@ -109,6 +109,10 @@
       "types": "./src/daemon-client.ts",
       "bun": "./src/daemon-client.ts"
     },
+    "./goal-context": {
+      "types": "./src/goal-context.ts",
+      "bun": "./src/goal-context.ts"
+    },
     "./handoff-record": {
       "types": "./src/handoff-record.ts",
       "bun": "./src/handoff-record.ts"
@@ -120,6 +124,10 @@
     "./legion-phase-ops": {
       "types": "./src/legion-phase-ops.ts",
       "bun": "./src/legion-phase-ops.ts"
+    },
+    "./task-report-store": {
+      "types": "./src/task-report-store.ts",
+      "bun": "./src/task-report-store.ts"
     },
     "./legion-claim-core": {
       "types": "./src/legion-claim-core.ts",
@@ -176,6 +184,10 @@
     "./update-answered": {
       "types": "./src/update-answered.ts",
       "bun": "./src/update-answered.ts"
+    },
+    "./check-in-timer": {
+      "types": "./src/check-in-timer.ts",
+      "bun": "./src/check-in-timer.ts"
     },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",

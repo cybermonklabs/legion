@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -83,7 +84,9 @@ func searchHitsNamedOf(body displaymodel.SearchResponse) string {
 // themselves in their texts, so the keyword list has hits of its own. The documents' own issues
 // hold no word of their names: an issue that is a hit stands directly above the highest of its own
 // documents, a rule of its own. For each form of each name, a keyword-only search lists a document
-// whose name no other document has in its first three.
+// whose name no other document has in its first three. `Quokka .md` has a space before its ending:
+// its stored name is `quokka`, and a search reads the name so too. `pelican-tide-tables.markdown`
+// has the longer ending. Neither text holds a word of its name.
 // Of documents with the same name, the one that the keyword score ranks higher comes first, and the
 // newest comes first among equals, so a keyword-only search lists that one in its first three and
 // the others after it: of two vault-rotation-notes.md, the older one, whose text writes the name
@@ -94,7 +97,19 @@ func searchHitsNamedOf(body displaymodel.SearchResponse) string {
 // (dispatch://INFRA-7302/comment/964ddb2e-4074-4b08-a244-44926fa9639c).
 func TestADocumentIsFoundByItsFileName(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	aDocumentIsFoundByItsFileName(t, kindLists)
+}
+
+// TestADocumentIsFoundByItsFileNameOnTheOneKeywordList asks the same with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestADocumentIsFoundByItsFileNameOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aDocumentIsFoundByItsFileName(t, oneList)
+}
+
+func aDocumentIsFoundByItsFileName(t *testing.T, lists searchkit.SearchKeywordLists) {
+	t.Helper()
+	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RFILE"
 	home := apitest.CreateInteractionIssue(t, handler, project, "Quarter plans", "The plan for the quarter.").Key
 	other := apitest.CreateSearchIssue(t, handler, project, "Index upkeep", "Weekly upkeep of the index.")
@@ -112,9 +127,11 @@ func TestADocumentIsFoundByItsFileName(t *testing.T) {
 	oldest := create(home, "orrery-sextant-log", "# Bearings\n\nTaken at dawn.\n")
 	older := create(other, "orrery-sextant-log", "# Bearings\n\nTaken at noon.\n")
 	newest := create(third, "orrery-sextant-log", "# Bearings\n\nTaken at dusk.\n")
+	spaced := create(home, "Quokka ", "# Notes\n\nKept for the record.\n")
+	tables := testserver.CreateIssueDocument(t, handler, home, "pelican-tide-tables.markdown", "# Tables\n\nKept for the record.\n").ID
 	shared := []struct {
-		stem string
-		ids  []string
+		stem, ending string
+		ids          []string
 	}{
 		{stem: "lq73-reindex-playbook", ids: []string{runbook}},
 		{stem: "lantern-and-gate-design", ids: []string{lantern}},
@@ -123,6 +140,8 @@ func TestADocumentIsFoundByItsFileName(t *testing.T) {
 		{stem: "harbor-ideas-tern", ids: []string{ideas}},
 		{stem: "vault-rotation-notes", ids: []string{worded, unworded}},
 		{stem: "orrery-sextant-log", ids: []string{newest, older, oldest}},
+		{stem: "Quokka ", ids: []string{spaced}},
+		{stem: "pelican-tide-tables", ending: ".markdown", ids: []string{tables}},
 	}
 	for _, issue := range []struct{ title, spec string }{
 		{"Reindex the lq73 table", "Follow lq73-reindex-playbook.md and lq73_reindex_playbook.md: the lq73 reindex playbook says reindex, then check the playbook again."},
@@ -136,7 +155,7 @@ func TestADocumentIsFoundByItsFileName(t *testing.T) {
 	}
 	apitest.DrainSearchItems(t, t.Context(), database)
 	for _, name := range shared {
-		for _, q := range fileNameForms(name.stem, ".md") {
+		for _, q := range fileNameForms(name.stem, cmp.Or(name.ending, ".md")) {
 			for _, mode := range []string{"true", "false"} {
 				body := apitest.SearchResponse(t, handler, url.Values{"q": {q}, "project": {project}, "keywords_only": {mode}}.Encode())
 				hits := searchHitsOf(body)
@@ -365,38 +384,22 @@ func TestADocumentFoundByItsFileNameIsHeldToWhoMayReadIt(t *testing.T) {
 	bobAsBefore("VAULT's names that hold every word")
 }
 
-// total counts each item that the lists give once, for the three kinds of row whose words the
-// search vector lacks or holds otherwise than the text (dispatch://INFRA-7302/comment/964ddb2e-4074-4b08-a244-44926fa9639c):
-// a document whose name alone holds the words, a document whose word stands only in the part of
-// its text that the vector cuts off, and an issue whose title writes a_b. Each search's answer
-// fits one page, so total is the number of distinct results, and the item named is among them.
+// total counts each item that the lists give once, for two kinds of row whose words the search
+// vector lacks or holds otherwise than the text (dispatch://INFRA-7302/comment/964ddb2e-4074-4b08-a244-44926fa9639c):
+// a document whose name alone holds the words, and an issue whose title writes a_b. Each search's
+// answer fits one page, so total is the number of distinct results, and the item named is among
+// them.
 func TestTheTotalCountsEachItemTheListsGiveOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	const project = "RTOTAL"
 	home := apitest.CreateInteractionIssue(t, handler, project, "Ledger work", "Plans for the books.").Key
 	named := testserver.CreateIssueDocument(t, handler, home, "zephyr-quokka-notes.md", "# Books\n\nClose the month.\n").ID
-	var long strings.Builder
-	long.WriteString("# Words\n\n")
-	for n := range 90000 {
-		fmt.Fprintf(&long, "w%06d ", n)
-	}
-	long.WriteString("zygcutword\n")
-	cut := testserver.CreateIssueDocument(t, handler, home, "word-list.md", long.String()).ID
 	underscored := apitest.CreateSearchIssue(t, handler, project, "Retire the quill_ledger job", "Nothing else.")
 	apitest.CreateThreadComment(t, handler, home, map[string]any{"body": "The zephyr notes and the quokka notes."}, "alice")
 	apitest.DrainSearchItems(t, t.Context(), database)
-	var inVector bool
-	if err := database.Pool.QueryRow(t.Context(), `select search @@ plainto_tsquery('english', 'zygcutword')
-		from search_items where kind = 'document' and id = $1`, cut).Scan(&inVector); err != nil {
-		t.Fatalf("read the long document's search item: %v", err)
-	}
-	if inVector {
-		t.Fatal("control: the long document's vector holds zygcutword; want it cut off")
-	}
 	for _, c := range []struct{ q, want string }{
 		{"zephyr-quokka-notes.md", "document/" + named},
-		{"zygcutword", ""},
 		{"quill_ledger", "issue/" + underscored},
 	} {
 		for _, mode := range []string{"true", "false"} {
@@ -409,7 +412,7 @@ func TestTheTotalCountsEachItemTheListsGiveOnce(t *testing.T) {
 				t.Errorf("keywords_only=%s: q=%s answers %v with total %d (capped %t); want total %d, the distinct items listed",
 					mode, c.q, hits, body.Total, body.TotalCapped, len(distinct))
 			}
-			if c.want != "" && !slices.Contains(hits, c.want) {
+			if !slices.Contains(hits, c.want) {
 				t.Errorf("keywords_only=%s: q=%s answers %v; want %s", mode, c.q, hits, c.want)
 			}
 		}
@@ -505,7 +508,19 @@ func TestAQuotedPhraseMeetsADocumentsNameInItsOwnOrder(t *testing.T) {
 // where the quotes hold only the name's first word, as `"Plan" (v2).md`.
 func TestAQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	aQuotedFileNameThatTheParserSplitsFindsItsDocument(t, kindLists)
+}
+
+// TestAQuotedFileNameThatTheParserSplitsFindsItsDocumentOnTheOneKeywordList asks the same with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestAQuotedFileNameThatTheParserSplitsFindsItsDocumentOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aQuotedFileNameThatTheParserSplitsFindsItsDocument(t, oneList)
+}
+
+func aQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T, lists searchkit.SearchKeywordLists) {
+	t.Helper()
+	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RSPLIT"
 	home := apitest.CreateInteractionIssue(t, handler, project, "Desk work", "The plan for the desk.").Key
 	names := []string{"résumé.md", "final!.md", "Plan (v2).md", "Copy (1).md"}
@@ -535,7 +550,19 @@ func TestAQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T) {
 // Control: the scan with its condition taken out lists by name documents whose names hold `draft`.
 func TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t, kindLists)
+}
+
+// TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNamesOnTheOneKeywordList asks the same with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNamesOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t, oneList)
+}
+
+func theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T, lists searchkit.SearchKeywordLists) {
+	t.Helper()
+	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RBOUND"
 	home := apitest.CreateInteractionIssue(t, handler, project, "Tide work", "The plan for the tides.").Key
 	kept := testserver.CreateIssueDocument(t, handler, home, "tidal-chart.md", "# Chart\n\nThe soundings.\n").ID
@@ -545,8 +572,8 @@ func TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T)
 	ctx := t.Context()
 	apitest.DrainSearchItems(t, ctx, database)
 	documents, _ := search.ParseSearchKindsForTest([]string{"document"})
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "tidal chart -draft", Kinds: documents, Limit: searchkit.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "tidal chart -draft", Kinds: documents, Limit: searchkit.SearchDefaultLimit,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 	read, path := testserver.Bm25ReadOf(t, database, parameters)
 	titles := func(read string) []string {
 		answer := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)

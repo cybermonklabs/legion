@@ -26,17 +26,24 @@ func RepositoryProjects(ctx context.Context, q store.Queryer, repo string) ([]st
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (b *Broker) AppendOnProjects(ctx context.Context, tx pgx.Tx, projects []string, e model.Event) ([]model.Event, error) {
-	if len(projects) == 0 {
-		return nil, nil
+// LockRepositoryProjects takes the owner lock of each project that names repo, and answers these
+// projects. A write that appends on them (AppendOnProjects) calls it before it locks or changes a
+// row. It appends on these projects alone: with the lock of one more project, taken after these, it
+// could meet a write that takes them all in order, and each would wait for the other.
+func (b *Broker) LockRepositoryProjects(ctx context.Context, tx pgx.Tx, repo string) ([]string, error) {
+	projects, err := RepositoryProjects(ctx, tx, repo)
+	if err != nil || len(projects) == 0 {
+		return nil, err
 	}
 	owners := make([]model.Event, len(projects))
 	for index := range projects {
 		owners[index].ProjectKey = &projects[index]
 	}
-	if err := b.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, err
-	}
+	return projects, b.LockOwners(ctx, tx, owners...)
+}
+
+// AppendOnProjects appends e on each of projects, whose locks the caller holds (LockRepositoryProjects).
+func (b *Broker) AppendOnProjects(ctx context.Context, tx pgx.Tx, projects []string, e model.Event) ([]model.Event, error) {
 	appended := make([]model.Event, 0, len(projects))
 	for index := range projects {
 		event := e

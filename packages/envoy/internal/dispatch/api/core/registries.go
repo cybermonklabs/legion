@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -19,6 +21,7 @@ type RouteRef struct {
 	Module string `json:"-" dispatch:"private"`
 	Row    bool   `json:"-" dispatch:"private"`
 	Index  int    `json:"-" dispatch:"private"`
+	Entry  bool   `json:"-" dispatch:"private"`
 }
 
 // HandlerKey names the handler of a v1legacy declaration whose handler a module serves: the
@@ -26,8 +29,8 @@ type RouteRef struct {
 type HandlerKey string
 
 type routeRegistry struct {
-	Module   string `json:"-" dispatch:"private"`
-	Defaults Policy `json:"-" dispatch:"private"`
+	Module   string         `json:"-" dispatch:"private"`
+	Defaults routing.Policy `json:"-" dispatch:"private"`
 
 	mu     sync.Mutex
 	sealed bool

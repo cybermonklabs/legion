@@ -14,6 +14,7 @@ go_library(
     name = "config",
     srcs = [
         "acproles.go",
+        "actors.go",
         "answers.go",
         "backends.go",
         "caller_records.go",
@@ -31,7 +32,6 @@ go_library(
         "leak_check.go",
         "memory.go",
         "models.go",
-        "prepush_repositories.go",
         "providerkeys.go",
         "repository_renames.go",
         "roleconfig.go",
@@ -45,6 +45,7 @@ go_library(
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core/taskgraph",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/lookpath",
@@ -79,6 +80,7 @@ go_test(
     name = "config_test",
     srcs = [
         "acproles_test.go",
+        "actors_test.go",
         "admission_p0_bound_test.go",
         "answers_paths_test.go",
         "answers_paths_written_test.go",
@@ -117,7 +119,7 @@ go_test(
         "pod_resources_test.go",
         "pod_update_grace_minutes_test.go",
         "pod_update_rounds_test.go",
-        "prepush_repositories_test.go",
+        "prepush_repositories_retired_test.go",
         "private_name_rules_retired_test.go",
         "privatekey_test.go",
         "production_check_hours_test.go",
@@ -154,6 +156,7 @@ go_test(
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
     embed = [":config"],
+    shards = 1,  # keep
     shared_inner = True,
     tags = ["x86_64"],
     deps = [
@@ -161,7 +164,6 @@ go_test(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/envlisting",
-        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompsessions",

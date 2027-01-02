@@ -50,31 +50,32 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)}}, nil)
+	apitest.SeedLegionProjects(t, rig.Handler, "HUB")
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 
-	const deliveryViews = 4
-	var delivery []string
-	for n := range deliveryViews {
+	const boards = 4
+	var refused []string
+	for n := range boards {
 		sub := "d" + strconv.Itoa(n)
-		delivery = append(delivery, sub)
-		client.Send(t, testserver.DeliverySubscribe(sub, testserver.LivePipelineView(nil)))
+		refused = append(refused, sub)
+		client.Send(t, testserver.DeliverySubscribe(sub, testserver.LegionView("HUB")))
 	}
 	running := map[string]*testserver.FakeLiveSubscription{}
-	for n := range contracts.LiveSocketMaxSubscriptions - deliveryViews {
+	for n := range contracts.LiveSocketMaxSubscriptions - boards {
 		client.Send(t, testserver.LiveSubscribe("e"+strconv.Itoa(n), testserver.EventsView(), ""))
 		started := events.Next(t, "events subscription "+strconv.Itoa(n))
 		running[started.Sub] = started
 	}
-	client.Refusals(t, "DELIVERY_NOT_CONFIGURED", delivery...)
+	client.Refusals(t, "LEGION_NOT_CONFIGURED", refused...)
 
-	client.Send(t, testserver.DeliverySubscribe("over-d", testserver.LivePipelineView(nil)))
+	client.Send(t, testserver.DeliverySubscribe("over-d", testserver.LegionView("HUB")))
 	client.Refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 	client.Send(t, testserver.LiveSubscribe("over-e", testserver.EventsView(), ""))
 	client.Refusal(t, "over-e", "TOO_MANY_SUBSCRIPTIONS")
 	sendMarker(t, client)
 	events.None(t, "a subscribe past the cap")
-	if held := hubSubs(api.ServerDeliveryHubForTest(rig.Served)); held != deliveryViews {
-		t.Fatalf("the hub holds %d subscriptions, want the %d under the cap", held, deliveryViews)
+	if held := hubSubs(api.ServerDeliveryHubForTest(rig.Served)); held != boards {
+		t.Fatalf("the hub holds %d subscriptions, want the %d under the cap", held, boards)
 	}
 
 	client.Send(t, testserver.LiveSubscribe("e0", testserver.EventsView(), ""))
@@ -87,7 +88,7 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	running["e1"].Ended(t)
 	client.Send(t, testserver.LiveSubscribe("over-e", testserver.EventsView(), ""))
 	events.Next(t, "over-e, once e1 left")
-	client.Send(t, testserver.DeliverySubscribe("over-d", testserver.LivePipelineView(nil)))
+	client.Send(t, testserver.DeliverySubscribe("over-d", testserver.LegionView("HUB")))
 	client.Refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 }
 
@@ -100,6 +101,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 		LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)},
 	}, held.Listen)
 	recomputes := observeHubRecomputes(api.ServerDeliveryHubForTest(rig.Served))
+	apitest.SeedLegionProjects(t, rig.Handler, "HUB")
 	client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))
 
 	held.Hold(t)
@@ -108,7 +110,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	socket := rig.Sockets(t, 1)[0]
 	held.WaitHeld(t, socket)
 
-	client.Send(t, testserver.DeliverySubscribe("x", testserver.LivePipelineView(nil)))
+	client.Send(t, testserver.DeliverySubscribe("x", testserver.LegionView("HUB")))
 	if err := first.Ended(t); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the replaced events subscription's SendWait answered %v, want its context's end", err)
 	}
@@ -121,8 +123,8 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	for {
 		frame := testserver.DecodeSocketFrame(t, client.Take(t, "the hub's answer for x"))
 		if refusal, ok := frame.(dispatchwire.LiveError); ok {
-			if refusal.Sub != "x" || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
-				t.Fatalf("refusal = %+v, want DELIVERY_NOT_CONFIGURED for x", refusal)
+			if refusal.Sub != "x" || refusal.Code != "LEGION_NOT_CONFIGURED" {
+				t.Fatalf("refusal = %+v, want LEGION_NOT_CONFIGURED for x", refusal)
 			}
 			break
 		}
@@ -150,7 +152,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	}
 }
 
-func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testing.T) {
+func TestAReplacedLegionViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testing.T) {
 	t.Parallel()
 	const rounds = 40
 	events := testserver.NewFakeLiveKind(1, 0)
@@ -162,20 +164,21 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 	writer := newIdleWriterHold(t)
 	(*api.ServerLiveWriterBeforePickForTest(rig.Served)) = writer.beforePick
 	writer.holdNext()
+	apitest.SeedLegionProjects(t, rig.Handler, "HUB")
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	socket := rig.Sockets(t, 1)[0]
 	writer.WaitHeld(t)
 
-	client.Send(t, testserver.DeliverySubscribe("kept", testserver.LivePipelineView(nil)))
+	client.Send(t, testserver.DeliverySubscribe("kept", testserver.LegionView("HUB")))
 	recomputes.awaitQueued(t, "the hub answers kept", socket, 1)
 	writer.holdNext()
 	writer.Release()
 	writer.WaitHeld(t)
-	client.Refusal(t, "kept", "DELIVERY_NOT_CONFIGURED")
+	client.Refusal(t, "kept", "LEGION_NOT_CONFIGURED")
 
 	for round := range rounds {
 		sub := "x" + strconv.Itoa(round)
-		client.Send(t, testserver.DeliverySubscribe(sub, testserver.LivePipelineView(nil)))
+		client.Send(t, testserver.DeliverySubscribe(sub, testserver.LegionView("HUB")))
 		recomputes.awaitQueued(t, "the hub answers "+sub, socket, 1)
 		client.Send(t, testserver.LiveSubscribe(sub, testserver.EventsView(), ""))
 		running := events.Next(t, sub+"'s events subscription")
@@ -192,10 +195,10 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 		writer.WaitHeld(t)
 		first := client.Next(t, "the first frame for "+sub)
 		if event, ok := first.(core.LiveEventFrame); ok {
-			t.Fatalf("round %d: the first event of the events subscription that took %s (%+v) went out before the hub's answer to the delivery view it replaced", round, sub, event)
+			t.Fatalf("round %d: the first event of the events subscription that took %s (%+v) went out before the hub's answer to the Legion view it replaced", round, sub, event)
 		}
-		if refusal, ok := first.(dispatchwire.LiveError); !ok || refusal.Sub != sub || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
-			t.Fatalf("round %d: the first frame for %s = %+v, want DELIVERY_NOT_CONFIGURED", round, sub, first)
+		if refusal, ok := first.(dispatchwire.LiveError); !ok || refusal.Sub != sub || refusal.Code != "LEGION_NOT_CONFIGURED" {
+			t.Fatalf("round %d: the first frame for %s = %+v, want LEGION_NOT_CONFIGURED", round, sub, first)
 		}
 		client.Event(t, sub)
 		client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: sub})
@@ -287,20 +290,21 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 		access.LiveEventsViewForTest: events.Kind(true),
 		access.LiveAgentViewForTest:  agent.Kind(false),
 	}}, nil)
+	apitest.SeedLegionProjects(t, rig.Handler, "HUB")
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	const session = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
-	deliveryResume := `{"seq":"0","revs":{"items":{},"maps":{},"counts":{},"fields":{}}}`
+	legionResume := `{"seq":"0","revs":{"items":{},"maps":{},"counts":{},"fields":{}}}`
 	eventsResume := `{"since":"7"}`
-	pipeline := core.LiveView{DeliveryLiveView: testserver.LivePipelineView(nil)}
+	board := core.LiveView{DeliveryLiveView: testserver.LegionView("HUB")}
 
 	for _, test := range []struct {
 		name  string
 		frame access.LiveSubscribe
 	}{
-		{"an events resume on a delivery view", testserver.LiveSubscribe("a", pipeline, eventsResume)},
-		{"a delivery resume on an events view", testserver.LiveSubscribe("b", testserver.EventsView(), deliveryResume)},
+		{"an events resume on a Legion view", testserver.LiveSubscribe("a", board, eventsResume)},
+		{"a Legion resume on an events view", testserver.LiveSubscribe("b", testserver.EventsView(), legionResume)},
 		{"an events resume on an agent view", testserver.LiveSubscribe("c", testserver.AgentView(session), eventsResume)},
-		{"a delivery resume on an agent view", testserver.LiveSubscribe("d", testserver.AgentView(session), deliveryResume)},
+		{"a Legion resume on an agent view", testserver.LiveSubscribe("d", testserver.AgentView(session), legionResume)},
 		{"a resume that is not an object", testserver.LiveSubscribe("e", testserver.EventsView(), `"7"`)},
 	} {
 		client.Send(t, test.frame)
@@ -310,7 +314,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	events.None(t, "an events view with a resume of another shape")
 	agent.None(t, "an agent view with a resume")
 	if held := hubSubs(api.ServerDeliveryHubForTest(rig.Served)); held != 0 {
-		t.Fatalf("the hub holds %d subscriptions after a delivery view with an events resume", held)
+		t.Fatalf("the hub holds %d subscriptions after a Legion view with an events resume", held)
 	}
 
 	client.Send(t, testserver.LiveSubscribe("f", testserver.EventsView(), eventsResume))
@@ -323,8 +327,8 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	}
 	client.SendText(t, []byte(`{"type":"subscribe","sub":"h","view":{"kind":"agent","session_id":"`+session+`"},"resume":null}`))
 	agent.Next(t, "an agent view with a null resume")
-	client.Send(t, testserver.LiveSubscribe("i", pipeline, deliveryResume))
-	client.Refusal(t, "i", "DELIVERY_NOT_CONFIGURED")
+	client.Send(t, testserver.LiveSubscribe("i", board, legionResume))
+	client.Refusal(t, "i", "LEGION_NOT_CONFIGURED")
 }
 
 // If this test fails because it is brittle, delete it.

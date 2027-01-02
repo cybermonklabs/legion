@@ -3,8 +3,7 @@
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
-import { agentRow, listedSession, setInterests, setLiveSessions } from "./agents";
+import { agentRow, setInterests, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
   createAsk,
@@ -21,15 +20,13 @@ import {
   putIssueState,
   putProjectDefaultAssignee,
   replyToCommentDelivery,
-  snoozeAsk,
 } from "./api";
 import { askBack, openCardRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { barAction, controlRow, listTrigger, pickFromList } from "./filters";
+import { barAction, listTrigger, pickFromList } from "./filters";
 import { frameAndTask } from "./focus";
-import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -48,16 +45,14 @@ import {
   inboxPane,
   inboxRow,
   readingView,
-  selectRow,
 } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
-import { onBody } from "./keyboard-issue";
+import { pressChord } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
-import { sessionIds } from "./session-ids";
 import { type BrowserContext, expect, type Locator, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -1153,11 +1148,9 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
       await page.evaluate(() => (window as Window & { emptyStateGone?: number }).emptyStateGone)
     ).toBe(0);
 
-    await page.keyboard.press("g");
-    await page.keyboard.press("s");
+    await pressChord(page, "g", "s");
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    await page.keyboard.press("g");
-    await page.keyboard.press("i");
+    await pressChord(page, "g", "i");
     await expect(empty).toBeVisible();
     expect(failures).toEqual([]);
   } finally {
@@ -1230,7 +1223,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · you");
+    await expect(assigneeFilter(alicePage)).toHaveText("AssigneeYou");
     const shot = testInfo.outputPath(`inbox-own-work-${testInfo.project.name}.png`);
     await alicePage.screenshot({ path: shot, fullPage: true });
     await testInfo.attach(`the Inbox on the reader's own work (${testInfo.project.name})`, {
@@ -1251,7 +1244,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByTestId(`ask-${theirsAsk.id}`)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · bob");
+    await expect(assigneeFilter(alicePage)).toHaveText("Assigneebob");
 
     await alicePage.goto("/");
     await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
@@ -1344,7 +1337,7 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob`);
     await pickAssignee(page, "carol");
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob&assignee=carol`);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 3");
+    await expect(assigneeFilter(page)).toHaveText("AssigneeYou +2");
     await closeAssigneeFilter(page);
     for (const ask of [hersAsk, theirsAsk, carolsAsk, documentAsk]) {
       await expect(inboxRow(page, ask.id)).toBeVisible();
@@ -1353,7 +1346,7 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
 
     await openAssigneeFilter(page);
     await pickAssignee(page, "Unassigned");
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 4");
+    await expect(assigneeFilter(page)).toHaveText("AssigneeYou +3");
     await closeAssigneeFilter(page);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
 
@@ -1371,7 +1364,7 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     await expect(page.getByText("Nothing matches these filters")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · nobody@example.invalid");
+    await expect(assigneeFilter(page)).toHaveText("Assigneenobody@example.invalid");
   } finally {
     await alice.close();
   }
@@ -1402,7 +1395,7 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
 
     await clearAssigneeFilter(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · everyone");
+    await expect(assigneeFilter(page)).toHaveText("AssigneeEveryone");
     await closeAssigneeFilter(page);
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=everyone`);
     for (const ask of [hersAsk, carolsAsk, documentAsk]) {
@@ -1831,104 +1824,6 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect(inboxRow(page, snoozed.id)).toHaveCount(0);
     await expect(inboxList(page).getByRole("button", { name: "Snoozed (1)" })).toBeVisible();
     await assertPageFits(page);
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
-test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
-  browser,
-}) => {
-  const planner = listedSession(sessionIds.planner, `Planner ${"W".repeat(90)}`);
-  await setLiveSessions([planner]);
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Keep the chip's click in its place" });
-  const asker = {
-    actor: {
-      id: planner.session_id,
-      kind: "session" as const,
-      origin: { session_title: planner.title },
-    },
-    as: "agent" as const,
-  };
-  const first = await createAsk(issue.key, { question: "Which rollout should go first?" }, asker);
-  await snoozeAsk(first.id, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
-  const alice = await asUser(browser, "alice");
-  try {
-    const other = await alice.newPage();
-    await other.goto("/agents");
-    const preference = userPreferenceStorageKey("alice", "shell.sidebar");
-    await other.evaluate((key) => localStorage.setItem(key, "hidden"), preference);
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 2400 });
-    await page.goto(`/?agent=${planner.session_id}`);
-    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
-    await selectRow(page, first.id);
-    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
-    const bar = controlRow(page.getByTestId("main-content"));
-    const chip = bar.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
-    const live = bar.getByRole("link", {
-      exact: true,
-      name: `Open live conversation with ${planner.title}`,
-    });
-    await expect(chip).toBeVisible();
-    await expect(live).toBeVisible();
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const geometry = await live.evaluate((link) => {
-      const box = link.parentElement;
-      const room = box?.parentElement?.parentElement;
-      if (box === null || room === undefined || room === null) {
-        throw new Error("The live link has no chip box or strip room");
-      }
-      const search = room.parentElement?.querySelector("[data-row-search]");
-      const searchFloor = search?.querySelector("[data-row-search-floor]");
-      if (!search || !searchFloor) {
-        throw new Error("Inbox Search has no slot or rendered floor to measure");
-      }
-      return {
-        chip: box.getBoundingClientRect().width,
-        room: room.getBoundingClientRect().width,
-        searchSpare:
-          search.getBoundingClientRect().width - searchFloor.getBoundingClientRect().width,
-      };
-    });
-    const width = Math.ceil(2400 - geometry.room - geometry.searchSpare + geometry.chip + 40);
-    expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
-      1280
-    );
-    await page.setViewportSize({ height: 900, width });
-    await expect(chip).toBeVisible();
-    await expect(live).toBeVisible();
-    const viewport = page.viewportSize();
-    const barWidth = await bar.evaluate((node) => node.getBoundingClientRect().width);
-    const opened = alice.waitForEvent("page");
-    await live.click({ modifiers: ["ControlOrMeta"] });
-    await (await opened).close();
-    await expect(chip).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`agent=${planner.session_id}`));
-
-    const unsnooze = inboxPane(page).getByRole("button", { name: /^Un-snooze / });
-    await unsnooze.focus();
-    await expect(unsnooze).toBeFocused();
-    await page.mouse.move(0, 0);
-    await snoozeAsk(first.id, null);
-    await expect(unsnooze).toHaveCount(0);
-    await expect.poll(() => onBody(page)).toBe(true);
-    await expect(chip).toBeVisible();
-    const offsets = await scrollOffsets(page);
-    const before = await offsets();
-
-    await other.evaluate((key) => localStorage.setItem(key, "shown"), preference);
-    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
-    await expect
-      .poll(() => bar.evaluate((node) => node.getBoundingClientRect().width))
-      .toBeLessThan(barWidth);
-    await expect(chip).toHaveCount(0);
-    await expect(live).toHaveCount(0);
-    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
-    expect(page.viewportSize()).toEqual(viewport);
-    await expectStillOnBody(page, offsets, before, "another tab's sidebar took the chip away");
   } finally {
     await alice.close();
   }

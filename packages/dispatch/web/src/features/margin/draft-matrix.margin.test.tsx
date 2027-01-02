@@ -1,10 +1,10 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { IssueDetails } from "@legion/contracts";
 import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
@@ -31,7 +31,6 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import type { SentRequest } from "../conversation/send-request";
@@ -115,12 +114,21 @@ const ROUTE_DOCUMENTS = {
 };
 
 function ComposeOnMark(): ReactNode {
-  const { composeForMark } = useMargin();
+  const { composeForDocument, composeForMark } = useMargin();
   const composeOn = (anchor: ComposerAnchor, kind: ComposerKind = "comment") => {
     void composeForMark({ anchor, kind }).catch(() => {});
   };
+  const quoteSaved = (words: string) => {
+    void composeForDocument(specArtifact.id, [words]).catch(() => {});
+  };
   return (
     <>
+      <button onClick={() => quoteSaved("Passage A")} type="button">
+        Quote passage A of a saved version
+      </button>
+      <button onClick={() => quoteSaved("Passage B")} type="button">
+        Quote passage B of a saved version
+      </button>
       <button onClick={() => composeOn(MARK_ANCHOR)} type="button">
         Compose on the selection
       </button>
@@ -367,8 +375,8 @@ for (const held of HELD) {
     try {
       const thread = await holdInDetailsThreadA(page, held);
       const reply = replyField(thread);
-      const details = screen.getByRole("dialog", { name: "Details" });
-      await page.user.click(within(details).getByRole("button", { name: "Close" }));
+      const details = screen.getByRole("dialog", { hidden: true, name: "Details" });
+      await page.user.click(within(details).getByRole("button", { hidden: true, name: "Close" }));
       await waitFor(() => expect(details.hidden).toBe(true));
       const away = reply.isConnected ? "the thread view's reply still mounted" : "unmounted";
       await page.user.click(screen.getByRole("button", { name: "Open Details" }));
@@ -815,11 +823,11 @@ for (const held of HELD) {
     const page = await openMargin(true, stoppedCompose(held), "route");
     try {
       await holdInCompose(page, held);
-      await page.user.click(screen.getByRole("button", { name: "Open second issue" }));
+      await page.user.click(screen.getByText("Open second issue"));
       await waitFor(() => expect(screen.queryByTestId(`margin-comment-${threadA.id}`)).toBe(null));
       await page.user.click(screen.getByRole("button", { name: "Compose on the second document" }));
       await screen.findByText(SECOND_DOCUMENT_ANCHOR.quote);
-      await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+      await page.user.click(screen.getByText("Back to the first issue"));
       await screen.findByTestId(`margin-comment-${threadA.id}`);
       expect(await composeOnPhone()).toEqual(backOnPhone(held));
     } finally {
@@ -944,3 +952,87 @@ test(`unsent work: ${HOST} · a newer compose at the same words closed empty, th
     page.restore();
   }
 });
+
+const commentField = () => screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+
+async function answerPassageA(page: Page): Promise<string> {
+  await page.user.click(screen.getByRole("button", { name: "Quote passage A of a saved version" }));
+  const field = await commentField();
+  await waitFor(() => expect(field.value).toBe("> Passage A\n\n"));
+  await page.user.click(field);
+  await page.user.paste(BODY);
+  expect(field.value).toBe(`> Passage A\n\n${BODY}`);
+  return field.value;
+}
+
+test(`${HOST} · a second passage quoted from a saved version, then the page reloaded (the margin's compose) · typed`, async () => {
+  const page = await openMargin(false, undefined, "spec", true);
+  try {
+    const answered = await answerPassageA(page);
+    await page.user.click(
+      screen.getByRole("button", { name: "Quote passage B of a saved version" })
+    );
+    const both = `${answered}\n\n> Passage B\n\n`;
+    await waitFor(async () => expect((await commentField()).value).toBe(both));
+
+    await page.reload();
+    await screen.findByTestId(`margin-comment-${threadA.id}`);
+    const kept = await screen.findByText(/^You wrote this draft on a saved version\./);
+    expect(kept.closest('[role="status"]')?.querySelector("blockquote")?.textContent).toBe(both);
+
+    await page.user.click(
+      screen.getByRole("button", { name: "Quote passage A of a saved version" })
+    );
+    await waitFor(async () =>
+      expect((await commentField()).value).toBe(`${both.trimEnd()}\n\n> Passage A\n\n`)
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test(`${HOST} · an answer to a saved version, then a compose on live words (the margin's compose) · typed`, async () => {
+  const page = await openMargin(false);
+  try {
+    const answered = await answerPassageA(page);
+    await page.user.click(screen.getByRole("button", { name: "Compose on the selection" }));
+    await screen.findByText(MARK_ANCHOR.quote);
+    await page.user.click(await screen.findByRole("button", { name: "Use my draft" }));
+    expect((await commentField()).value).toBe(answered);
+  } finally {
+    page.restore();
+  }
+});
+
+for (const { anchor, what } of [
+  { anchor: MARK_ANCHOR, what: "a stopped comment on live words" },
+  { anchor: undefined, what: "a stopped comment on a saved version" },
+]) {
+  test(`${HOST} · ${what}, then a passage quoted from a saved version takes it (the margin's compose) · stopped`, async () => {
+    const page = await openMargin(false, {
+      key: marginComposeSendKey(specArtifact.id),
+      request: sentRequest(BODY, null, { anchor }),
+    });
+    try {
+      await holdInCompose(page, "stopped");
+      await page.user.click(
+        screen.getByRole("button", { name: "Quote passage A of a saved version" })
+      );
+      const take = await screen.findByRole("button", { name: "Use my draft" });
+      const field = await commentField();
+      await waitFor(() => expect(field.value).toBe("> Passage A\n\n"));
+      expect(field.readOnly).toBe(true);
+
+      await page.user.click(take);
+      await waitFor(() =>
+        expect({
+          offered: screen.queryByRole("button", { name: "Use my draft" }) !== null,
+          readOnly: field.readOnly,
+          text: field.value,
+        }).toEqual({ offered: false, readOnly: false, text: `${BODY}\n\n> Passage A\n\n` })
+      );
+    } finally {
+      page.restore();
+    }
+  });
+}

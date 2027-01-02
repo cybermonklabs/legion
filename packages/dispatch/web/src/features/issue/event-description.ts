@@ -2,6 +2,7 @@ import type {
   BlockInvalidEventPayload,
   CheckStateChangedEventPayload,
   CommentDeliveryEventPayload,
+  DispatchEvent,
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
@@ -9,7 +10,6 @@ import type {
   NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
-import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -514,8 +514,11 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Workflow wait acknowledged.";
     case "workflow.wait.declared":
       return "Workflow wait declared.";
+    case "check_in.changed":
+    case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
+    case "milestone.recorded":
       return `Event recorded: ${event.type}`;
   }
   return event satisfies never;

@@ -36,13 +36,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const admissionBudgetInstallation int64 = 123
-
-type admissionBudgetRoundTrip func(*http.Request) (*http.Response, error)
-
-func (f admissionBudgetRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // admissionBudgetBroker serves POST /v1/linux/ordinary/installs as the configured broker does, to
 // the configured installer's pod session. Its GitHub fixture confirms every admission in full and
@@ -60,6 +57,9 @@ type admissionBudgetBroker struct {
 	grades *api.OrdinaryGrades
 	// outage is the outageKind in force, none until a test stores one.
 	outage atomic.Value
+	// google is the broker's Google Secret Manager store over a fake server, which a test sets
+	// before it stores outageGoogleAnswer.
+	google secretstore.Store
 }
 
 // outageKind is one way the broker's own sources fail.
@@ -82,6 +82,8 @@ type outageSecrets struct {
 
 func (s outageSecrets) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	switch s.b.outage.Load() {
+	case outageGoogleAnswer:
+		return s.b.google.Describe(ctx, id, opts)
 	case outageAWSAnswer:
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
@@ -190,7 +192,7 @@ func newAdmissionBudgetBroker(t *testing.T) *admissionBudgetBroker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport := admissionBudgetRoundTrip(func(r *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme != "https" || r.URL.Host != "api.github.com" {
 			return nil, fmt.Errorf("unexpected provider %s://%s", r.URL.Scheme, r.URL.Host)
 		}

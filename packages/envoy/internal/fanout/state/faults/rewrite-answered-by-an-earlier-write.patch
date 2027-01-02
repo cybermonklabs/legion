@@ -1,11 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -207,7 +207,7 @@
- 		s.mu.Lock()
- 		delete(s.pending, w.key)
- 		s.mu.Unlock()
--		if entry.Kind == bus.LeaderPut && bytes.Equal(entry.Value, w.body) && sameHeader(entry.Header, header) {
-+		if entry.Kind == bus.LeaderPut && bytes.Equal(entry.Value, w.body) {
- 			return Answer{Outcome: Stored, Seq: entry.Revision}, nil
- 		}
+@@ -171,7 +171,7 @@
+ 	if w.condition != w.key {
+ 		header.Set(jetstream.ExpectedLastSubjSeqHeader, entry.Header.Get(jetstream.ExpectedLastSubjSeqHeader))
  	}
+-	if bytes.Equal(entry.Value, w.body) && sameHeader(entry.Header, header) {
++	if bytes.Equal(entry.Value, w.body) {
+ 		return Answer{Outcome: Stored, Seq: entry.Revision}, nil
+ 	}
+ 	return Answer{Outcome: Unknown}, nil

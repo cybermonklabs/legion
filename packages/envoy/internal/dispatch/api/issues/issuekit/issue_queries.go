@@ -10,11 +10,11 @@ import (
 
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
@@ -25,11 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func IssueStatusOrderSQL(column string, placeOutside bool) string {
@@ -55,25 +53,34 @@ const IssueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.chi
 
 const IssueProgressColumnsUnread = `null::integer, null::integer, 0::bigint, 0::bigint`
 
-const IssueProgressLateral = `
-	left join lateral (
-		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c where c.parent_key = i.key
-	) progress on true`
+var IssueProgressLateral, IssueProgressLateralAtCut = IssueProgressLateralOf(false, ""), IssueProgressLateralOf(true, "")
 
-var IssueProgressLateralAtCut = `
+// IssueProgressLateralOf counts the children of i that pass seen, an " and ..." over the child c,
+// or every child where it is empty.
+func IssueProgressLateralOf(atCut bool, seen string) string {
+	children := `issues c where c.parent_key = i.key` + seen
+	if atCut {
+		children = IssueCandidateChildren(`i.key`, `c.status`, `c`, seen)
+	}
+	return `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from ` + IssueCandidateChildren(`i.key`, `c.status`, `c`) + `
+		from ` + children + `
 	) progress on true`
+}
+
+// IssueChildSeen is the seen of IssueProgressLateralOf for the viewer that viewerParam binds.
+func IssueChildSeen(viewerParam string) string {
+	return " and " + access.ProjectClause("c.project_key", viewerParam)
+}
 
 func IssueCandidates(candidates string) string {
 	return `(select distinct n.issue_key as candidate_key from (` + candidates + `) n) candidate`
 }
 
-func IssueCandidateChildren(parent, columns, alias string) string {
+func IssueCandidateChildren(parent, columns, alias, seen string) string {
 	return IssueCandidates(asof.IssuesNamingParent(parent)) + `
-		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + ` offset 0) ` + alias
+		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + seen + ` offset 0) ` + alias
 }
 
 const IssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
@@ -190,54 +197,12 @@ func (a *AdvancesScan) Resolve() []model.IssueAdvance {
 	return entries
 }
 
-func LabelKey(label string) string {
-	return strings.Map(LeastFold, label)
-}
-
-func LeastFold(r rune) rune {
-	least := r
-	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-		least = min(least, f)
-	}
-	return least
-}
-
 func normalizeIssueLabels(values []string) ([]string, error) {
-	return NormalizeLabels(values, callerLabelLimit)
+	return core.NormalizeLabels(values, callerLabelLimit)
 }
-
-type labelLimit func(key string) (units int, counted bool)
 
 func callerLabelLimit(string) (int, bool) {
 	return contracts.IssueLabelMax, true
-}
-
-func NormalizeLabels(values []string, limit labelLimit) ([]string, error) {
-	counted := 0
-	for _, value := range values {
-		if _, counts := limit(strings.ToLower(strings.TrimSpace(value))); counts {
-			counted++
-		}
-	}
-	if counted > contracts.MaxIssueLabels {
-		return nil, apiform.CountExceeded(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
-	}
-	labels := make([]string, 0, len(values))
-	seen := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		label := strings.TrimSpace(value)
-		units, _ := limit(strings.ToLower(label))
-		if length := text.Units16(label); length == 0 || (units > 0 && length > units) {
-			return nil, core.Errorf(apicode.LabelsInput, "each label must be 1 to %d characters", units)
-		}
-		key := LabelKey(label)
-		if _, duplicate := seen[key]; duplicate {
-			continue
-		}
-		seen[key] = struct{}{}
-		labels = append(labels, label)
-	}
-	return labels, nil
 }
 
 type ActorDecodeCache map[string]*model.Actor
@@ -299,6 +264,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		credential := *src.Credential
 		credential.Scopes = slices.Clone(src.Credential.Scopes)
 		credential.Projects = slices.Clone(src.Credential.Projects)
+		credential.LostProjects = slices.Clone(src.Credential.LostProjects)
 		if src.Credential.CI != nil {
 			run := *src.Credential.CI
 			credential.CI = &run
@@ -309,6 +275,8 @@ func cloneActor(src *model.Actor) *model.Actor {
 		viewer := *src.Viewer
 		viewer.Sees = slices.Clone(src.Viewer.Sees)
 		viewer.Lists = slices.Clone(src.Viewer.Lists)
+		viewer.Issued = slices.Clone(src.Viewer.Issued)
+		viewer.LoginProjects = slices.Clone(src.Viewer.LoginProjects)
 		buf.actor.Viewer = &viewer
 	}
 	return &buf.actor
@@ -389,9 +357,6 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 		if form.AtCut {
 			advances, components, progress = IssueRowAdvancesTermsAtCut, IssueComponentsTermsAtCut, IssueProgressLateralAtCut
 		}
-		if !form.Progress {
-			progress = ""
-		}
 		extra, viewerParam := "", ""
 		if form.Eligibility {
 			extra = `,
@@ -399,6 +364,10 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 		}
 		if form.Visible {
 			viewerParam = "$2"
+			progress = IssueProgressLateralOf(form.AtCut, IssueChildSeen(viewerParam))
+		}
+		if !form.Progress {
+			progress = ""
 		}
 		statements[form] = IssueRowSelectForViewer(`select $1::text as key`, extra, `i.key = $1`, advances, components, progress, form.AtCut, viewerParam)
 	}
@@ -574,8 +543,8 @@ func (s *Server) LoadIssueWithProgress(ctx context.Context, q core.Queryer, key 
 	return LoadIssueForm(ctx, q, key, IssueRowFormAt(ctx, true))
 }
 
-func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRowForm) (model.Issue, model.IssueProgress, error) {
-	issue, progress, err := form.Scan(q.QueryRow(ctx, IssueRowStatements[form], key))
+func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRowForm, visibility ...any) (model.Issue, model.IssueProgress, error) {
+	issue, progress, err := form.Scan(q.QueryRow(ctx, IssueRowStatements[form], append([]any{key}, visibility...)...))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

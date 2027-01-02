@@ -62,6 +62,7 @@ go_test(
     ],  # keep
     embed = [":admincmd"],
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tools = [
         "git",

@@ -68,7 +68,10 @@ type statusAuthorization struct {
 	marked, controller, controllerGranted bool
 	repeatParkNoop                        bool
 	ManagingResume                        bool `json:"-" dispatch:"private"`
-	parkRole                              string
+	// managingAdmission is the managing architect's move of its child to todo, which the rules
+	// below decide: the admission of an unstarted child, or the return of its own park.
+	managingAdmission bool
+	parkRole          string
 }
 
 func authorizeRootDisplayStatus(ctx context.Context, q core.Queryer, writer core.IssueWriter, step core.IssueWriteStep, session, status string) error {
@@ -102,8 +105,9 @@ func displayStatusRefusal(step core.IssueWriteStep, status string) error {
 }
 
 // AuthorizeManagementWrite decides whether writer may change the status or the parent of an issue. A
-// session whose token lost the issue's project keeps the refusals that its role brings and none of the
-// role's rights: its write has to be open to the role's holder, and to a session that holds no role.
+// session whose token is bound to another project, or lost the issue's project, keeps the refusals that
+// its role brings and none of the role's rights: its write has to be open to the role's holder, and to
+// a session that holds no role.
 func (s *Server) AuthorizeManagementWrite(ctx context.Context, q core.Queryer, writer core.IssueWriter, step core.IssueWriteStep, provenSessions bool, labels *[]string, attribute bool) (statusAuthorization, error) {
 	if step.Fold {
 		return authorizeChildFold(ctx, q, writer, step)
@@ -216,6 +220,13 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
 	if (managedTodo || managedTriage) && writer.Actor.Kind != "user" && writer.Credential.IsPerson() {
 		authorization.parkRole = personParkRole
 	}
+	// The task launch gate reads the admission from its event (managingArchitectStatusRole), so a
+	// placement in backlog that the rules below let this architect end no longer holds the child's
+	// launches. The rules below decide each such move: a listed project protects every status of a
+	// child, and with proven sessions the move is a managingStart. With neither, the write returned
+	// above, and no architect is named.
+	authorization.managingAdmission = managedTodo && !reopensClosedChild &&
+		before.Architect && after.Architect && writer.Actor.Proven && !daemon
 	if !statusProtected && !parentProtected && !managingPark && !managingStart && !checkRecordedStart {
 		if attribute && (listed && !reopensClosedChild || provenSessions && managedTodo && !listedProject) {
 			authorization.controller, err = readStatusController(ctx, q, writer, step.Project)

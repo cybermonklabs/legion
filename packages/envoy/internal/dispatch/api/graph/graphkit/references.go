@@ -2,19 +2,24 @@ package graphkit
 
 import (
 	"context"
-
+	"errors"
 	"fmt"
+	"math"
 
 	"regexp"
 
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -157,13 +162,59 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		return PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		pinned, err := PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		var refusal *apicode.Refused
+		if current || !errors.As(err, &refusal) || refusal.Code != apicode.NotFound {
+			return pinned, err
+		}
+		return s.versionTextBlockNode(ctx, who, document, query.ID, ref, refusal)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
 	if err != nil || current {
 		return node, err
 	}
 	return s.movedBlockNode(ctx, who, query.ID, ref, document)
+}
+
+// versionTextBlockNode answers a block by the id that a read of its version derives from the
+// version's text (pmdoc.StampVersionBlockIDs), which no block index holds. It answers refusal,
+// which the index gave, where that text has no such block.
+func (s *Server) versionTextBlockNode(ctx context.Context, who model.Actor, document model.GraphNode, nodeID string, ref text.Ref, refusal *apicode.Refused) (model.GraphNode, error) {
+	if ref.Pin > math.MaxInt32 {
+		return model.GraphNode{}, refusal
+	}
+	pool := s.Deps.Store.Pool
+	hidden, err := hidesBlock(ctx, pool, who, nodeID)
+	if err != nil {
+		return model.GraphNode{}, err
+	}
+	if hidden {
+		return model.GraphNode{}, refusal
+	}
+	_, stored, err := documentkit.Of(s.Server).LoadVersion(ctx, pool, document.ID, ref.Pin)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && stored == nil {
+		return model.GraphNode{}, refusal
+	}
+	if err != nil {
+		return model.GraphNode{}, err
+	}
+	body, found, err := pmdoc.VersionBlockText(document.ID, stored.Text, ref.Block)
+	if err != nil {
+		return model.GraphNode{}, err
+	}
+	if !found {
+		return model.GraphNode{}, refusal
+	}
+	address := refs.BlockRef(document.Ref, ref.Block) + "@v" + strconv.Itoa(ref.Pin)
+	return model.GraphNode{
+		Kind: "block", ID: nodeID, BlockID: ref.Block, Ref: address,
+		IssueKey: document.IssueKey, Project: document.Project, Document: document.Ref,
+		Parent: &model.NodeParent{
+			Kind: "artifact", ID: document.ID, Ref: document.Ref, NamedDocument: document.NamedDocument,
+		},
+		ParentVersion: &ref.Pin, State: graphstore.StateLive, Visibility: document.Visibility,
+		Pin: &model.BlockPin{Version: ref.Pin, Ref: address, Text: body, State: model.BlockPinSaved},
+	}, nil
 }
 
 func (s *Server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
@@ -177,11 +228,12 @@ func (s *Server) blockWithText(ctx context.Context, who model.Actor, address str
 		return node, true, err
 	}
 	text, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
-	if err != nil {
+	var unreadable *refs.UnreadableVersionError
+	if err != nil && !errors.As(err, &unreadable) {
 		return model.GraphNode{}, false, err
 	}
 	if !held {
-		return model.GraphNode{}, false, BlockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
+		return model.GraphNode{}, false, core.BlockIndexOwed(ctx, node.Document, node.Ref, node.ChangedVersion)
 	}
 	node.Text = text
 	err = refs.KeepUnchangedVersion(ctx, pool, &node)

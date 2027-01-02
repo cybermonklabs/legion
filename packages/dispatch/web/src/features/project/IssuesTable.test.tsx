@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
+import type { Agent, Issue, IssueSummary } from "@legion/contracts";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,14 +10,13 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
-import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled } from "../../__tests__/held-press";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
-import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
+import { lateEndings } from "../../__tests__/late-endings";
+import { optionNames, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
-import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
+import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -29,24 +29,18 @@ import {
 } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { useTableLayout } from "../../components/table-layout";
 import { newSendKey } from "../../lib/send-key";
 import { runningAgent } from "../credentials/agent-fixture";
-import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import {
-  SEND_DEADLINE_MS,
-  SendExpiredError,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
-import { plainWrite, writesOf } from "../writes/write-store";
+import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import { issueTableLayout } from "./issues-table-columns";
@@ -234,18 +228,49 @@ function table(
   return { client, listing, pages, registry, view };
 }
 
-async function nameTheEpic(user: UserEvent, name: string) {
-  const dialog = await screen.findByRole("dialog", { name: /epic/i });
-  const field = within(dialog).getByRole("textbox", { name: "Name" });
-  await user.clear(field);
-  await user.type(field, name);
-  await user.click(within(dialog).getByRole("button", { name: /^(Create|Rename) epic$/ }));
-}
-
 async function groupRowsBy(user: UserEvent, option: string) {
   const menu = screen.getByRole("button", { name: "View" });
   if (menu.getAttribute("aria-expanded") === "false") await user.click(menu);
-  await user.click(screen.getByRole("radio", { name: option }));
+  const row = within(screen.getByRole("dialog", { name: "View" })).getByRole("button", {
+    name: "Group by",
+  });
+  if (row.getAttribute("aria-expanded") !== "true") await user.click(row);
+  await user.click(
+    within(screen.getByRole("listbox", { name: "Group by options" })).getByRole("option", {
+      name: option,
+    })
+  );
+}
+
+async function filterPanel(user: UserEvent): Promise<HTMLElement> {
+  const trigger = within(listBar()).getByRole("button", { name: /^Filter( · \d+)?$/ });
+  if (trigger.getAttribute("aria-expanded") !== "true") await user.click(trigger);
+  return screen.getByRole("dialog", { name: "Filter" });
+}
+
+async function setFlag(user: UserEvent, label: string, choice: "Any" | "Only"): Promise<void> {
+  await user.click(
+    within(await filterPanel(user)).getByRole("button", {
+      name: `Filter by ${label.toLowerCase()}`,
+    })
+  );
+  await user.click(
+    within(screen.getByRole("listbox", { name: `${label} options` })).getByRole("option", {
+      name: choice,
+    })
+  );
+}
+
+function queuedIssues(count: number): IssueSummary[] {
+  return Array.from({ length: count }, (_, index) =>
+    issue(`CORE-${index + 1}`, { labels: ["legion"], rank: String(index + 1).padStart(3, "0") })
+  );
+}
+
+function barStartNext(): HTMLElement {
+  return within(screen.getByRole("toolbar", { name: "Selected issues" })).getByRole("button", {
+    name: "Start next",
+  });
 }
 
 function listBar(): HTMLElement {
@@ -275,6 +300,57 @@ test("rows keep parent links, unread marks, asks, progress and route reach, with
   expect(within(row).getByTitle("Unread")).toBeDefined();
   expect(within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") })).toBeDefined();
 });
+
+test("nothing the List offers names an epic, and an issue labelled epic is a row as each other issue is", async () => {
+  const user = userEvent.setup();
+  table([
+    issue("CORE-1", { labels: ["epic", "legion"], rank: "b", title: "Platform" }),
+    issue("CORE-2", { labels: ["legion"], parent: "CORE-1", rank: "a", title: "Parser" }),
+  ]);
+  const row = await screen.findByRole("row", { name: "CORE-1 Platform" });
+  expect(within(row).getByText("#2")).toBeDefined();
+  expect(within(row).getByRole("button", { name: /Start next/ })).toBeDefined();
+  const offered = () =>
+    ["button", "checkbox", "columnheader", "combobox", "link", "option", "radio"]
+      .flatMap((role) => screen.queryAllByRole(role))
+      .map((control) => control.getAttribute("aria-label") ?? control.textContent ?? "");
+  await user.click(screen.getByRole("checkbox", { name: "Select CORE-1" }));
+  expect(readSelectedIssues()).toEqual(["CORE-1"]);
+  expect(offered()).toContain("Clear selection");
+  expect(offered().filter((name) => /epic/i.test(name))).toEqual([]);
+  const strip = screen.getByTestId(STRIP_TEST_ID).textContent;
+  expect(strip).toStartWith("2 in Legion's queue0 running");
+  expect(strip).not.toMatch(/epic/i);
+  await user.click(screen.getByRole("button", { name: "View" }));
+  await user.click(screen.getByRole("button", { name: "Group by" }));
+  expect(screen.getByRole("option", { name: "Assignee" })).toBeDefined();
+  expect(offered().filter((name) => /epic/i.test(name))).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Columns" }));
+  expect(screen.getByRole("checkbox", { name: "Assignee" })).toBeDefined();
+  expect(offered().filter((name) => /epic/i.test(name))).toEqual([]);
+});
+
+test.each(["group=epic", "sort=epic", "f.epic=CORE-1%20%C2%B7%20Platform"])(
+  "the List opened at %s beside a status filter keeps that filter and draws each issue it lets through",
+  async (part) => {
+    const user = userEvent.setup();
+    table(
+      [
+        issue("CORE-1", { labels: ["epic"], status: "testing", title: "Platform" }),
+        issue("CORE-2", { parent: "CORE-1", status: "testing" }),
+        issue("CORE-3", { status: "testing" }),
+        issue("CORE-4"),
+      ],
+      `?${part}&status=testing`
+    );
+    await screen.findByRole("row", { name: "CORE-1 Platform" });
+    expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-2", "CORE-3"]);
+    expect(headings()).toEqual([]);
+    expect(
+      within(await filterPanel(user)).getByRole("button", { name: "Remove Status: Testing filter" })
+    ).toBeDefined();
+  }
+);
 
 test("j and k focus table issues and o and Enter open the issue rather than its parent", async () => {
   const user = userEvent.setup();
@@ -362,239 +438,6 @@ test("Created sorts RFC3339 fractional timestamps by instant, not by text", asyn
       .filter((row) => row.hasAttribute("data-issue-row"))
       .map((row) => row.getAttribute("data-issue-row"))
   ).toEqual(["CORE-2", "CORE-1"]);
-});
-
-test("an epic creation committed without an answer never sends parent writes to an unknown issue", async () => {
-  const user = userEvent.setup();
-  const create = spyOn(api, "createIssue").mockRejectedValue(
-    new ApiError(409, { code: "KEY_COMMITTED", error: "already made" })
-  );
-  const send = spyOn(api, "send").mockRejectedValue(new Error("Unexpected parent write"));
-  const named = nameTheEpic(user, "Made once");
-  table([issue("CORE-1")]);
-  restores.push(() => {
-    create.mockRestore();
-    send.mockRestore();
-  });
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  await named;
-  expect((await screen.findByTestId("landed-without-answer")).textContent).toContain(
-    "The selected issues have not been moved"
-  );
-  expect(send).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "New epic from these" })).toHaveAttribute(
-    "aria-disabled",
-    "true"
-  );
-  expect(create.mock.calls.length).toBe(1);
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-test("a possible duplicate offers an explicit force choice rather than forcing the first create", async () => {
-  const user = userEvent.setup();
-  const calls: CreateIssueInput[] = [];
-  const create = spyOn(api, "createIssue").mockImplementation(async (input) => {
-    calls.push(input);
-    if (!input.force)
-      throw new ApiError(409, {
-        code: "POSSIBLE_DUPLICATE",
-        error: "Possible duplicate of CORE-9",
-      });
-    return savedIssue("CORE-9");
-  });
-  const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1"));
-  const named = nameTheEpic(user, "Existing epic");
-  table([issue("CORE-1")]);
-  restores.push(() => {
-    create.mockRestore();
-    send.mockRestore();
-  });
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  await named;
-  expect((await screen.findByRole("alert")).textContent).toContain("CORE-9");
-  await user.click(screen.getByRole("button", { name: "Create anyway" }));
-  await waitFor(() =>
-    expect(
-      within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
-    ).toContain("Made the epic")
-  );
-  expect(calls.map((input) => input.force)).toEqual([undefined, true]);
-});
-
-test("Create anyway is held, not disabled, while another table action runs, and takes the press after it", async () => {
-  const user = userEvent.setup();
-  const saved = Promise.withResolvers<Issue>();
-  const patch = answerIssuePatches().mockImplementation(() => saved.promise);
-  const create = spyOn(api, "createIssue").mockRejectedValue(
-    new ApiError(409, { code: "POSSIBLE_DUPLICATE", error: "Possible duplicate of CORE-9" })
-  );
-  restores.push(() => {
-    create.mockRestore();
-    patch.mockRestore();
-  });
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Platform" }),
-      issue("CORE-2", { parent: "CORE-1" }),
-    ],
-    "?group=epic"
-  );
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  await nameTheEpic(user, "Existing epic");
-  const anyway = await screen.findByRole<HTMLButtonElement>("button", { name: "Create anyway" });
-  await user.click(screen.getByRole("button", { name: "Epic actions" }));
-  await user.click(screen.getByRole("button", { name: "Rename" }));
-  await nameTheEpic(user, "Payments");
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-
-  expect(heldNotDisabled(anyway, "Create anyway")).toBe(true);
-  act(() => anyway.focus());
-  await user.keyboard("{Enter}");
-  await user.click(anyway);
-  expect(anyway).toHaveFocus();
-  expect(create).toHaveBeenCalledTimes(1);
-
-  await act(async () => saved.resolve(savedIssue("CORE-1")));
-  await waitFor(() => expect(anyway).not.toHaveAttribute("aria-disabled"));
-  await user.keyboard("{Enter}");
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-});
-
-test("the epic name dialog refuses an empty name, says why on its submit, and takes one once it is typed", async () => {
-  const user = userEvent.setup();
-  const create = spyOn(api, "createIssue").mockRejectedValue(
-    new ApiError(409, { code: "POSSIBLE_DUPLICATE", error: "Possible duplicate of CORE-9" })
-  );
-  restores.push(() => create.mockRestore());
-  table([issue("CORE-1")]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  const dialog = await screen.findByRole("dialog", { name: /epic/i });
-  const name = within(dialog).getByRole("textbox", { name: "Name" });
-  const submit = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Create epic" });
-  expect(name).toHaveFocus();
-  await user.keyboard("  {Enter}");
-  expect(heldNotDisabled(submit, "Create epic")).toBe(true);
-  expect(submit).toHaveAccessibleDescription("Type a name first.");
-  expect(submit).toHaveAttribute("title", "Type a name first.");
-  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
-  await user.tab();
-  expect(cancel).toHaveFocus();
-  await user.tab();
-  expect(name).toHaveFocus();
-  await user.tab({ shift: true });
-  expect(cancel).toHaveFocus();
-  await user.click(submit);
-  expect(submit).toHaveFocus();
-  await user.keyboard("{Enter}");
-  expect(submit).toHaveFocus();
-  expect(create).not.toHaveBeenCalled();
-
-  await user.type(name, "Billing");
-  expect(submit).not.toHaveAttribute("aria-disabled");
-  expect(submit).not.toHaveAttribute("title");
-  await user.tab();
-  await user.tab();
-  expect(submit).toHaveFocus();
-  await user.click(name);
-  await user.keyboard("{Enter}");
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-});
-
-test("Merge… is refused and says why until an epic is picked, and then asks", async () => {
-  const user = userEvent.setup();
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1" }),
-    ],
-    "?group=epic"
-  );
-  const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-  if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
-  const merge = screen.getByRole<HTMLButtonElement>("button", { name: "Merge…" });
-  expect(heldNotDisabled(merge, "Merge…")).toBe(true);
-  expect(merge).toHaveAccessibleDescription("Choose an epic first.");
-  expect(merge).toHaveAttribute("title", "Choose an epic first.");
-  act(() => merge.focus());
-  await user.keyboard("{Enter}");
-  await user.click(merge);
-  expect(merge).toHaveFocus();
-  expect(screen.queryByRole("dialog", { name: "Merge this epic?" })).toBeNull();
-  const into = screen.getByRole("button", { name: pickNamed("Merge into another epic") });
-  await user.tab({ shift: true });
-  expect(into).toHaveFocus();
-  expect(merge.tabIndex).toBe(-1);
-
-  await user.click(into);
-  await user.click(screen.getByRole("option", { name: "Target" }));
-  expect(merge).not.toHaveAttribute("aria-disabled");
-  expect(merge).not.toHaveAttribute("title");
-  act(() => into.focus());
-  await user.tab();
-  expect(merge).toHaveFocus();
-  await user.click(merge);
-  expect(await screen.findByRole("dialog", { name: "Merge this epic?" })).toBeInTheDocument();
-});
-
-test("a stopped epic creation retries its committed request under the same key", async () => {
-  const user = userEvent.setup();
-  const rows = [issue("CORE-1")];
-  const created = new Map<string, Issue>();
-  const keys: string[] = [];
-  let stopped = false;
-  const create = spyOn(api, "createIssue").mockImplementation(async (input, bounds) => {
-    keys.push(bounds.key);
-    bounds.sent?.({ method: "POST", path: "/api/v1/issues", body: input });
-    if (!created.has(bounds.key)) {
-      const epic = savedIssue("CORE-9");
-      created.set(bounds.key, epic);
-      rows.push({ ...issue(epic.key), ...epic });
-    }
-    if (!stopped) {
-      stopped = true;
-      throw new SendStoppedError();
-    }
-    return created.get(bounds.key) as Issue;
-  });
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    const row = rows.find((value) => request.path.endsWith(value.key));
-    if (!row) throw new Error("Missing issue");
-    Object.assign(row, request.body);
-    return { ...savedIssue(row.key), ...row } as never;
-  });
-  const named = nameTheEpic(user, "Committed once");
-  restores.push(() => {
-    create.mockRestore();
-    send.mockRestore();
-  });
-  const { client } = table(rows);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  await named;
-  await screen.findByRole("alert");
-  const refused = writesOf(client)
-    .rows()
-    .find((write) => write.status === "refused");
-  expect(refused).toBeDefined();
-  if (!refused) throw new Error("The stopped creation was dropped");
-  writesOf(client).retry(refused.id);
-  await waitFor(() => expect(keys).toHaveLength(2));
-  expect(keys[1]).toBe(keys[0]);
-  expect(created.size).toBe(1);
-  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-  const recovery = screen.getByRole("region", { name: "Interrupted table action" });
-  expect(recovery.textContent).toContain("not yet adopted");
-  await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() => expect(rows[0]?.parent).toBe("CORE-9"));
-  await waitFor(() =>
-    expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull()
-  );
 });
 
 // If this test fails because it is brittle, delete it.
@@ -687,34 +530,30 @@ test("Title and Columns popovers allow internal Tab, dismiss on an outside press
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
-test("a partially refused batch keeps selection and identifies the writes already saved", async () => {
+test("Start next refused after its first step keeps the selection, marks the issue that moved, and says which did not in Dispatch's words", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send")
-    .mockResolvedValueOnce(savedIssue("CORE-1"))
-    .mockRejectedValueOnce(new ApiError(403, { error: "refused", code: "FORBIDDEN" }));
-  table([issue("CORE-1"), issue("CORE-2")]);
+    .mockResolvedValueOnce(savedIssue("CORE-3"))
+    .mockRejectedValueOnce(
+      new ApiError(403, { error: "Moves are closed for CORE.", code: "FORBIDDEN" })
+    );
   restores.push(() => send.mockRestore());
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("button", { name: "Take out of epic" }));
-  expect((await screen.findByRole("alert")).textContent).toContain("1 of 2 changes saved.");
-  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeChecked();
-  expect(screen.getByRole("row", { name: "CORE-1 Work CORE-1" }).getAttribute("data-moved")).toBe(
+  table(queuedIssues(3));
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+  await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
+  await user.click(barStartNext());
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Did not move up: CORE-2. Changes not saved: CORE-2. Moves are closed for CORE. Retry it in Pending changes."
+  );
+  for (const key of ["CORE-2", "CORE-3"])
+    expect(screen.getByRole("checkbox", { name: `Select ${key}` })).toBeChecked();
+  expect(screen.getByRole("row", { name: "CORE-3 Work CORE-3" })).toHaveAttribute(
+    "data-moved",
     "true"
   );
-});
-
-test("a refused change's notice says the refusal in Dispatch's words, without the error's name", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockRejectedValue(
-    new ApiError(403, { error: "Moves are closed for CORE.", code: "FORBIDDEN" })
-  );
-  restores.push(() => send.mockRestore());
-  table([issue("CORE-1")]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("button", { name: "Take out of epic" }));
-  expect((await screen.findByRole("alert")).textContent).toBe(
-    "0 of 1 changes saved. Changes not saved: CORE-1. Moves are closed for CORE. Retry each failed change in Pending changes."
+  expect(screen.getByRole("row", { name: "CORE-2 Work CORE-2" })).not.toHaveAttribute(
+    "data-moved",
+    "true"
   );
 });
 
@@ -728,7 +567,9 @@ test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", 
   await user.click(screen.getByRole("button", { name: "Filter" }));
   for (const name of ["Needs you", "Unread", "Unclaimed"]) {
     await waitFor(() =>
-      expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("false")
+      expect(
+        screen.getByRole("button", { name: `Filter by ${name.toLowerCase()}` }).textContent
+      ).toBe(`${name}Any`)
     );
   }
 });
@@ -775,106 +616,44 @@ test("the closed issues arriving keeps the cells already drawn", async () => {
   expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBe(select);
 });
 
-test("an epic's Start all includes queued siblings hidden by a priority filter", async () => {
-  const user = userEvent.setup();
-  const written: string[] = [];
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    const key = request.path.split("/").at(-1) ?? "";
-    written.push(key);
-    return savedIssue(key) as never;
-  });
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"] }),
-      issue("CORE-2", { parent: "CORE-1", priority: 0, labels: ["legion"] }),
-      issue("CORE-3", { parent: "CORE-1", priority: 1, labels: ["legion"] }),
-      issue("CORE-9", { labels: ["legion"], rank: "0" }),
-    ],
-    "?group=epic&f.priority=0"
-  );
-  restores.push(() => send.mockRestore());
-  await user.click(await screen.findByRole("button", { name: "Epic actions" }));
-  await user.click(screen.getByRole("button", { name: "Start all its queued issues next" }));
-  await waitFor(() => expect(new Set(written)).toEqual(new Set(["CORE-2", "CORE-3"])));
-});
-
-test("a refused bulk operation retries independently while the other operations land", async () => {
+test("a refused change of a dismissed Start next, retried in Pending changes, says all changes are saved", async () => {
   const user = userEvent.setup();
   const sent: string[] = [];
-  let refused = false;
   const send = spyOn(api, "send").mockImplementation(async (request) => {
     const key = request.path.split("/").at(-1) ?? "";
     sent.push(key);
-    if (key === "CORE-2" && !refused) {
-      refused = true;
-      throw new ApiError(403, { error: "refused", code: "FORBIDDEN" });
-    }
+    if (sent.length === 1) throw new ApiError(403, { error: "refused", code: "FORBIDDEN" });
     return savedIssue(key) as never;
   });
   restores.push(() => send.mockRestore());
-  const { client, listing } = table([issue("CORE-1"), issue("CORE-2"), issue("CORE-3")]);
-  await screen.findByRole("checkbox", { name: "Select CORE-1" });
-  for (const key of ["CORE-1", "CORE-2", "CORE-3"])
-    await user.click(screen.getByRole("checkbox", { name: `Select ${key}` }));
-  const before = listing.mock.calls.length;
-  await user.click(screen.getByRole("button", { name: "Take out of epic" }));
+  const { client } = table(queuedIssues(2));
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+  await user.click(barStartNext());
   await screen.findByRole("alert");
-  expect(sent).toEqual(["CORE-1", "CORE-2", "CORE-3"]);
-  expect(
-    writesOf(client)
-      .rows()
-      .map((write) => write.label)
-  ).toEqual(["Update CORE-2 from the issues table"]);
-  expect(listing.mock.calls.length - before).toBe(1);
-  const retry = writesOf(client)
-    .rows()
-    .find((write) => write.status === "refused");
-  if (!retry) throw new Error("The refused operation was lost");
-  writesOf(client).retry(retry.id);
-  await waitFor(() => expect(sent).toEqual(["CORE-1", "CORE-2", "CORE-3", "CORE-2"]));
+  await user.click(
+    within(await screen.findByRole("region", { name: "Interrupted table action" })).getByRole(
+      "button",
+      { name: "Dismiss" }
+    )
+  );
+  const [refused] = writesOf(client).rows();
+  if (refused === undefined) throw new Error("The refused change was lost");
+  expect(refused.label).toBe("Update CORE-2 from the issues table");
+  writesOf(client).retry(refused.id);
+  await waitFor(() => expect(sent).toEqual(["CORE-2", "CORE-2"]));
   await waitFor(() => expect(writesOf(client).rows()).toHaveLength(0));
-  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-  expect(
-    within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
-  ).toContain("All changes saved");
-});
-
-test("a live unseen ancestor keeps the same scroll box and marks unknown ancestry on failure", async () => {
-  const read = Promise.withResolvers<IssueDetails>();
-  const get = spyOn(api, "getIssue").mockReturnValue(read.promise);
-  restores.push(() => get.mockRestore());
-  const { client } = table([issue("CORE-1")]);
-  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  const box = screen.getByTestId("issues-table-scroll");
-  box.scrollTop = 200;
-  box.scrollLeft = 300;
-  act(() => {
-    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
-      issue("CORE-1", { parent: "CORE-9" }),
-    ]);
-  });
-  await waitFor(() => expect(get).toHaveBeenCalled());
-  expect(screen.getByTestId("issues-table-scroll")).toBe(box);
-  expect(box.scrollTop).toBe(200);
-  read.reject(new Error("ancestor unreachable"));
-  await screen.findByText("Unknown epic");
-  expect(screen.getByTestId("issues-table-scroll")).toBe(box);
-  expect(box.scrollLeft).toBe(300);
+  await noticeOnceDone("All changes saved.");
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test.each([
   ["a refresh of the issues", "with"],
   ["a refresh of the issues", "without"],
-  ["the epics above them", "with"],
-  ["the epics above them", "without"],
   ["the first read of the issues", "with"],
   ["the first read of the issues", "without"],
 ] as const)(
   "Retry of %s that failed hands the focus on in the table, %s a connection",
   async (failed, connection) => {
-    const parent = failed === "the epics above them" ? "CORE-9" : undefined;
-    const get = spyOn(api, "getIssue").mockRejectedValue(new Error("unreachable"));
-    restores.push(() => get.mockRestore());
     const online = onlineManager.isOnline();
     const stopFocusFixup = emulateChromiumFocusFixup();
     const { client, listing } = table([issue("CORE-1")], "", {
@@ -889,18 +668,10 @@ test.each([
         await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
         listing.mockRejectedValue(new Error("unreachable"));
         await act(() => client.refetchQueries());
-      } else if (parent !== undefined) {
-        await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-        act(() => {
-          client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
-            issue("CORE-1", { parent }),
-          ]);
-        });
       }
       const retry = await screen.findByRole("button", { name: /^Retry/ });
       const answer = Promise.withResolvers<void>();
       listing.mockImplementation(() => answer.promise.then(() => [issue("CORE-1")]));
-      get.mockImplementation((key) => answer.promise.then(() => savedIssue(key) as never));
       act(() => {
         retry.focus();
         onlineManager.setOnline(connection === "with");
@@ -932,30 +703,6 @@ test("a late Done listing applies the requested URL page instead of clamping it 
   );
   await screen.findByRole("row", { name: "CORE-52 Work CORE-52" });
   expect(screen.getByText("Page 3 of 4")).toBeDefined();
-});
-
-test("parent-changing actions skip closed selections and New epic refuses an all-closed selection", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1"));
-  const create = spyOn(api, "createIssue").mockRejectedValue(new Error("Unexpected create"));
-  restores.push(() => {
-    send.mockRestore();
-    create.mockRestore();
-  });
-  table([issue("CORE-1"), issue("CORE-2", { status: "done" })], "?nofilter=1");
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("button", { name: "Take out of epic" }));
-  await screen.findByText(/Skipped 1 closed issue/);
-  expect(send.mock.calls.map(([request]) => request.path)).toEqual(["/api/v1/issues/CORE-1"]);
-  await waitFor(() => expect(screen.queryByRole("toolbar")).toBeNull());
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "Select at least one open issue"
-  );
-  expect(create).not.toHaveBeenCalled();
-  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("created-by sessions use their live name and state, and a null creator is Unknown", async () => {
@@ -1035,65 +782,6 @@ test("the Legion queue puts an issue with no created_at after one of the same ra
   expect(within(older).getByText("#2")).toBeDefined();
 });
 
-test("a refused merge move leaves the source open and does not post the close reason", async () => {
-  const user = userEvent.setup();
-  const requests: { path: string; body: unknown }[] = [];
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    requests.push({ path: request.path, body: request.body });
-    if (request.path.endsWith("CORE-3")) throw new ApiError(403, { error: "Move refused" });
-    return savedIssue("CORE-4") as never;
-  });
-  const message = spyOn(api, "createMessage").mockRejectedValue(
-    new Error("Unexpected close reason")
-  );
-  restores.push(() => {
-    send.mockRestore();
-    message.mockRestore();
-  });
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1" }),
-      issue("CORE-4", { parent: "CORE-1" }),
-    ],
-    "?group=epic"
-  );
-  const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-  if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
-  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
-  await user.click(screen.getByRole("option", { name: "Target" }));
-  await user.click(screen.getByRole("button", { name: "Merge…" }));
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: /^Merge$/,
-    })
-  );
-  expect((await screen.findByRole("alert")).textContent).toContain("CORE-3");
-  expect(requests.map(({ path }) => path)).toEqual([
-    "/api/v1/issues/CORE-1/status-change",
-    "/api/v1/issues/CORE-3",
-    "/api/v1/issues/CORE-4",
-  ]);
-  expect(message).not.toHaveBeenCalled();
-});
-
-test("ancestor reads have one retry policy rather than multiplying inner and outer retries", async () => {
-  const get = spyOn(api, "getIssue").mockRejectedValue(new Error("Unavailable ancestor"));
-  restores.push(() => get.mockRestore());
-  const { client } = table([issue("CORE-1")]);
-  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  client.setDefaultOptions({ queries: { retry: 2, retryDelay: 1 } });
-  act(() => {
-    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
-      issue("CORE-1", { parent: "CORE-9" }),
-    ]);
-  });
-  await screen.findByText(/Could not load 1 ancestor;/);
-  expect(get.mock.calls.length).toBe(3);
-});
-
 test("Start next stops at a refused predecessor and names every issue that did not move up", async () => {
   const user = userEvent.setup();
   const sent: string[] = [];
@@ -1117,120 +805,33 @@ test("Start next stops at a refused predecessor and names every issue that did n
   expect(writesOf(client).rows()).toHaveLength(1);
 });
 
-const stoppedStep = (key: string) =>
-  stoppedWriteNote(`the change to ${key}`, "saved", {
-    method: "PATCH",
-    stopped: new SendStoppedError(),
-  });
+const stoppedStep = (key: string, stopped: Error) =>
+  stoppedWriteNote(`the change to ${key}`, "saved", { method: "PATCH", stopped });
 
 // If this test fails because it is brittle, delete it.
-test("Start next names a stopped step as unconfirmed, not as an issue that did not move up", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockRejectedValue(new SendStoppedError());
-  restores.push(() => send.mockRestore());
-  table([
-    issue("CORE-1", { labels: ["legion"], rank: "A" }),
-    issue("CORE-2", { labels: ["legion"], rank: "B" }),
-    issue("CORE-3", { labels: ["legion"], rank: "C" }),
-  ]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
-  await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" }));
-  const said = (await screen.findByRole("alert")).textContent;
-  expect(said).toContain(
-    `Did not move up: CORE-2. 0 of 1 changes saved. ${stoppedStep("CORE-3")} Retry each failed change in Pending changes.`
-  );
-  expect(said).not.toContain("CORE-3, CORE-2");
-});
-
-// If this test fails because it is brittle, delete it.
-test("a merge with a stopped move says the move may have been made and the source stays open", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    if (request.path.endsWith("CORE-3")) throw new SendStoppedError();
-    return savedIssue("CORE-4") as never;
-  });
-  restores.push(() => send.mockRestore());
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1" }),
-      issue("CORE-4", { parent: "CORE-1" }),
-    ],
-    "?group=epic"
-  );
-  const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-  if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
-  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
-  await user.click(screen.getByRole("option", { name: "Target" }));
-  await user.click(screen.getByRole("button", { name: "Merge…" }));
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: /^Merge$/,
-    })
-  );
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    `The source epic CORE-1 remains open. 1 of 2 changes saved. ${stoppedStep("CORE-3")} Retry each failed change in Pending changes.`
-  );
-});
-
-test("a merge with a stopped move and one whose key ran out says each move's own Retry", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    if (request.path.endsWith("/status-change"))
-      return { issue: savedIssue("CORE-1"), changed: [] } as never;
-    throw request.path.endsWith("CORE-3") ? new SendStoppedError() : new SendExpiredError();
-  });
-  restores.push(() => send.mockRestore());
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1" }),
-      issue("CORE-4", { parent: "CORE-1" }),
-    ],
-    "?group=epic"
-  );
-  const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-  if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
-  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
-  await user.click(screen.getByRole("option", { name: "Target" }));
-  await user.click(screen.getByRole("button", { name: "Merge…" }));
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: /^Merge$/,
-    })
-  );
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "The source epic CORE-1 remains open. 0 of 2 changes saved. Dispatch has not confirmed the " +
-      "change to CORE-3: it may have been saved. Retry sends it again. If you retry within 24 " +
-      "hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new " +
-      "write, and it can be saved twice. Dispatch has not confirmed the change to CORE-4: it may " +
-      "have been saved. The first try is 24 hours old or more, so a Retry is a new write. It can " +
-      "be saved a second time if the first try was. Retry each failed change in Pending changes."
-  );
-});
-
-// If this test fails because it is brittle, delete it.
-test("a stopped epic creation says the epic may have been made, not a message's words", async () => {
-  const user = userEvent.setup();
-  const create = spyOn(api, "createIssue").mockRejectedValue(new SendStoppedError());
-  const named = nameTheEpic(user, "Committed once");
-  restores.push(() => create.mockRestore());
-  table([issue("CORE-1")]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  await named;
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    `${stoppedWriteNote("the epic “Committed once”", "made", {
-      method: "POST",
-      stopped: new SendStoppedError(),
-    })} Retry it in Pending changes.`
-  );
-});
+test.each(lateEndings)(
+  "Start next names a step %s as unconfirmed, not as an issue that did not move up",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockRejectedValue(stopped);
+    restores.push(() => send.mockRestore());
+    table([
+      issue("CORE-1", { labels: ["legion"], rank: "A" }),
+      issue("CORE-2", { labels: ["legion"], rank: "B" }),
+      issue("CORE-3", { labels: ["legion"], rank: "C" }),
+    ]);
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
+    await user.click(
+      within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+    );
+    const said = (await screen.findByRole("alert")).textContent;
+    expect(said).toContain(
+      `Did not move up: CORE-2. ${stoppedStep("CORE-3", stopped)} Retry it in Pending changes.`
+    );
+    expect(said).not.toContain("CORE-3, CORE-2");
+  }
+);
 
 test("x selects the focused issue and the bar is told, in the order the table lists them", async () => {
   const user = userEvent.setup();
@@ -1283,7 +884,7 @@ test("the List's bar gone with the focus after the issue marked last left the li
     async (request) => savedIssue(request.path.split("/").at(-1) ?? "") as never
   );
   restores.push(() => send.mockRestore());
-  const issues = Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 1}`));
+  const issues = queuedIssues(20);
   table(issues);
   await screen.findByRole("checkbox", { name: "Select CORE-20" });
   const order = [...document.querySelectorAll("[data-issue-row]")].map(
@@ -1293,11 +894,7 @@ test("the List's bar gone with the focus after the issue marked last left the li
   restores.push(layRowsOut("[data-issue-row]", 9));
   await user.click(screen.getByRole("checkbox", { name: `Select ${marked}` }));
   await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
-  act(() =>
-    within(screen.getByRole("toolbar", { name: "Selected issues" }))
-      .getByRole("button", { name: "Take out of epic" })
-      .focus()
-  );
+  act(() => barStartNext().focus());
   const moves = watchMoves();
   restores.push(moves.restore);
   issues.splice(0, issues.length, ...issues.filter(({ key }) => key !== marked && key !== last));
@@ -1351,18 +948,11 @@ function layTableOut(): () => void {
   };
 }
 
-function epicRows() {
-  const rows = [
-    issue("CORE-1", { labels: ["epic"], title: "Table epic" }),
-    ...Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 2}`, { parent: "CORE-1" })),
-  ];
+function rowsLegionStarts() {
+  const rows = queuedIssues(20);
   const send = spyOn(api, "send").mockImplementation(async (request) => {
     const key = request.path.split("/").at(-1) ?? "";
-    rows.splice(
-      rows.findIndex((row) => row.key === key),
-      1,
-      issue(key)
-    );
+    rewrite(rows, key, { status: "in_progress" });
     return savedIssue(key) as never;
   });
   restores.push(() => send.mockRestore());
@@ -1377,47 +967,37 @@ function scrollFiveRowsDown(): { box: HTMLElement; order: string[] } {
   return { box, order: drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "") };
 }
 
-test("a bulk action whose list read takes rows out of the view above the row in hand leaves the box's scrollTop as it was, and the rows below move up", async () => {
+test("Start next whose list read takes rows out of the view above the row in hand leaves the box's scrollTop as it was, and the rows below move up", async () => {
   const user = userEvent.setup();
-  const rows = epicRows();
-  table(rows, `?f.epic=${encodeURIComponent("CORE-1 · Table epic")}`);
-  await screen.findByRole("checkbox", { name: "Select CORE-21" });
+  table(rowsLegionStarts(), "?status=todo");
+  await screen.findByRole("checkbox", { name: "Select CORE-20" });
   const { box, order } = scrollFiveRowsDown();
   const [first, second, next] = order.slice(6, 9) as [string, string, string];
   const place = rowTop(first);
   await user.click(screen.getByRole("checkbox", { name: `Select ${first}` }));
   await user.click(screen.getByRole("checkbox", { name: `Select ${second}` }));
-  await user.click(
-    within(screen.getByRole("toolbar", { name: "Selected issues" })).getByRole("button", {
-      name: "Take out of epic",
-    })
-  );
+  await user.click(barStartNext());
   await waitFor(() => expect(rowTop(first)).toBeUndefined());
   expect(rowTop(second)).toBeUndefined();
   expect(box.scrollTop).toBe(5 * TABLE_ROW_PX);
   expect(rowTop(next)).toBe(place);
 });
 
-test("Take out of epic whose issues stay listed keeps the bar held until the list read again settles, then focuses the checkbox of the issue marked last", async () => {
+test("Start next whose issues stay listed keeps the bar held until the list read again settles, then focuses the checkbox of the issue marked last", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
     async (request) => savedIssue(request.path.split("/").at(-1) ?? "") as never
   );
   restores.push(() => send.mockRestore());
-  const epic = issue("CORE-1", { labels: ["epic"], title: "Table epic" });
-  const { listing } = table(
-    [epic, issue("CORE-2", { parent: "CORE-1" }), issue("CORE-3", { parent: "CORE-1" })],
-    "",
-    { inMain: true }
-  );
+  const rows = queuedIssues(3);
+  const { listing } = table(rows, "", { inMain: true });
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
   const reread = Promise.withResolvers<IssueSummary[]>();
   const reads = listing.mock.calls.length;
   listing.mockImplementation(() => reread.promise);
-  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
-  const takeOut = within(bar).getByRole("button", { name: "Take out of epic" });
-  act(() => takeOut.focus());
+  const start = barStartNext();
+  act(() => start.focus());
   await user.keyboard("{Enter}");
   await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
@@ -1425,9 +1005,11 @@ test("Take out of epic whose issues stay listed keeps the bar held until the lis
   expect(
     screen.queryByRole("toolbar", { name: "Selected issues" })?.textContent ?? "no bar"
   ).toContain("2 selected");
-  expect(takeOut.getAttribute("aria-disabled")).toBe("true");
-  expect(focusedName()).toBe("Take out of epic");
-  await act(async () => reread.resolve([epic, issue("CORE-2"), issue("CORE-3")]));
+  expect(start.getAttribute("aria-disabled")).toBe("true");
+  expect(focusedName()).toBe("Start next");
+  rewrite(rows, "CORE-2", { rank: "000" });
+  rewrite(rows, "CORE-3", { rank: "0005" });
+  await act(async () => reread.resolve(rows));
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
   await waitFor(() => expect(focusedName()).toBe("Select CORE-2"));
   await afterFrameAndTasks();
@@ -1462,48 +1044,63 @@ function pressAtBarOn(
   return heard;
 }
 
-async function askedToReopen(user: UserEvent) {
-  const sent = answerEpicWrites([epicIssue("CORE-99", "Platform", "done")]);
-  const issues = [
-    ...Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 1}`)),
-    issue("CORE-99", { labels: ["epic"], status: "backlog", title: "Platform" }),
-  ];
-  const { client, listing } = table(issues, "", { inMain: true });
-  await screen.findByRole("checkbox", { name: "Select CORE-20" });
-  const order = [...document.querySelectorAll("[data-issue-row]")].map(
-    (row) => row.getAttribute("data-issue-row") ?? ""
-  );
-  const [last = "", marked = "", next = ""] = order.slice(11, 14);
-  expect([last, marked, next].includes("CORE-99")).toBe(false);
-  restores.push(layRowsOut("[data-issue-row]", 9));
-  await user.click(screen.getByRole("checkbox", { name: `Select ${marked}` }));
-  await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
-  await pick(user, "Move to epic", "Platform");
-  await closeOncePicked(user, client, issues, "CORE-99", "Platform");
-  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
-  await user.click(screen.getByRole("button", { name: "Move" }));
-  const asked = await screen.findByRole("dialog", { name: "Reopen CORE-99 too?" });
-  return { asked, bar, issues, last, listing, marked, next, sent };
-}
-
 // If this test fails because it is brittle, delete it.
-test("Move to epic confirmed in its question hands the focus to the row now at the marked rows' place, never to the body", async () => {
+test("Start next confirmed in its question hands the focus to the row now at the place of the row marked last, never to the body", async () => {
   const user = userEvent.setup();
-  const { asked, bar, issues, last, listing, marked, next, sent } = await askedToReopen(user);
+  const writes = answerIssuePatches().mockImplementation(async (key) => savedIssue(key));
+  const issues = [
+    issue("CORE-0", { labels: ["legion"], priority: 0, rank: "000" }),
+    ...queuedIssues(30).map((row) => ({ ...row, priority: 1, resolved_priority: 1 })),
+  ];
+  const { listing } = table(issues, "?f.priority=1&size=25", { inMain: true });
+  await screen.findByRole("checkbox", { name: "Select CORE-20" });
+  restores.push(layRowsOut("[data-issue-row]", 9));
+  await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
+  await user.click(screen.getByRole("checkbox", { name: "Select CORE-12" }));
+  await user.click(screen.getByRole("checkbox", { name: "Select CORE-12" }));
+  await user.click(screen.getByRole("button", { name: "Select all 30 matching" }));
+  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
+  await user.click(barStartNext());
+  const asked = await screen.findByRole("dialog", { name: "Start these next?" });
   const reread = Promise.withResolvers<IssueSummary[]>();
   const reads = listing.mock.calls.length;
   listing.mockImplementation(() => reread.promise);
-  const confirm = within(asked).getByRole("button", { name: "Reopen it too" });
+  const confirm = within(asked).getByRole("button", { name: "Start next" });
   const heard = pressAtBarOn("click", confirm, bar);
   await user.click(confirm);
-  await waitFor(() => expect(sent.filter(([kind]) => kind === "PATCH")).toHaveLength(2));
+  await waitFor(() => expect(writes).toHaveBeenCalledTimes(30));
   await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
-  await act(async () => reread.resolve(issues.filter(({ key }) => key !== marked && key !== last)));
+  await act(async () => reread.resolve(issues.filter(({ key }) => key !== "CORE-12")));
   await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
-  await waitFor(() => expect(focusedName()).toBe(`Select ${next}`));
+  await waitFor(() => expect(focusedName()).toBe("Select CORE-13"));
   await afterFrameAndTasks();
-  expect(focusedName()).toBe(`Select ${next}`);
+  expect(focusedName()).toBe("Select CORE-13");
   expect(heard.read).toBe(true);
+});
+
+test("opening the page's last group, whose heading then goes to the next page with its rows, hands the focus from its fold toggle to the fold toggle of the heading line before it", async () => {
+  const user = userEvent.setup();
+  const ranked = (priority: number, count: number) =>
+    Array.from({ length: count }, (_, at) =>
+      issue(`CORE-${priority * 100 + at}`, { priority, resolved_priority: priority })
+    );
+  table([...ranked(1, 22), ...ranked(2, 10), ...ranked(3, 10)], "?group=priority&size=25", {
+    inMain: true,
+  });
+  for (const fold of [
+    "Collapse P1, 22 issues",
+    "Collapse P2, 10 issues",
+    "Collapse P3, 10 issues",
+    "Expand P1, 22 issues",
+  ])
+    await user.click(await screen.findByRole("button", { name: fold }));
+  const last = screen.getByRole("button", { name: "Expand P3, 10 issues" });
+  last.focus();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(last.isConnected).toBe(false));
+  await waitFor(() => expect(focusedName()).toBe("Expand P2, 10 issues"));
+  await afterFrameAndTasks();
+  expect(focusedName()).toBe("Expand P2, 10 issues");
 });
 
 test("leaving the table clears what the bar says it will act on", async () => {
@@ -1513,88 +1110,6 @@ test("leaving the table clears what the bar says it will act on", async () => {
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
   view.unmount();
   expect(readSelectedIssues()).toEqual([]);
-});
-
-test("Rename epic hands the focus on once its write lands", async () => {
-  const user = userEvent.setup();
-  const saved = Promise.withResolvers<Issue>();
-  const patch = answerIssuePatches().mockImplementation(() => saved.promise);
-  const stopFixup = emulateChromiumFocusFixup();
-  restores.push(() => patch.mockRestore(), stopFixup);
-  const rows = [
-    issue("CORE-1", { labels: ["epic"], title: "Platform" }),
-    issue("CORE-2", { parent: "CORE-1" }),
-  ];
-  table(rows, "?group=epic", { inMain: true });
-  const actions = await screen.findByRole("button", { name: "Epic actions" });
-  await user.click(actions);
-  await user.click(screen.getByRole("button", { name: "Rename" }));
-  const dialog = await screen.findByRole("dialog", { name: "Rename the epic" });
-  const name = within(dialog).getByRole("textbox", { name: "Name" });
-  await user.clear(name);
-  await user.type(name, "Payments");
-  await user.keyboard("{Enter}");
-  await waitFor(() => expect(patch).toHaveBeenCalled());
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await afterFrameAndTasks();
-  expect(document.activeElement).toBe(actions);
-
-  const notifications = holdNotifications();
-  try {
-    rows[0] = issue("CORE-1", { labels: ["epic"], title: "Payments" });
-    await act(async () => saved.resolve({ ...savedIssue("CORE-1"), ...rows[0] }));
-    await afterFrameAndTasks();
-    notifications.tell();
-    await screen.findByRole("link", { name: "CORE-1 · Payments" });
-  } finally {
-    notifications.tell();
-  }
-  await afterFrameAndTasks();
-  expect(actions).not.toBeInTheDocument();
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Epic actions" }));
-});
-
-test("Rename epic submitted in its dialog hands the focus on when its write lands past the press's bound", async () => {
-  jest.useFakeTimers();
-  try {
-    const saved = Promise.withResolvers<Issue>();
-    const patch = answerIssuePatches().mockImplementation(() => saved.promise);
-    const stopFixup = emulateChromiumFocusFixup();
-    restores.push(() => patch.mockRestore(), stopFixup);
-    const rows = [
-      issue("CORE-1", { labels: ["epic"], title: "Platform" }),
-      issue("CORE-2", { parent: "CORE-1" }),
-    ];
-    table(rows, "?group=epic", { inMain: true });
-    const user = userOnFakeClock();
-    await tick(100);
-    const actions = screen.getByRole("button", { name: "Epic actions" });
-    act(() => actions.focus());
-    await user.keyboard("{Enter}");
-    act(() => screen.getByRole("button", { name: "Rename" }).focus());
-    await user.keyboard("{Enter}");
-    const dialog = screen.getByRole("dialog", { name: "Rename the epic" });
-    const name = within(dialog).getByRole("textbox", { name: "Name" });
-    act(() => name.focus());
-    await user.clear(name);
-    await user.type(name, "Payments");
-    await user.keyboard("{Enter}");
-    expect(patch).toHaveBeenCalledWith("CORE-1", { title: "Payments" }, expect.anything());
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(actions);
-    await tick(SEND_DEADLINE_MS + REQUEST_DEADLINE_MS + 10_000, 5_000);
-    rows[0] = issue("CORE-1", { labels: ["epic"], title: "Payments" });
-    await act(async () => saved.resolve({ ...savedIssue("CORE-1"), ...rows[0] }));
-    await tick(2_000);
-    expect(screen.getByRole("link", { name: "CORE-1 · Payments" })).toBeInTheDocument();
-    expect(actions).not.toBeInTheDocument();
-    expect(
-      document.activeElement === screen.getByRole("button", { name: "Epic actions" }),
-      `Focus was ${focusedName()}`
-    ).toBe(true);
-  } finally {
-    realClock();
-  }
 });
 
 test("the status bar has no Done cell while closed issues are unloaded", async () => {
@@ -1781,14 +1296,16 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   };
   table([issue("CORE-1", { claim: held }), issue("CORE-2")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  await user.click(screen.getByRole("button", { name: "Filter" }));
-  await user.click(screen.getByRole("button", { name: "Unclaimed" }));
+  await setFlag(user, "Unclaimed", "Only");
   await waitFor(() =>
     expect(screen.getByTestId("route-search").textContent).toContain("unclaimed=1")
   );
   await waitFor(() => expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull());
   expect(screen.getByRole("row", { name: "CORE-2 Work CORE-2" })).toBeDefined();
-  expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Filter by unclaimed" }).textContent).toBe(
+    "UnclaimedOnly"
+  );
+  expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
 });
 
 test("an open Unclaimed filter follows claim and registry heartbeats in either order", async () => {
@@ -1949,20 +1466,6 @@ test("with Nobody or lapsed picked, no header filter draws a count while the age
   expect(await headerOptions(user, "Claimed by")).toContain("Nobody or lapsed, 2 issues");
 });
 
-test("an open epic is an ordinary row, and a group heading only when grouped by Epic", async () => {
-  const user = userEvent.setup();
-  table([
-    issue("CORE-1", { labels: ["epic"], title: "Platform" }),
-    issue("CORE-2", { parent: "CORE-1" }),
-  ]);
-  await screen.findByRole("row", { name: "CORE-1 Platform" });
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-1" }));
-  expect(readSelectedIssues()).toEqual(["CORE-1"]);
-  await groupRowsBy(user, "Epic");
-  await waitFor(() => expect(screen.queryByRole("row", { name: "CORE-1 Platform" })).toBeNull());
-  expect(screen.getByRole("link", { name: "CORE-1 · Platform" })).toBeDefined();
-});
-
 test("Start next says so when every queued row selected already starts next", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockRejectedValue(new Error("Unexpected rank write"));
@@ -1977,35 +1480,6 @@ test("Start next says so when every queued row selected already starts next", as
     ).toContain("already start next")
   );
   expect(send).not.toHaveBeenCalled();
-});
-
-test("a bulk action keeps at most eight writes in flight", async () => {
-  const user = userEvent.setup();
-  const gates: (() => void)[] = [];
-  let running = 0;
-  let peak = 0;
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    running += 1;
-    peak = Math.max(peak, running);
-    const gate = Promise.withResolvers<void>();
-    gates.push(gate.resolve);
-    await gate.promise;
-    running -= 1;
-    return savedIssue(request.path.split("/").at(-1) ?? "CORE-1") as never;
-  });
-  restores.push(() => send.mockRestore());
-  const keys = Array.from({ length: 20 }, (_, index) => `CORE-${index + 1}`);
-  table(keys.map((key) => issue(key, { parent: null })));
-  await screen.findByRole("checkbox", { name: "Select CORE-1" });
-  await user.click(screen.getByRole("checkbox", { name: "Select every row on this page" }));
-  await user.click(screen.getByRole("button", { name: "Take out of epic" }));
-  await waitFor(() => expect(gates.length).toBe(8));
-  for (let index = 0; index < keys.length; index += 1) {
-    await waitFor(() => expect(gates.length).toBeGreaterThan(index));
-    gates[index]?.();
-  }
-  await waitFor(() => expect(send.mock.calls.length).toBe(keys.length));
-  expect(peak).toBeLessThanOrEqual(8);
 });
 
 function onLocalStorage<Name extends "getItem" | "setItem">(
@@ -2048,48 +1522,6 @@ test("a browser that refuses storage still renders the table and runs an action"
       within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
     ).toContain("now starts next")
   );
-});
-
-test("an epic left with no children is still a row while grouped by epic", async () => {
-  const user = userEvent.setup();
-  const rows = [
-    issue("CORE-1", { labels: ["epic"], title: "Source" }),
-    issue("CORE-2", { parent: "CORE-1" }),
-  ];
-  const send = spyOn(api, "send").mockImplementation(async () => {
-    rows[1] = issue("CORE-2");
-    return savedIssue("CORE-2") as never;
-  });
-  restores.push(() => send.mockRestore());
-  table(rows, "?group=epic");
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("button", { name: "Take out of epic" }));
-  const row = await screen.findByRole("row", { name: "CORE-1 Source" });
-  expect(within(row).getByRole("checkbox", { name: "Select CORE-1" })).toBeDefined();
-});
-
-test("an epic whose children a status filter hides keeps its own row while grouped by epic", async () => {
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], status: "triage", title: "Telemetry rollout" }),
-      issue("CORE-2", { parent: "CORE-1", status: "todo", title: "Wire the exporter" }),
-    ],
-    "?group=epic&status=triage"
-  );
-  expect(await screen.findByRole("row", { name: "CORE-1 Telemetry rollout" })).toBeDefined();
-  expect(screen.queryByRole("row", { name: "CORE-2 Wire the exporter" })).toBeNull();
-});
-
-test("a Labels filter of epic shows the epics while grouped by epic", async () => {
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Telemetry rollout" }),
-      issue("CORE-2", { parent: "CORE-1", title: "Wire the exporter" }),
-    ],
-    "?group=epic&label=epic&nofilter=1"
-  );
-  expect(await screen.findByRole("row", { name: "CORE-1 Telemetry rollout" })).toBeDefined();
-  expect(screen.queryByRole("row", { name: "CORE-2 Wire the exporter" })).toBeNull();
 });
 
 function headings(): string[] {
@@ -2182,92 +1614,6 @@ test.each([
   }
 );
 
-test("Start all its queued issues next moves the epic's queued children and reports it", async () => {
-  const user = userEvent.setup();
-  const sent: { path: string; body: unknown }[] = [];
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    sent.push({ path: request.path, body: request.body });
-    return savedIssue("CORE-3") as never;
-  });
-  restores.push(() => send.mockRestore());
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Queue epic" }),
-      issue("CORE-2", { labels: ["legion"], rank: "a", title: "Ahead of the epic" }),
-      issue("CORE-3", { labels: ["legion"], parent: "CORE-1", rank: "b", title: "Behind" }),
-    ],
-    "?group=epic"
-  );
-  const heading = (await screen.findByRole("link", { name: "CORE-1 · Queue epic" })).closest("tr");
-  if (!heading) throw new Error("The epic has no heading row");
-  await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
-  await user.click(screen.getByRole("button", { name: "Start all its queued issues next" }));
-  await waitFor(() =>
-    expect(
-      within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
-    ).toContain("now starts next")
-  );
-  expect(sent).toEqual([{ path: "/api/v1/issues/CORE-3", body: { rank: { before: "CORE-2" } } }]);
-});
-
-test("Finish retries a refused action's writes eight at a time", async () => {
-  const user = userEvent.setup();
-  let inFlight = 0;
-  let peak = 0;
-  let refuse = true;
-  const held: (() => void)[] = [];
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    if (request.path.endsWith("/status-change"))
-      return { issue: savedIssue("CORE-98"), changed: [] } as never;
-    if (refuse) throw new ApiError(403, { error: "refused", code: "FORBIDDEN" });
-    inFlight += 1;
-    peak = Math.max(peak, inFlight);
-    const holding = Promise.withResolvers<void>();
-    held.push(holding.resolve);
-    await holding.promise;
-    inFlight -= 1;
-    return savedIssue("CORE-1") as never;
-  });
-  restores.push(() => send.mockRestore());
-  const children = Array.from({ length: 20 }, (_, index) =>
-    issue(`CORE-${index + 1}`, { parent: "CORE-98" })
-  );
-  const { client } = table(
-    [
-      issue("CORE-98", { labels: ["epic"], title: "Merge source" }),
-      issue("CORE-99", { labels: ["epic"], title: "Merge target" }),
-      ...children,
-    ],
-    "?group=epic"
-  );
-  const heading = (await screen.findByRole("link", { name: "CORE-98 · Merge source" })).closest(
-    "tr"
-  );
-  if (!heading) throw new Error("The source epic has no heading row");
-  await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
-  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
-  await user.click(screen.getByRole("option", { name: "Merge target" }));
-  await user.click(screen.getByRole("button", { name: "Merge…" }));
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: /^Merge$/,
-    })
-  );
-  await screen.findByRole("alert");
-  refuse = false;
-  expect(
-    writesOf(client)
-      .rows()
-      .filter((write) => write.status === "refused").length
-  ).toBeGreaterThan(8);
-  const interrupted = await screen.findByRole("region", { name: "Interrupted table action" });
-  await user.click(within(interrupted).getByRole("button", { name: "Finish" }));
-  await waitFor(() => expect(inFlight).toBe(8));
-  expect(peak).toBe(8);
-  for (const resolve of held.splice(0)) resolve();
-  await waitFor(() => expect(peak).toBe(8));
-});
-
 // If this test fails because it is brittle, delete it.
 test("resizing a column on a phone leaves the saved key and title widths alone", async () => {
   const user = userEvent.setup();
@@ -2299,16 +1645,23 @@ test("the List writes a reader's saved layout back under the same key in the sam
   localStorage.setItem(
     "dispatch.project-table.CORE",
     JSON.stringify({
-      sizing: { title: 360, name: 200, key: 10, status: 3000, project: 140 },
-      order: ["status", "name", "key", "status", "moved"],
-      visibility: { labels: false, name: false, key: false, updated: true, advances: true },
+      sizing: { title: 360, name: 200, epic: 240, key: 10, status: 3000, project: 140 },
+      order: ["status", "epic", "name", "key", "status", "moved"],
+      visibility: {
+        labels: false,
+        name: false,
+        epic: true,
+        key: false,
+        updated: true,
+        advances: true,
+      },
       kept: 1,
     })
   );
   table([issue("CORE-1")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(localStorage.getItem("dispatch.project-table.CORE")).toBe(
-    '{"sizing":{"title":360},"order":["status","key"],"visibility":{"updated":true,"labels":false},"kept":1}'
+    '{"sizing":{"title":360},"order":["status","key"],"visibility":{"closed":false,"updated":true,"labels":false},"kept":1}'
   );
 });
 
@@ -2354,7 +1707,6 @@ async function headerLayout(width: number): Promise<string[]> {
 
 const UNPINNED_REST = [
   "Status 148px -",
-  "Epic 220px -",
   "Assignee 180px -",
   "Created by 200px -",
   "Labels 200px -",
@@ -2395,10 +1747,10 @@ test("the List pins Select, Key and Title on a 390 px phone", async () => {
 test("a stored desktop width reaches the List's header", async () => {
   localStorage.setItem(
     "dispatch.project-table.CORE",
-    JSON.stringify({ sizing: { epic: 300, status: 50 } })
+    JSON.stringify({ sizing: { assignee: 300, status: 50 } })
   );
   const cells = await headerLayout(1400);
-  expect(cells).toContain("Epic 300px -");
+  expect(cells).toContain("Assignee 300px -");
   expect(cells).toContain("Status 148px -");
 });
 
@@ -2437,140 +1789,6 @@ test("picking Done draws no header filter count until the closed issues are read
   expect(await headerOptions(user, "Priority")).toEqual(["P1, 3 issues", "P2, 1 issue"]);
 });
 
-test("a retried Move reports in the ordinary wording while an action waits to be finished", async () => {
-  const user = userEvent.setup();
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      action: { id: "waiting", kind: "startNext", project: "CORE", keys: ["CORE-2"], writes: {} },
-    })
-  );
-  let refused = false;
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    if (!refused) {
-      refused = true;
-      throw new ApiError(403, { error: "refused", code: "FORBIDDEN" });
-    }
-    return savedIssue(request.path.split("/").at(-1) ?? "CORE-1") as never;
-  });
-  restores.push(() => send.mockRestore());
-  const { client } = table([issue("CORE-1"), issue("CORE-2", { labels: ["legion"] })]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("button", { name: "Take out of epic" }));
-  await screen.findByRole("alert");
-  const retry = writesOf(client)
-    .rows()
-    .find((write) => write.status === "refused");
-  if (!retry) throw new Error("The refused move was lost");
-  writesOf(client).retry(retry.id);
-  await waitFor(() =>
-    expect(
-      within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
-    ).toContain("All changes saved")
-  );
-  expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
-});
-
-test("a resumed merge posts no second reason when the source already holds it", async () => {
-  const user = userEvent.setup();
-  const paths: string[] = [];
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    paths.push(request.path);
-    return savedIssue("CORE-1") as never;
-  });
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([
-    { message: { body: "Merged into CORE-2 (“Target”) from the issues table." } },
-  ] as never);
-  restores.push(() => {
-    send.mockRestore();
-    messages.mockRestore();
-  });
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      action: {
-        id: "merging",
-        kind: "merge",
-        project: "CORE",
-        keys: [],
-        source: "CORE-1",
-        target: "CORE-2",
-        writes: {},
-      },
-    })
-  );
-  table([
-    issue("CORE-1", { labels: ["epic"], title: "Source" }),
-    issue("CORE-2", { labels: ["epic"], title: "Target" }),
-  ]);
-  const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
-  await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() =>
-    expect(paths).toEqual(["/api/v1/issues/CORE-1/status-change", "/api/v1/issues/CORE-1"])
-  );
-  expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
-});
-
-test("a resumed merge whose discarded reason never landed posts it before closing", async () => {
-  const user = userEvent.setup();
-  const paths: string[] = [];
-  let refuseReason = true;
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    paths.push(request.path);
-    if (refuseReason && request.path.endsWith("/messages"))
-      throw new ApiError(403, { error: "Message refused", code: "FORBIDDEN" });
-    return savedIssue("CORE-1") as never;
-  });
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
-  restores.push(() => {
-    send.mockRestore();
-    messages.mockRestore();
-  });
-  const { client } = table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], title: "Target" }),
-    ],
-    "?group=epic"
-  );
-  const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-  if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
-  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
-  await user.click(screen.getByRole("option", { name: "Target" }));
-  await user.click(screen.getByRole("button", { name: "Merge…" }));
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: /^Merge$/,
-    })
-  );
-  await screen.findByRole("alert");
-  const refused = writesOf(client)
-    .rows()
-    .find((write) => write.status === "refused");
-  if (!refused) throw new Error("The merge reason was not refused");
-  act(() => {
-    writesOf(client).discard(refused.id);
-  });
-  refuseReason = false;
-  await waitFor(() =>
-    expect(
-      JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}").action?.writes.reason
-    ).toBeUndefined()
-  );
-  const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
-  await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() =>
-    expect(paths).toEqual([
-      "/api/v1/issues/CORE-1/status-change",
-      "/api/v1/issues/CORE-1/messages",
-      "/api/v1/issues/CORE-1/status-change",
-      "/api/v1/issues/CORE-1/messages",
-      "/api/v1/issues/CORE-1",
-    ])
-  );
-});
-
 test.each(["bogus", "Done", "in-progress"])(
   "an unknown ?status=%s leaves the table standing, with the value in the filter",
   async (status) => {
@@ -2584,102 +1802,6 @@ test.each(["bogus", "Done", "in-progress"])(
     ).toBeGreaterThan(0);
   }
 );
-
-test("an arrow key on the move or merge list's trigger writes nothing", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-3") as never);
-  restores.push(() => send.mockRestore());
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1" }),
-    ],
-    "?group=epic"
-  );
-  const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-  if (!source) throw new Error("The source epic has no heading row");
-  await user.click(within(source).getByRole("button", { name: "Epic actions" }));
-  const merge = screen.getByRole("button", { name: pickNamed("Merge into another epic") });
-  merge.focus();
-  await user.keyboard("{ArrowDown}");
-  expect(merge).toHaveAttribute("aria-expanded", "true");
-  expect(send).not.toHaveBeenCalled();
-  expect(screen.queryByRole("dialog", { name: "Merge this epic?" })).toBeNull();
-  await user.keyboard("{Escape}");
-
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
-  const move = screen.getByRole("button", { name: pickNamed("Move to epic") });
-  move.focus();
-  await user.keyboard("{ArrowDown}");
-  expect(move).toHaveAttribute("aria-expanded", "true");
-  expect(send).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("option", { name: "Target" }));
-  expect(send).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: /^Move$/ }));
-  await waitFor(() => expect(send).toHaveBeenCalled());
-});
-
-function textBoxes(): Element[] {
-  return [
-    ...document.querySelectorAll('input[type="search"], input[type="text"], input:not([type])'),
-  ];
-}
-
-function listOf(box: Element): HTMLElement {
-  const id = box.getAttribute("aria-controls");
-  const list =
-    (id === null ? null : document.getElementById(id)) ??
-    box.closest('[role="listbox"], [role="dialog"], [data-anchored-panel]');
-  if (!(list instanceof HTMLElement)) throw new Error("the text box sits in no list");
-  return list;
-}
-
-function picks(list: HTMLElement, name: RegExp): HTMLElement[] {
-  return [
-    ...within(list).queryAllByRole("option", { name }),
-    ...within(list).queryAllByRole("button", { name }),
-  ];
-}
-
-test("the List's Move to epic and Merge into another epic each hold a text box that narrows the epics", async () => {
-  const user = userEvent.setup();
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], title: "Target" }),
-      issue("CORE-4", { labels: ["epic"], title: "Rollout" }),
-      issue("CORE-3", { parent: "CORE-1" }),
-    ],
-    "?group=epic"
-  );
-  const source = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-  if (!source) throw new Error("The source epic has no heading row");
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
-  for (const [name, open] of [
-    ["Move to epic", async () => undefined],
-    [
-      "Merge into another epic",
-      async () => {
-        await user.click(within(source).getByRole("button", { name: "Epic actions" }));
-      },
-    ],
-  ] as const) {
-    await open();
-    const before = new Set(textBoxes());
-    const control = screen.getByLabelText(name);
-    await user.click(control);
-    const own = textBoxes().filter((box) => !before.has(box));
-    expect(own, `${name} holds no text box of its own`).toHaveLength(1);
-    const list = listOf(own[0] as HTMLElement);
-    await user.type(own[0] as HTMLElement, "Targ");
-    await waitFor(() =>
-      expect(picks(list, /Rollout/), `"Targ" leaves Rollout in ${name}`).toHaveLength(0)
-    );
-    expect(picks(list, /Target/).length, `"Targ" takes Target out of ${name}`).toBeGreaterThan(0);
-    await user.keyboard("{Escape}");
-  }
-});
 
 test("Start next on a selection larger than the page asks first", async () => {
   const user = userEvent.setup();
@@ -3195,87 +2317,12 @@ test.each(["Finish", "Dismiss"])(
 );
 
 test.each([
-  ["renamed", { title: "Payments and billing" }],
-  ["closed", { status: "done" as const }],
-])("a resumed merge whose target was %s posts no second reason", async (_name, change) => {
-  const user = userEvent.setup();
-  const paths: string[] = [];
-  const send = spyOn(api, "send").mockImplementation(async (request) => {
-    paths.push(request.path);
-    return savedIssue("CORE-1") as never;
-  });
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([
-    { message: { body: "Merged into CORE-2 (“Payments”) from the issues table." } },
-  ] as never);
-  restores.push(() => {
-    send.mockRestore();
-    messages.mockRestore();
-  });
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      action: {
-        id: "merging",
-        kind: "merge",
-        project: "CORE",
-        keys: [],
-        source: "CORE-1",
-        target: "CORE-2",
-        reasonBody: "Merged into CORE-2 (“Payments”) from the issues table.",
-        writes: {},
-      },
-    })
-  );
-  table([
-    issue("CORE-1", { labels: ["epic"], title: "Source" }),
-    issue("CORE-2", { labels: ["epic"], title: "Payments", ...change }),
-  ]);
-  const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
-  await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() =>
-    expect(paths).toEqual(["/api/v1/issues/CORE-1/status-change", "/api/v1/issues/CORE-1"])
-  );
-  expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
-});
-
-test("one unreadable ancestor leaves every other row its epic", async () => {
-  const get = spyOn(api, "getIssue").mockImplementation(async (key: string) =>
-    key === "CORE-99"
-      ? Promise.reject(new Error("404 NOT_FOUND"))
-      : ({ ...savedIssue(key), labels: ["epic"], title: `Epic ${key}` } as never)
-  );
-  restores.push(() => get.mockRestore());
-  const { client } = table([issue("CORE-1")]);
-  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  act(() => {
-    client.setQueryData(
-      projectIssuesQuery("CORE", [], true).queryKey,
-      Array.from({ length: 12 }, (_, index) =>
-        issue(`CORE-${index + 1}`, { parent: index === 0 ? "CORE-99" : `CORE-${100 + index}` })
-      )
-    );
-  });
-  expect((await screen.findByRole("alert")).textContent).toContain("Could not load 1 ancestor");
-  await waitFor(() => expect(screen.getAllByText("Unknown epic").length).toBe(1));
-});
-
-test.each([
-  ["a heading with no rows left on the page is dropped", 24, "Epic two"],
+  ["a heading with no rows left on the page is dropped", 23, "bob"],
   ["a heading showing part of its group counts what is here", 20, "3 of 20 issues"],
 ])("%s", async (_name, first, expected) => {
-  const epics = [
-    issue("CORE-1", { labels: ["epic"], title: "Epic one" }),
-    issue("CORE-2", { labels: ["epic"], title: "Epic two" }),
-  ];
-  const leaves = [
-    ...Array.from({ length: first }, (_, index) =>
-      issue(`CORE-1${String(index).padStart(2, "0")}`, { parent: "CORE-1" })
-    ),
-    ...Array.from({ length: 20 }, (_, index) =>
-      issue(`CORE-2${String(index).padStart(2, "0")}`, { parent: "CORE-2" })
-    ),
-  ];
-  table([...epics, ...leaves], "?group=epic&size=25");
+  const assigned = (assignee: string, from: number, count: number) =>
+    Array.from({ length: count }, (_, index) => issue(`CORE-${from + index}`, { assignee }));
+  table([...assigned("alice", 100, first), ...assigned("bob", 200, 20)], "?group=assignee&size=25");
   await screen.findByRole("row", { name: "CORE-100 Work CORE-100" });
   const rows = [...document.querySelectorAll("tbody tr")].filter(
     (row) => row.querySelector("td[colspan]") !== null || row.hasAttribute("data-issue-row")
@@ -3285,9 +2332,39 @@ test.each([
   expect(isHeading(rows.at(-1))).toBe(false);
   for (const [index, row] of rows.entries())
     if (isHeading(row)) expect(isHeading(rows[index + 1])).toBe(false);
-  if (expected === "Epic two") expect(headings().join(" | ")).not.toContain(expected);
+  if (expected === "bob") expect(headings().join(" | ")).not.toContain(expected);
   else expect(headings().join(" | ")).toContain(expected);
 });
+
+test.each([
+  { kind: "newEpic", writes: { create: "made-once" } },
+  { kind: "newEpic", target: "CORE-9", writes: {} },
+  { kind: "merge", source: "CORE-9", target: "CORE-8", writes: { reopen: "opened-once" } },
+])(
+  "an unfinished $kind that the browser still holds is dropped with no word, and Start next begins",
+  async (kept) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-2") as never);
+    restores.push(() => send.mockRestore());
+    interruptedBy({
+      ...kept,
+      id: "unfinished",
+      keys: ["CORE-1"],
+      project: "CORE",
+      startedAt: Date.now(),
+    });
+    table(queuedIssues(2));
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      within(screen.getByRole("region", { name: "Project issues" })).queryByRole("status")
+    ).toBeNull();
+    await user.click(barStartNext());
+    await noticeOnceDone("CORE-2 “Work CORE-2” now starts next.");
+    expect(send).toHaveBeenCalledTimes(1);
+  }
+);
 
 test("an action record older than a day is gone, and a new action may begin", async () => {
   const user = userEvent.setup();
@@ -3319,38 +2396,48 @@ test("an action record older than a day is gone, and a new action may begin", as
   await waitFor(() => expect(send).toHaveBeenCalled());
 });
 
-test("Finish completes when a refused write was retried from Pending changes", async () => {
-  const user = userEvent.setup();
-  let refuse = true;
-  const send = spyOn(api, "send").mockImplementation(async () => {
-    if (refuse) throw new ApiError(403, { error: "refused", code: "FORBIDDEN" });
-    return savedIssue("CORE-2") as never;
-  });
-  restores.push(() => send.mockRestore());
-  const { client } = table([
-    issue("CORE-1", { labels: ["epic"], title: "Epic" }),
-    issue("CORE-2", { labels: ["legion"], rank: "b" }),
-    issue("CORE-3", { labels: ["legion"], rank: "a" }),
-  ]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(
-    within(screen.getByRole("toolbar")).getByRole("button", { name: /^Start next$/ })
-  );
-  await screen.findByRole("alert");
-  refuse = false;
-  const refused = writesOf(client)
-    .rows()
-    .find((write) => write.status === "refused");
-  if (!refused) throw new Error("The rank write was not refused");
-  act(() => {
-    writesOf(client).retry(refused.id);
-  });
-  const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
-  await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull()
-  );
-});
+test.each([
+  {
+    end: "retried",
+    finishSends: [],
+    said: "The retried changes are saved. Finish the interrupted action to complete its remaining steps.",
+  },
+  { end: "discarded", finishSends: ["CORE-2"], said: "The failed change was discarded." },
+])(
+  "the refused second move of a Start next, $end in Pending changes, is told beside the interrupted action, and Finish sends what is still missing",
+  async ({ end, finishSends, said }) => {
+    const user = userEvent.setup();
+    const rows = queuedIssues(3);
+    const ranks: Record<string, string> = { "CORE-2": "0001", "CORE-3": "0002" };
+    const sent: string[] = [];
+    answerIssuePatches().mockImplementation(async (key) => {
+      sent.push(key);
+      if (sent.length === 2) throw new ApiError(403, { code: "FORBIDDEN", error: "refused" });
+      rewrite(rows, key, { rank: ranks[key] });
+      return savedIssue(key);
+    });
+    const { client } = table(rows);
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
+    await user.click(barStartNext());
+    await screen.findByRole("alert");
+    expect(sent).toEqual(["CORE-3", "CORE-2"]);
+    const refused = writesOf(client)
+      .rows()
+      .find((write) => write.status === "refused");
+    if (!refused) throw new Error("The second move was not refused");
+    act(() => {
+      if (end === "retried") writesOf(client).retry(refused.id);
+      else writesOf(client).discard(refused.id);
+    });
+    await noticeOnceDone(said);
+    const before = sent.length;
+    await pressFinish(user);
+    await noticeOnceDone("Finished the interrupted action.");
+    expect(sent.slice(before)).toEqual([...finishSends]);
+    expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+  }
+);
 
 function listedKeys(): string[] {
   return screen
@@ -3557,27 +2644,9 @@ test("a scoped table lists the issues the server answers for the priority, over 
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
   expect(localStorage.getItem("dispatch.project-table.priority-work")).toBe(
-    '{"sizing":{},"order":[],"visibility":{"updated":false,"project":false,"advances":false}}'
+    '{"sizing":{},"order":[],"visibility":{"closed":false,"updated":false,"project":false,"advances":false}}'
   );
   expect(localStorage.getItem("dispatch.project-table.priority:PRI-7")).toBeNull();
-});
-
-test("a scoped table offers no epic action, because an epic belongs to a project", async () => {
-  const user = userEvent.setup();
-  table(
-    [
-      issue("CORE-2", { advances: [{ id: "PRI-7", inherited: false }] }),
-      issue("OPS-3", { advances: [{ id: "PRI-7", inherited: false }] }),
-    ],
-    "",
-    undefined,
-    { listing: { advances: "PRI-7" }, stateKey: "w" }
-  );
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("checkbox", { name: "Select OPS-3" }));
-  expect(screen.queryByRole("button", { name: "New epic from these" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Start next" })).toBeDefined();
-  expect(screen.getByRole("button", { name: "Take out of epic" })).toBeDefined();
 });
 
 test("a stateKey puts the table's own view under its prefix, and none keeps the bare keys", async () => {
@@ -3599,7 +2668,7 @@ test("a stateKey puts the table's own view under its prefix, and none keeps the 
   expect(screen.getByTestId("route-search").textContent).not.toContain("advances.");
 });
 
-test("the narrowing chip shows the picked issues alone, and its remove gives the table back", async () => {
+test("the narrowing row shows the picked issues alone, and its remove gives the table back", async () => {
   const user = userEvent.setup();
   table(
     [issue("CORE-1"), issue("CORE-2"), issue("CORE-3")],
@@ -3607,33 +2676,37 @@ test("the narrowing chip shows the picked issues alone, and its remove gives the
   );
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
-  const chip = screen.getByRole("button", { name: "Remove Showing: Finished last week filter" });
-  expect(chip).toHaveAttribute("aria-pressed", "true");
-  expect(chip.textContent).toContain("Finished last week");
-  expect(chip.textContent).toContain("2 of 2 issues");
-  await user.click(chip);
+  const row = within(await filterPanel(user)).getByRole("button", {
+    name: "Remove Showing: Finished last week filter",
+  });
+  expect(row.textContent).toContain("Finished last week");
+  expect(row.textContent).toContain("2 of 2 issues");
+  await user.click(row);
   await waitFor(() => expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
   expect(screen.getByTestId("route-search").textContent).not.toContain("only=");
   expect(screen.queryByRole("button", { name: /^Remove Showing: / })).toBeNull();
 });
 
-test("the narrowing chip counts the picked issues only once the table has loaded them", async () => {
+test("the narrowing row counts the picked issues only once the table has loaded them", async () => {
+  const user = userEvent.setup();
   const picked = "?only=CORE-1,CORE-3&onlyLabel=Finished+last+week&nofilter=1";
-  const count = () => {
-    const chip = screen.getByRole("button", { name: "Remove Showing: Finished last week filter" });
-    expect(chip.textContent).toContain("Showing: Finished last week");
-    return chip.textContent?.match(/\d+ of \d+ issues?/)?.[0];
+  const count = async () => {
+    const row = within(await filterPanel(user)).getByRole("button", {
+      name: "Remove Showing: Finished last week filter",
+    });
+    expect(row.textContent).toContain("ShowingFinished last week");
+    return row.textContent?.match(/\d+ of \d+ issues?/)?.[0];
   };
   const open = Promise.withResolvers<IssueSummary[]>();
   const full = Promise.withResolvers<IssueSummary[]>();
   const { view } = table([], picked, { full: full.promise, open: open.promise });
   expect(await screen.findByRole("status", { name: "Loading issues" })).toBeDefined();
-  expect(count()).toBeUndefined();
+  expect(await count()).toBeUndefined();
   open.resolve([issue("CORE-1"), issue("CORE-2")]);
   await screen.findByText("Loading closed issues…");
-  expect(count()).toBeUndefined();
+  expect(await count()).toBeUndefined();
   full.resolve([issue("CORE-1"), issue("CORE-2"), issue("CORE-3", { status: "done" })]);
-  await waitFor(() => expect(count()).toBe("2 of 2 issues"));
+  await waitFor(async () => expect(await count()).toBe("2 of 2 issues"));
   view.unmount();
 
   const failing = Promise.withResolvers<IssueSummary[]>();
@@ -3643,10 +2716,10 @@ test("the narrowing chip counts the picked issues only once the table has loaded
   });
   failing.reject(new Error("the listing is down"));
   expect(await screen.findByRole("button", { name: "Retry loading issues" })).toBeDefined();
-  expect(count()).toBeUndefined();
+  expect(await count()).toBeUndefined();
 });
 
-test("a column filter is a chip of the row, counted by the trigger, while its column is hidden", async () => {
+test("a column filter is a row of the Filter panel, counted by the trigger, while its column is hidden", async () => {
   const user = userEvent.setup();
   table(
     [
@@ -3658,9 +2731,12 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   );
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
-  const chip = () => screen.getByRole("button", { name: "Remove Label: frontend filter" });
-  expect(screen.getAllByRole("button", { name: /^Remove .* filter$/ }).length).toBe(1);
-  expect(chip()).toBeDefined();
+  const chip = async () =>
+    within(await filterPanel(user)).getByRole("button", { name: "Remove Label: frontend filter" });
+  expect(
+    within(await filterPanel(user)).getAllByRole("button", { name: /^Remove .* filter$/ }).length
+  ).toBe(1);
+  expect(await chip()).toBeDefined();
   expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
 
   await user.click(screen.getByRole("button", { name: "Columns" }));
@@ -3669,17 +2745,19 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   await waitFor(() => expect(screen.queryByRole("button", { name: /^Filter Labels/ })).toBeNull());
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
   expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
-  await user.click(chip());
+  await user.click(await chip());
   await waitFor(() => expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
   expect(screen.getByTestId("route-search").textContent).not.toContain("label=");
   expect(screen.getByRole("button", { name: "Filter" })).toBeDefined();
 });
 
-test("the open statuses draw no chip, and taking a Status chip off goes back to them", async () => {
+test("the open statuses draw no row, and taking the Status row off goes back to them", async () => {
   const user = userEvent.setup();
   const { listing } = table([issue("CORE-1"), issue("CORE-2", { status: "done" })], "?status=done");
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
-  const chip = screen.getByRole("button", { name: "Remove Status: Done filter" });
+  const chip = within(await filterPanel(user)).getByRole("button", {
+    name: "Remove Status: Done filter",
+  });
   const reads = listing.mock.calls.length;
   await user.click(chip);
   await waitFor(() =>
@@ -3804,90 +2882,6 @@ test("a listing that names its statuses is read with them alone, never with ever
   expect(screen.queryByText("Loading closed issues…")).toBeNull();
 });
 
-function epicIssue(key: string, title: string, status: string): Issue {
-  return {
-    ...savedIssue(key),
-    closed_at: status === "done" ? "2026-09-10T00:00:00Z" : null,
-    labels: ["epic"],
-    status,
-    title,
-  };
-}
-
-type EpicWrite = readonly [
-  route: "create" | "message" | "PATCH" | "status-change",
-  key: string,
-  body: unknown,
-];
-
-function answerMergeReasons(sent: EpicWrite[]) {
-  answerRoute<(key: string, body: unknown) => Promise<unknown>>(
-    "POST",
-    "/api/v1/issues/*/messages"
-  ).mockImplementation(async (key, body) => {
-    sent.push(["message", key, body]);
-    return {};
-  });
-}
-
-function answerEpicWrites(epics: readonly Issue[]): EpicWrite[] {
-  const sent: EpicWrite[] = [];
-  const held = (key: string) => epics.find((epic) => epic.key === key) ?? savedIssue(key);
-  answerStatusChanges().mockImplementation(async (key, input) => {
-    sent.push(["status-change", key, input]);
-    const now = held(key);
-    const moved: Issue = { ...now, closed_at: null, status: "in_progress" };
-    const entry = { key, parent: null, previous_last_seq: now.last_seq, status: "in_progress" };
-    return input.dry_run
-      ? { changed: [entry], issue: now }
-      : { changed: [{ ...entry, issue: moved }], issue: moved };
-  });
-  answerIssuePatches().mockImplementation(async (key, input) => {
-    sent.push(["PATCH", key, input]);
-    return savedIssue(key);
-  });
-  answerMergeReasons(sent);
-  const create = spyOn(api, "createIssue").mockImplementation(async (input) => {
-    sent.push(["create", "CORE-10", input]);
-    return held("CORE-10");
-  });
-  restores.push(() => create.mockRestore());
-  return sent;
-}
-
-const reopenDryRun = { dry_run: true, status: "in_progress" };
-const reopen = { status: "in_progress" };
-const sourceDoneDryRun = { dry_run: true, status: "done" };
-
-async function moveToEpic(user: UserEvent, key: string, epic: string) {
-  await user.click(await screen.findByRole("checkbox", { name: `Select ${key}` }));
-  await pick(user, "Move to epic", epic);
-  await user.click(screen.getByRole("button", { name: "Move" }));
-}
-
-async function newEpicOf(user: UserEvent, key: string, title: string) {
-  await user.click(await screen.findByRole("checkbox", { name: `Select ${key}` }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  await nameTheEpic(user, title);
-}
-
-async function mergeInto(
-  user: UserEvent,
-  source: string,
-  target: string,
-  picked?: () => Promise<void>
-) {
-  const link = await screen.findByRole("link", { name: new RegExp(`^${source} · `) });
-  const heading = link.closest("tr");
-  if (!heading) throw new Error(`The epic ${source} has no heading row`);
-  const trigger = within(heading).getByRole("button", { name: "Epic actions" });
-  await user.click(trigger);
-  await pick(user, "Merge into another epic", target);
-  await picked?.();
-  await user.click(screen.getByRole("button", { name: "Merge…" }));
-  return { heading, trigger };
-}
-
 async function noticeOnceDone(text: string, region = "Project issues") {
   await waitFor(() =>
     expect(
@@ -3896,234 +2890,7 @@ async function noticeOnceDone(text: string, region = "Project issues") {
   );
 }
 
-interface EpicActionCase {
-  readonly action: string;
-  readonly rows: () => IssueSummary[];
-  readonly search: string;
-  readonly run: (user: UserEvent) => Promise<void>;
-  readonly sent: EpicWrite[];
-}
-
-const quietActions: (EpicActionCase & { readonly said: string })[] = [
-  {
-    action: "Move to epic",
-    rows: () => [
-      issue("CORE-1", { status: "in_progress" }),
-      issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
-    ],
-    search: "",
-    run: (user: UserEvent) => moveToEpic(user, "CORE-1", "Platform"),
-    said: "Moved CORE-1 “Work CORE-1” to the epic “Platform”.",
-    sent: [["PATCH", "CORE-1", { parent: "CORE-9" }]],
-  },
-  {
-    action: "New epic",
-    rows: () => [issue("CORE-1", { status: "in_progress" })],
-    search: "",
-    run: (user: UserEvent) => newEpicOf(user, "CORE-1", "Platform"),
-    said: "Made the epic “Platform” from CORE-1 “Work CORE-1”.",
-    sent: [
-      ["create", "CORE-10", { labels: ["epic"], project: "CORE", title: "Platform" }],
-      ["PATCH", "CORE-1", { parent: "CORE-10" }],
-    ],
-  },
-  {
-    action: "Merge",
-    rows: () => [
-      issue("CORE-1", { labels: ["epic"], status: "backlog", title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], status: "backlog", title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1", status: "in_progress" }),
-    ],
-    search: "?group=epic",
-    run: async (user: UserEvent) => {
-      await mergeInto(user, "CORE-1", "Target");
-      await user.click(
-        within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole(
-          "button",
-          { name: "Merge" }
-        )
-      );
-    },
-    said: "Merged “Source” into “Target”.",
-    sent: [
-      ["status-change", "CORE-1", sourceDoneDryRun],
-      ["PATCH", "CORE-3", { parent: "CORE-2" }],
-      ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-      ["PATCH", "CORE-1", { status: "done" }],
-    ],
-  },
-];
-
-test.each(quietActions)(
-  "$action over an issue in progress under an open epic asks no reopen question",
-  async (action) => {
-    const user = userEvent.setup();
-    const sent = answerEpicWrites([
-      epicIssue("CORE-2", "Target", "backlog"),
-      epicIssue("CORE-9", "Platform", "backlog"),
-      epicIssue("CORE-10", "Platform", "triage"),
-    ]);
-    table(action.rows(), action.search);
-    await action.run(user);
-    await noticeOnceDone(action.said);
-    expect(sent).toEqual(action.sent);
-  }
-);
-
-async function closeOncePicked(
-  user: UserEvent,
-  client: QueryClient,
-  rows: IssueSummary[],
-  key: string,
-  title: string
-) {
-  rewrite(rows, key, { closed_at: "2026-09-10T00:00:00Z", status: "done" });
-  await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
-  await user.click(screen.getByRole("button", { name: pickNamed("Move to epic") }));
-  await waitFor(() => expect(screen.queryByRole("option", { name: title })).toBeNull());
-  await user.keyboard("{Escape}");
-}
-
-test.each([
-  ["the open listing", ""],
-  ["every issue", "?nofilter=1"],
-])(
-  "Move to epic into an epic closed since it was picked asks to reopen it, over %s",
-  async (_listing, search) => {
-    const user = userEvent.setup();
-    const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "done")]);
-    const rows = [
-      issue("CORE-1"),
-      issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
-    ];
-    const { client } = table(rows, search);
-    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-    const trigger = screen.getByRole("button", { name: pickNamed("Move to epic") });
-    await pick(user, "Move to epic", "Platform");
-    expect(within(trigger).getByText("Platform")).toHaveAttribute("title", "Platform");
-    await closeOncePicked(user, client, rows, "CORE-9", "Platform");
-    await user.click(screen.getByRole("button", { name: "Move" }));
-    const dialog = await screen.findByRole("dialog", { name: "Reopen CORE-9 too?" });
-    expect(dialog.textContent).toContain(
-      "The epic CORE-9 “Platform” is done. A done epic holds no open issue. Before the move, Dispatch makes these changes:"
-    );
-    expect(within(dialog).getByRole("list", { name: "Changes" }).textContent).toBe(
-      "CORE-9 “Platform” moves to In progress"
-    );
-    await user.click(within(dialog).getByRole("button", { name: "Reopen it too" }));
-    await noticeOnceDone("Moved CORE-1 “Work CORE-1” to the epic");
-    expect(sent).toEqual([
-      ["status-change", "CORE-9", reopenDryRun],
-      ["status-change", "CORE-9", reopen],
-      ["PATCH", "CORE-1", { parent: "CORE-9" }],
-    ]);
-  }
-);
-
-test("Move to epic into an epic moved under a closed issue and closed since it was picked names each closed issue above it as above the epic in its question to reopen it", async () => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([]);
-  const epic = { ...epicIssue("CORE-9", "Platform", "done"), parent: "CORE-8" };
-  const changed = [
-    { key: "CORE-9", parent: "CORE-8", previous_last_seq: 2, status: "in_progress" },
-    { key: "CORE-8", parent: "ROOT-1", previous_last_seq: 2, status: "in_progress" },
-    { key: "ROOT-1", parent: null, previous_last_seq: 2, status: "in_progress" },
-  ];
-  answerStatusChanges().mockImplementation(async (key, input) => {
-    sent.push(["status-change", key, input]);
-    if (input.dry_run) return { changed, issue: epic };
-    const moved: Issue = { ...epic, closed_at: null, status: "in_progress" };
-    return {
-      changed: changed.map((entry) => ({
-        ...entry,
-        issue: {
-          ...savedIssue(entry.key),
-          closed_at: null,
-          parent: entry.parent,
-          status: entry.status,
-        },
-      })),
-      issue: moved,
-    };
-  });
-  const rows = [
-    issue("CORE-1"),
-    issue("CORE-8", { status: "in_progress", title: "Roadmap" }),
-    issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
-  ];
-  const { client } = table(rows, "?nofilter=1");
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await pick(user, "Move to epic", "Platform");
-  rewrite(rows, "CORE-8", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
-  rewrite(rows, "CORE-9", { parent: "CORE-8" });
-  await closeOncePicked(user, client, rows, "CORE-9", "Platform");
-  await user.click(screen.getByRole("button", { name: "Move" }));
-  const dialog = await screen.findByRole("dialog", { name: "Reopen CORE-9 too?" });
-  expect(
-    within(within(dialog).getByRole("list", { name: "Changes" }))
-      .getAllByRole("listitem")
-      .map((item) => item.textContent)
-  ).toEqual([
-    "CORE-9 “Platform” moves to In progress",
-    "CORE-8 “Roadmap”, above CORE-9, moves to In progress",
-    "ROOT-1, above CORE-9, moves to In progress",
-  ]);
-  await user.click(within(dialog).getByRole("button", { name: "Reopen it too" }));
-  await noticeOnceDone("Moved CORE-1 “Work CORE-1” to the epic");
-  expect(sent).toEqual([
-    ["status-change", "CORE-9", reopenDryRun],
-    ["status-change", "CORE-9", reopen],
-    ["PATCH", "CORE-1", { parent: "CORE-9" }],
-  ]);
-});
-
-test("Move to epic's question to reopen an epic closed since it was picked, cancelled, writes nothing", async () => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "done")]);
-  const rows = [
-    issue("CORE-1"),
-    issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
-  ];
-  const { client } = table(rows);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await pick(user, "Move to epic", "Platform");
-  await closeOncePicked(user, client, rows, "CORE-9", "Platform");
-  await user.click(screen.getByRole("button", { name: "Move" }));
-  const dialog = await screen.findByRole("dialog", { name: "Reopen CORE-9 too?" });
-  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sent).toEqual([["status-change", "CORE-9", reopenDryRun]]);
-  expect(
-    within(screen.getByRole("region", { name: "Project issues" })).queryByRole("status")
-  ).toBeNull();
-});
-
-const madeEpic = {
-  id: "made",
-  kind: "newEpic",
-  project: "CORE",
-  keys: ["CORE-1"],
-  target: "CORE-9",
-  writes: {},
-};
-
-const mergeBegun = {
-  id: "merging",
-  kind: "merge",
-  project: "CORE",
-  keys: ["CORE-3"],
-  source: "CORE-1",
-  target: "CORE-2",
-  writes: {},
-};
-
-function mergeRows(status: string): IssueSummary[] {
-  return [
-    issue("CORE-1", { labels: ["epic"], status: "in_progress", title: "Source" }),
-    issue("CORE-2", { labels: ["epic"], status, title: "Target" }),
-    issue("CORE-3", { parent: "CORE-1", status: "in_progress" }),
-  ];
-}
+type PatchSent = readonly [route: "PATCH", key: string, body: unknown];
 
 function interruptedBy(action: object) {
   localStorage.setItem("dispatch.project-table.CORE", JSON.stringify({ action }));
@@ -4134,144 +2901,10 @@ async function pressFinish(user: UserEvent) {
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
 }
 
-test.each([
-  ["", madeEpic],
-  [", stored by an older page with the epic's name,", { ...madeEpic, title: "Platform" }],
-])(
-  "Finish of a New epic cut off after its create%s adopts an issue in progress with no question",
-  async (_stored, record) => {
-    const user = userEvent.setup();
-    const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "triage")]);
-    interruptedBy(record);
-    table([
-      issue("CORE-1", { status: "in_progress" }),
-      issue("CORE-9", { labels: ["epic"], status: "triage", title: "Platform" }),
-    ]);
-    await pressFinish(user);
-    await noticeOnceDone("Finished the interrupted action.");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(sent).toEqual([["PATCH", "CORE-1", { parent: "CORE-9" }]]);
-  }
-);
-
-test("Finish of a merge whose target closed since refuses, as New epic's Finish refuses a closed epic, and writes nothing", async () => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([epicIssue("CORE-2", "Target", "done")]);
-  interruptedBy(mergeBegun);
-  table(mergeRows("done"));
-  await pressFinish(user);
-  expect((await screen.findByRole("alert")).textContent).toBe(
-    "The target epic CORE-2 is unavailable or closed. The source epic CORE-1 remains open, and its issues have not moved to it."
-  );
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sent).toEqual([]);
-  expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
-});
-
-test("Finish of a merge whose target is on the backlog finishes it with no question", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("backlog");
-  const sent = answerEpicWrites([epicIssue("CORE-2", "Target", "backlog")]);
-  answerIssuePatches().mockImplementation(async (key, input) => {
-    sent.push(["PATCH", key, input]);
-    if (input.parent !== undefined) rewrite(rows, key, { parent: input.parent });
-    return savedIssue(key);
-  });
-  const messages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
-  restores.push(() => messages.mockRestore());
-  interruptedBy(mergeBegun);
-  table(rows);
-  await pressFinish(user);
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sent).toEqual([
-    ["status-change", "CORE-1", sourceDoneDryRun],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-    ["PATCH", "CORE-1", { status: "done" }],
-  ]);
-});
-
-test("Finish of a merge whose issue's move was refused, its target on the backlog, sends that move again with no question", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("backlog");
-  const sent = answerOnRows(rows, ["PATCH CORE-3"]);
-  const { client } = table(rows, "?group=epic");
-  await mergeInto(user, "CORE-1", "Target");
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: "Merge",
-    })
-  );
-  await screen.findByRole("alert");
-  expect(sent).toEqual([
-    ["status-change", "CORE-1", sourceDoneDryRun],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-  ]);
-  expect(refusedWrites(client)).toEqual(["Update CORE-3 from the issues table"]);
-  const before = sent.length;
-  await pressFinish(user);
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sent.slice(before)).toEqual([
-    ["status-change", "CORE-1", sourceDoneDryRun],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-    ["PATCH", "CORE-1", { status: "done" }],
-  ]);
-  expect(refusedWrites(client)).toEqual([]);
-});
-
 function rewrite(rows: IssueSummary[], key: string, fields: Partial<IssueSummary>) {
   const at = rows.findIndex((row) => row.key === key);
   const row = rows[at];
   if (row !== undefined) rows[at] = { ...row, ...fields };
-}
-
-function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = []): EpicWrite[] {
-  const sent: EpicWrite[] = [];
-  answerMergeReasons(sent);
-  const refusing = new Set(refusedOnce);
-  const refuse = (write: string) => {
-    if (refusing.delete(write))
-      throw new ApiError(400, { code: "REFUSED_ONCE", error: `${write} refused once` });
-  };
-  answerStatusChanges().mockImplementation(async (key, input) => {
-    sent.push(["status-change", key, input]);
-    const row = rows.find((candidate) => candidate.key === key);
-    const now = epicIssue(key, row?.title ?? `Work ${key}`, row?.status ?? "triage");
-    const entry = { key, parent: null, previous_last_seq: now.last_seq, status: "in_progress" };
-    if (input.dry_run) return { changed: [entry], issue: now };
-    refuse(`status-change ${key}`);
-    rewrite(rows, key, { status: "in_progress" });
-    const moved: Issue = { ...now, closed_at: null, status: "in_progress" };
-    return { changed: [{ ...entry, issue: moved }], issue: moved };
-  });
-  answerIssuePatches().mockImplementation(async (key, input) => {
-    sent.push(["PATCH", key, input]);
-    refuse(`PATCH ${key}`);
-    rewrite(rows, key, {
-      ...(input.parent === undefined ? {} : { parent: input.parent }),
-      ...(typeof input.status === "string" ? { status: input.status } : {}),
-    });
-    return savedIssue(key);
-  });
-  const create = spyOn(api, "createIssue").mockImplementation(async (input) => {
-    sent.push(["create", "CORE-10", input]);
-    refuse("create CORE-10");
-    const title = input.title ?? "";
-    rows.push(issue("CORE-10", { labels: ["epic"], status: "triage", title }));
-    return epicIssue("CORE-10", title, "triage");
-  });
-  restores.push(() => create.mockRestore());
-  const messages = spyOn(api, "listIssueMessages").mockImplementation(
-    async (key) =>
-      sent.flatMap(([route, at, body]) =>
-        route === "message" && at === key ? [{ message: body }] : []
-      ) as never
-  );
-  restores.push(() => messages.mockRestore());
-  return sent;
 }
 
 function refusedWrites(client: QueryClient): string[] {
@@ -4280,412 +2913,13 @@ function refusedWrites(client: QueryClient): string[] {
     .flatMap((write) => (write.status === "refused" ? [write.label] : []));
 }
 
-test("Finish of a merge whose close of its source was refused closes the source only once an issue added under it since has moved", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("in_progress");
-  const sent = answerOnRows(rows, ["PATCH CORE-1"]);
-  const { client } = table(rows, "?group=epic");
-  await mergeInto(user, "CORE-1", "Target");
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: "Merge",
-    })
-  );
-  await screen.findByRole("alert");
-  expect(refusedWrites(client)).toEqual(["Update CORE-1 from the issues table"]);
-  rows.push(issue("CORE-4", { parent: "CORE-1", status: "in_progress" }));
-  const before = sent.length;
-  await pressFinish(user);
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(sent.slice(before)).toEqual([
-    ["status-change", "CORE-1", { status: "done", dry_run: true }],
-    ["PATCH", "CORE-4", { parent: "CORE-2" }],
-    ["PATCH", "CORE-1", { status: "done" }],
-  ]);
-  expect(refusedWrites(client)).toEqual([]);
-});
-
-test("Finish of a merge whose refused move waits on a target closed since refuses, and writes nothing", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("in_progress");
-  const sent = answerOnRows(rows, ["PATCH CORE-3"]);
-  const { client } = table(rows, "?group=epic");
-  await mergeInto(user, "CORE-1", "Target");
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: "Merge",
-    })
-  );
-  await screen.findByRole("alert");
-  rewrite(rows, "CORE-2", { status: "done" });
-  const before = sent.length;
-  await pressFinish(user);
-  await waitFor(() =>
-    expect(screen.getByRole("alert").textContent).toBe(
-      "The target epic CORE-2 is unavailable or closed. The source epic CORE-1 remains open, and its issues have not moved to it."
-    )
-  );
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sent.slice(before)).toEqual([]);
-  expect(refusedWrites(client)).toEqual(["Update CORE-3 from the issues table"]);
-  expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
-});
-
-test("Finish of a merge whose source closed since drops its refused reopen of the target from Pending changes", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("backlog");
-  const sent = answerOnRows(rows, ["status-change CORE-2"]);
-  const { client } = table(rows, "?group=epic&nofilter=1");
-  await mergeInto(user, "CORE-1", "Target", async () => {
-    rewrite(rows, "CORE-2", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
-    await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
-  });
-  const asked = await screen.findByRole("dialog", { name: "Reopen CORE-2 too?" });
-  expect(asked.textContent).toContain(
-    "1 open issue moves from CORE-1 “Source” to CORE-2 “Target”, and CORE-1 closes as done. The epic CORE-2 “Target” is done. A done epic holds no open issue. Before the merge, Dispatch makes these changes:"
-  );
-  await user.click(within(asked).getByRole("button", { name: "Reopen it too" }));
-  await screen.findByRole("alert");
-  expect(sent).toEqual([
-    ["status-change", "CORE-2", reopenDryRun],
-    ["status-change", "CORE-1", { status: "done", dry_run: true }],
-    ["status-change", "CORE-2", reopen],
-  ]);
-  expect(refusedWrites(client)).toEqual(["Reopen CORE-2 from the issues table"]);
-  rewrite(rows, "CORE-1", { status: "done" });
-  const before = sent.length;
-  await pressFinish(user);
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(sent.slice(before)).toEqual([]);
-  expect(refusedWrites(client)).toEqual([]);
-});
-
-test.each([
-  {
-    where: "first, before the target's",
-    rows: () => mergeRows("in_progress"),
-    drawnLast: false,
-    source: "CORE-1",
-    target: "CORE-2",
-  },
-  {
-    where: "last, with no group after it",
-    rows: () => [
-      issue("CORE-1", { labels: ["epic"], status: "in_progress", title: "Target" }),
-      issue("CORE-2", { labels: ["epic"], status: "in_progress", title: "Source" }),
-      issue("CORE-3", { parent: "CORE-2", status: "in_progress" }),
-    ],
-    drawnLast: true,
-    source: "CORE-2",
-    target: "CORE-1",
-  },
-])(
-  "an epic group's Merge, its group drawn $where, hands the focus from its Epic actions to the Epic actions of the heading line now at their place, else of the one before it, once its heading line goes, never to the body",
-  async (merge) => {
-    const user = userEvent.setup();
-    const rows = merge.rows();
-    answerOnRows(rows);
-    table(rows, "?group=epic", { inMain: true });
-    await screen.findByRole("link", { name: new RegExp(`^${merge.source} · `) });
-    const toggles = screen.getAllByRole("button", { name: /^(Collapse|Expand) / });
-    const { heading: source, trigger } = await mergeInto(user, merge.source, "Target");
-    expect(toggles.at(-1)?.closest("tr") === source).toBe(merge.drawnLast);
-    const landed: EventTarget[] = [];
-    const note = ({ target }: FocusEvent) => {
-      if (target !== null) landed.push(target);
-    };
-    document.addEventListener("focusin", note);
-    restores.push(() => document.removeEventListener("focusin", note));
-    const question = await screen.findByRole("dialog", { name: "Merge this epic?" });
-    expect(within(source).queryByRole("button", { name: "Epic actions" })).toBeNull();
-    await user.click(within(question).getByRole("button", { name: "Merge" }));
-    await noticeOnceDone("Merged “Source” into “Target”.");
-    await waitFor(() => expect(trigger.isConnected).toBe(false));
-    expect(landed.includes(trigger)).toBe(true);
-    const target = screen
-      .getByRole("link", { name: new RegExp(`^${merge.target} · `) })
-      .closest("tr");
-    await waitFor(() => expect(focusedName()).toBe("Epic actions"));
-    expect(target?.contains(document.activeElement)).toBe(true);
-    await afterFrameAndTasks();
-    expect(target?.contains(document.activeElement)).toBe(true);
-  }
-);
-
-async function mergeDrawnBeforeClose(
-  user: UserEvent,
-  { drawnLast = false, extraRows = [] }: { drawnLast?: boolean; extraRows?: IssueSummary[] } = {}
-) {
-  const [sourceKey, targetKey] = drawnLast ? ["CORE-2", "CORE-1"] : ["CORE-1", "CORE-2"];
-  const titles: Record<string, string> = { [sourceKey]: "Source", [targetKey]: "Target" };
-  const epic = (key: string) =>
-    issue(key, { labels: ["epic"], status: "in_progress", title: titles[key] });
-  const rows = [
-    epic("CORE-1"),
-    epic("CORE-2"),
-    issue("CORE-3", { parent: sourceKey, status: "in_progress" }),
-    ...extraRows,
-  ];
-  const sent = answerOnRows(rows);
-  const closing = Promise.withResolvers<void>();
-  answerIssuePatches().mockImplementation(async (key, input) => {
-    sent.push(["PATCH", key, input]);
-    if (input.status === "done") await closing.promise;
-    rewrite(rows, key, {
-      ...(input.parent === undefined ? {} : { parent: input.parent }),
-      ...(typeof input.status === "string" ? { status: input.status } : {}),
-    });
-    return savedIssue(key);
-  });
-  const { client } = table(rows, "?group=epic", { inMain: true });
-  const { heading: source, trigger } = await mergeInto(user, sourceKey, "Target");
-  const lineOf = (key: string) =>
-    screen.getByRole("link", { name: new RegExp(`^${key} · `) }).closest("tr");
-  const landed: Element[] = [];
-  const note = ({ target }: FocusEvent) => {
-    if (target instanceof Element) landed.push(target);
-  };
-  document.addEventListener("focusin", note);
-  restores.push(() => document.removeEventListener("focusin", note));
-  const question = await screen.findByRole("dialog", { name: "Merge this epic?" });
-  await user.click(within(question).getByRole("button", { name: "Merge" }));
-  await waitFor(() => expect(sent).toContainEqual(["PATCH", "CORE-3", { parent: targetKey }]));
-  await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
-  await waitFor(() =>
-    expect(lineOf(targetKey)?.nextElementSibling?.getAttribute("data-issue-row")).toBe("CORE-3")
-  );
-  expect(source.nextElementSibling?.getAttribute("data-issue-row")).toBe(sourceKey);
-  const [first, second] = drawnLast ? [lineOf(targetKey), source] : [source, lineOf(targetKey)];
-  expect(first?.nextElementSibling?.nextElementSibling).toBe(second);
-  expect(landed.includes(trigger)).toBe(true);
-  expect(document.activeElement).toBe(trigger);
-  const letClose = async () => {
-    closing.resolve();
-    await noticeOnceDone("Merged “Source” into “Target”.");
-    await waitFor(() => expect(trigger.isConnected).toBe(false));
-  };
-  return { landed, letClose, lineOf, trigger };
-}
-
-test("an epic group's Merge whose moves the list draws before the source closes hands the focus from the source's Epic actions to the Epic actions of the target's heading line, now at their place, never to the column head or the body", async () => {
-  const user = userEvent.setup();
-  const { landed, letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user);
-  await letClose();
-  const target = lineOf("CORE-2");
-  await waitFor(() => expect(focusedName()).toBe("Epic actions"));
-  expect(target?.contains(document.activeElement)).toBe(true);
-  await afterFrameAndTasks();
-  expect(target?.contains(document.activeElement)).toBe(true);
-  const handedOn = landed.slice(landed.indexOf(trigger) + 1);
-  expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
-});
-
-test("a merge whose source fails its checks after the moves shows Dispatch's reason", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("in_progress");
-  rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 2 } } });
-  const sent = answerOnRows(rows);
-  const message = "The release check stopped passing.";
-  answerStatusChanges().mockImplementation(async (key, input) => {
-    sent.push(["status-change", key, input]);
-    if (rows.find((row) => row.key === "CORE-3")?.parent === "CORE-2") {
-      throw new ApiError(409, { code: "ISSUE_CHECKS_NOT_PASSING", error: message });
-    }
-    return { issue: savedIssue(key), changed: [] };
-  });
-  table(rows, "?group=epic");
-  await mergeInto(user, "CORE-1", "Target");
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: "Merge",
-    })
-  );
-
-  expect((await screen.findByRole("alert")).textContent).toBe(
-    `The source epic CORE-1 remains open: ${message}`
-  );
-  expect(sent).toEqual([
-    ["status-change", "CORE-1", sourceDoneDryRun],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["status-change", "CORE-1", sourceDoneDryRun],
-  ]);
-});
-
-test.each([
-  ["before it moves an issue", false],
-  ["after the moves", true],
-] as const)(
-  "a merge whose source another change closed %s says the source is already closed",
-  async (_when, afterMoves) => {
-    const user = userEvent.setup();
-    const rows = mergeRows("in_progress");
-    rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 2 } } });
-    const sent = answerOnRows(rows);
-    const message = "issue is closed";
-    answerStatusChanges().mockImplementation(async (key, input) => {
-      sent.push(["status-change", key, input]);
-      if (!afterMoves || rows.find((row) => row.key === "CORE-3")?.parent === "CORE-2") {
-        throw new ApiError(409, { code: "ISSUE_CLOSED", error: message });
-      }
-      return { issue: savedIssue(key), changed: [] };
-    });
-    table(rows, "?group=epic");
-    await mergeInto(user, "CORE-1", "Target");
-    await user.click(
-      within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-        name: "Merge",
-      })
-    );
-
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      `The source epic CORE-1 is already closed, so the table did not close it: ${message}`
-    );
-    const moved: EpicWrite[] = [
-      ["PATCH", "CORE-3", { parent: "CORE-2" }],
-      ["status-change", "CORE-1", sourceDoneDryRun],
-    ];
-    expect(sent).toEqual([
-      ["status-change", "CORE-1", sourceDoneDryRun],
-      ...(afterMoves ? moved : []),
-    ]);
-  }
-);
-
-test("a merge whose source holds an open child in another project names the child with its project and closes nothing, whatever the rule's setting, on its first run and on Finish, until the child has moved", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("in_progress");
-  rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 0, total: 2 } } });
-  const sent = answerOnRows(rows);
-  answerStatusChanges().mockImplementation(async (key, input) => {
-    sent.push(["status-change", key, input]);
-    throw fixtureRefusal("conflict");
-  });
-  const said =
-    "The source epic CORE-1 remains open: ACME-5 “Child in work” (project ACME) still needs to move.";
-  table(rows, "?group=epic");
-  await mergeInto(user, "CORE-1", "Target");
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: "Merge",
-    })
-  );
-  expect((await screen.findByRole("alert")).textContent).toBe(said);
-  expect(sent).toEqual([
-    ["status-change", "CORE-1", sourceDoneDryRun],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["status-change", "CORE-1", sourceDoneDryRun],
-  ]);
-  expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
-
-  const checks: EpicWrite[] = [
-    ["status-change", "CORE-1", sourceDoneDryRun],
-    ["status-change", "CORE-1", sourceDoneDryRun],
-  ];
-  let before = sent.length;
-  await pressFinish(user);
-  await waitFor(() => expect(sent.slice(before)).toEqual(checks));
-  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(said));
-  expect(await screen.findByRole("region", { name: "Interrupted table action" })).toBeDefined();
-  expect(sent.slice(before)).toEqual(checks);
-
-  rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 0, total: 0 } } });
-  before = sent.length;
-  await pressFinish(user);
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(sent.slice(before)).toEqual([
-    ["status-change", "CORE-1", sourceDoneDryRun],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-    ["PATCH", "CORE-1", { status: "done" }],
-  ]);
-});
-
-test("a merge whose source holds a closed child over an open issue in another project names that issue with its project, and posts no reason and closes nothing", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("in_progress");
-  rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 2 } } });
-  const sent = answerOnRows(rows);
-  const conflict = fixtureRefusal("conflict");
-  const below = new ApiError(409, {
-    changed: [],
-    code: conflict.code,
-    error: conflict.message,
-    issues: [{ key: "ACME-6", relation: "descendant", status: "todo", title: "Open grandchild" }],
-  });
-  answerStatusChanges().mockImplementation(async (key, input) => {
-    sent.push(["status-change", key, input]);
-    throw below;
-  });
-  answerIssuePatches().mockImplementation(async (key, input) => {
-    sent.push(["PATCH", key, input]);
-    if (key === "CORE-1") throw below;
-    rewrite(rows, key, input.parent === undefined ? {} : { parent: input.parent });
-    if (key === "CORE-3")
-      rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 1 } } });
-    return savedIssue(key);
-  });
-  table(rows, "?group=epic");
-  await mergeInto(user, "CORE-1", "Target");
-  await user.click(
-    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
-      name: "Merge",
-    })
-  );
-  expect((await screen.findByRole("alert")).textContent).toBe(
-    "The source epic CORE-1 remains open: ACME-6 “Open grandchild” (project ACME) still needs to move."
-  );
-  expect(sent).toEqual([
-    ["status-change", "CORE-1", sourceDoneDryRun],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["status-change", "CORE-1", sourceDoneDryRun],
-  ]);
-});
-
-test("Finish of a New epic whose adoption of an issue in progress was refused sends it again with no question", async () => {
-  const user = userEvent.setup();
-  const rows = [issue("CORE-1", { status: "in_progress" })];
-  const sent = answerOnRows(rows, ["PATCH CORE-1"]);
-  const { client } = table(rows);
-  await newEpicOf(user, "CORE-1", "Platform");
-  await screen.findByRole("alert");
-  expect(sent).toEqual([
-    ["create", "CORE-10", { labels: ["epic"], project: "CORE", title: "Platform" }],
-    ["PATCH", "CORE-1", { parent: "CORE-10" }],
-  ]);
-  expect(refusedWrites(client)).toEqual(["Update CORE-1 from the issues table"]);
-  const before = sent.length;
-  await pressFinish(user);
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sent.slice(before)).toEqual([["PATCH", "CORE-1", { parent: "CORE-10" }]]);
-  expect(refusedWrites(client)).toEqual([]);
-});
-
-test("Finish of a New epic whose create was refused sends the create again, then adopts the issue in progress, with no question", async () => {
-  const user = userEvent.setup();
-  const rows = [issue("CORE-1", { status: "in_progress" })];
-  const sent = answerOnRows(rows, ["create CORE-10"]);
-  const { client } = table(rows);
-  await newEpicOf(user, "CORE-1", "Platform");
-  await screen.findByRole("alert");
-  expect(refusedWrites(client)).toEqual(["Create epic “Platform”"]);
-  const before = sent.length;
-  await pressFinish(user);
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(sent.slice(before)).toEqual([
-    ["create", "CORE-10", { labels: ["epic"], project: "CORE", title: "Platform" }],
-    ["PATCH", "CORE-1", { parent: "CORE-10" }],
-  ]);
-  expect(refusedWrites(client)).toEqual([]);
-});
-
 test("Finish of a start next whose rank write was refused sends it again, with no question", async () => {
   const user = userEvent.setup();
   const rows = [
     issue("CORE-2", { labels: ["legion"], rank: "b" }),
     issue("CORE-3", { labels: ["legion"], rank: "a" }),
   ];
-  const sent: EpicWrite[] = [];
+  const sent: PatchSent[] = [];
   let refuse = true;
   answerIssuePatches().mockImplementation(async (key, input) => {
     sent.push(["PATCH", key, input]);
@@ -4710,10 +2944,89 @@ test("Finish of a start next whose rank write was refused sends it again, with n
   expect(refusedWrites(client)).toEqual([]);
 });
 
+test("Finish sends each refused write of its action again", async () => {
+  const user = userEvent.setup();
+  const rows = ["CORE-3", "CORE-1", "CORE-2"].map((key, at) =>
+    issue(key, { labels: ["legion"], rank: `a${at}` })
+  );
+  let refuse = true;
+  const patches = answerIssuePatches().mockImplementation(async (key) => {
+    if (refuse) throw new ApiError(400, { code: "REFUSED_ONCE", error: "refused once" });
+    rewrite(rows, key, { rank: `0-${key}` });
+    return savedIssue(key);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const writes: Record<string, string> = {};
+  for (const [key, before] of [
+    ["CORE-2", "CORE-3"],
+    ["CORE-1", "CORE-2"],
+  ] as const) {
+    const write = newSendKey();
+    writes[key] = write;
+    const sent = writesOf(client).run({
+      detail: null,
+      key: write,
+      kind: plainWrite,
+      label: `Update ${key} from the issues table`,
+      presentation: "indicator",
+      request: issuePatchRequest(key, { rank: { before } }),
+      target: `issue:${key}`,
+    });
+    await expect(sent).rejects.toThrow("refused once");
+  }
+  expect(refusedWrites(client)).toHaveLength(2);
+  interruptedBy({
+    id: "both",
+    keys: ["CORE-1", "CORE-2"],
+    kind: "startNext",
+    project: "CORE",
+    startedAt: Date.now(),
+    writes,
+  });
+  table(rows, "", { client });
+  refuse = false;
+  patches.mockClear();
+  await pressFinish(user);
+  await noticeOnceDone("Finished the interrupted action.");
+  expect(patches.mock.calls.map(([key]) => key)).toEqual(["CORE-2", "CORE-1"]);
+  expect(refusedWrites(client)).toEqual([]);
+});
+
+test("a Finish whose table leaves the page while it reads the list writes nothing over a newer interrupted action", async () => {
+  const user = userEvent.setup();
+  const interrupted = (id: string, key: string) => ({
+    id,
+    keys: [key],
+    kind: "startNext",
+    project: "CORE",
+    startedAt: Date.now(),
+    writes: {},
+  });
+  const patches = answerIssuePatches();
+  interruptedBy(interrupted("first", "CORE-3"));
+  const rows = queuedIssues(3);
+  const { listing, view } = table(rows);
+  await screen.findByRole("region", { name: "Interrupted table action" });
+  const read = Promise.withResolvers<IssueSummary[]>();
+  const reads = listing.mock.calls.length;
+  listing.mockImplementation(() => read.promise);
+  await pressFinish(user);
+  await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
+  view.unmount();
+  const newer = interrupted("second", "CORE-2");
+  interruptedBy(newer);
+  await act(async () => read.resolve(rows));
+  await afterFrameAndTasks();
+  expect(JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}").action).toEqual(
+    newer
+  );
+  expect(patches).not.toHaveBeenCalled();
+});
+
 test("a page that fails while Finish reads the whole list ends Finish in an error with no write but the retry, and Finish again sends the rest", async () => {
   const user = userEvent.setup();
   const rows = rowsBehindQueueHead(250);
-  const sent: EpicWrite[] = [];
+  const sent: PatchSent[] = [];
   let refuse = true;
   answerIssuePatches().mockImplementation(async (key, input) => {
     sent.push(["PATCH", key, input]);
@@ -4736,7 +3049,7 @@ test("a page that fails while Finish reads the whole list ends Finish in an erro
     })
   );
   await screen.findByRole("alert");
-  const refused: EpicWrite = ["PATCH", "CORE-2", { rank: { before: "CORE-251" } }];
+  const refused: PatchSent = ["PATCH", "CORE-2", { rank: { before: "CORE-251" } }];
   expect(sent).toEqual([refused]);
 
   let unread = true;
@@ -4768,7 +3081,6 @@ const REGISTRY_OPENS = [
   "Key",
   "Title",
   "Status",
-  "Epic",
   "Assignee",
   "Created by",
   "Labels",
@@ -4883,7 +3195,7 @@ const FITS_NARROW = {
   },
 } as const;
 
-async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked: boolean }> {
+async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked: string[] }> {
   stubScrollBoxWidth(width);
   table([issue("CORE-1", { advances: [{ id: "p", inherited: false }] })], "", undefined, {
     layout: FITS_NARROW,
@@ -4892,13 +3204,12 @@ async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked:
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const head = screen.getByRole("table", { name: "Priority issues table" }).querySelector("thead");
   const cells = [...(head?.querySelectorAll("th") ?? [])];
-  const title = cells.find((cell) => cell.textContent?.startsWith("Title"));
+  const name = (cell: Element) => (cell.textContent ?? "").replace(/[▲▼]|Filter$/g, "") || "-";
   return {
-    cells: cells.map(
-      (cell) =>
-        `${(cell.textContent ?? "").replace(/[▲▼]|Filter$/g, "") || "-"} ${cell.style.width}`
-    ),
-    stacked: title?.firstElementChild?.classList.contains("flex-col") ?? true,
+    cells: cells.map((cell) => `${name(cell)} ${cell.style.width}`),
+    stacked: cells
+      .filter((cell) => cell.firstElementChild?.classList.contains("flex-col"))
+      .map(name),
   };
 }
 
@@ -4906,7 +3217,7 @@ async function narrowHeaders(width: number): Promise<{ cells: string[]; stacked:
 test("a filling layout that fits a 606 px box lays it out as a desktop's", async () => {
   expect(await narrowHeaders(606)).toEqual({
     cells: ["- 44px", "Key 96px", "Title 242px", "Project 72px", "Status 150px"],
-    stacked: false,
+    stacked: [],
   });
 });
 
@@ -4955,10 +3266,10 @@ test("a layout's pins keep Title pinned in a 606 px box, where the registry's wo
 });
 
 // If this test fails because it is brittle, delete it.
-test("the same layout in a 390 px phone's box keeps the phone's widths and stacks Title's header", async () => {
+test("the same layout in a 390 px phone's box keeps the phone's widths and stacks the headers of Key and Title", async () => {
   expect(await narrowHeaders(390)).toEqual({
     cells: ["- 44px", "Key 88px", "Title 199.5px", "Project 72px", "Status 150px"],
-    stacked: true,
+    stacked: ["Key", "Title"],
   });
 });
 

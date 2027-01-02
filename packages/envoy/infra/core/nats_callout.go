@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natslevel"
 )
 
 type AuthCallout struct {
@@ -149,12 +148,10 @@ func (a Authorization) validatePrivateProjectsDaemon() error {
 	}
 	if field, entry, wide := daemonGrantRefusal(u); wide {
 		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of DaemonPermissions() this login may delete one project's earlier reader by its full name and hear %s",
-			u.Name, field, entry, daemonEngineSubjects)
+			u.Name, field, entry, natsgrant.DaemonEngineSubjects)
 	}
 	return nil
 }
-
-const daemonEngineSubjects = bus.DispatchTopicPrefix + "engine.>"
 
 func daemonGrantRefusal(u User) (field, entry string, wide bool) {
 	daemon := natsgrant.Daemon()
@@ -162,7 +159,9 @@ func daemonGrantRefusal(u User) (field, entry string, wide bool) {
 		func(e string) bool {
 			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
 		},
-		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
+		func(e string) bool {
+			return slices.Contains(daemon.Subscribe, e) || e == natsgrant.DaemonEngineSubjects
+		})
 }
 
 func grantRefusal(u User, publishes, hears func(entry string) bool) (field, entry string, wide bool) {
@@ -219,24 +218,23 @@ func (a Authorization) calloutParts() (block, tail, timeout string) {
 	tail = calloutPingLines
 	account := ""
 	switch {
+	case a.Layout == natslayout.StepNative:
+		tail += stepTagLines(a.Layout, a.PrivateProjects)
 	case a.Layout != natslayout.StepNone:
 		account = natslayout.ClientsAccount
 		tail += stepTagLines(a.Layout, a.PrivateProjects)
 	case a.PrivateProjects:
 		tail += privateProjectsTagLines
 	}
-	return a.Callout.block(a.Users, account, a.LoginLevel), tail + a.loginLevelMetadata(), "  timeout: 2\n"
+	return a.Callout.block(a.Users, account, a.loginNames()), tail + a.loginLevelMetadata(), "  timeout: 2\n"
 }
 
-func (c AuthCallout) block(users []User, account string, level *int) string {
+func (c AuthCallout) block(users []User, account string, loginNames []string) string {
 	keys := []string{}
 	for _, u := range users {
 		if u.NKey != "" {
 			keys = append(keys, u.NKey)
 		}
-	}
-	if level != nil {
-		keys = append(keys, natslevel.UserName(*level))
 	}
 	ascii := PyJSONOptions{EnsureASCII: true}
 	text := "  auth_callout {\n" +
@@ -245,7 +243,7 @@ func (c AuthCallout) block(users []User, account string, level *int) string {
 		text += "    account: " + PyJSON(account, ascii) + "\n"
 	}
 	return text +
-		"    auth_users: " + PyJSON(keys, ascii) + "\n" +
+		"    auth_users: " + PyJSON(append(keys, loginNames...), ascii) + "\n" +
 		"    xkey: " + PyJSON(c.XKey, ascii) + "\n" +
 		"  }\n"
 }

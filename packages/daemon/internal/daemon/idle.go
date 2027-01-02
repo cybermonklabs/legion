@@ -6,6 +6,7 @@ import (
 	"iter"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -101,8 +102,17 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	var decision workflow.IdleDecision
 	var holding bool
 	var gone bool
+	workerStands := sync.OnceValues(func() (bool, error) { return w.workerOfClosedIssueStands(ctx, issue) })
 	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, now, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		decision = workflow.LeftPodClose(view)
+		if decision.Close {
+			stands, err := workerStands()
+			if err != nil {
+				return store.IdleReleaseMark{}, fmt.Errorf("read whether a worker its close kept still holds the pod of %s: %w", issue, err)
+			}
+			view.RetroHolds = view.RetroHolds || stands
+			decision = workflow.LeftPodClose(view)
+		}
 		holding = view.Holding
 		gone = false
 		if !decision.Close {
@@ -129,6 +139,26 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 			"detail", strings.Join(decision.HoldKinds, ","))
 		w.recordKeptPod(ctx, issue, decision.Hold, strings.Join(decision.HoldKinds, ","), holding, now)
 	}
+}
+
+func (w *workflowRuntime) workerOfClosedIssueStands(ctx context.Context, issue string) (bool, error) {
+	if w.taskIssues == nil {
+		return false, nil
+	}
+	team, err := w.idleStore.TaskTeamRun(ctx, issue)
+	if err != nil || team == "" {
+		return false, err
+	}
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue)
+	if err != nil || snapshot.Open || snapshot.Status != record.DoneStatus {
+		return false, err
+	}
+	local, err := w.readLocalTaskIssueFacts(ctx, issue)
+	if err != nil {
+		return false, err
+	}
+	workers, err := w.heldTaskCloseWorkers(ctx, snapshot, local.verifiedClose)
+	return len(workers) != 0, err
 }
 
 func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decision workflow.IdleDecision, holding bool) error {

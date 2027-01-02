@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -32,33 +33,33 @@ func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
 		following.Title = cmp.Or(stamped, following.Title)
 		return nil
 	}) {
-		core.WriteJSON(w, http.StatusOK, following)
+		routing.WriteJSON(w, http.StatusOK, following)
 	}
 }
 
 // The kept answer holds the title that its first caller saw, and the gate in front of a repeat judges the comment alone.
-func (s *server) rereadFollowerTitle(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+func (s *server) rereadFollowerTitle(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	var following conversations.CommentThreadFollower
 	if err := json.Unmarshal(stored, &following); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the kept answer of a thread's follow: %w", err))
-		return false
+		return nil, false
 	}
 	if following.Title == "" {
-		return true
+		return stored, true
 	}
 	titles, err := s.SeenSessionTitles(r.Context(), s.Deps.Store.Pool, []string{following.SessionID})
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the title of session %s for a repeated follow: %w", following.SessionID, err))
-		return false
+		return nil, false
 	}
 	if titles[following.SessionID] != "" {
-		return true
+		return stored, true
 	}
 	start, end, _ := core.TopLevelMember(stored, "title")
 	untitled := slices.Concat(stored[:start], []byte(`""`), stored[end:])
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	core.WriteJSON(w, http.StatusOK, json.RawMessage(s.RefreshWriteRecipients(r.Context(), untitled)))
-	return false
+	routing.WriteJSON(w, http.StatusOK, json.RawMessage(s.RefreshWriteRecipients(r.Context(), untitled)))
+	return nil, false
 }
 
 func (s *server) unfollowCommentThreadV2(w http.ResponseWriter, r *http.Request) {

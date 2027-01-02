@@ -35,6 +35,8 @@ export function dispatch_result() {
       "Use the check's canonical reference if CHECK_AMBIGUOUS lists more than one document. " +
       "A versioned reference (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that version does not contain the check's current words. " +
       "If the words match but the block index still cannot confirm them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
+      "A check named without a version gets the same refusal while Dispatch still indexes a large edit that added or changed the check. " +
+      "Send it again as a new request. While Dispatch cannot read the newest version of a Verification document in scope, a check named by its block id alone gets that refusal too: name it with its document. " +
       `${CHECK_PROVED_BY_CI}. ` +
       "For a check with ci_check, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record a result for an absent job. " +
       "Read the run with `dispatch results --issue <check-owner-key>`. " +
@@ -52,7 +54,7 @@ export function dispatch_result() {
       "Dispatch can record without verifying the commit if the issue has no repository. " +
       "It can also record if the check's repository or a repository with an attributed head is unreadable and no linked read fails. " +
       "\n\nThe command prints the result ID and a `Result line:`. " +
-      "Dispatch filters the observation in that line but keeps the check ID and role as written. The record keeps the full observation. " +
+      "Dispatch keeps links and issue keys in that line. It replaces each word that holds part of a detected credential with `…`. The record keeps the full observation. " +
       "At handoff, the pull request body owner writes one `Checks:` line. " +
       "It names `dispatch results --issue <KEY>` and the head, in place of individual result lines. " +
       `\n\n${RESULT_CARRY_RULE} Both commits must be current or former heads of the same open or merged pull request of the issue. ` +

@@ -34,7 +34,7 @@ export interface CodexUserTurnOptions {
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: UserTurnRouterOptions["reply"]
   readonly deliver: (item: CodexInboxItem) => Promise<void>
-  readonly ask: (question: string) => Promise<string>
+  readonly ask: (question: string, sessionId: string) => Promise<string>
   readonly warn: (text: string) => void
   readonly managedAcceptance?:
     | ((sessionId: string) =>
@@ -59,7 +59,60 @@ const MOVE_POLL_MS = 100
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { warn } = options
 
+  const isRunning = async (sessionId: string, check: () => void): Promise<boolean> => {
+    for (
+      let left = SESSION_START_HOOK_TIMEOUT_MS;
+      options.runningSession() !== sessionId;
+      left -= MOVE_POLL_MS
+    ) {
+      if (left <= 0) return false
+      await delay(MOVE_POLL_MS)
+      check()
+    }
+    return true
+  }
+  const askAside = (question: string, sessionId: string): Promise<DeliveryReplyArgs> =>
+    options.ask(question, sessionId).then(
+      (body) => ({ body }),
+      (error: unknown) => ({ error: messageFor(error) }),
+    )
+
   return {
+    async carryOut({ delivery, identity, lines, rendered }, _begin, work) {
+      const runtime = options.records
+      const { sessionId } = runtime.binding
+      const check = (): void => work.signal.throwIfAborted()
+      if (delivery.mode === "btw") {
+        work.hand()
+        const result = (await isRunning(sessionId, check))
+          ? await askAside(delivery.body, sessionId)
+          : { error: CODEX_BETWEEN_SESSIONS_REFUSAL }
+        return work.end({ kind: "answered-side-question", result })
+      }
+      if (delivery.body.startsWith("/")) {
+        const refusal = typedInputReply(delivery.body, { error: CODEX_COMMAND_REFUSAL })
+        const body = refusal ?? CODEX_COMMAND_REFUSAL
+        return work.end({
+          kind: "answered-command",
+          result: { body, command_outcome: "refused" },
+        })
+      }
+      const handed = options.deliver({
+        content: [delivery.body, ...lines].join("\n"),
+        dispatchMessageId: delivery.id,
+        dispatchAttempt: delivery.attempt,
+        identity,
+        take: { sessionId, messageId: delivery.id },
+        ...(rendered.envelope?.event_id === undefined
+          ? {}
+          : { eventId: rendered.envelope.event_id }),
+      })
+      work.hand()
+      await handed
+      runtime.rowsChanged()
+      const effect = await runtime.row(identity, check, work.signal)
+      work.end({ kind: "conversation", effect })
+    },
     async prepareRecorded({ rendered, identity, view, check, start, frame }) {
       const runtime = options.records
       const acceptingSessionId = options.sessionId()
@@ -90,25 +143,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             work(async (admit) => {
               checked()
               admit()
-              for (
-                let left = SESSION_START_HOOK_TIMEOUT_MS;
-                options.runningSession() !== acceptingSessionId;
-                left -= MOVE_POLL_MS
-              ) {
-                if (left <= 0) {
-                  start()
-                  return await answerOnce({ error: CODEX_BETWEEN_SESSIONS_REFUSAL })
-                }
-                await delay(MOVE_POLL_MS)
-                checked()
-              }
+              const isHere = await isRunning(acceptingSessionId, checked)
               start()
-              const asking = options.ask(delivery.body)
               return await answerOnce(
-                await asking.then(
-                  (body) => ({ body }),
-                  (error: unknown) => ({ error: messageFor(error) }),
-                ),
+                isHere
+                  ? await askAside(delivery.body, acceptingSessionId)
+                  : { error: CODEX_BETWEEN_SESSIONS_REFUSAL },
               )
             }),
         }

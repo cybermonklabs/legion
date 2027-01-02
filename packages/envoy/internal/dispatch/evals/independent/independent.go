@@ -84,30 +84,3 @@ func Read(ctx context.Context, db Querier, project string, window Window) (Readi
 		Measures:              m.measures(),
 	}, nil
 }
-
-func (r Reading) Measure(slug string) (Measure, bool) {
-	for _, one := range r.Measures {
-		if one.Slug == slug {
-			return one, true
-		}
-	}
-	return Measure{}, false
-}
-
-func (m Measure) Series(name string) (Statistics, bool) {
-	for _, cut := range m.Cuts {
-		if stats, held := cut.Series[name]; held {
-			return stats, true
-		}
-	}
-	return nil, false
-}
-
-func (m Measure) SeriesSince(name string) *string {
-	for _, cut := range m.Cuts {
-		if slices.Contains(cut.Unheld, name) {
-			return nil
-		}
-	}
-	return m.DataSince
-}

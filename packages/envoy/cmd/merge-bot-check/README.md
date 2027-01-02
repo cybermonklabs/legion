@@ -1,23 +1,101 @@
 # merge-bot-check
 
-Run from `packages/envoy`:
+Run from `packages/envoy`.
 
 ```sh
-go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
+go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha" \
+  --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" [--shared-cache required|none]
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
-  --before ruleset-before.json --workflow .github/workflows/verify.yml \
-  --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID
-git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
-go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
-go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
-go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339>
+  --before ruleset-before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID"
+git fetch origin && go run ./cmd/merge-bot-check writer --repo OWNER/REPO --day "$day"
+go run ./cmd/merge-bot-check goal --repo OWNER/REPO --from "$window_start" --days 7 \
+  --actions-config actions.json --main-record-workflow .github/workflows/ci-main-record.yaml \
+  --main-cache-workflow trunk-tests.yml --main-cache-job "Verify trunk"
+go run ./cmd/merge-bot-check verdict-time --repo OWNER/REPO --day "$day" \
+  --source-manifest sources.json --record verdict-time.json
+go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json \
+  --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" \
+  --ref-prefix "$STAGING_REF_PREFIX" --since "$window_start" --until "$window_end" [--shared-cache required|none]
+go run ./cmd/merge-bot-check build-shadow --repo OWNER/REPO --since "$first_stage_group" --until "$cutover" \
+  --objects "$OBJECTS" --query-dir queries \
+  --cluster "$CLUSTER" --project "$PROJECT" --namespace "$NAMESPACE" --principal "$PRINCIPAL"
 ```
 
-These commands only read. `required-set` requires `--repo owner/name` for a live read.
-The other commands default to `cybermonklabs/legion` and accept `--repo` to select another repository.
+These commands only read. Every live run needs `--repo owner/name`: it has no default, and no
+command assumes one deployment's repository, branch, App, bot identity, ruleset or check names.
+The Actions names are the merge bot's own (below). `own-jobs` reads only the build manager's
+audit log and takes no `--repo`.
 GitHub reads use `GH_TOKEN` when set.
+`goal` and `verdict-time` send a read that GitHub refuses for a rate limit again at most 3 times; with `--github-token-command`, a 401 adds one more try with a new token.
+They send no refused read again more than 30 minutes after the first refusal since GitHub last answered one of the command's reads (a 401 is not an answer), so a limit that lifts later stops the command at once.
+The command then stops every read with exit 3 and names the refusal; run it again once the limit lifts.
 `--github-api` changes the API base URL, including for local process checks.
 Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
+
+Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
+In that JSON, `workflow` is the filename under `.github/workflows/`, such as `ci.yaml`.
+The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep` and `buildStep` as display names, and `skippedJobs`, `setupSteps` and `singleSetupSteps` as arrays of display names.
+The merge bot reads fixed names, so each name the file gives must be the bot's own: `workflow` `ci.yaml`, `verdictJob` `ci-ok`, `singleJob` `ci`, `skippedJobs` `prepare-packages` and `package-part`, `failedTargetsStep` `Judge this leg`, `buildStep` `Build and test`, and in `setupSteps` and `singleSetupSteps` only steps the bot reads as setup.
+The bot reads no exempt job, so any `exemptJob` is refused. A name left out is not judged.
+A live run given another name stops with a usage error (exit 2). A record that names another fails (exit 1): its runs are not runs the bot read.
+`skippedJobs` names the jobs that a run may list beside `singleJob`: all of them, each skipped without steps on the same head. The bot reads `ci` alone or beside both.
+If a run records exactly one job and it matches `singleJob`, that job is the work job even when its name also matches `verdictJob`.
+
+New records keep their selectors.
+For older records, use the same selector flags with `--from-file`.
+In a staging window, `buildStep` supplies the work step. Use `--build-step` for a historical record when neither the record nor the configuration names it.
+For `goal`, `--main-record-workflow` identifies the publisher of the main records. It must be the merge bot's `.github/workflows/ci-main-record.yaml`, and a record that names another fails.
+`goal` takes the branch from GitHub's default branch of `--repo` when `--branch` is not given, and the merge bot's login from the merges its receipts hold when `--bot-login` is not given.
+`--main-cache-workflow` and `--main-cache-job` identify the workflow and job that publish main-branch Bazel evidence for a failed sole staging job.
+Pass the sole job's display name if it publishes `bazel-bep`.
+For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the display name before the part suffix.
+`build-shadow` and `writer` read the merge-bot session's record from Dispatch. The merge train's
+session writes it as an uploaded JSON file, artifact `merge-bot-record-json` of issue
+`INFRA-7964` (`--record-artifact` and `--record-issue` name another), with one `train_merges`
+entry per UTC day. A run reads the newest version:
+`GET /api/v2/issues/<issue>` for the artifact's id and newest version,
+`GET /api/v2/artifacts/<id>?version=<n>` for that version's SHA-256, then
+`GET /api/v2/artifacts/<id>/versions/<n>` for its bytes. `--record` saves the version, the
+SHA-256 and the JSON read, so `--from-file` judges the same record. No such artifact, bytes that
+differ from the listed SHA-256, JSON that cannot be read, a key outside the shape, an unset
+`DISPATCH_URL` or a refused read is UNKNOWN naming the issue and the artifact. `--session FILE` is
+a test override, read in place of the artifact. The JSON has these keys, each optional:
+
+```json
+{
+  "passed": ["<staging id>"],
+  "failed": [{"staging": "<staging id>", "cause": "<verdict>", "members": [101]}],
+  "merged_stack": "https://github.com/<owner>/<repo>/pull/<number>",
+  "train_merges": {"YYYY-MM-DD": ["<RFC 3339 time>"]}
+}
+```
+
+`passed` names the groups that passed; `failed` gives each failed group's `staging`, its judged
+`cause` as the journal's verdict, and the `members` that cause names; `merged_stack` links a pull
+request of the stack the bot merged in a test repository; `train_merges` gives, for each UTC day,
+the times of the merge train's merges, from the train's own log. `writer` judges `train_merges`:
+from the cutover's write until a way back the train merges nothing, and a day from the write that
+the record does not give is UNKNOWN. `writer` takes the branch, ruleset and App from GitHub where `--branch`,
+`--ruleset-id` and `--merge-bot-app-id` are not given. `--query-dir` holds, for each
+staging commit, `<commit>.jsonl` from `bazel query --output=streamed_jsonproto //...` at it and
+`<commit>.json` with that query's commit, exit and target count. Without `--ref-prefix`, the
+test-branch prefix comes from the journal's push refs.
+One replay rule holds for each setting a command takes from the operator: the record's value
+wins, a flag naming another value gives UNKNOWN (exit 3) and names the flag, a record written
+before a setting was recorded takes it from the flag, and with neither the result is UNKNOWN. No
+command falls back to a deployment's value. This holds for every selector, including the run,
+day, interval and head a reader names beside `--from-file`, and for the `gs://` bucket and prefix
+`build-run` and `group-targets` read their objects from. A flag an old record cannot confirm,
+such as `--objects` where the record names no source, is UNKNOWN rather than taken on trust, and
+so is a `staging` selector that belongs to the other mode than the record's. A flag a replay
+cannot honour at all is refused with exit 2 and says so: `--source-manifest`, whose contents and
+SHA-256 the record already holds, the flags that name a live run's own evidence files, `own-jobs
+--live`, and a live fault. A supplied value that can never be valid for any record, an empty
+name, day, ref, SHA, path or source, or a zero identifier, is refused with exit 2 naming the
+flag: it is a reader naming something badly, not a reader naming nothing. Replay also reports
+UNKNOWN when necessary evidence is unreadable, and when it cannot enumerate what it must count:
+a split staging run identifies its Bazel legs by the jobs that ran the configured work step, so
+a record that holds no job steps reports that it cannot enumerate them.
 
 Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
@@ -25,15 +103,18 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 ## The released writer and its executed inputs
 
-Each `legion-envoy-vX.Y.Z` release holds `merge-bot-check-amd64.tar.gz` and
+Each Envoy release of the repository this command ships from holds `merge-bot-check-amd64.tar.gz` and
 `merge-bot-check-arm64.tar.gz`. Each holds the static binary `merge-bot-check` and its
 `THIRD_PARTY_NOTICES`, and the release's `SHA256SUMS` lists its SHA-256. The archive is for
 Dispatch's build-service part Jobs to download by that digest and run the writer from, so that a
 staging commit that breaks the writer's own build still gets its failed-target file. To check an
 archive by hand:
 
+`$RELEASE` below is such an Envoy release; the repository publishes releases of other packages
+that carry no checker archive.
+
 ```sh
-gh release download legion-envoy-vX.Y.Z --repo cybermonklabs/legion \
+gh release download "$RELEASE" --repo OWNER/REPO \
   --pattern merge-bot-check-amd64.tar.gz --pattern SHA256SUMS
 grep ' merge-bot-check-amd64.tar.gz$' SHA256SUMS | sha256sum --check
 ```
@@ -44,8 +125,8 @@ Every command supports `--record path.json` and `--from-file path.json`:
 
 ```sh
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
-  --before before.json --workflow .github/workflows/verify.yml \
-  --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID --record ruleset.json
+  --before before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
+  --record ruleset.json
 go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 ```
 
@@ -54,7 +135,7 @@ UNKNOWN. An unreadable input or an empty population cannot produce PASS.
 `go run` reports a child exit status but returns its own nonzero status. Build the
 binary when a caller needs to distinguish exit 3 from exit 1. Under `bazel run` the working
 directory is the binary's runfiles: goal reads `main`'s history in `BUILD_WORKSPACE_DIRECTORY`,
-but give `--record`, `--from-file` and `--job-minutes-file` as absolute paths.
+but give `--record` and `--from-file` as absolute paths.
 
 ## Local tests
 
@@ -63,8 +144,6 @@ go test -tags testhooks -count=1 ./cmd/merge-bot-check/
 go test -tags testhooks -race -count=1 ./cmd/merge-bot-check/
 go vet -tags testhooks ./cmd/merge-bot-check/
 ```
-
-The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date` on `PATH`.
 
 The fixture tests cover the failing controls. Transport tests collect and replay
 inputs through local HTTP servers. They do not write to GitHub.

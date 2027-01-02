@@ -17,7 +17,7 @@ type WorkflowEntry struct {
 // name and ID, caller path and ref, and recorder path at that same ref must all match.
 // The token names the caller, <Repository>/<Workflow>@<Ref>, as its service, no person and no
 // project, holds the OAuth scope and project scope deploys, and writes under Session. Dispatch
-// serves it only on POST /api/v1/deploys, POST /api/v2/deploys, GET /api/v1/whoami and GET /api/v2/me.
+// serves it only on POST /api/v2/deploys, GET /api/v1/whoami and GET /api/v2/me.
 //
 // Neither path may be listed for another kind of token, at any ref. Multiple deploy callers
 // may share the same recorder, but a recorder may not also be a caller.

@@ -16,10 +16,6 @@ var CiPassesWithinForTest = ciPassesWithin
 
 type CoveredRepositoryForTest = coveredRepository
 
-type DeployResponseForTest = deployResponse
-
-type ForwardMergesResponseForTest = forwardMergesResponse
-
 type MergeBotGroupV2ForTest = mergeBotGroupV2
 
 func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) MergeBotGroupV2ForTest {
@@ -46,8 +42,6 @@ type MergeBotRunV2ForTest = mergeBotRunV2
 
 type MergeBotShadowCauseV2ForTest = mergeBotShadowCauseV2
 
-type MergeBotShadowDifferenceV2ForTest = mergeBotShadowDifferenceV2
-
 type MergeBotShadowFailureV2ForTest = mergeBotShadowFailureV2
 
 type MergeBotShadowMemberV2ForTest = mergeBotShadowMemberV2
@@ -67,9 +61,11 @@ const MergeBotShadowWorkflowForTest = mergeBotShadowWorkflow
 
 type MergeBotStagingCancelV2ForTest = mergeBotStagingCancelV2
 
-type MergeBotStagingLeftV2ForTest = mergeBotStagingLeftV2
+var MergeBotStagingDayForTest = mergeBotStagingDay
 
-type MergeBotStagingV2ForTest = mergeBotStagingV2
+var MergeBotBuildRunOfForTest = mergeBotBuildRunOf
+
+type MergeBotStagingLeftV2ForTest = mergeBotStagingLeftV2
 
 type MergeBotStagingsV2ForTest = mergeBotStagingsV2
 

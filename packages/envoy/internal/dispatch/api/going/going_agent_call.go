@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,7 +27,7 @@ import (
 
 func GoingAgentReadRoute(pattern string) bool {
 	switch pattern {
-	case "/api/v2/me", "/api/v2/limit-set", "/api/v2/priorities", "/api/v2/agents",
+	case "/api/v2/me", "/api/v2/schema", "/api/v2/priorities", "/api/v2/agents",
 		"/api/v2/issues", "/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
 		"/api/v2/projects/{key}/architecture",
 		"/api/v2/users", "/api/v2/projects", "/api/v2/projects/{key}/labels",
@@ -64,11 +66,8 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	if refusal != nil {
 		return answer, refusal
 	}
-	switch request.Kind {
-	case agentwire.KindDecision:
-		var approved bool
-		err := a.S.Deps.Store.Pool.QueryRow(ctx, `select coalesce((select state = 'approved'
-			from going_plans where run_id = $1::uuid order by plan desc limit 1), false)`, request.Run).Scan(&approved)
+	if request.Kind == agentwire.KindDecision {
+		approved, err := goingplan.ApprovedPlanWaits(ctx, a.S.Deps.Store.Pool, request.Run)
 		if err != nil {
 			return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -76,25 +75,40 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 			return answer, GoingAgentRefusal(apicode.AgentCallRefused, "run the approved rows before making another decision")
 		}
 		return a.decisionCall(ctx, request, woken)
+	}
+	seen, err := a.S.ViewerOf(ctx, caller.Actor)
+	if err != nil {
+		return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	var asked string
+	switch request.Kind {
 	case agentwire.KindRoute:
-		answer, refusal = a.routeCall(ctx, request, caller, final)
+		answer, asked, refusal = a.routeCall(ctx, request, caller, final)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
-		return a.planCall(ctx, request)
+		if answer, refusal = a.planCall(ctx, request); refusal == nil {
+			return answer, nil
+		}
 	default:
 		return answer, GoingAgentRefusal(apicode.AgentBadRequest, "unsupported call kind %q", request.Kind)
 	}
 	if refusal.HasCode(apicode.AgentRowWaits) {
 		return agentwire.CallAnswer{}, refusal
 	}
-	if _, lost := a.authorizeCall(ctx, request); lost != nil {
-		return agentwire.CallAnswer{}, lost
+	if request.Kind != agentwire.KindPlan {
+		if _, lost := a.authorizeCall(ctx, request); lost != nil {
+			return agentwire.CallAnswer{}, lost
+		}
 	}
 	if refusal != nil {
-		return agentwire.CallAnswer{}, refusal
+		answer = agentwire.CallAnswer{}
 	}
-	return answer, nil
+	if err := goingrun.NoteSources(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, caller.Actor, seen,
+		goingSources(request, asked, answer, refusal)); err != nil {
+		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	return answer, refusal
 }
 
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (core.ResolvedCaller, *apirefusal.AgentRefusal) {
@@ -196,23 +210,28 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers, Fault: result.Fault, CallsUsed: spent}}, nil
 }
 
-func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller core.ResolvedCaller, final bool) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller core.ResolvedCaller, final bool) (answer agentwire.CallAnswer, asked string, refusal *apirefusal.AgentRefusal) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
-		return a.callApprovedRow(ctx, request, caller, final)
+		answer, refusal = a.callApprovedRow(ctx, request, caller, final)
+		return answer, string(request.Arguments), refusal
 	}
-	path, refusal := a.readPath(ctx, request)
+	asked, refusal = a.readPath(ctx, request)
 	if refusal != nil {
-		return agentwire.CallAnswer{}, refusal
+		return answer, asked, refusal
 	}
-	answer, err := a.answerRead(ctx, caller, request.Tool, path)
-	return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	answer, err := a.answerRead(ctx, caller, request.Tool, asked)
+	return answer, asked, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 }
 
 func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCaller, tool, path string) (agentwire.CallAnswer, error) {
-	if tool != agentwire.ReadRoster {
+	switch tool {
+	case agentwire.ReadRoster:
+	case "dispatch_limits":
+		return limitsOfSchema(a.serveRead(ctx, caller, path))
+	default:
 		return a.serveRead(ctx, caller, path), nil
 	}
-	listed, answer, err := core.GoingPages(nil, func(row core.AgentResponse) string { return row.SessionID },
+	listed, answer, err := core.GoingPages(url.Values{"sort": {"-last_seen"}}, func(row core.AgentResponse) string { return row.SessionID },
 		func(page url.Values) (agentwire.CallAnswer, error) {
 			return a.serveRead(ctx, caller, path+"?"+page.Encode()), nil
 		})
@@ -222,13 +241,27 @@ func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCall
 	return Of(a.S).goingRosterTold(ctx, caller.Actor, listed, answer)
 }
 
+func limitsOfSchema(answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
+	if answer.Status != http.StatusOK {
+		return answer, nil
+	}
+	var schema struct {
+		Limits json.RawMessage `json:"limits"`
+	}
+	if err := json.Unmarshal(answer.Body, &schema); err != nil {
+		return agentwire.CallAnswer{}, fmt.Errorf("read the limits of %d bytes of the schema: %w", len(answer.Body), err)
+	}
+	answer.Body, answer.ETag = schema.Limits, ""
+	return answer, nil
+}
+
 func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *apirefusal.AgentRefusal) {
 	var path string
 	switch request.Tool {
 	case "dispatch_whoami":
 		path = "/api/v2/me"
 	case "dispatch_limits":
-		path = "/api/v2/limit-set"
+		path = "/api/v2/schema"
 	case "dispatch_priorities":
 		path = "/api/v2/priorities"
 	case agentwire.ReadRoster:

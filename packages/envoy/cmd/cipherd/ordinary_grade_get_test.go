@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // ordinaryGradeGETMarker stands for what a failed GitHub read can carry: a host, a signed query, a
@@ -57,7 +58,7 @@ func TestOrdinaryGradeGETNamesTheClassOfAFailureAndNotItsText(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			client := &http.Client{Transport: admissionBudgetRoundTrip(tc.answer)}
+			client := &http.Client{Transport: roundtrip.Func(tc.answer)}
 			_, err := ordinaryGradeGET(t.Context(), client, "https://api.github.com/repos/example/grades/activity?ref=refs/heads/run-1", "fixture-app-token", 1<<10)
 			if !errors.Is(err, ordinarygrade.ErrForwardUnknown) {
 				t.Fatalf("the read = %v, want unknown evidence", err)

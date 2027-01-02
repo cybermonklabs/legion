@@ -1,0 +1,42 @@
+diff --git a/packages/envoy/internal/dispatch/githubapp/limits_test.go b/packages/envoy/internal/dispatch/githubapp/limits_test.go
+index 2761af45327ab02ea555d6cdaa01dc98ce48b345..b6dfe12e3b01db209a6e11e07b092fc204531719 100644
+--- a/packages/envoy/internal/dispatch/githubapp/limits_test.go
++++ b/packages/envoy/internal/dispatch/githubapp/limits_test.go
+@@ -312,7 +312,8 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
+ }
+ 
+ // A primary GraphQL limit is held for the installation whose token met it, as GitHub counts the
+-// points: per installation (client.go's recordGraphQLLimit names the sources). Its scope is
++// points: per installation
++// (https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api). Its scope is
+ // `graphql:installation:<id>`, a key every process and every release reads in
+ // github_rate_limits, so the row pins it. The other process's query with that installation's
+ // token is held, and its query with another installation's token is sent. A limit met with a
+diff --git a/tests/models/manifest.json b/tests/models/manifest.json
+index a6c2f4fe62f0fe398661ea3905337bb10d0c7594..71d3d8ce6b0795fb6e6a7159e657aff1e1daaa2a 100644
+--- a/tests/models/manifest.json
++++ b/tests/models/manifest.json
+@@ -524,6 +524,9 @@
+         "packages/envoy/internal/mergestate",
+         "packages/envoy/internal/webhook/github.go",
+         "packages/envoy/internal/dispatch/githubapp/client.go",
++        "packages/envoy/internal/dispatch/githubapp/graphql.go",
++        "packages/envoy/internal/dispatch/githubapp/installation_tokens.go",
++        "packages/envoy/internal/dispatch/githubapp/installations.go",
+         "packages/envoy/cmd/listener/merge_state.go",
+         "packages/envoy/cmd/dispatch/merge_state.go",
+         "packages/envoy/cmd/dispatch/startup_github_loops.go"
+diff --git a/tools/models/internal/runner/BUILD.bazel b/tools/models/internal/runner/BUILD.bazel
+index 73970d17b0e2a00c7c87d0c302f49826dfa8ef81..f9005802413e21bb9a7a613db40351aa2f01c109 100644
+--- a/tools/models/internal/runner/BUILD.bazel
++++ b/tools/models/internal/runner/BUILD.bazel
+@@ -187,6 +187,9 @@ filegroup(
+         "//packages/envoy/internal/dispatch/api/issues:status_change.go",
+         "//packages/envoy/internal/dispatch/api/issues/issuekit:status_change.go",
+         "//packages/envoy/internal/dispatch/githubapp:client.go",
++        "//packages/envoy/internal/dispatch/githubapp:graphql.go",
++        "//packages/envoy/internal/dispatch/githubapp:installation_tokens.go",
++        "//packages/envoy/internal/dispatch/githubapp:installations.go",
+         "//packages/envoy/internal/webhook:github.go",
+     ],
+     visibility = ["//tests/models:__pkg__"],

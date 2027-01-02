@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -52,6 +53,9 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 	return v
 }
 
+// FindTaskProcess looks for the process of a launch that the claim does not name. A launcher that does not
+// answer proves nothing, except in a pod that the daemon ends: no process of that pod goes on, and the next
+// start waits until the pod is gone. So a pod that does not answer is ended here too: nothing else looks at it.
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	name := r.sandboxOf(token)
 	s, err := r.readSandbox(ctx, name)
@@ -68,19 +72,85 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	if !ownedBy(pod, s.UID) || terminal(pod) {
 		return runtime.Locator{}, false, nil
 	}
+	slot, _ := token.Slot()
+	loc := r.locatorFor(token, claim.Role(slot), pod.UID, generation)
 	state, connected := r.launchers.State(token, string(pod.UID))
-	if !connected {
+	switch {
+	case !connected && endAskedFor(s, loc):
+		return runtime.Locator{}, false, nil
+	case r.lost(pod):
+		r.endIf(ctx, r.lost, loc)
+		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s does not answer in pod %s, and the daemon is ending the pod", token, pod.UID)
+	case podLack(pod, slot, claim.Role(slot)).Any():
+		return runtime.Locator{}, false, nil
+	case !connected:
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
-		slot, _ := token.Slot()
-		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
+		return loc, true, nil
 	}
 	return runtime.Locator{}, false, nil
 }
 
+func (r *Runtime) ReadPreparedTaskStart(ctx context.Context, loc runtime.Locator) (found, absent bool, err error) {
+	if err := r.checkOwnLocator(loc); err != nil {
+		return false, false, err
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	pod, err := r.recordedPod(ctx, loc)
+	if errors.Is(err, runtime.ErrPodGone) {
+		return false, true, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	running, exited, empty := r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, loc.Sandbox.Generation, loc.PreparedOn)
+	if running || exited && !terminal(pod) {
+		return true, false, nil
+	}
+	var preparedAt time.Time
+	if loc.PreparedOn != nil {
+		preparedAt = loc.PreparedOn.PreparedAt
+	}
+	if ended, _ := taskScopeEndedInPod(pod, loc.Sandbox.Container, preparedAt); ended {
+		return false, true, nil
+	}
+	if empty != nil {
+		stop := r.stopFrame(loc.Sandbox.Generation)
+		return false, r.launchers.ProvePreparedTaskScopeEnd(ctx, empty, stop), nil
+	}
+	return exited, false, nil
+}
+
+// ReadLegacyTaskStart checks the issue's regular and adopted Pods for a launch saved without a Pod UID.
+func (r *Runtime) ReadLegacyTaskStart(ctx context.Context, token claim.Token) (bool, error) {
+	issue, ok := token.Issue()
+	if !ok {
+		return false, fmt.Errorf("legacy task %s does not name an issue", token)
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	pod, err := r.apiPod(ctx, SandboxName(token))
+	if ended, _ := taskScopeEndedInPod(pod, "", time.Time{}); err != nil || !ended {
+		return false, err
+	}
+	pods, err := r.kube.CoreV1().Pods(r.namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: labelProject + "=" + r.project + "," + labelIssue + "=" + labelValue(issue),
+	})
+	if err != nil {
+		return false, err
+	}
+	for i := range pods.Items {
+		if ended, _ := taskScopeEndedInPod(&pods.Items[i], "", time.Time{}); !ended {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return runtime.Observation{}, err
 	}
 	return r.evaluate(ctx, loc), nil
@@ -105,10 +175,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 				obs.Kind, obs.Detail, name, loc.Sandbox.PodUID, err)
 		}
 		switch {
-		case names(current, loc):
-			v = r.viewOf(name, current)
-			obs = r.verdict(ctx, loc, v)
-		case obs.PodEnd == "" && endedPod(current, loc) != "":
+		case names(current, loc), frozenPod(current, loc), obs.PodEnd == "" && endedPod(current, loc) != "":
 			v = r.viewOf(name, current)
 			obs = r.verdict(ctx, loc, v)
 		case current == nil:
@@ -125,6 +192,9 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	}
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
+			if end.words == deletedByAnother && strings.HasSuffix(endedPod(v.sandbox, loc), endedByDaemon) {
+				end.reading, end.words = runtime.PodEndOurs, "the daemon ended the pod before its last restart"
+			}
 			if end.reading != "" {
 				obs.EndReading = end.reading
 				obs.Detail += "; " + end.detail()
@@ -185,6 +255,17 @@ func withEndedPod(obs observation, s *sandbox, loc runtime.Locator) observation 
 		obs.PodEnd = end
 		obs.Detail += fmt.Sprintf("; pod %s had ended before a launch replaced it: %s", loc.Sandbox.PodUID, end)
 	}
+	return withFrozenPod(obs, s, loc)
+}
+
+func frozenPod(s *sandbox, loc runtime.Locator) bool {
+	return s != nil && s.Annotations[frozenPodAnnotation] == loc.Sandbox.PodUID
+}
+
+func withFrozenPod(obs observation, s *sandbox, loc runtime.Locator) observation {
+	if frozenPod(s, loc) {
+		obs.Cause.Kind = runtime.DeathPodFroze
+	}
 	return obs
 }
 
@@ -218,7 +299,14 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.initFailed = initExit != nil && pod.DeletionTimestamp == nil
 		ended.markOutOfMemory(pod, ranOutOfMemory)
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
-		return ended
+		return withFrozenPod(ended, v.sandbox, loc)
+	}
+	if endAskedFor(v.sandbox, loc) {
+		return withEndedPod(observe(runtime.Gone, "the daemon asked for the end of pod %s (uid %s)", name, pod.UID), v.sandbox, loc)
+	}
+	if frozen(pod) {
+		r.endIf(ctx, frozen, loc)
+		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
 	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
 		return observe(runtime.Uncertain, "%s", blocked)

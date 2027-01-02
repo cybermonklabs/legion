@@ -215,7 +215,7 @@ func TestAPlanWriteRecordsEachTasksNeeds(t *testing.T) {
 		"actor": daemon, "generation": 1, "source": "default",
 		"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer"}, "needs": []string{"x"}}},
 	})
-	apitest.ExpectRefusal(t, "a need of no task", refused, http.StatusBadRequest, apicode.PlanInput.V1Name(), "task a", `"x"`)
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, apicode.PlanInput.V1Name(), "task a", `"x"`)
 	if tasks := apitest.ReadSteps(t, handler, issue).Tasks; len(tasks) != 0 {
 		t.Fatalf("a refused plan write left the tasks %+v, want none", tasks)
 	}

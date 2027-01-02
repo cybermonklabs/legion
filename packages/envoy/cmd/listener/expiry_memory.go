@@ -17,7 +17,7 @@ import (
 
 // relayExpiry is what a relay's record keeps for the expiry judgement since the relay last started. front, reported and
 // unshown outlive a start. The judgement of the start whose first frame carried front can still go on, and so can the
-// answer of a registration from before the start that made reported. unshown is the last delivery of each message that
+// answer of a registration from before the starts that made reported. unshown is the last delivery of each message that
 // was withheld from the session: a start that puts messages back in the stream's order goes on with what the pull before
 // it withheld.
 type relayExpiry struct {
@@ -29,7 +29,7 @@ type relayExpiry struct {
 	answered  session.ExpiryCandidate
 	unshown   map[uint64]session.ExpiryDelivery
 	front     frontFrame
-	reported  frontReport
+	reported  []frontReport
 }
 
 // frontFrame is the front gap that a frame carried, and whether the session has answered a message since.
@@ -93,12 +93,16 @@ func (m *sessionRelays) frontAnswered(sessionID string, key session.ExpiryKey) b
 	return false
 }
 
-func (m *sessionRelays) frontReported(run *relayRun, key session.ExpiryKey, at uint64) {
+func (m *sessionRelays) frontReported(run *relayRun, key session.ExpiryKey, at uint64, held []session.ExpiryReport) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	if run.relay != nil {
-		run.relay.expiry.reported = frontReport{key: key, at: at}
+	if run.relay == nil {
+		return
 	}
+	expiry := &run.relay.expiry
+	expiry.reported = append(slices.DeleteFunc(expiry.reported, func(front frontReport) bool {
+		return front.key == key || !slices.ContainsFunc(held, func(report session.ExpiryReport) bool { return report.Key == front.key })
+	}), frontReport{key: key, at: at})
 }
 
 func (m *sessionRelays) frontsReportedAfter(sessionID string, heard uint64) []session.ExpiryKey {
@@ -109,8 +113,13 @@ func (m *sessionRelays) frontsReportedAfter(sessionID string, heard uint64) []se
 	defer m.framesMu.Unlock()
 	var reported []session.ExpiryKey
 	for record := range m.records {
-		if record.sessionID == sessionID && record.expiry.reported.at > heard {
-			reported = append(reported, record.expiry.reported.key)
+		if record.sessionID != sessionID {
+			continue
+		}
+		for _, front := range record.expiry.reported {
+			if front.at > heard {
+				reported = append(reported, front.key)
+			}
 		}
 	}
 	return reported
@@ -391,7 +400,7 @@ func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yie
 // answers a question about the consumer only once its search for that message has ended, so one that is asked now holds
 // the message back. A session with no waiting mail counts as started after one cycle.
 func (m *sessionRelays) expiryStarting(sessionID string) bool {
-	if m.delivery.inFlight(sessionID) != nil {
+	if _, creating := m.expiryCreating(sessionID); creating {
 		return true
 	}
 	if started, relayed := m.expiryStarted(sessionID); relayed {
@@ -399,6 +408,26 @@ func (m *sessionRelays) expiryStarting(sessionID string) bool {
 	}
 	entry, state := m.sessions.Lookup(sessionID)
 	return m.owned.Load() && state == session.Live && entry.MachineID == m.machineID
+}
+
+// expiryCreating is the start of the create of sessionID's consumer that this listener waits for, or that brought no
+// answer. The second counts for a live session only: nobody reads the consumer of a session that ended, so its create can
+// stay under way for ever. Neither counts once the session's record names a consumer that came after the one that the
+// create replaces: the session reads from that one, which another call made, and its place there can be before start.
+func (m *sessionRelays) expiryCreating(sessionID string) (start bus.SessionConsumerStart, creating bool) {
+	if m.delivery == nil {
+		return bus.SessionConsumerStart{}, false
+	}
+	entry, state := m.sessions.Lookup(sessionID)
+	entry = m.delivery.ofStay(sessionID, entry)
+	start, creating = m.delivery.startInFlight(sessionID)
+	if !creating && state == session.Live {
+		start, creating = m.delivery.consumers.StartUnderWay(sessionID)
+	}
+	if entry.ConsumerCreatedAt.After(start.PriorCreated) {
+		return bus.SessionConsumerStart{}, false
+	}
+	return m.delivery.toldStart(sessionID, start, entry.PromisedStart()), creating
 }
 
 func (m *sessionRelays) expiryStarted(sessionID string) (started, relayed bool) {
@@ -530,7 +559,7 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) relayRea
 		StreamID: stream.StreamID, First: max(stream.First, 1), FirstAt: stream.FirstTime.UnixMilli(), MaxAge: stream.MaxAge, Now: now,
 	}}
 	if walk, placed := m.expiryWalkOf(stream.StreamID); placed && !walk.EarlyDrop {
-		read.NotedFrom = walk.NotedFrom
+		read.NotedFrom, read.NotedThrough = walk.NotedFrom, walk.Through
 	}
 	young := m.expiryYoung(stream.StreamID, old)
 	m.framesMu.Lock()

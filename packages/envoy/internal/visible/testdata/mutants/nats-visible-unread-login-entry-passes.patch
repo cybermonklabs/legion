@@ -1,0 +1,15 @@
+# nats-visible-unread-login-entry-passes: an item whose list of protecting projects has a login entry in no known form counts as one without such a list.
+# package: ./internal/visible/
+# must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/message/unreadable-login-entry
+# must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/post/unreadable-login-entry
+--- a/packages/envoy/internal/frameprojects/text.go
++++ b/packages/envoy/internal/frameprojects/text.go
+@@ -152,7 +152,7 @@
+ 	}
+ 	protected, err := native.ParseProtectedProjects(entries)
+ 	if err != nil {
+-		return native.ProtectedProjects{}, ErrProtectedProjectsUnread
++		return native.ProtectedProjects{}, nil
+ 	}
+ 	return protected, nil
+ }

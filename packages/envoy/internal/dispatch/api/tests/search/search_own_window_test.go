@@ -43,7 +43,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	document := testserver.CreateProjectDocument(t, handler, project, "harbour-notes.md",
 		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
 	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
-	const messages = searchkit.SearchDefaultLimitForTest + 5
+	const messages = searchkit.SearchDefaultLimit + 5
 	for n := range messages {
 		id := searchIssueMessage(t, handler, issue.Key, "alice", fmt.Sprintf("Harbour watch log, entry %d.", n))
 		apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+id, apitest.AngledVector(0.85, 10+n))
@@ -63,7 +63,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
 	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "message/") })
-	if len(messageHits) < searchkit.SearchDefaultLimitForTest-3 {
+	if len(messageHits) < searchkit.SearchDefaultLimit-3 {
 		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
 	}
 	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
@@ -154,13 +154,13 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
 		from generate_series(1, $3::int) n
-	`, first, embedder.Identity(), searchkit.SearchOwnWindowCommentWindowsForTest-1); err != nil || written.RowsAffected() != searchkit.SearchOwnWindowCommentWindowsForTest-1 {
-		t.Fatalf("give the first comment %d more windows: %v", searchkit.SearchOwnWindowCommentWindowsForTest-1, err)
+	`, first, embedder.Identity(), searchkit.SearchOwnWindowCommentWindows-1); err != nil || written.RowsAffected() != searchkit.SearchOwnWindowCommentWindows-1 {
+		t.Fatalf("give the first comment %d more windows: %v", searchkit.SearchOwnWindowCommentWindows-1, err)
 	}
 	var windows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = $1`,
-		"comment/"+first).Scan(&windows); err != nil || windows != searchkit.SearchOwnWindowCommentWindowsForTest {
-		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, searchkit.SearchOwnWindowCommentWindowsForTest)
+		"comment/"+first).Scan(&windows); err != nil || windows != searchkit.SearchOwnWindowCommentWindows {
+		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, searchkit.SearchOwnWindowCommentWindows)
 	}
 
 	page := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
@@ -207,14 +207,15 @@ func TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock(t 
 
 // TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits holds the pages of one query over an unchanged
 // corpus to one order: which keyword candidates take the meaning of their own windows depends on
-// the corpus and the query alone, not on offset or limit (searchOwnWindowLegs), so one page of 30
-// comments, thirty pages of one and three pages of ten answer the same comments in the same order,
-// each once. Twenty comments hold the query's word three times and have windows below the meaning
-// floor (searchMeaningFloor), so they take no meaning place; ten hold it once and have windows that
-// mean it much, so the own-window term gives each of the ten a meaning place beside its keyword
-// place, which fuses above the first keyword place alone, and puts the ten first, above the twenty
-// the keyword rank alone puts first. The control is the term read only for each kind's first
-// offset + limit candidates, under which the first page of one answers one of the twenty.
+// the corpus and the query alone, not on offset or limit (searchOwnWindowLegs), so one page of 25
+// comments, the first five pages of one and five pages of five answer the same comments in the same
+// order. Twenty comments hold the query's word three times and have windows below the meaning
+// floor (searchMeaningFloor), so they take no meaning place; five hold it once and have windows that
+// mean it much, so the own-window term gives each of the five a meaning place beside its keyword
+// place, which fuses above the first keyword place alone, and puts the five first, above the twenty
+// the keyword rank alone puts first. Twenty is a page's default limit, so a term that reads only
+// that many keyword candidates reaches none of the five. The control is the term read only for each
+// kind's first offset + limit candidates, under which the first page of one answers one of the twenty.
 func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"quokka": apitest.QueryVector()}}
@@ -224,7 +225,7 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	for n := range 20 {
 		weak[apitest.SearchComment(t, handler, issue.Key, "alice", fmt.Sprintf("Quokka quokka quokka note %d.", n))] = true
 	}
-	for n := range 10 {
+	for n := range 5 {
 		strong[apitest.SearchComment(t, handler, issue.Key, "alice", fmt.Sprintf("A quokka sighting, entry %d.", n))] = true
 	}
 	testserver.WindowOwedOwners(t, deps)
@@ -239,9 +240,9 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	}
 	apitest.ProcessAllPending(t, database, embedder)
 
-	pages := func(limit int) []string {
+	pages := func(limit, until int) []string {
 		var walked []string
-		for offset := 0; offset < 30; offset += limit {
+		for offset := 0; offset < until; offset += limit {
 			for _, result := range apitest.SearchResponseOn(t, handler, "/api/v1/search/results",
 				fmt.Sprintf("q=quokka&limit=%d&offset=%d", limit, offset)).Results {
 				walked = append(walked, result.ID)
@@ -249,19 +250,20 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 		}
 		return walked
 	}
-	whole := pages(30)
-	if len(whole) != 30 {
-		t.Fatalf("one page of 30 answers %d comments, want 30", len(whole))
+	whole := pages(25, 25)
+	if len(whole) != 25 {
+		t.Fatalf("one page of 25 answers %d comments, want 25", len(whole))
 	}
-	for _, id := range whole[:10] {
+	for _, id := range whole[:5] {
 		if !strong[id] {
-			t.Fatalf("one page of 30 answers %v, want the ten comments whose windows mean the query first", whole)
+			t.Fatalf("one page of 25 answers %v, want the five comments whose windows mean the query first", whole)
 		}
 	}
-	for _, limit := range []int{1, 10} {
-		if walked := pages(limit); !slices.Equal(walked, whole) {
-			t.Errorf("pages of %d answer %v, want the one page's order %v", limit, walked, whole)
-		}
+	if walked := pages(1, 5); !slices.Equal(walked, whole[:5]) {
+		t.Errorf("the first five pages of one answer %v, want the one page's order %v", walked, whole[:5])
+	}
+	if walked := pages(5, 25); !slices.Equal(walked, whole) {
+		t.Errorf("pages of five answer %v, want the one page's order %v", walked, whole)
 	}
 }
 
@@ -337,7 +339,7 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
 		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), array[$2::text]
-		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindowsForTest)
+		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindows)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	apitest.SeedExec(t, fixture.Database, "remove the hidden windows", `delete from embeddings
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and split_part(id, '#', 2) like 'hidden%'`, fixture.SpecID)

@@ -1,0 +1,15 @@
+# nats-member-kept-kind-takes-a-second-of-its-own: the read of the kept kind takes a second of its own whatever its caller has left, so a caller that has less answers too late while Dispatch hangs.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -145,9 +145,6 @@
+ // the caller that gave ctx KeptWithin, else a second of real time of its own. keptKind reads a person's
+ // kept member kind within it, and keptReadContext gives it where ctx has no KeptWithin.
+ func keptCallerContext(ctx context.Context) (context.Context, context.CancelFunc) {
+-	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+-		return within.whole, func() {}
+-	}
+ 	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+ }
+ 

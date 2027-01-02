@@ -78,10 +78,9 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 // and GET /api/v2/references of an issue, each without and with `Dispatch-Trees: 1`, and GET
 // /api/v1/artifacts/{id}/references and GET /api/v2/artifacts/{id}/references of a document that
 // cites the issue. Each answer's body is the file's, byte for byte: the file is the body indented,
-// and the comparison reads it compacted again. -update (apitest.UpdateFixtures) writes the files. A change
-// that must keep the answers captures them again at its own merge base, whose code alone gives
-// them, and a change that means to change one captures them at its own head and says so in its
-// pull request, each as referencesBaseCapture says.
+// and the comparison reads it compacted again. -update (apitest.UpdateFixtures) writes the files. Only a
+// change that means to change an answer captures them again, at its own head, and says so in its
+// pull request (referencesBaseCapture): a capture made to pass this test would hide a fault.
 //
 // The seed is one issue, ACME-1, and a link into it of each kind the routes list: a child
 // (child_of), an issue it blocks (blocked_by), its spec (attached_to), two blocks of a document
@@ -203,7 +202,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if len(findings) > 0 {
 			body["findings"] = findings
 		}
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", body, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", body, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("invoke a lens on %s: status=%d body=%s", on, response.Code, response.Body.String())
 		}
@@ -363,9 +362,6 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	}
 }
 
-const referencesBaseCapture = "a change that must keep these answers captures them again at its own merge base: " +
-	"copy internal/dispatch/api/tests/graph/references_base_test.go and internal/dispatch/api/testdata/references-base " +
-	"into a worktree of the merge base, run " +
+const referencesBaseCapture = "only a change that means to change an answer captures them again, at its own head, with " +
 	"`go test -tags testhooks ./internal/dispatch/api/tests/graph/ -run '^TestReferencesWithoutTheNewRouteAnswerAsTheBase$' -update -count=1` " +
-	"in its packages/envoy, and copy the directory back; a change that means to change an answer captures them " +
-	"with the same command at its own head and says so in its pull request"
+	"in packages/envoy, and says so in its pull request"

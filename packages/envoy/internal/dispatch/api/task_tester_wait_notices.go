@@ -104,7 +104,7 @@ func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBoun
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return 0, errors.New("tell architects of waiting tester reports: database unavailable")
 	}
-	ctx = store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx))
+	ctx = s.Deps.WorkflowContext(store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx)))
 	cutoff := now.Add(-testerWaitNoticeAfter)
 	var issues []string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, testerWaitsOwedIssues, cutoff).Scan(&issues); err != nil {
@@ -132,7 +132,7 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 	var told int
 	var events []model.Event
 	err := s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "tester-wait-notices", Subject: issue, Wait: turnWait, Hold: -1,
+		Name: "tester-wait-notices", Subject: issue, Wait: turnWait,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			receipts = nil
 			if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), testerWaitsOwedOf, []any{cutoff, issue}, &receipts); err != nil {
@@ -176,7 +176,7 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 			DedupeID: testerWaitNoticeKeyPrefix + a.Report.ID,
 		})
 	}
-	events, err := legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, notices)
+	events, err := legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
 	return len(notices), events, err
 }
 

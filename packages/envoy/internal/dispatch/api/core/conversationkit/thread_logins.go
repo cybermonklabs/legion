@@ -10,12 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func MessageThreadRoot(ctx context.Context, tx pgx.Tx, messageID string, inReplyTo *string) (string, error) {
+func MessageThreadRoot(ctx context.Context, q core.Queryer, messageID string, inReplyTo *string) (string, error) {
 	if inReplyTo == nil {
 		return messageID, nil
 	}
 	var root string
-	if err := tx.QueryRow(ctx, core.MessageThreadCTE+`
+	if err := q.QueryRow(ctx, core.MessageThreadCTE+`
 		select id::text from thread where in_reply_to is null
 	`, *inReplyTo).Scan(&root); err != nil {
 		return "", fmt.Errorf("find the thread root of message %s: %w", messageID, err)

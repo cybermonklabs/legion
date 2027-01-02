@@ -3,11 +3,14 @@ package queuetest
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -15,8 +18,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"google.golang.org/api/option"
@@ -205,6 +210,27 @@ func TestQueueLimitRefusesBeforeSending(t *testing.T) {
 	}
 }
 
+func TestPubSubDoesNotPublishAfterItsDeadline(t *testing.T) {
+	var publishes atomic.Int32
+	fixture := NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			publishes.Add(1)
+		}
+		return nil
+	})
+	writer, _ := fixture.Queue(t, "work")
+	message := delivery.Message{Data: []byte("work"), Attributes: map[string]string{"id": "expired"}}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	err := writer.Put(ctx, message)
+	if !errors.Is(err, context.DeadlineExceeded) || !queue.DefinitelyNotStored(err) || publishes.Load() != 0 {
+		t.Fatalf("expired publish: %v after %d wire attempts", err, publishes.Load())
+	}
+	if err := writer.Put(t.Context(), message); err != nil || publishes.Load() != 1 {
+		t.Fatalf("live control: %v after %d wire attempts, want one", err, publishes.Load())
+	}
+}
+
 func TestSQSSizeCountsBase64AndAttributesAtTheWireLimit(t *testing.T) {
 	fixture := NewSQS(t, nil, nil)
 	writer, _ := fixture.Queue(t, "work")
@@ -291,7 +317,7 @@ func TestQueueKeepAndGiveBackChangeVisibility(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			base := time.Now()
 			var offset atomic.Int64
-			fixture := c.start(t, func() time.Time { return base.Add(time.Duration(offset.Load())) }, nil)
+			fixture := visibilityFixture(t, c, func() time.Time { return base.Add(time.Duration(offset.Load())) })
 			writer, reader := fixture.Queue(t, "work")
 			ctx := t.Context()
 			m := delivery.Message{Data: []byte("content")}
@@ -302,18 +328,18 @@ func TestQueueKeepAndGiveBackChangeVisibility(t *testing.T) {
 			leaseSeconds := initialLeaseSeconds(t, fixture, c)
 			lease := time.Duration(leaseSeconds) * time.Second
 			offset.Store(int64(lease / 2))
-			assertNotVisible(t, reader)
+			assertNotVisible(t, c, reader)
 			if err := msg.Keep(ctx); err != nil {
 				t.Fatal(err)
 			}
 			afterExpiry := lease + time.Millisecond
 			offset.Store(int64(afterExpiry))
-			assertNotVisible(t, reader)
+			assertNotVisible(t, c, reader)
 			if err := msg.GiveBack(ctx, 8*time.Second+time.Nanosecond); err != nil {
 				t.Fatal(err)
 			}
 			offset.Store(int64(afterExpiry + 8*time.Second + time.Millisecond))
-			assertNotVisible(t, reader)
+			assertNotVisible(t, c, reader)
 			offset.Store(int64(afterExpiry + 10*time.Second))
 			msg = takeOne(t, reader)
 			if err := msg.GiveBack(ctx, 11*time.Minute); err != nil {
@@ -341,7 +367,7 @@ func TestQueueConfirmAndImmediateGiveBack(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			base := time.Now()
 			var offset atomic.Int64
-			fixture := c.start(t, func() time.Time { return base.Add(time.Duration(offset.Load())) }, nil)
+			fixture := visibilityFixture(t, c, func() time.Time { return base.Add(time.Duration(offset.Load())) })
 			writer, reader := fixture.Queue(t, "work")
 			if err := writer.Put(t.Context(), delivery.Message{Data: []byte("x")}); err != nil {
 				t.Fatal(err)
@@ -356,7 +382,7 @@ func TestQueueConfirmAndImmediateGiveBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			offset.Store(int64(lease + time.Second))
-			assertNotVisible(t, reader)
+			assertNotVisible(t, c, reader)
 		})
 	}
 }
@@ -499,6 +525,47 @@ func TestQueueTakeCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestAnSQSReceiveGivenUpByItsClientTakesNothingOnceTheClockMoves(t *testing.T) {
+	var offset atomic.Int64
+	base := time.Now()
+	store := &sqsFixture{
+		queues:  map[string][]*sqsFixtureMessage{sqsAddress + "work": {{message: sqsReceived{Body: "content"}, visibleAt: base.Add(time.Minute)}}},
+		now:     func() time.Time { return base.Add(time.Duration(offset.Load())) },
+		fixture: &Fixture{},
+		givenUp: make(map[string]bool),
+	}
+	late := make(chan *http.Request, 1)
+	client := sqsClient{store: store, RoundTripper: roundTrip(func(req *http.Request) (*http.Response, error) {
+		late <- req.WithContext(context.WithoutCancel(req.Context()))
+		return nil, context.Canceled
+	})}
+	receive := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, sqsAddress, strings.NewReader(`{"QueueUrl":"`+sqsAddress+`work","MaxNumberOfMessages":1}`))
+		req.Header.Set("X-Amz-Target", "AmazonSQS.ReceiveMessage")
+		return req
+	}
+	if _, err := client.RoundTrip(receive()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the receive ended with %v, want it given up", err)
+	}
+	offset.Store(int64(time.Hour))
+	for _, c := range []struct {
+		name string
+		req  *http.Request
+		want int
+	}{{"given up", <-late, 0}, {"open", receive(), 1}} {
+		answer := httptest.NewRecorder()
+		store.ServeHTTP(answer, c.req)
+		var got struct{ Messages []sqsReceived }
+		if err := json.NewDecoder(answer.Body).Decode(&got); err != nil || len(got.Messages) != c.want {
+			t.Fatalf("the %s receive answered %d messages, %v; want %d", c.name, len(got.Messages), err, c.want)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestSQSTakeLetsTheLongPollAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -646,6 +713,139 @@ func TestPubSubTakeDistinguishesEmptyAnswerFromTimeout(t *testing.T) {
 	}
 }
 
+func TestPubSubLogsPhysicalMessageIDThroughAcknowledgment(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	ctx := queue.WithPubSubLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	const ackToken = "opaque-PubSub-acknowledgment-token:"
+	published, rejected := make(chan string, 1), make(chan string, 1)
+	var rejects atomic.Bool
+	f := newPubSub(t, nil, 0, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+		switch typed := req.(type) {
+		case *pubsubpb.AcknowledgeRequest:
+			if rejects.CompareAndSwap(false, true) {
+				rejected <- typed.GetAckIds()[0]
+				return nil, status.Error(codes.InvalidArgument, "expired token: "+typed.GetAckIds()[0])
+			}
+			typed.AckIds[0] = strings.TrimPrefix(typed.AckIds[0], ackToken)
+		case *pubsubpb.ModifyAckDeadlineRequest:
+			typed.AckIds[0] = strings.TrimPrefix(typed.AckIds[0], ackToken)
+		}
+		reply, err := handle(ctx, req)
+		if err == nil {
+			switch result := reply.(type) {
+			case *pubsubpb.PublishResponse:
+				published <- result.GetMessageIds()[0]
+			case *pubsubpb.PullResponse:
+				msg := result.GetReceivedMessages()[0]
+				reply = &pubsubpb.PullResponse{ReceivedMessages: []*pubsubpb.ReceivedMessage{
+					{AckId: ackToken + msg.GetAckId(), Message: msg.GetMessage()},
+				}}
+			}
+		}
+		return reply, err
+	})
+	writer, work := f.Queue(t, "work")
+	const senderID, body = "signed-delivery-id", "private webhook body"
+	if err := writer.Put(ctx, delivery.Message{Data: []byte(body), Attributes: map[string]string{delivery.AttrID: senderID}}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := work.Take(ctx, 1)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("pull = %d messages, %v, want one message", len(items), err)
+	}
+	item := items[0]
+	if err := item.Confirm(ctx); !errors.Is(err, queue.ErrLeaseLost) {
+		t.Fatalf("stale acknowledgment = %v, want lost lease", err)
+	}
+	if err := item.Confirm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(published) != 1 || len(rejected) != 1 {
+		t.Fatal("the fixture did not observe one publish and one rejected acknowledgment")
+	}
+	publishedID, ackID := <-published, <-rejected
+	if publishedID == "" || ackID != ackToken+publishedID {
+		t.Fatal("the fixture did not observe a physical message ID and acknowledgment token")
+	}
+	encodedBody := base64.StdEncoding.EncodeToString([]byte(body))
+	if strings.Contains(logs.String(), body) || strings.Contains(logs.String(), encodedBody) || strings.Contains(logs.String(), ackID) {
+		t.Fatal("the Pub/Sub diagnostic exposed body data or an acknowledgment token")
+	}
+	source := json.NewDecoder(&logs)
+	for _, want := range []struct{ msg, status string }{
+		{"intake Pub/Sub published", ""},
+		{"intake Pub/Sub pulled", ""},
+		{"intake Pub/Sub acknowledgment", "InvalidArgument"},
+		{"intake Pub/Sub acknowledgment", "OK"},
+	} {
+		var got struct {
+			Msg        string `json:"msg"`
+			Status     string `json:"status"`
+			MessageID  string `json:"message_id"`
+			DeliveryID string `json:"delivery_id"`
+		}
+		if err := source.Decode(&got); err != nil {
+			t.Fatalf("decode Pub/Sub diagnostic for %q: %v", want.msg, err)
+		}
+		if got.Msg != want.msg || got.Status != want.status || got.MessageID != publishedID || got.DeliveryID != senderID {
+			t.Errorf("diagnostic = %+v, want %q, status %q, physical ID %q and delivery ID %q", got, want.msg, want.status, publishedID, senderID)
+		}
+	}
+	if source.More() {
+		t.Error("unexpected extra Pub/Sub diagnostics")
+	}
+}
+
+type blockedDiagnostic struct {
+	entered chan<- string
+	release <-chan struct{}
+}
+
+func (w blockedDiagnostic) Write(p []byte) (int, error) {
+	w.entered <- string(p)
+	<-w.release
+	return len(p), nil
+}
+
+func TestConfirmedPubSubPublishDoesNotWaitForDiagnostic(t *testing.T) {
+	_, restore := eventline.InstallForTest(eventline.IntakeReceiver, "publish-test", io.Discard, eventline.AwaitRolesHeld())
+	t.Cleanup(restore)
+	writes := make(chan string, 1)
+	release := make(chan struct{})
+	defer close(release)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ctx = queue.WithPubSubLogger(ctx, slog.New(slog.NewJSONHandler(blockedDiagnostic{writes, release}, nil)))
+	fixture := NewPubSub(t, nil)
+	writer, _ := fixture.Queue(t, "work")
+	done := make(chan error, 1)
+	go func() {
+		done <- writer.Put(ctx, delivery.Message{Data: []byte("signed delivery"), Attributes: map[string]string{delivery.AttrID: "test-delivery"}})
+	}()
+
+	select {
+	case line := <-writes:
+		var entry struct {
+			Message   string `json:"msg"`
+			MessageID string `json:"message_id"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Message != "intake Pub/Sub published" || entry.MessageID == "" {
+			t.Fatalf("expected a confirmed publish diagnostic, got %s (%v)", line, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the confirmed diagnostic did not reach the writer")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the native publish was confirmed but Put returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the confirmed publish waited for the diagnostic writer")
+	}
+}
+
 func initialLeaseSeconds(t *testing.T, fixture *Fixture, c transportCase) int32 {
 	t.Helper()
 	want := c.receive
@@ -678,11 +878,25 @@ func assertMessage(t *testing.T, got, want delivery.Message) {
 	}
 }
 
-func assertNotVisible(t *testing.T, reader queue.Queue) {
+func visibilityFixture(t *testing.T, c transportCase, now func() time.Time) *Fixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Millisecond)
+	if c.name == "SQS" {
+		// An empty answer shows that the server looked. A poll that reaches its
+		// deadline may never have arrived.
+		return newSQS(t, now, nil, false)
+	}
+	return c.start(t, now, nil)
+}
+
+func assertNotVisible(t *testing.T, c transportCase, reader queue.Queue) {
+	t.Helper()
+	wait, wantErr := 70*time.Millisecond, error(context.DeadlineExceeded)
+	if c.name == "SQS" {
+		wait, wantErr = 2*time.Second, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), wait)
 	defer cancel()
-	if got, err := reader.Take(ctx, 1); len(got) != 0 || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Take while invisible = %d messages, %v, want no messages before deadline", len(got), err)
+	if got, err := reader.Take(ctx, 1); len(got) != 0 || !errors.Is(err, wantErr) {
+		t.Fatalf("Take while invisible = %d messages, %v, want no messages and %v", len(got), err, wantErr)
 	}
 }

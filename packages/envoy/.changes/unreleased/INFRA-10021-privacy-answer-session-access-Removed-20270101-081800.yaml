@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The bucket `envoy_privacy_answer` and the session-access service `dispatch.session-access.v1`, which no program used, are gone: the bucket's row in the hub topology, its accounts and grants, the service's subjects and grants, and their code in `envoybus`. Before this release, take `KV_envoy_privacy_answer` out of each `--stores` and `topology.stores` list. The topology service's grant keeps the read of that stream's info, so the grants and the `envoy-infra topology` command of this release come in any order. A hub on a VM with a listener, host, Dispatch or edge user replaces its VM once, with an outage. A clustered hub reloads its users, or restarts its servers where it has accounts. A hub that holds the stream keeps it until an operator deletes it: see "Deleting the stream `KV_envoy_privacy_answer`" and "Updating a hub" in `packages/envoy/infra/docs/nats-hub.md`.
+time: 2027-01-01T08:18:00Z
+custom:
+  Issue: INFRA-10021

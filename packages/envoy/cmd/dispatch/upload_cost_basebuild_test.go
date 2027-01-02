@@ -221,9 +221,10 @@ func settledAndIndexed(t *testing.T, ctx context.Context, server timedServer, ar
 
 func uploadCostText(t *testing.T, p *dispatchProcess, issue, name, shape, text string) (string, time.Duration) {
 	t.Helper()
+	uploads := "/api/v1/issues/" + issue + "/artifacts"
+	body := encodeJSON(t, map[string]any{"name": name, "content": text, "precondition": p.uploadBase(t, uploads, name)})
 	started := time.Now()
-	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
-		encodeJSON(t, map[string]any{"name": name, "content": text}), asUser(dispatchTestLogin))
+	answer := p.send(t, http.MethodPost, uploads, body, asUser(dispatchTestLogin))
 	took := time.Since(started)
 	if answer.status != http.StatusCreated && answer.status != http.StatusOK {
 		t.Fatalf("upload %s (%s): %s", name, shape, answer)
@@ -538,7 +539,7 @@ func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, a
 	ranges := make([]pmdoc.Range, len(anchors))
 	for index, anchor := range anchors {
 		occurrence := anchor["occurrence"].(int)
-		if ranges[index], err = pmdoc.FindQuote(tree, anchor["quote"].(string), &occurrence, nil); err != nil {
+		if ranges[index], err = pmdoc.FindQuote(tree, anchor["quote"].(string), &occurrence); err != nil {
 			t.Fatalf("find occurrence %d of %q in %s: %v", occurrence, anchor["quote"], artifactID, err)
 		}
 	}
@@ -683,7 +684,7 @@ func uncertainAnchors(t *testing.T, shape costShape, anchors []map[string]any, i
 	ranges := make([]pmdoc.Range, len(anchors))
 	for index, anchor := range anchors {
 		occurrence := anchor["occurrence"].(int)
-		if ranges[index], err = pmdoc.FindQuote(live, anchor["quote"].(string), &occurrence, nil); err != nil {
+		if ranges[index], err = pmdoc.FindQuote(live, anchor["quote"].(string), &occurrence); err != nil {
 			t.Fatalf("%s: find occurrence %d of %q: %v", shape.name, anchor["occurrence"], anchor["quote"], err)
 		}
 	}

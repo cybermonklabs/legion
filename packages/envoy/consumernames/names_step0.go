@@ -22,7 +22,7 @@ func (w *settleWait) begins(candidate string, now time.Time) bool {
 	return true
 }
 
-func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, current currentRead, absent *settleWait) (Selection, error) {
+func (n *Names) settleOp(ctx context.Context, sel Selection, req CreateRequest, current currentRead, absent *settleWait) (Selection, error) {
 	op := sel.Record.Op
 	if op.Kind == OpReplace && op.Candidate != "" && op.Candidate == sel.Record.Current && op.Old == n.fixed(sel.Logical) {
 		return n.finishFixedDelete(ctx, sel)
@@ -31,7 +31,10 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		return n.settleDelete(ctx, sel, current)
 	}
 	if op.Kind == OpReplace && (op.StartPending || sel.Record.Start == 0) {
-		if create == nil {
+		if req.leavesReplace {
+			return sel, nil
+		}
+		if req.Create == nil {
 			return n.abandon(ctx, sel)
 		}
 		next, err := n.rereserve(ctx, sel, "")
@@ -41,7 +44,7 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		if next, err = n.saveReplaceStart(ctx, next); err != nil {
 			return next, err
 		}
-		return n.launch(ctx, next, create, OperationRecover)
+		return n.launch(ctx, next, req.Create, OperationRecover)
 	}
 	info, err := n.info(ctx, sel.Logical, op.Candidate)
 	if err == nil {
@@ -50,13 +53,22 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 	if !errors.Is(err, ErrNotFound) {
 		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, err)
 	}
+	if req.leavesReplace && op.Kind == OpReplace {
+		return sel, nil
+	}
 	if absent.begins(op.Candidate, n.cfg.Now()) && op.Kind == OpCreate {
 		n.gone(ctx, sel, op.Candidate)
 	}
 	if now := n.cfg.Now(); now.Sub(op.ReservedAt) < n.cfg.SettleAge && now.Sub(absent.since) < n.cfg.SettleAge {
 		return sel, errSettleLater
 	}
-	if create == nil {
+	abandons := req.Create == nil
+	if req.StartDoubted && !abandons {
+		if abandons, err = n.startUnsure(ctx, sel); err != nil {
+			return sel, err
+		}
+	}
+	if abandons {
 		return n.abandon(ctx, sel)
 	}
 	next, err := n.rereserve(ctx, sel, retryNative(sel))
@@ -64,7 +76,22 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		return next, err
 	}
 	n.observe(OperationRecover, OutcomeRetired)
-	return n.launch(ctx, next, create, OperationRecover)
+	return n.launch(ctx, next, req.Create, OperationRecover)
+}
+
+// startUnsure reports whether the start that an open operation saved can be of a stream that is gone. A
+// replace read its start from the consumer it replaces, so while that consumer stands the start is of this
+// stream, and it is the only record of mail that the consumer passed for lack of a topic.
+func (n *Names) startUnsure(ctx context.Context, sel Selection) (bool, error) {
+	op := sel.Record.Op
+	if op.Kind != OpReplace {
+		return true, nil
+	}
+	_, err := n.info(ctx, sel.Logical, op.Old)
+	if err == nil || errors.Is(err, ErrNotFound) {
+		return err != nil, nil
+	}
+	return false, stepError(sel.Logical, OperationRecover, op.Old, err)
 }
 
 func (n *Names) abandon(ctx context.Context, sel Selection) (Selection, error) {

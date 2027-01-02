@@ -324,9 +324,11 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/issues/status":                          removed,
 		"POST /legion/v1/agents/stop":                            stops,
 		"POST " + cancelTurnPath:                                 "it ends a turn of an agent, and starts or prompts no role",
+		"POST " + issuePodDeletePath:                             "refused: TestADeleteOfAPodIsRefusedWithoutPodsAndDuringAProjectsRelease",
+		"POST " + issueRetryPath:                                 "it ends the stop of an issue's pod; each start that follows meets the release's hold",
 		"POST /legion/v1/agents/suspend":                         removed,
 		"POST /legion/v1/agents/resume":                          removed,
-		"POST /legion/v1/gates/register":                         rolesOwn,
+		"POST /legion/v1/gates/register":                         removed,
 		"POST /legion/v1/plans/register":                         rolesOwn,
 		"POST /legion/v1/tasks/take":                             "the task scheduler checks the project's launch permission before the take and again before a task starts",
 		"POST /legion/v1/tasks/stop":                             removed,
@@ -362,6 +364,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound":              fact,
 		"POST /legion/v1/operator/project/p0-bound/clear":        fact,
 		"POST " + OperatorCheckRescheduleRoute:                   fact,
+		"POST " + OperatorActorDeleteRoute:                       "it deletes a rescued issue's actor, and starts or prompts no role",
 		"/":                                                      "the catch-all, which answers no route",
 	}
 

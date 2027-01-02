@@ -54,7 +54,7 @@ func (contract *TourContract) HoldRefusal(t *testing.T, route core.ApiRouteForTe
 
 func (contract *TourContract) HoldRefusalAnswer(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder, want apicode.Code) {
 	t.Helper()
-	refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if refusal.Code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
 	}
@@ -63,7 +63,7 @@ func (contract *TourContract) HoldRefusalAnswer(t *testing.T, route core.ApiRout
 		t.Fatalf("refusal = %q, want a pointer to whoami without naming %s", refusal.Error, apitest.BrokerTestSession)
 	}
 	status := strconv.Itoa(response.Code)
-	listed, _ := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, strings.ToLower(route.Method))["x-refusal-codes"].(map[string]any)
+	listed, _ := apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern, strings.ToLower(route.Method))["x-refusal-codes"].(map[string]any)
 	if at, held := listed[refusal.Code]; !held || fmt.Sprint(at) != status {
 		t.Errorf("%s %s answered %s %s, and its x-refusal-codes lists it at %v (absent: %v)",
 			route.Method, route.Pattern, status, refusal.Code, at, !held)
@@ -73,6 +73,7 @@ func (contract *TourContract) HoldRefusalAnswer(t *testing.T, route core.ApiRout
 
 func (contract *TourContract) HoldStatusOrDefault(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
 	t.Helper()
+	contract = contract.At(route.Pattern)
 	method, status := strings.ToLower(route.Method), strconv.Itoa(response.Code)
 	operation := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, method)
 	if apitest.OpenAPIAt(operation, "responses", status) != nil {

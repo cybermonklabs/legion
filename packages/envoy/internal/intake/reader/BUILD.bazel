@@ -12,10 +12,11 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/intake/backlog",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/verify",
+        "@org_golang_x_sync//semaphore",
     ],
 )
 
@@ -31,7 +32,6 @@ go_test(
     embed = [":reader"],
     deps = [
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/queue/queuetest",
@@ -40,5 +40,6 @@ go_test(
         "//packages/envoy/internal/verify",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
+        "@org_golang_x_sync//semaphore",
     ],
 )

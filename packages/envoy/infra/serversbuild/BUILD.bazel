@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_tagged_test", "go_test")
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
+load("//bazel/go:defs.bzl", "go_test")
 
 # gazelle:build_tags natslive
 
@@ -20,6 +21,7 @@ go_test(
         }],
         "command": "nats-server",
     }])},  # keep
+    shards = 1,  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/infra/accountgate",
@@ -29,19 +31,19 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natscensus",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsproof",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],
 )
 
+# A person runs it with `bazel run` on another build of nats-server, whose path NATS_SERVER_PROGRAM
+# names. No test target can hold that program, and a full run of main runs the manual ones too.
 # keep
-go_tagged_test(
-    name = "serversbuild_natslive_test",
-    size = "small",
+go_test_by_hand(
+    name = "serversbuild_natslive",
     of = "serversbuild_test",
-    data = ["//packages/envoy/infra/core:authorization_goldens"],
-    env = {},
-    tag = "natslive",
-    tags = ["manual"],
+    gotags = ["natslive"],
+    tests = ["TestLiveAccountsServersBuildIsComparedWithTheFile"],
 )

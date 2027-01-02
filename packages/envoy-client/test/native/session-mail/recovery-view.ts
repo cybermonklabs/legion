@@ -1,6 +1,6 @@
 import type { SessionPlace } from "@legion/contracts/envoy-native";
 import type { Loss } from "./gaps";
-import type { Entry, ServiceState, SessionRecord, StoredList } from "./types";
+import type { CopyEntry, Entry, ServiceState, SessionRecord, StoredList } from "./types";
 
 export const RETAIN_MS = 72 * 60 * 60 * 1_000;
 
@@ -14,23 +14,43 @@ export interface Recovery {
   readonly untold: readonly Entry[];
 }
 
-/** @internal What a receipt confirms, which moves the place before anything new is noted. */
-export interface Confirmed {
-  readonly place?: SessionPlace;
-  readonly context: string;
+/** @internal What a receipt confirms, which moves a place before anything new is noted: the session's own receipt, or one of the
+ * session that reads its mailbox now. */
+export type Confirmed =
+  | { readonly place?: SessionPlace; readonly context: string }
+  | { readonly others_place: SessionPlace };
+
+/** @internal Where the mailbox is read on. Over a handover that is the higher of two places, since others have read it too. */
+export function readFrom(
+  { place, others_place }: Pick<SessionRecord, "place" | "others_place">,
+  current: StoredList | undefined
+): SessionPlace {
+  return current?.handover !== undefined && (others_place?.seq ?? 0n) > place.seq
+    ? (others_place ?? place)
+    : place;
 }
 
 function confirm(
   record: SessionRecord,
-  { place, context }: Confirmed,
+  confirmed: Confirmed,
   newest: Entry | undefined,
   current: StoredList | undefined
 ): void {
+  if ("others_place" in confirmed) {
+    const { seq, log_id, log_seq } = confirmed.others_place;
+    const from = readFrom(record, current);
+    record.others_place = seq > from.seq ? { seq, log_id, log_seq } : from;
+    return;
+  }
+  const { place, context } = confirmed;
   if (place === undefined || (current?.context ?? record.context) !== context) return;
   const { seq, log_id, log_seq } =
     place.seq > (newest ?? record.place).seq ? (newest ?? record.place) : place;
   if (seq <= record.place.seq) return;
   record.place = { seq, log_id, log_seq };
+  const { former_handled } = record;
+  if (former_handled?.log_id === log_id && former_handled.log_seq <= log_seq)
+    delete record.former_handled;
   record.refused = record.refused.filter((copy) => copy.seq > seq);
 }
 
@@ -84,19 +104,20 @@ function cut(record: SessionRecord, state: ServiceState, entries: readonly Entry
   if (record.mailbox_id === mailboxes.id) return;
   const through =
     mailboxes.recovery?.before === record.mailbox_id ? mailboxes.recovery.through : 0n;
-  if (record.place.seq > through) {
-    let last: Entry | undefined;
-    for (const entry of entries) {
-      if (entry.seq > through) break;
-      last = entry;
-    }
-    record.place =
-      last === undefined
-        ? { seq: 0n, log_seq: 0n, log_id: log.id }
-        : { seq: last.seq, log_seq: last.log_seq, log_id: last.log_id };
-  }
+  const last = newestSeen(entries, through);
+  const end =
+    last === undefined
+      ? { seq: 0n, log_seq: 0n, log_id: log.id }
+      : { seq: last.seq, log_seq: last.log_seq, log_id: last.log_id };
+  if (record.place.seq > through) record.place = end;
+  if (record.others_place !== undefined && record.others_place.seq > through)
+    record.others_place = end;
   record.refused = record.refused.filter(({ seq }) => seq <= through);
   record.told = record.told.filter((seq) => seq <= through);
+  const { given_again: open, late } = record;
+  if (open !== undefined && open.next > through) delete record.given_again;
+  else if (open !== undefined && open.to > through) record.given_again = { ...open, to: through };
+  if (late !== undefined) record.late = late.filter(({ seq }) => seq <= through);
 }
 
 function newestNamed(entries: readonly Entry[], seq: bigint, now: number): Entry | undefined {
@@ -105,6 +126,10 @@ function newestNamed(entries: readonly Entry[], seq: bigint, now: number): Entry
     standing.map((entry) => (entry.type === "copy" ? entry.copy.before : entry.before))
   );
   return standing.filter((entry) => entry.seq < seq && named.has(entry.seq)).at(-1);
+}
+
+function isRemoval(entry: Entry): entry is CopyEntry {
+  return entry.type === "copy" && entry.message.kind === "project_removed";
 }
 
 function entriesLost(
@@ -120,9 +145,11 @@ function entriesLost(
             ...(entry.reason === "subagent_mail_before_list" ? {} : { open_start: true as const }),
           },
         ]
-      : []
+      : isRemoval(entry) && !gone(entry, now)
+        ? [{ since: entry.message.first_at }]
+        : []
   );
-  const copies = untold.filter((entry) => entry.type === "copy");
+  const copies = untold.filter((entry) => entry.type === "copy" && gone(entry, now));
   const first = copies[0];
   const last = copies.at(-1);
   if (first === undefined || last === undefined) return gaps;
@@ -152,11 +179,15 @@ export function recoveryOf(
   cut(record, state, entries);
   if (confirmed !== undefined)
     confirm(record, confirmed, newestSeen(entries, state.settings.seesUpTo), current);
-  const lost = entries.filter((entry) => entry.type === "gap" || gone(entry, now));
+  if (isNewRecords || isNewMailbox) record.maybe_up_to = entries.at(-1)?.seq ?? 0n;
+  const isReplaced = current?.handover !== undefined;
+  const lost = entries.filter(
+    (entry) => entry.type === "gap" || gone(entry, now) || (isReplaced && isRemoval(entry))
+  );
   record.told = record.told.filter((seq) => lost.some((entry) => entry.seq === seq));
   const untold = lost.filter(
     ({ seq }) =>
-      seq > record.place.seq &&
+      seq > readFrom(record, current).seq &&
       !record.told.includes(seq) &&
       !record.refused.some((copy) => copy.seq === seq)
   );

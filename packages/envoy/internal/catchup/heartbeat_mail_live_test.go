@@ -23,21 +23,6 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-func (s *mailSession) posts() (id string, answer <-chan []byte) {
-	t := s.h.t
-	t.Helper()
-	id = newRequestID()
-	record := presenceOf(sessionID(s.id), "instance-"+s.id)
-	record.Title = id
-	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record, Mail: &native.HeartbeatMailRequest{}})
-	require.NoError(t, err)
-	subject, err := native.SessionServiceSubject(native.HeartbeatVerb, s.id, s.context)
-	require.NoError(t, err)
-	answer = s.inbox.await(id)
-	require.NoError(t, s.conn.Publish(subject, body))
-	return id, answer
-}
-
 func TestAFaultOfTheMailPartLeavesThePresence(t *testing.T) {
 	t.Parallel()
 	for _, stream := range []string{bus.Stream, native.MailboxStream, recordsStream, fanoutStream} {
@@ -153,6 +138,8 @@ func TestARefusedBuildOrStoreStopsTheMailAlone(t *testing.T) {
 	a, b := h.session(session), h.session(fresh)
 	list := a.signIn(ownTopic)
 	h.fanoutReads(session)
+	place := h.holds(session)
+	require.Equal(t, []uint64{place.Seq}, numbersOf(a.mail(nil)))
 	require.NoError(t, first.stop(t))
 	stops := func(r *replica, refused string) {
 		t.Helper()
@@ -164,6 +151,15 @@ func TestARefusedBuildOrStoreStopsTheMailAlone(t *testing.T) {
 			require.Nil(t, call.Result)
 			require.Equal(t, native.SessionCallRefusalUnavailable, call.Refusal.Code)
 			requireWait(t, call.Refusal.RetryAfterMs, calls.RetryMin, calls.RetryMax)
+		}
+		for verb, got := range map[string]*native.SessionCallRefusal{
+			native.SessionCallVerbMail:    a.asksForMail(native.SessionMailRequest{})().Refusal,
+			native.SessionCallVerbReceipt: a.asksToConfirm(a.upTo(place))().Refusal,
+			native.SessionCallVerbRefuse:  a.asksToRefuse(session, place.Seq, native.SessionRefuseReason{})().Refusal,
+		} {
+			require.NotNil(t, got, verb)
+			require.Equal(t, native.SessionCallRefusalUnavailable, got.Code, verb)
+			requireWait(t, got.RetryAfterMs, calls.RetryMin, calls.RetryMax)
 		}
 		mail := a.beats(native.HeartbeatMailRequest{})
 		require.Equal(t, native.HeartbeatMailStateUnknown, mail.State)
@@ -210,6 +206,7 @@ func TestAHubWithoutTheSessionRecordsServesThePresencesAlone(t *testing.T) {
 	const session = "ses_a"
 	h := startMailHub(t, session)
 	makes := h.removes(recordsStream)
+	place := h.holds(session)
 	last := h.lastNumber()
 	r := h.run(runsAs{duties: true})
 	a := h.session(session)
@@ -222,6 +219,15 @@ func TestAHubWithoutTheSessionRecordsServesThePresencesAlone(t *testing.T) {
 		require.Contains(t, h.instances(t, session), "instance-"+session)
 		for _, request := range []native.SessionListRequest{startOn(nil), follows(base, ownTopic), {End: newRequestID()}} {
 			a.waits(request)
+		}
+		requireTryAgain(h, a.asksForMail(native.SessionMailRequest{})())
+		requireTryAgain(h, a.asksToConfirm(a.upTo(place))())
+		requireTryAgain(h, a.asksToRefuse(session, place.Seq, native.SessionRefuseReason{})())
+		stored := native.SessionReadOneRequest{LogID: h.logName(), LogSeq: 1}
+		for _, request := range []native.SessionReadRequest{{Topic: ownTopic, Limit: 50}, {One: &stored}} {
+			answer, err := native.DecodeSessionReadPageAnswer(a.asksRead(request))
+			require.NoError(t, err)
+			requireTryAgain(h, answer)
 		}
 		status, body := r.get("/readyz")
 		require.Equal(t, http.StatusOK, status, body)
@@ -251,4 +257,9 @@ func TestAHubWithoutTheSessionRecordsServesThePresencesAlone(t *testing.T) {
 	h.fanoutReads(session)
 	require.Equal(t, list.ListSeq, *a.comesToStand(r).ListSeq)
 	require.Equal(t, []string{ownTopic}, h.lastEntry(session).List.Topics)
+	p := a.program(r)
+	p.reads()
+	require.Equal(t, []uint64{place.Seq}, p.got[session])
+	require.Equal(t, place, p.handles()[session])
+	require.Equal(t, native.SessionRefuseStatusNotHere, a.refuses(session, place.Seq), "the place has passed the copy")
 }

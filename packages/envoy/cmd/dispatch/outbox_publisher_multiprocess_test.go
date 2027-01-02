@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -400,7 +401,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	project := uniqueProjectKey(t, "KMB")
 	killed.createProject(t, project, "Killed mid-batch "+project)
 	key, _ := killed.createIssueIn(t, project, "Killed mid-batch", "Killed mid-batch.")
-	family := "notifications.dispatch.issue." + key + "."
+	family := contracts.DispatchIssueSubject(project, key, "")
 	watcher := newTestSession(t, rig, "ses_"+strings.ToLower(project)+"_watcher", family+">")
 	waitForEveryEventPublished(t, pair.database)
 
@@ -522,6 +523,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 				comment.name, comment.event, after.Round(time.Millisecond), restartedPublishesWithin)
 		}
 	}
+	requireStoredComments(t, js, head, pair.database, key, 2)
 }
 
 func commentEventID(t *testing.T, database *store.Store, commentID string) string {
@@ -541,7 +543,7 @@ func eventPublishedAt(ctx context.Context, database *store.Store, eventID string
 	}
 	var published *time.Time
 	if err := database.Pool.QueryRow(ctx,
-		`select published_at from events where id = $1`, row).Scan(&published); err != nil {
+		`select published_at from event_delivery where id = $1`, row).Scan(&published); err != nil {
 		return time.Time{}, false, fmt.Errorf("read event %s's published_at: %w", eventID, err)
 	}
 	if published == nil {

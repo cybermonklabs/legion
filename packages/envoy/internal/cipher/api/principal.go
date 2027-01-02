@@ -78,6 +78,11 @@ func (c caller) principal(auth routeAuth) Principal {
 				recorded: "hold-reader@" + c.holdReader}
 		}
 		return Principal{Kind: answer.CallerService, Subject: c.operator, Service: "operator", recorded: "operator@" + c.operator}
+	case authAccountOrOperator:
+		if c.operator != "" {
+			return c.principal(authOperator)
+		}
+		return c.principal(authAccount)
 	case authEdgeListener:
 		return Principal{Kind: answer.CallerEdgeListener, Subject: c.edge.Account.Address, Projects: c.edge.Projects,
 			recorded: c.edge.Account.Address}

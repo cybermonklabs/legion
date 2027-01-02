@@ -8,6 +8,7 @@ export const DISPATCH_ENDPOINT_REQUEST_ID_PATTERN = /^[!-~]{1,128}$/;
 export const DISPATCH_ENDPOINT_UNAVAILABLE_REASONS = [
   "busy",
   "failed",
+  "maybe_stored",
   "refilling",
   "too_large",
 ] as const;
@@ -18,7 +19,12 @@ export const UNFOLLOW_TOPICS_MAX = 16;
 
 export const UNFOLLOW_ASKERS = ["person", "session"] as const;
 
-export const RESOLVE_READS = ["send", "live_move", "stopped_move"] as const;
+export const RESOLVE_READS = [
+  "send",
+  "live_move",
+  "stopped_move",
+  "stopped_move_registration",
+] as const;
 
 export const RESOLVED_SESSION_STATES = [
   "live",
@@ -94,7 +100,7 @@ export const SendsResolveMoveRequestSchema = /* @__PURE__ */ lazySchema(
   () =>
     z.strictObject({
       request_id: requestId(),
-      read_only: z.enum(["live_move", "stopped_move"]),
+      read_only: z.enum(["live_move", "stopped_move", "stopped_move_registration"]),
       session_id: text(),
     })
 );
@@ -174,6 +180,7 @@ export const ResolvedSessionSchema = /* @__PURE__ */ lazySchema("ResolvedSession
     capabilities: z.array(z.string()),
     last_seen: z.number().int().min(0),
     handoff: z.boolean(),
+    from_record: z.boolean(),
   })
 );
 
@@ -197,6 +204,16 @@ export const StoppedMoveOwnerSchema = /* @__PURE__ */ lazySchema("StoppedMoveOwn
   })
 );
 
+export const StoppedMoveRegistrationSchema = /* @__PURE__ */ lazySchema(
+  "StoppedMoveRegistrationSchema",
+  () =>
+    z.object({
+      session_id: text(),
+      principal: z.string(),
+      key_thumbprint: z.string(),
+    })
+);
+
 export const SendsResolveAnswerSchema = /* @__PURE__ */ lazySchema("SendsResolveAnswerSchema", () =>
   z.discriminatedUnion("outcome", [
     answered("connected", { direct_send: DirectSendReceiverSchema.optional() }),
@@ -209,7 +226,9 @@ export const SendsResolveAnswerSchema = /* @__PURE__ */ lazySchema("SendsResolve
     answered("session", { session: ResolvedSessionSchema }),
     answered("registration", { registration: LiveMoveRegistrationSchema }),
     answered("owner", { owner: StoppedMoveOwnerSchema }),
+    answered("stopped_registration", { stopped_registration: StoppedMoveRegistrationSchema }),
     answered("not_found", { error: text() }),
+    answered("still_registered", { error: text() }),
     DispatchBadRequestSchema,
     DispatchUnavailableSchema,
   ])
@@ -235,14 +254,29 @@ export const SessionsSuccessorsAnswerSchema = /* @__PURE__ */ lazySchema(
 );
 
 export const SessionRolesSchema = /* @__PURE__ */ lazySchema("SessionRolesSchema", () =>
-  z.object({ session_id: text(), roles: z.array(text()).min(1) })
+  z.object({ session_id: text(), roles: z.array(text()) })
+);
+
+export const UnregisteredSessionSchema = /* @__PURE__ */ lazySchema(
+  "UnregisteredSessionSchema",
+  () =>
+    z.object({
+      session_id: text(),
+      title: z.string(),
+      capabilities: z.array(z.string()),
+      last_seen: z.number().int().min(0),
+      roles: z.array(text()),
+    })
 );
 
 export const SessionsRolesAnswerSchema = /* @__PURE__ */ lazySchema(
   "SessionsRolesAnswerSchema",
   () =>
     z.discriminatedUnion("outcome", [
-      answered("roles", { sessions: z.array(SessionRolesSchema) }),
+      answered("roles", {
+        registered: z.array(SessionRolesSchema),
+        unregistered: z.array(UnregisteredSessionSchema),
+      }),
       DispatchBadRequestSchema,
       DispatchUnavailableSchema,
     ])
