@@ -174,6 +174,14 @@ func (h *ciIntakeHooks) aroundCreate(create func() error) func() error {
 	return afterHook(&h.beforeCreate, create)
 }
 
+type ciWindowHooks struct{ viewsRead func() }
+
+func (h ciWindowHooks) runAfterViewsRead() {
+	if h.viewsRead != nil {
+		h.viewsRead()
+	}
+}
+
 type deliveryHooks struct {
 	beforeHandBackPublish atomic.Pointer[func()]
 	afterHandBackAdmitted atomic.Pointer[func()]

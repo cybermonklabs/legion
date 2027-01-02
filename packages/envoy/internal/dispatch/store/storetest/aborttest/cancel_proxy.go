@@ -120,7 +120,9 @@ func (p *CancelProxy) Carries(maxConns int32) func(*pgxpool.Config) {
 	}
 }
 
-// HoldLockResult holds the next single-column void result after PostgreSQL grants a session lock.
+// HoldLockResult holds the next result row whose last column is void after PostgreSQL grants a
+// session lock: the lock's own row, or the registry's timed row, whose other columns come before
+// the void.
 // Arm it after warming the pool and read Granted before ending the request.
 func (p *CancelProxy) HoldLockResult() *LockResultGate {
 	granted := make(chan uint32, 1)
@@ -237,7 +239,7 @@ func (p *CancelProxy) relayResults(client, server net.Conn, peer testdb.Plaintex
 		if length < 0 || header[0] == 'K' && (length < 8 || length > 4+256) {
 			return
 		}
-		if header[0] == 'K' || header[0] == 'D' && length == 6 {
+		if header[0] == 'K' || header[0] == 'D' && length <= maxLockRowBytes {
 			body := make([]byte, int(length))
 			if _, err := io.ReadFull(server, body); err != nil {
 				return
@@ -246,7 +248,7 @@ func (p *CancelProxy) relayResults(client, server net.Conn, peer testdb.Plaintex
 				backend = binary.BigEndian.Uint32(body[:4])
 				p.bind(body, peer)
 			}
-			if header[0] == 'D' && binary.BigEndian.Uint16(body[:2]) == 1 && binary.BigEndian.Uint32(body[2:]) == 0 {
+			if header[0] == 'D' && endsInVoid(body) {
 				p.mu.Lock()
 				gate := p.lockResult
 				p.lockResult = nil
@@ -278,6 +280,31 @@ func (p *CancelProxy) relayResults(client, server net.Conn, peer testdb.Plaintex
 			return
 		}
 	}
+}
+
+const maxLockRowBytes = 64
+
+func endsInVoid(body []byte) bool {
+	if len(body) < 2 {
+		return false
+	}
+	columns := int(binary.BigEndian.Uint16(body[:2]))
+	rest := body[2:]
+	size := int32(-1)
+	for range columns {
+		if len(rest) < 4 {
+			return false
+		}
+		size = int32(binary.BigEndian.Uint32(rest[:4]))
+		rest = rest[4:]
+		if size > 0 {
+			if int(size) > len(rest) {
+				return false
+			}
+			rest = rest[size:]
+		}
+	}
+	return columns > 0 && size == 0 && len(rest) == 0
 }
 
 // Forward delivers a held cancel to the peer that carried its backend's connection, as pgx cancels

@@ -47,6 +47,93 @@ func TestThePushNamesTheRoleAndTheEpoch(t *testing.T) {
 	}
 }
 
+// What the pages hide from a holder, no push and no wake tells it of, or they would call it every minute for nothing.
+func TestAHolderIsToldOnlyOfWhatItReads(t *testing.T) {
+	both, own := []string{"ACME", "SECRET"}, []string{"ACME"}
+	nobody := [][]string{}
+	for _, row := range []struct {
+		what, kind, payload string
+		readers             [][]string
+	}{
+		{"an undelivered event of a private project", "role.undelivered", `{"event_projects":["SECRET"]}`, [][]string{both}},
+		{"an undelivered event of a public project", "role.undelivered", `{"event_projects":["OPEN"]}`, [][]string{both, own}},
+		{"an undelivered event of the notice's own project", "role.undelivered", `{"event_projects":["ACME"]}`, [][]string{both, own}},
+		{"an undelivered event of a project that it does not tell", "role.undelivered", `{"event_projects":["ACME",""]}`, nobody},
+		{"an undelivered event of what is no project", "role.undelivered", `{"event_projects":["no project"]}`, nobody},
+		{"an undelivered event without its projects", "role.undelivered", `{"event_id":7}`, nobody},
+		{"a delivery to a role of a private project", "comment.delivery", `{"target":"role:SECRET.reviewer","state":"stored"}`, [][]string{both}},
+		{"a delivery to a role of a private project that reached the holder", "comment.delivery", `{"target":"role:SECRET.reviewer","session_id":"` + sessionA + `"}`, [][]string{both}},
+		{"a delivery to a role of a public project", "comment.delivery", `{"target":"role:OPEN.reviewer","state":"stored"}`, [][]string{both, own}},
+		{"a delivery to a role of the notice's own project", "comment.delivery", `{"target":"role:ACME.reviewer","state":"stored"}`, [][]string{both, own}},
+		{"a delivery that cannot be read", "comment.delivery", `7`, nobody},
+		{"a comment", "comment.created", `{}`, [][]string{both, own}},
+	} {
+		for _, sees := range [][]string{both, own} {
+			t.Run(row.what+", to a holder with "+strings.Join(sees, " and "), func(t *testing.T) {
+				pushes, wakes, copies := 0, 0, 0
+				if slices.ContainsFunc(row.readers, func(reader []string) bool { return slices.Equal(reader, sees) }) {
+					pushes, wakes, copies = 2, 1, 1
+				}
+				s, by := plainScene(t), agent(sessionA)
+				by.Projects = sees
+				s.holds(by)
+				s.world.Private("SECRET", rolelease.No)
+				s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-1", row.kind, row.payload))
+				if err := s.engine.Pass(t.Context()); err != nil {
+					t.Errorf("Pass = %v", err)
+				}
+				if got := len(s.world.Pushes()); got != pushes {
+					t.Errorf("the holder that runs is told %d times, want %d", got, pushes)
+				}
+				if s.read(by); len(s.copies) != copies {
+					t.Errorf("the holder reads %d copies, want %d", len(s.copies), copies)
+				}
+				s.world.Pass(5 * time.Minute)
+				s.world.Gone(by.Session, "p")
+				if err := s.engine.Pass(t.Context()); err != nil {
+					t.Errorf("Pass = %v", err)
+				}
+				if got := len(s.world.Notices()); got != wakes {
+					t.Errorf("%d wakes of the role are stored, want %d", got, wakes)
+				}
+			})
+		}
+	}
+}
+
+func TestAPassTellsEachHolderOfARestore(t *testing.T) {
+	s := newPassScene(t)
+	s.claims("reviewer", sessionA, native.RoleClaimModeSoft)
+	s.world.Pass(10 * time.Minute)
+	s.world.Seen(sessionA, "p")
+	s.pass()
+	if early := s.world.Pushes(); len(early) != 0 {
+		t.Fatalf("a holder without mail and without a gap is told %+v", early)
+	}
+	other := roleservice.Group{Side: roleservice.SideService}
+	mine := roleservice.Group{Side: roleservice.SideService, RestoredAt: s.world.Now()}
+	for _, row := range []struct {
+		what   string
+		groups roleservice.Groups
+		after  time.Duration
+		pushes int
+	}{
+		{"the other group was restored", roleservice.Groups{Small: mine, Rest: other, InSmall: map[string]bool{"ACME.architect": true}}, 0, 0},
+		{"the minute of the restore", roleservice.Groups{Small: other, Rest: mine}, time.Minute, 1},
+		{"four minutes and 59 seconds after it", roleservice.Groups{Small: other, Rest: mine}, 4*time.Minute - time.Second, 2},
+		{"five minutes after it", roleservice.Groups{Small: other, Rest: mine}, time.Second, 2},
+	} {
+		s.world.Pass(row.after)
+		s.world.Seen(sessionA, "p")
+		s.world.Serve(row.groups)
+		s.engine = s.on(s.world.Stores())
+		s.pass()
+		if got := len(s.world.Pushes()); got != row.pushes {
+			t.Errorf("%s: %d pushes so far, want %d", row.what, got, row.pushes)
+		}
+	}
+}
+
 // Every daemon reads the two public subjects, so none of them may name the role of a private project.
 func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
 	const shared, own, private = "notifications.legion.wake", "notifications.legion.acme.wake", "private.ACME.notifications.legion.wake"
@@ -173,6 +260,7 @@ func TestAPushNeedsNoSecret(t *testing.T) {
 		t.Errorf("pushes = %+v, want one while the secret cannot be read", s.world.Pushes())
 	}
 	s.world.Gone(sessionA, "p")
+	s.world.Pass(2 * time.Minute)
 	s.send(sender, "m-2", nil)
 	if err := s.engine.Pass(t.Context()); err == nil || len(s.world.Notices()) != 0 {
 		t.Errorf("a pass without the secret = %v, and stored %+v, want an error and no wake", err, s.world.Notices())
