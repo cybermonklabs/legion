@@ -896,8 +896,8 @@ func TestRepositoryImplementationLaunchRequiresAnAssignedChecker(t *testing.T) {
 				t.Fatalf("wanted one notice about the missing checker to the plan holder: %+v", notices)
 			}
 			testserver.RelaySeededIntents(t, source.Served, source.Database, notices[0].ID)
-			delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), source.Database.Pool, notices[0].ID, 1)
-			if err != nil || delivery.State != model.DeliveryStateSent || delivery.SessionID != apitest.TourRecipient || delivery.EnvelopeID == nil {
+			delivery, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), source.Database.Pool, notices[0].ID, notices[0].Target, 1)
+			if err != nil || delivery.State != model.DeliveryStateSent || delivery.SessionID == nil || *delivery.SessionID != apitest.TourRecipient || delivery.EnvelopeID == nil {
 				t.Fatalf("the plan holder did not receive the notice: %+v (%v)", delivery, err)
 			}
 		})

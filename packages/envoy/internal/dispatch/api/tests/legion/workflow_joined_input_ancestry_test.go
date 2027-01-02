@@ -240,6 +240,7 @@ func (r approvedJoin) merge(t *testing.T, tree string) string {
 }
 
 func TestARecordedAttesterLandsItsJoinedApproval(t *testing.T) {
+	t.Parallel()
 	r := newApprovedJoin(t)
 	const repo = mergewindowtest.Repo
 	r.approve(t)

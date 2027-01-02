@@ -244,8 +244,8 @@ func requireTheStateWriteRefused(t *testing.T, handler http.Handler, database *s
 	if after := apitest.CountRows(t, database, stateEvents, issues); after != before {
 		t.Errorf("the refused write stored %d issue events, want none", after-before)
 	}
-	if messages := apitest.CountRows(t, database, `select count(*) from messages where issue_key = any($1)`, issues); messages != 0 {
-		t.Errorf("the refused write stored %d messages, want none", messages)
+	if posts := apitest.CountRows(t, database, `select count(*) from comments where issue_key = any($1)`, issues); posts != 0 {
+		t.Errorf("the refused write stored %d posts, want none", posts)
 	}
 }
 
