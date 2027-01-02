@@ -15,6 +15,8 @@ import (
 
 const noMatch = "a^"
 
+var topLevelName = regexp.MustCompile(`^(?:Test|Fuzz|Example)[_\pL\p{Nd}]*$`)
+
 func main() {
 	if err := command(os.Args[1:]); err != nil {
 		var conflict *intersectionError
@@ -41,10 +43,9 @@ func command(args []string) error {
 		if err != nil {
 			return err
 		}
-		topLevel := regexp.MustCompile(`^(?:Test|Fuzz|Example)[_\pL\p{Nd}]*$`)
 		printedByTestMain := nameSet(noise)
 		return writeNames(args[4], slices.DeleteFunc(listed, func(line string) bool {
-			return !topLevel.MatchString(line) || printedByTestMain(line)
+			return !topLevelName.MatchString(line) || printedByTestMain(line)
 		}))
 	case len(args) == 12 && args[0] == "plan":
 		dir := args[2]
@@ -60,10 +61,7 @@ func command(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := writeNames(filepath.Join(dir, "selected"), plan.selected); err != nil {
-			return err
-		}
-		if err := writeNames(filepath.Join(dir, "required"), plan.required); err != nil {
+		if err := writeSelection(dir, plan.selected, plan.required); err != nil {
 			return err
 		}
 		if err := os.WriteFile(filepath.Join(dir, "run"), []byte(plan.run), 0600); err != nil {
@@ -80,6 +78,43 @@ func command(args []string) error {
 			return err
 		}
 		return verifyRecord(planned, args[3], args[4])
+	case len(args) == 5 && args[0] == "tagged-run":
+		return printTaggedRun(args[2], args[3], args[4] != "")
+	case len(args) == 9 && args[0] == "verify-owned":
+		observed, err := readCaseRecord(args[3])
+		if err != nil {
+			return err
+		}
+		names := observed
+		independent := false
+		if args[7] != "" {
+			names, err = readNames(args[7])
+			if err != nil {
+				return err
+			}
+			names = slices.DeleteFunc(names, func(name string) bool { return !topLevelName.MatchString(name) })
+			independent = true
+		} else if declared := wholeNames(args[4]); len(declared) != 0 {
+			names, independent = declared, true
+		} else if declared := wholeNames(args[5]); len(declared) != 0 {
+			names, independent = declared, true
+		}
+		selected, err := ownedSelection(names, args[4], args[5], args[6])
+		if err != nil {
+			return err
+		}
+		if err := checkObserved(selected, observed, args[8]); err != nil {
+			return err
+		}
+		var required []string
+		if independent {
+			required = selected
+		}
+		if err := writeSelection(args[2], selected, required); err != nil {
+			return err
+		}
+		_, err = fmt.Println(args[7] != "" && len(selected) == 0)
+		return err
 	default:
 		return fmt.Errorf("invalid test-selection helper arguments")
 	}
@@ -103,6 +138,13 @@ func writeNames(path string, names []string) error {
 		text = strings.Join(names, "\n") + "\n"
 	}
 	return os.WriteFile(path, []byte(text), 0600)
+}
+
+func writeSelection(dir string, selected, required []string) error {
+	if err := writeNames(filepath.Join(dir, "selected"), selected); err != nil {
+		return err
+	}
+	return writeNames(filepath.Join(dir, "required"), required)
 }
 
 func nameSet(names []string) func(string) bool {
@@ -169,9 +211,9 @@ type selection struct {
 	disjoint           bool
 }
 
-func selectTests(declared, shard []string, args []string, extraTests bool) (selection, error) {
+func cachedMatcher() func(string, string) (bool, error) {
 	compiled := make(map[string]*regexp.Regexp)
-	match := func(pattern, name string) (bool, error) {
+	return func(pattern, name string) (bool, error) {
 		re := compiled[pattern]
 		if re == nil {
 			var err error
@@ -183,6 +225,64 @@ func selectTests(declared, shard []string, args []string, extraTests bool) (sele
 		}
 		return re.MatchString(name), nil
 	}
+}
+
+func ownedSelection(names []string, taggedText, runText, skipText string) ([]string, error) {
+	match := cachedMatcher()
+	tagged, err := parseSelector("--tagged", taggedText, match)
+	if err != nil {
+		return nil, err
+	}
+	run, err := parseSelector("-test.run", runText, match)
+	if err != nil {
+		return nil, err
+	}
+	skip, err := parseSelector("-test.skip", skipText, match)
+	if err != nil {
+		return nil, err
+	}
+	var selected []string
+	for _, name := range names {
+		path := []string{name}
+		if tagged.includes(path, match) && run.includes(path, match) && !skip.excludes(path, match) {
+			selected = append(selected, name)
+		}
+	}
+	return selected, nil
+}
+
+func wholeNames(pattern string) []string {
+	pattern = rewrite(pattern)
+	if name, ok := literal(pattern); ok && topLevelName.MatchString(name) {
+		return []string{name}
+	}
+	body, hasPrefix := strings.CutPrefix(pattern, "^(")
+	body, hasSuffix := strings.CutSuffix(body, ")$")
+	if !hasPrefix || !hasSuffix {
+		return nil
+	}
+	names := strings.Split(body, "|")
+	if slices.ContainsFunc(names, func(name string) bool { return !topLevelName.MatchString(name) }) {
+		return nil
+	}
+	return names
+}
+
+func printTaggedRun(tagged, owned string, extraTests bool) error {
+	names := wholeNames(tagged)
+	if len(names) == 0 {
+		return fmt.Errorf("invalid tagged test name list %q", tagged)
+	}
+	plan, err := selectTests(names, names, []string{tagged, owned, "", "", "", ""}, extraTests)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Println(plan.run)
+	return err
+}
+
+func selectTests(declared, shard []string, args []string, extraTests bool) (selection, error) {
+	match := cachedMatcher()
 	bazelRun, bazelSkip, err := bazelPatterns(args[5], match)
 	if err != nil {
 		return selection{}, err
@@ -467,13 +567,34 @@ func intersectElement(a, b string, match func(string, string) (bool, error)) (st
 }
 
 func verifyRecord(planned []string, path, emptyError string) error {
-	file, err := os.Open(path)
+	observed, err := readCaseRecord(path)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	return checkObserved(planned, observed, emptyError)
+}
+
+func checkObserved(planned, observed []string, emptyError string) error {
 	allowed := nameSet(planned)
-	complete, observed := false, false
+	for _, name := range observed {
+		if !allowed(name) {
+			return fmt.Errorf("test %s ran outside the planned selection", name)
+		}
+	}
+	if len(observed) == 0 && emptyError != "" {
+		return errors.New(emptyError)
+	}
+	return nil
+}
+
+func readCaseRecord(path string) ([]string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var observed []string
+	complete := false
 	scan := bufio.NewScanner(file)
 	for scan.Scan() {
 		var row struct {
@@ -481,25 +602,19 @@ func verifyRecord(planned []string, path, emptyError string) error {
 			Complete bool   `json:"complete"`
 		}
 		if err := json.Unmarshal(scan.Bytes(), &row); err != nil || complete || row.Complete == (row.Case != "") {
-			return fmt.Errorf("invalid Go case record %s", path)
+			return nil, fmt.Errorf("invalid Go case record %s", path)
 		}
 		if row.Complete {
 			complete = true
 			continue
 		}
-		if !allowed(row.Case) {
-			return fmt.Errorf("test %s ran outside the planned selection", row.Case)
-		}
-		observed = true
+		observed = append(observed, row.Case)
 	}
 	if err := scan.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if !complete {
-		return fmt.Errorf("incomplete Go case record %s", path)
+		return nil, fmt.Errorf("incomplete Go case record %s", path)
 	}
-	if !observed && emptyError != "" {
-		return errors.New(emptyError)
-	}
-	return nil
+	return observed, nil
 }

@@ -7,7 +7,7 @@
 #   --shard <index> <count>
 #       runs tests whose position in rules_go's list modulo <count> is <index> (counted from 0).
 #       Each shard is a separate test target. The wrapper refuses to shard a Bazel shard again.
-#       GO_TEST_SHARD_TESTS and GO_TEST_DECLARED_TESTS give the check the binary's inventories.
+#       GO_TEST_SHARD_TESTS and GO_TEST_DECLARED_TESTS give the test and check its inventories.
 #   --check <check>
 #       saves the inner's stdout and stderr to $TEST_UNDECLARED_OUTPUTS_DIR/inner.log and
 #       invokes <check> <that log> <the inner's arguments> after the converter and case cap pass.
@@ -20,6 +20,7 @@
 # One skip expression retains its own order. A caller's inclusion must match a name declared
 # somewhere in the binary. A shard or part with no selected test runs the converter and verifies
 # its completed empty case record. Benchmark and fuzz flags have their own Go selectors.
+# Without a caller filter only --shard lists its inventories, for the test and its checks.
 #
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
@@ -87,7 +88,7 @@ flag_error() { echo "wrapper.sh: $target: $*" >&2; exit 2; }
 # Scan the prefix that flag.Parse reads, including a flag's value when it looks like a terminator.
 scan_flags() {
   flag_end=0 read_help='' list_mode='' extra_tests='' remove_flags=''
-  own_run='' own_skip='' caller_run='' caller_skip=''
+  own_run='' own_skip='' caller_run='' caller_skip='' caller_filter=''
   while [ "$#" -gt 0 ]; do
     case $1 in --|-|[!-]*|'') break ;; esac
     name=${1#-} name=${name#-}
@@ -114,9 +115,9 @@ scan_flags() {
         if [ "$width" = 2 ]; then remove_flags="$remove_flags $((flag_end + 1))"; fi
         case "$name:$((flag_end < own_count))" in
           test.run:1) own_run=$value ;;
-          test.run:0) caller_run=$value ;;
+          test.run:0) caller_run=$value caller_filter=1 ;;
           test.skip:1) own_skip=$value ;;
-          test.skip:0) caller_skip=$value ;;
+          test.skip:0) caller_skip=$value caller_filter=1 ;;
         esac ;;
       test.list) list_mode=$value ;;
       test.bench|test.fuzz) extra_tests=$extra_tests$value ;;
@@ -165,17 +166,21 @@ helper=${LEGION_GO_TESTSELECT:-}
 case $helper in /*) ;; *) helper=$runfiles/$helper ;; esac
 [ -f "$helper" ] && [ -x "$helper" ] || case_error "$target: missing test selection helper $helper"
 
+list_once() {
+  list_file=$1 list_pattern=$2
+  shift 2
+  if ! GO_TEST_WRAP=0 GO_TEST_CASE_FRAME='' GORACE="$list_race" \
+    "$@" "$inner" -test.list "$list_pattern" > "$list_file"; then
+    echo "wrapper.sh: $target: $inner -test.list failed, so no test ran" >&2
+    exit 1
+  fi
+}
+
 list_binary() {
   destination=$1
   shift
-  for pattern in '^(Test|Fuzz|Example)' 'a^'; do
-    if ! GO_TEST_WRAP=0 GO_TEST_CASE_FRAME='' GORACE="$list_race" \
-      "$@" "$inner" -test.list "$pattern" > "$selection/listed"; then
-      echo "wrapper.sh: $target: $inner -test.list failed, so no test ran" >&2
-      exit 1
-    fi
-    if [ "$pattern" != 'a^' ]; then mv "$selection/listed" "$selection/names"; fi
-  done
+  list_once "$selection/names" '^(Test|Fuzz|Example)' "$@"
+  list_once "$selection/listed" 'a^' "$@"
   "$helper" names "$target" "$selection/names" "$selection/listed" "$destination"
 }
 
@@ -183,7 +188,12 @@ record=$outputs/casecap/go-cases.jsonl
 if [ -n "$native" ]; then
   record=$outputs/casecap/go-$$.jsonl
 fi
-[ ! -e "$record" ] || case_error "$target: stale report $record"
+fresh_record() {
+  if [ -e "$record" ] || [ -L "$record" ]; then
+    case_error "$target: stale report $record"
+  fi
+}
+fresh_record
 case $own_count in ''|*[!0-9]*) flag_error "invalid target argument count $own_count" ;; esac
 [ "$own_count" -le "$#" ] || flag_error "target argument count $own_count exceeds $# arguments"
 unset GO_TEST_SELECTED_TESTS GO_TEST_REQUIRED_TESTS GO_TEST_EFFECTIVE_SKIP GO_TEST_DISJOINT_SELECTION GO_TEST_CHECK_CASE_RECORD
@@ -196,12 +206,12 @@ if [ -n "$shards" ]; then
 fi
 
 selection=$(mktemp -d "${TEST_TMPDIR:-$outputs}/wrapper-selection.XXXXXX")
-effective_run='' effective_skip='' disjoint=false zero_case=''
+effective_run='' effective_skip='' disjoint=false zero_case='' owned_inventory='' rewrite_args=''
+tagged_run='' unfiltered=''
 if [ -n "$list_mode" ]; then
   : > "$selection/selected"
   : > "$selection/required"
 else
-  tagged_run=''
   if [ -n "$tag" ]; then
     if ! tagged_run=$("$tagged_tests" --tag "$tag" "$package"); then
       echo "wrapper.sh: tagged-tests refused the tests of $package tagged $tag, so no test ran" >&2
@@ -216,23 +226,46 @@ else
     declared=$outputs/declared-tests.txt
     partition=$outputs/shard-tests.txt
   fi
-  list_binary "$declared" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u TESTBRIDGE_TEST_ONLY
-  if [ "$sharded" = 1 ]; then
-    list_binary "$partition" env -u TESTBRIDGE_TEST_ONLY
-    export GO_TEST_SHARD_TESTS="$partition" GO_TEST_DECLARED_TESTS="$declared"
-    echo "wrapper.sh: shard $TEST_SHARD_INDEX of $TEST_TOTAL_SHARDS: $(wc -l < "$partition") of the $(wc -l < "$declared") tests $inner declares" >&2
+  if [ -n "$caller_filter$bazel_filter" ]; then
+    list_binary "$declared" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u TESTBRIDGE_TEST_ONLY
+    if [ "$sharded" = 1 ]; then
+      export GO_TEST_SHARD_TESTS="$partition" GO_TEST_DECLARED_TESTS="$declared"
+      list_binary "$partition" env -u TESTBRIDGE_TEST_ONLY
+      echo "wrapper.sh: shard $TEST_SHARD_INDEX of $TEST_TOTAL_SHARDS: $(wc -l < "$partition") of the $(wc -l < "$declared") tests $inner declares" >&2
+    fi
+    "$helper" plan "$target" "$selection" "$declared" "$partition" "$tagged_run" "$own_run" "$caller_run" \
+      "$own_skip" "$caller_skip" "$bazel_filter" "$extra_tests" > "$selection/plan" || exit "$?"
+    IFS= read -r disjoint < "$selection/plan"
+    effective_run=$(cat "$selection/run" && printf .)
+    effective_run=${effective_run%.}
+    effective_skip=$(cat "$selection/skip" && printf .)
+    effective_skip=${effective_skip%.}
+    rewrite_args=1
+    unset TESTBRIDGE_TEST_ONLY
+  else
+    unfiltered=1
+    effective_run=${own_run:-$tagged_run}
+    effective_skip=$own_skip
+    if [ -n "$shards" ]; then
+      export GO_TEST_SHARD_TESTS="$partition" GO_TEST_DECLARED_TESTS="$declared"
+      list_once "$declared" '^(Test|Fuzz|Example)' env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX
+      list_once "$partition" '^(Test|Fuzz|Example)'
+      owned_inventory=$partition
+      echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$partition") of the $(wc -l < "$declared") tests $inner declares" >&2
+    fi
+    if [ -n "$tagged_run" ]; then
+      if [ -n "$own_run" ]; then
+        effective_run=$("$helper" tagged-run "$target" "$tagged_run" "$own_run" "$extra_tests") || exit "$?"
+        rewrite_args=1
+      else
+        set -- -test.run "$tagged_run" "$@"
+      fi
+    fi
   fi
-  "$helper" plan "$target" "$selection" "$declared" "$partition" "$tagged_run" "$own_run" "$caller_run" \
-    "$own_skip" "$caller_skip" "$bazel_filter" "$extra_tests" > "$selection/plan" || exit "$?"
-  IFS= read -r disjoint < "$selection/plan"
-  effective_run=$(cat "$selection/run" && printf .)
-  effective_run=${effective_run%.}
-  effective_skip=$(cat "$selection/skip" && printf .)
-  effective_skip=${effective_skip%.}
   if [ "$disjoint" = true ]; then
     echo "wrapper.sh: $target: the target's selection and the caller's filter have no tests in common on this target" >&2
   elif [ -z "$extra_tests" ]; then
-    if [ -s "$selection/selected" ] && [ -n "$effective_run$effective_skip" ]; then
+    if [ -z "$unfiltered" ] && [ -s "$selection/selected" ] && [ -n "$effective_run$effective_skip" ]; then
       zero_case="no selected test ran"
     elif [ "$sharded" = 0 ] && [ -z "$effective_run" ] && [ -n "$effective_skip" ]; then
       zero_case="-test.skip $effective_skip skipped every test"
@@ -240,7 +273,8 @@ else
       zero_case="no tests matched filter $effective_run"
     fi
   fi
-  unset TESTBRIDGE_TEST_ONLY
+fi
+if [ -n "$rewrite_args" ]; then
   count=$# index=0
   [ -z "$effective_run" ] || set -- "$@" -test.run "$effective_run"
   [ -z "$effective_skip" ] || set -- "$@" -test.skip "$effective_skip"
@@ -267,6 +301,7 @@ fi
 # Catch TERM rather than ignoring it: the converter gets the default disposition.
 trap : TERM
 run_inner() {
+  fresh_record
   unset LEGION_CASE_CAPS LEGION_CASE_CAP_TARGET LEGION_CASE_CAP_CHECK \
     LEGION_GO_CASE_RUNFILES LEGION_GO_CASE_ADAPTER LEGION_GO_TESTSELECT
   if [ -n "$native" ]; then
@@ -282,7 +317,12 @@ run_inner() {
 
 check_case_records() {
   "$checker" --runner go --target "$target" --caps "$caps" --records "$record" || return "$?"
-  "$helper" verify "$target" "$selection/selected" "$record" "$zero_case"
+  if [ -n "$unfiltered" ]; then
+    disjoint=$("$helper" verify-owned "$target" "$selection" "$record" "$tagged_run" "$own_run" "$own_skip" \
+      "$owned_inventory" "$zero_case") || return "$?"
+  else
+    "$helper" verify "$target" "$selection/selected" "$record" "$zero_case"
+  fi
 }
 
 if [ -z "$check" ]; then

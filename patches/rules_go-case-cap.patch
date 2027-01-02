@@ -1447,7 +1447,7 @@ index e2079fc..c12c14a 100644
 +		var err error
 +		report, err = os.OpenFile(record, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 +		if err != nil {
-+			log.Printf("case cap: %v", err)
++			return fmt.Errorf("create Go case record: %w", err)
 +		} else {
 +			buffered = bufio.NewWriter(report)
 +			jsonConverter.caseCap = newCaseCap(buffered, allowEmpty)
@@ -1510,7 +1510,7 @@ index e2079fc..c12c14a 100644
 +			}
 +		}
 +		if openErr != nil {
-+			log.Printf("case cap: %v", openErr)
++			return fmt.Errorf("write Go listing record: %w", openErr)
 +		}
 +	}
  	if err != nil {

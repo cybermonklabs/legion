@@ -13,7 +13,7 @@ exec 3<>"$work/ready"
 export WRAPPER_TEST_WORK=$work
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
-[[ ${1:-} != -test.list ]] || exit 0
+[[ ${1:-} != -test.list ]] || { echo 'unfiltered target must not need a listing' >&2; exit 7; }
 printf '%s\n' "$TEST_TIMEOUT"
 printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH

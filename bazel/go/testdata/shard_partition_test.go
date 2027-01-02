@@ -67,8 +67,9 @@ cmp "$GO_TEST_DECLARED_TESTS" "$TEST_TMPDIR/declared-tests.txt"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := raceOptions + "\n"; string(options) != want {
-		t.Errorf("unfiltered shard invoked the binary with race options %q, want one execution with %q", options, want)
+	wantList := raceOptions + " atexit_sleep_ms=0\n"
+	if want := strings.Repeat(wantList, 2) + raceOptions + "\n"; string(options) != want {
+		t.Errorf("race options by invocation = %q, want the full and shard listings and one execution: %q", options, want)
 	}
 
 	nonlister := filepath.Join(outputs, "no-list")

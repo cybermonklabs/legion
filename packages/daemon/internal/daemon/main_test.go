@@ -67,7 +67,7 @@ func TestMain(m *testing.M) {
 			return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })
 		})
 	})
-	if evidence := os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE"); status == 0 && evidence != "" {
+	if evidence := os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE"); status == 0 && evidence != "" && flag.Lookup("test.list").Value.String() == "" {
 		if err := checkStepModelsEvidence(evidence); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			status = 1

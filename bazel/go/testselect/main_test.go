@@ -14,10 +14,10 @@ func TestSelection(t *testing.T) {
 	declared := []string{"TestFirst", "TestOther", "TestWith_Space"}
 	for _, row := range []struct {
 		name, tagged, owned, caller, ownSkip, callerSkip, bazel string
-		shard, selected                                       []string
-		run, skip, errorText                                   string
-		disjoint                                               bool
-		extraTests                                             bool
+		shard, selected                                         []string
+		run, skip, errorText                                    string
+		disjoint                                                bool
+		extraTests                                              bool
 	}{
 		{
 			name: "separate parent alternatives", owned: `^TestFirst$/^first|^TestOther$/^second$`, caller: `^Test`,
