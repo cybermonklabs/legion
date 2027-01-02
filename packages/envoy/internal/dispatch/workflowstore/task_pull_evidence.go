@@ -157,8 +157,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 // and a reused name does not, else its name $3. Its head is the reported commit $5, or was it before
 // a later push, while it is open or merged (rank 0). Where none is, a pull request whose head is the
 // reported commit and that closed later than the report ($8) stands for it (rank 1), and else one of
-// the task branch that closed later than the report (rank 2), as closing a pull request drops its
-// former heads: a tester of the work then settles on the closure as it does for a named pull request.
+// the task branch that closed later than the report (rank 2), as closing a pull request drops what
+// its pushes replaced: a tester of the work then settles on the closure as it does for a named pull request.
 // Its head is not known to be in another repository, and its attribution to the issue is complete.
 // The newest observation comes first.
 var branchPullsQuery = `
@@ -172,9 +172,7 @@ var branchPullsQuery = `
 		and (r.number = 0 and h.head_ref = r.branch or r.number > 0 and h.number = r.number)` +
 	store.PullRequestRepositoryProofJoins + `
 	where h.attribution_complete
-	  and (h.state in ('open', 'merged') and (h.head_sha = r.head or exists (
-		select from pull_request_former_heads former
-		where lower(former.repo) = lower(h.repo) and former.number = h.number and former.head_sha = r.head))
+	  and (h.state in ('open', 'merged') and (h.head_sha = r.head or public.pull_request_left_commit(h.repo, h.number, r.head))
 	    or h.state = 'closed' and h.closed_at > r.reported_at and (h.head_sha = r.head or r.number = 0))
 	  and pull_request_head_in_repo(h.repo, h.number) and (` + store.PullRequestRepositoryProof + `) is not false
 	order by r.attempt, h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C", h.number`

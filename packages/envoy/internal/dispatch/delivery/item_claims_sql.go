@@ -276,7 +276,6 @@ revoke all on function
     public.pull_request_heads_item_claims(),
     public.pull_request_items_item_heads(),
     public.pull_request_items_first_unread_at(),
-    public.pull_request_former_heads_item_heads(),
     public.delivery_pull_requests_item_claims(),
     public.issue_external_links_item_claims(),
     public.workflow_task_pull_requests_item_claims(),

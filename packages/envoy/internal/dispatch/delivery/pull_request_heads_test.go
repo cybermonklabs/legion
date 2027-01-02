@@ -2752,7 +2752,8 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 	at := formerHeadsAt(0)
 	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, formerH1, issue, at)
 	storeAttributedHead(t, ctx, pool, deliveryRepo, 71, formerH2, issue, at.Add(time.Second))
-	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, 70, $2), ($3, 71, $2), ($3, 71, $4)`,
+	if _, err := pool.Exec(ctx, `select pull_request_commit_left(repo, number, head, null, now())
+		from (values ($1::text, 70, $2::text), ($3, 71, $2), ($3, 71, $4)) former(repo, number, head)`,
 		gadgetsRepo, formerH0, deliveryRepo, formerH1); err != nil {
 		t.Fatal(err)
 	}
