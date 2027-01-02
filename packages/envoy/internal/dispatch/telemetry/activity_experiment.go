@@ -61,6 +61,20 @@ type ActivityCost struct {
 
 var experimentID = regexp.MustCompile(`^[a-z][a-z0-9-]{1,29}$`)
 
+type flag bool
+
+func (f *flag) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true", "1":
+		*f = true
+	case "false", "0":
+		*f = false
+	default:
+		return fmt.Errorf("%s is no Bool", data)
+	}
+	return nil
+}
+
 type tuple []json.RawMessage
 
 func (t tuple) decode(into ...any) error {
@@ -111,7 +125,7 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 		Costs      []tuple `json:"costs"`
 		DataFromMs *int64  `json:"data_from_ms"`
 		DataToMs   *int64  `json:"data_to_ms"`
-		Hides      bool    `json:"hides_sessions"`
+		Hides      flag    `json:"hides_sessions"`
 	}
 	view := "events.activity_experiment_hours_public"
 	rows, err := query[row](ctx, r, view,
@@ -130,7 +144,7 @@ func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, exper
 				return ActivityExperimentHours{}, fmt.Errorf("read %s: two rows with no session", view)
 			}
 			marked = true
-			out.DataFromMs, out.DataToMs, out.HidesSessions = row.DataFromMs, row.DataToMs, row.Hides
+			out.DataFromMs, out.DataToMs, out.HidesSessions = row.DataFromMs, row.DataToMs, bool(row.Hides)
 			continue
 		}
 		hour := ActivityExperimentHour{Host: row.Host, SessionID: row.SessionID, WorkerRole: row.WorkerRole,
