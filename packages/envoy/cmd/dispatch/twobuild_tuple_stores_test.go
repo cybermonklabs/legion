@@ -211,6 +211,9 @@ func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleSto
 		func() { defer timed(t, "write")(); write(held) }()
 	}
 	for _, held := range s {
+		held.wake(t)
+	}
+	for _, held := range s {
 		held.settle(t)
 	}
 	s.compare(t, what)
@@ -315,13 +318,18 @@ func (s *tupleStore) document(t *testing.T, name string) tupleDocument {
 	return s.documents[index]
 }
 
-func (s *tupleStore) settle(t *testing.T) {
+func (s *tupleStore) wake(t *testing.T) {
 	t.Helper()
-	defer timed(t, "settle")()
+	defer timed(t, "wake")()
 	for _, document := range s.documents {
 		waitForSettlementOwed(t, s.builds.database, document.id, false)
 	}
 	wakeTwoBuildBlockIndex(t, s.builds.database)
+}
+
+func (s *tupleStore) settle(t *testing.T) {
+	t.Helper()
+	defer timed(t, "settle")()
 	for _, document := range s.documents {
 		awaitReferencesSettled(t, s.builds, document.id)
 	}
