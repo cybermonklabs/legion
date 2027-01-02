@@ -93,30 +93,30 @@ func TestARepeatOfAGatedStepsWriteIsJudgedAsTheWriteIs(t *testing.T) {
 	}
 	asDaemon := signed("the-daemon", daemon)
 	for name, rival := range map[string]func(map[string]any) *http.Request{
-		"the daemon's session without its scope": signed("without-its-scope", unscoped),
-		"another session of the daemon's person": signed("another-session", other),
-		"the daemon's person, signed in at the browser": func(body map[string]any) *http.Request {
+		"the-session-without-its-scope": signed("without-its-scope", unscoped),
+		"another-session-of-the-person": signed("another-session", other),
+		"the-person-at-the-browser": func(body map[string]any) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodPatch, path, body, apitest.BrokerTestPerson)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			send := func(writer func(map[string]any) *http.Request, key string) *httptest.ResponseRecorder {
 				request := writer(map[string]any{"gated_steps": []string{model.GatedStepSpec}})
-				request.Header.Set(contracts.IdempotencyKeyHeader, key+" of "+name)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key+"-"+name)
 				return rig.Serve(request)
 			}
-			first := send(asDaemon, "the daemon's first")
+			first := send(asDaemon, "the-daemons-first")
 			apitest.RequireTaken(t, "the daemon's write", first, http.StatusOK)
 			before := storedSettings(t, rig)
-			apitest.RequireRefused(t, send(rival, "the daemon's first"), http.StatusForbidden, "STEP_WRITER")
+			apitest.RequireRefused(t, send(rival, "the-daemons-first"), http.StatusForbidden, "STEP_WRITER")
 			if after := storedSettings(t, rig); after != before {
 				t.Errorf("the refused repeat left %s, want %s", after, before)
 			}
-			if again := send(asDaemon, "the daemon's first"); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+			if again := send(asDaemon, "the-daemons-first"); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 				t.Errorf("after the refused repeat the daemon's repeat answers %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
 			}
-			apitest.RequireRefused(t, send(rival, "the rival's first"), http.StatusForbidden, "STEP_WRITER")
-			apitest.RequireTaken(t, "the daemon's write under the key of a refused one", send(asDaemon, "the rival's first"), http.StatusOK)
+			apitest.RequireRefused(t, send(rival, "the-rivals-first"), http.StatusForbidden, "STEP_WRITER")
+			apitest.RequireTaken(t, "the daemon's write under the key of a refused one", send(asDaemon, "the-rivals-first"), http.StatusOK)
 		})
 	}
 }
