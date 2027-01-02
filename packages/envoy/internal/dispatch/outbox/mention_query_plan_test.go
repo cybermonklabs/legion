@@ -1,8 +1,11 @@
 package outbox
 
 import (
+	"fmt"
+	"math"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -49,6 +52,47 @@ func TestTheMentionQueryReadsItsOwnersOwedEventsHoweverManyOtherOwnersOwe(t *tes
 			fewest[planMode] = buffers
 		}
 	}
+}
+
+// The planner takes two costs that differ by less than one in a hundred as equal. A join of the attempt to its answer costs so
+// much in a large log that it then reads every attempt for each receipt.
+func TestTheReadOfAStatedDeliveryTakesTheAttemptByItsKey(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	comment := seedThreadComment(t, database, "T-1", "", model.Actor{Kind: "user", ID: "alice"}, nil)
+	for _, step := range []string{
+		`insert into comment_deliveries (comment_id, target, attempt, delivery, state, session_id)
+			select '` + comment + `', 'session:s-' || n, 1, 'steer', 'sent', 's-' || n from generate_series(1, 1000) n`,
+		`analyze comment_deliveries`,
+		`insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'T-1', n, 'comment.answered', '{"kind":"session","id":"s-1"}', jsonb_build_object('id', gen_random_uuid()), false from generate_series(1, 20) n`,
+		largeLog("events"), largeLog("events_comment_state"), largeLog("events_delivery_receipts"),
+	} {
+		if _, err := database.Pool.Exec(t.Context(), step); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+	}
+	for _, planMode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainBuffered(t, t.Context(), database.Pool, explaintest.Statement{
+			SQL: statedMentionDeliverySQL, Args: []any{int64(math.MaxInt64), comment, "session:s-77", 1, "s-77"},
+		}, planMode, "json")
+		attempts := 0
+		for _, scan := range explaintest.IndexScans(t, plan) {
+			if scan.Relation == "comment_deliveries" && scan.Index == "comment_deliveries_pkey" {
+				attempts++
+			}
+		}
+		if attempts != 1 || explaintest.SeqScansRelation(t, plan, "comment_deliveries") || explaintest.SeqScansRelation(t, plan, "events") {
+			t.Errorf("under %s the read takes the attempt by its key %d times, want once, and no scan of a whole table:\n%s", planMode, attempts, plan)
+		}
+	}
+}
+
+func largeLog(relation string) string {
+	return fmt.Sprintf(`select pg_restore_relation_stats('schemaname', 'public', 'relname', '%[1]s',
+		'relpages', greatest(pg_relation_size('public.%[1]s') / current_setting('block_size')::bigint, 1)::integer,
+		'reltuples', 20000000::real, 'relallvisible', 0::integer)`, relation)
 }
 
 func seedMentionAmongOwed(t *testing.T, own, others int) (database *store.Store, mention int64) {

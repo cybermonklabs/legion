@@ -489,7 +489,7 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 	if err := readiness.RecordPassReceipt(t.Context(), admin.Pool, readiness.PassMovedPostWritersCopy, attemptKeysRelease); err != nil {
 		t.Fatal(err)
 	}
-	if err := readiness.RecordPassReceipt(t.Context(), admin.Pool, readiness.PassPersonNodesFill, attemptKeysRelease); err != nil {
+	if err := readiness.RecordPassReceipt(t.Context(), admin.Pool, readiness.PassPersonNodesFromRecords, attemptKeysRelease); err != nil {
 		t.Fatal(err)
 	}
 	if err := admin.FillWorkflowStepOrder(t.Context()); err != nil {
