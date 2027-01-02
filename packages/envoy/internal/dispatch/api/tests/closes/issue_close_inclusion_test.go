@@ -311,9 +311,9 @@ func TestAVerifiedCloseUsesFinalPullHeadInclusionAndTheExactSquashForProduction(
 	}
 	testserver.WantCloseRefused(t, initial, apicode.CloseCheckPending, check)
 	rig.requireDelivered(t, attempt, true)
-	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", finalHead)
+	testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, check, "tester", "pass", finalHead)
 	testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseCheckPending, check)
-	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", squash)
+	testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, check, "tester", "pass", squash)
 	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 }
 
@@ -334,7 +334,7 @@ func TestAVerifiedCloseJudgesALaterBuildAtTheMergeItLearns(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "a pull request of no task merged last", `update pull_request_heads set merged_at = merged_at + interval '1 hour'
 		where repo = $1 and number = $2`, apitest.CloseRepo, newer)
 	rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
-	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", later)
+	testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, check, "tester", "pass", later)
 	rig.requireDelivered(t, attempt, false)
 	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 	rig.requireDelivered(t, attempt, true)

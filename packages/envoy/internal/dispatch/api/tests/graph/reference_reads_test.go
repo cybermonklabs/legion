@@ -414,11 +414,11 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAsOfRig(t)
-	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
+	world := testserver.SeedAsOfWorld(t, rig.Daemon, rig.Database)
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Daemon)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	callers := rig.Callers(t)

@@ -51,7 +51,7 @@ func finishedRow(t *testing.T, response *httptest.ResponseRecorder, key string) 
 }
 
 func testFinishedAttemptCounts(t *testing.T) {
-	handler, db := testserver.NewTestHandlerWithStore(t)
+	handler, db, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issues := apitest.CreateListedIssues(t, handler, "LEG", 3)
 	native, imported, mixed := issues[0], issues[1], issues[2]
 	nativePlan, importPlan, mixedPlan := uuid.NewString(), uuid.NewString(), uuid.NewString()

@@ -824,7 +824,7 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 	initial := apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)
 	apitest.CloseCheckDocument(t, rig.Handler, child, initial)
 	head := apitest.CloseCheckStoredMerge(t, rig.Database, child)
-	testserver.CloseCheckResult(t, rig.Handler, child, "k1", "pass", head)
+	testserver.CloseCheckResult(t, rig.Daemon, child, "k1", "pass", head)
 	apitest.SettleIssue(t, documents, child)
 	read := apitest.ReadResults(t, rig.Handler, child)
 	if stands := apitest.CheckOf(t, read, "k1").PassStands; stands.Answer != "yes" {
@@ -961,13 +961,13 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 		issue := rig.Issue(t, []string{issuekit.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 		apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 		head := apitest.CloseCheckStoredMerge(t, rig.Database, issue)
-		testserver.CloseCheckResult(t, rig.Handler, issue, "k1", "pass", head)
+		testserver.CloseCheckResult(t, rig.Daemon, issue, "k1", "pass", head)
 		apitest.SettleIssue(t, rig.Deps.Docs.(*docs.Service), issue)
 		var held map[string]int
 		lookups := 0
 		reads.Arm("select case when $2 then coalesce(", nil, func(any) {
 			lookups++
-			testserver.CloseCheckResult(t, rig.Handler, issue, "k1", "pass", head)
+			testserver.CloseCheckResult(t, rig.Daemon, issue, "k1", "pass", head)
 			held = issuestatetest.IssueLastSeqs(t, rig.Database, issue)
 		})
 		requireMovingCloseRefused(t, rig, reads, issue, nil, &held, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED")

@@ -365,7 +365,7 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerfixt
 		return "a 2xx", false
 	}
 	if call.admission(v.w, v.mount) != callerRefusesLate {
-		_, next, listed := callerMountHandlerCheck(v.mount, moved)
+		_, next, listed := callerMountHandlerCheck(v.mount, moved, callerCredential{resolves: true, person: call.Holds(model.ScopePerson)})
 		if listed && callerReplySucceeded(next.admit(t, v)) {
 			return "a 2xx past " + next.check, true
 		}
@@ -394,6 +394,9 @@ type callerHandlerCheck struct {
 	mounts     []string
 	witness    callerMounted
 	admit      func(t *testing.T, v callerVary) callerfixture.CallerReply
+	// noPerson limits the check to a credential that holds no person, where a check of a person on
+	// the same mounts gives the same code.
+	noPerson bool
 }
 
 var callerHandlerChecks = []callerHandlerCheck{
@@ -444,6 +447,20 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { api.ServerDepsForTest(v.w.Served).Identity = signIn }()
 			return v.Send(t, callerSendRekeyed(v.built.Send), v.built.Target)
 		}},
+	{code: apicode.StepWriter, noPerson: true,
+		check: "the daemon record writes' hold of the writer to a credential that proves the daemon session (requireDaemonRecordProof)",
+		why: "the daemon's rules admit a credential that names the issue's daemon session and proves none, the shared token, " +
+			"which still writes a step's rating; the record handlers alone refuse it every other daemon record",
+		mounts:  daemonRecordProofMounts,
+		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: "PUT /api/v2/issues/{key}/steps/{id}/experiment"},
+		admit:   admitAsIssueDaemon},
+	{code: apicode.RoleHolderNotProven, check: "the role-holder writes' hold of the daemon to a credential that proves its session (writeRoleHoldersNotProven)",
+		why: "the role-holder rule admits a credential that names the issue's daemon session and proves none, the shared token, " +
+			"and only the handler refuses it",
+		mounts: []string{"PUT /api/v2/issues/{key}/role-holder-set",
+			"PUT /api/v2/issues/{key}/role-holder-session-set"},
+		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: "PUT /api/v2/issues/{key}/role-holder-set"},
+		admit:   admitAsIssueDaemon},
 	{code: apicode.StepWriter, check: "the step write's and the commits write's hold of a person to the issue's assignee and to an acceptance run that person makes (refuseAllButTheAssignee, workflowstore.PutOwnAcceptance)",
 		why: "the step writer's rule admits every credential that holds person, and only the write's transaction reads the issue's assignee and the run its write names",
 		mounts: []string{"PUT /api/v1/issues/{key}/steps/{id}", "PUT /api/v2/issues/{key}/steps/{id}",
@@ -522,9 +539,9 @@ func admitAsIssueDaemon(t *testing.T, v callerVary) callerfixture.CallerReply {
 	return v.Send(t, built.Send, built.Target)
 }
 
-func callerMountHandlerCheck(mount callerfixture.CallerMount, reply callerfixture.CallerReply) (string, callerHandlerCheck, bool) {
+func callerMountHandlerCheck(mount callerfixture.CallerMount, reply callerfixture.CallerReply, credential callerCredential) (string, callerHandlerCheck, bool) {
 	for at, check := range callerHandlerChecks {
-		if reply.Code == mount.CodeName(check.code) && slices.Contains(check.mounts, mount.Name()) {
+		if reply.Code == mount.CodeName(check.code) && slices.Contains(check.mounts, mount.Name()) && !(check.noPerson && credential.person) {
 			return callerHandlerEntry(at), check, true
 		}
 	}

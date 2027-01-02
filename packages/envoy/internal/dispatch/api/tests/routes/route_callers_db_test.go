@@ -338,7 +338,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerfixture.CallerWorld, mou
 			run.Count(passGate, maker+" check of a request value, answered "+answer+" once its value changes, "+check.check)
 			return
 		}
-		if entry, check, listed := callerMountHandlerCheck(mount, want); listed {
+		if entry, check, listed := callerMountHandlerCheck(mount, want, credential); listed {
 			if admitted := check.admit(t, vary); !callerReplySucceeded(admitted) {
 				run.Fail(passGate, "%s: expected %s, which %s gives, and its admission control answered %s, want a 2xx",
 					where, want, check.check, admitted)

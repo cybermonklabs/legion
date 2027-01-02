@@ -63,7 +63,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				rig.PatchDone(t, rig.Issue)
 			}
 			late := apitest.DecodeBody[results.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the exact failure while closed",
-				testserver.RecordResult(t, rig.Handler, recordingIssue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
+				testserver.RecordResult(t, rig.StepHandler(t), recordingIssue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
 			if late.ID == "" || rig.Status(t) != "done" {
 				t.Fatalf("the exact failure should be stored with the root still closed: %+v", late)
 			}
@@ -84,7 +84,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				t.Fatalf("the newer check version was not written to Verification %s: %s", verification, updated)
 			}
 			apitest.ApproveVersion(t, rig.Handler, verification, "alice", 2)
-			apitest.WantStatus(t, "record a new pass after reopening", testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("d1", "pass", apitest.MergeCommit,
+			apitest.WantStatus(t, "record a new pass after reopening", testserver.RecordResult(t, rig.StepHandler(t), rig.Issue, apitest.ResultBody("d1", "pass", apitest.MergeCommit,
 				map[string]any{"observed": "The approved check now passes."})), http.StatusCreated)
 			rig.PassStands(t, "d1", model.PassStandsYes)
 
@@ -154,7 +154,7 @@ func TestAPlanThatFixesACheckResultNamesItsUnloadableVerification(t *testing.T) 
 	rig := testserver.NewCloseRig(t, "VCRU")
 	verification := rig.Verification(t, apitest.CloseDocumentCheck)
 	failed := apitest.DecodeBody[results.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the failure that the plan fixes",
-		testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
+		testserver.RecordResult(t, rig.StepHandler(t), rig.Issue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
 	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Served).Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", api.ServerDepsForTest(rig.Served).Docs)

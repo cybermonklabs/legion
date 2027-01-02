@@ -14,11 +14,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -29,7 +34,49 @@ var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixture
 
 const recordIssueKey = "TT-1"
 
-func recordWrite(t *testing.T, handler http.Handler, path string, body map[string]any) {
+// recordOrigin is the origin answerRoute's API serves (its ServerURL): the daemon's proofs name it.
+const recordOrigin = "https://dispatch.example"
+
+const recordDaemonToken = "record-daemon-token"
+
+// recordDaemon is TT's Legion daemon, which writes the run's records with the secrets broker's
+// token that proves its session, legion-daemon:TT: Dispatch takes a daemon's records from no other
+// credential. caller holds the key the token is bound to.
+type recordDaemon struct {
+	handler http.Handler
+	caller  *ciphertokentest.Caller
+}
+
+// recordRoute is answerRoute whose API takes recordDaemonToken, which a stand-in broker answers as
+// the daemon's own token: session legion-daemon:TT, scope legion-status, the one project TT.
+func recordRoute(t *testing.T, database *store.Store, broker *events.Broker) recordDaemon {
+	t.Helper()
+	caller := ciphertokentest.NewCaller(t)
+	tokenBroker := ciphertokentest.NewStubBroker(t)
+	tokenBroker.Says(recordDaemonToken, ciphertoken.Introspection{
+		Active: true, Session: cipheroauth.LegionDaemonSessionPrefix + "TT", Person: "alice",
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"TT"},
+		Scope: cipheroauth.ScopeLegionStatus, ClientID: cipheroauth.ExchangeClientID,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), Thumbprint: caller.JKT(),
+	})
+	accountToken := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
+		t.Fatalf("write Dispatch's test account token: %v", err)
+	}
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: tokenBroker.Server.URL,
+		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
+		Origins:   []string{recordOrigin},
+		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+		Address:   auth.ForwardedAddress,
+	})
+	if err != nil {
+		t.Fatalf("build the test broker token verifier: %v", err)
+	}
+	return recordDaemon{handler: apiRoute(t, database, broker, verifier), caller: caller}
+}
+
+func recordWrite(t *testing.T, daemon recordDaemon, path string, body map[string]any) {
 	t.Helper()
 	body["actor"] = map[string]any{"kind": "session", "id": "legion-daemon:TT"}
 	data, err := json.Marshal(body)
@@ -38,9 +85,11 @@ func recordWrite(t *testing.T, handler http.Handler, path string, body map[strin
 	}
 	request := httptest.NewRequest(http.MethodPut, path, bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer agent-token")
+	signed := daemon.caller.Signed(t, http.MethodPut, recordOrigin+path, recordDaemonToken)
+	request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+	request.Header.Set("DPoP", signed.Header.Get("DPoP"))
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	daemon.handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("write %s: status=%d body=%s, want 200", path, response.Code, response.Body.String())
 	}
@@ -161,7 +210,7 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, recordIssueKey, nil)
-			recordWrite(t, answerRoute(t, database, broker), "/api/v1/issues/"+recordIssueKey+"/steps/"+recordStepID, map[string]any{
+			recordWrite(t, recordRoute(t, database, broker), "/api/v1/issues/"+recordIssueKey+"/steps/"+recordStepID, map[string]any{
 				"task": "default", "step": 3, "kind": "step", "role": "tester", "type": "testing", "generation": 1,
 				"agent": "legion-tt-tt-1-tester", "started_at": time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC),
 			})

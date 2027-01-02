@@ -34,7 +34,7 @@ func TestAResultAnInstallOvertakesKeepsWhatGitHubSaidOfItsCommit(t *testing.T) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, apitest.NearHeadCommit)
 		}})
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, _, served := testserver.NewStepTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESQ", repo, "Unknown commit")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	runs := 0

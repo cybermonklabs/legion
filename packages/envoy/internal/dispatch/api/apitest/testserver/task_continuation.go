@@ -43,7 +43,7 @@ func (rig TaskWorkflowRig) WriteEarlierTester(t *testing.T, ended, commits map[s
 		map[string]any{"role": "tester", "type": "testing", "agent": earlierTesterAgent}), ended))
 	apitest.WantStatus(t, "publish the earlier daemon's exact checkout commits", rig.Send(t,
 		rig.StepRoute(t, TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
-		StepWriteOf(rig.Issue, run, apitest.WithFields(map[string]any{"start_commit": apitest.TaskWorkflowHead}, commits)), ""), http.StatusOK)
+		rig.ProvenStepWriteOf(t, rig.Issue, run, apitest.WithFields(map[string]any{"start_commit": apitest.TaskWorkflowHead}, commits)), ""), http.StatusOK)
 }
 
 func PrepareTaskContinuation(t *testing.T, rig TaskWorkflowRig, session string, tester EarlierTester) TaskContinuation {

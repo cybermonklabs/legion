@@ -63,7 +63,7 @@ func TestARowThatIsNotCurrentChangesNoLiveResultAndNoCloseDecision(t *testing.T)
 	if current.OrderOutcome != "current" {
 		t.Fatalf("the receipt of the running build answered %s, want current", current.OrderOutcome)
 	}
-	pass := testserver.RecordAfterMerge(t, rig.Handler, issue, "live", "tester", "pass", apitest.AfterMergeC1)
+	pass := testserver.RecordAfterMerge(t, rig.Daemon, issue, "live", "tester", "pass", apitest.AfterMergeC1)
 	basis := apitest.ObservedDeploy{Program: receiptProgram, Commit: apitest.AfterMergeC1, DeployedAt: current.DeployedAt}
 	apitest.RequireLiveDecision(t, "the receipt-backed build's live result",
 		apitest.ReadLiveCheck(t, rig.Handler, issue, ""), "yes", "", apitest.AfterMergeC1, &basis)

@@ -16,7 +16,7 @@ import (
 
 func TestAResultCarriesItsRequestAttemptAndWhetherItRan(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RQA", "Requested attempts", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 
@@ -78,7 +78,7 @@ func TestAResultCarriesItsRequestAttemptAndWhetherItRan(t *testing.T) {
 
 func TestAResultRefusesAMalformedRequestAndANotRanPass(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RQR", "Refused attempts", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 

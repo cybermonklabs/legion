@@ -527,7 +527,7 @@ func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testin
 			rig.WriteStep(t, rig.Issue, run.String(), step)
 			apitest.WantStatus(t, "record the older daemon's checkout", rig.Send(t,
 				rig.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
-				testserver.StepWriteOf(rig.Issue, run.String(), map[string]any{"start_commit": apitest.HeadCommit}), ""), http.StatusOK)
+				rig.ProvenStepWriteOf(t, rig.Issue, run.String(), map[string]any{"start_commit": apitest.HeadCommit}), ""), http.StatusOK)
 			attempt := run.String()
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, map[string]any{
 				"import_id": importID, "plan_id": planID, "generation": 1, "start": 1,

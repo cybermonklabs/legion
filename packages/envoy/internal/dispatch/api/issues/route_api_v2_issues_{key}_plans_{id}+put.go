@@ -15,12 +15,13 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"}, Versions: routing.OnlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan record"}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, FullMembersOnly: true, OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls, store.OwnerJudgesChecks},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			legionkit.QualifiedNeedText +
-			"A task's child_issue binds the existing child named in the plan document. " +
+			"A task's child_issue binds an existing child of the issue; for a plan selected from a document, it must match the child " +
+			"that the document's task block names. " +
 			"The taking daemon relays the current plan_attempt and the holder's proven architect_session. " +
 			"A task's latest producing report can name a commit that is not yet delivered. To remove such a task, transfer its original " +
 			"slot with transfers: [{task, binding}]. Or cancel it with cancellations: [{task, reason}] and a verified archive of that " +
@@ -40,8 +41,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A text edit's answer also lists the plan's live attempts (attempts), which its plan.recorded event omits. " +
 			"Text edits check current plan custody on every delivery, including retries with an Idempotency-Key. " +
 			"Like a task-form write, a text edit needs an active Legion issue while the issue's own team holds its plan task. " +
-			"For an ordinary positional record, write the plan one run of the issue ran from; " +
-			"a bearer without a proven session names its session in actor. source is owner, with the document artifact_id and the version " +
+			"For an ordinary positional record, write the plan one run of the issue ran from. " +
+			"source is owner, with the document artifact_id and the version " +
 			"of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose " +
 			"experiment's group is default, with neither; each task's id is unique in the plan and " +
 			"its steps are each a role or role:key, or such steps joined by + that run together (tester+reviewer), " +
@@ -55,9 +56,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version 0. The first write sets the generation. An unchanged body " +
 			"answers the plan and writes nothing. The write records the plan under the given id. " +
 			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
-			"and archives for removed work. Until a take records the issue's plan task, only the proven daemon of the issue's project " +
-			"can select this form. After that, only the plan task's current holder can, through its team's proven daemon or its " +
-			"architect's own proven session. " +
+			"and archives for removed work. Before Dispatch records the issue's plan task, only the issue's proven daemon can " +
+			"select this form, naming no plan_attempt (403 RUN_REPORT_FORBIDDEN if it names one), and Dispatch refuses any other writer that the route's earlier checks admit with 403 STEP_WRITER. Once it records the plan task, only the " +
+			"task's current holder can: the holding team's proven daemon, relaying the current plan_attempt and architect_session, " +
+			"or that architect's own proven session in the holding team's project, while the holding team's issue is an active " +
+			"Legion issue with a proven current architect. After the record, a 409 RUN_REPORT_CONFLICT from the plan task's custody " +
+			"check means the custody that the write names or that Dispatch read is not current, for example while the plan task " +
+			"has no current holder or when plan_attempt names another attempt: read the plan task again before you retry. Its 403 " +
+			"RUN_REPORT_FORBIDDEN means the writer does not act for the plan task's current holder, or that holder cannot write the " +
+			"plan now, for example when another project's team holds the plan task and the issue's own daemon writes. " +
 			"A new plan version selected under a held plan task must name each unfinished local implementation or joining task in another task's attests, even without a separate merge. " +
 			"Dispatch returns 400 PLAN_INPUT and names any work with no check. The architect-only experiment is exempt. " +
 			"An explicit cancellation of a running checker can remove the attestation for unchanged work. The merge still needs a qualifying pass. " +
@@ -65,20 +72,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each removed task. Use the selected plan's id and generation and a newer version of the same document. " +
 			"The new document contains no plan_task blocks. Dispatch returns 409 RUN_REPORT_CONFLICT if the selected plan changed " +
 			"while the cancellation was being written. " +
-			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
-			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
+			"A positional plan cannot replace the selected task workflow: the issue's proven daemon that sends one gets 400 PLAN_INPUT, " +
+			"and any other writer that the route's earlier checks admit gets 403 STEP_WRITER. " +
+			"A 409 RUN_REPORT_CONFLICT from the graph check means the selected plan or its task graph changed while the write was " +
+			"being selected: read the plan again. " +
 			DependencyConflictText +
-			"For a positional record, the actor " +
-			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
-			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise, or " +
-			"403 ACTOR_SESSION_MISMATCH where the token proves another session). Before " +
-			"the airlock a bearer caller names its own session, so a caller whose credential proves no session and " +
-			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
-			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
-			"is refused whatever session it names, with 403 ACTOR_SESSION_MISMATCH where an agent token without the " +
-			"scope person names a Legion daemon's session or another person's, and with 403 STEP_WRITER otherwise. " +
-			"A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. " + planEventText + " While its Idempotency-Key is still held, a " +
+			"For a positional record, an authorized Legion daemon must use a broker token with legion-status that proves " +
+			"its session. A daemon from another project must use a token that also names its own project. " +
+			"A token that proves another session than the actor names is 403 ACTOR_SESSION_MISMATCH, as is an agent token without the scope person that names a Legion daemon's session or another person's. " +
+			"Among writers the route's earlier checks admit, Dispatch refuses any other writer of a positional record, including one whose credential lacks the required " +
+			"session proof, with 403 STEP_WRITER, even when the plan is unchanged. The project setting proven_sessions does not " +
+			"change this requirement. " + planEventText + " While its Idempotency-Key is still held, a " +
 			"cancellation sent again under that key with other bytes is 422 KEY_REUSED, before Dispatch reads the plan version's " +
 			"receipt. Once the key has expired, such a write reaches the receipt, which compares the decoded body as above. " +
 			"Answers 200 the plan as it stands after the write, artifact_id and version null for a default plan. " +
@@ -87,7 +91,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"includes a need or an attester that names no task of the plan, an attester's place below 1 and an attester named " +
 			"twice. A step whose role a step record refuses is 400 PLAN_INPUT naming the step and its role. In an ordinary write " +
 			"that Dispatch stores, an id whose plan is another issue's is 409 PLAN_OTHER_ISSUE. An issue that does not exist is " +
-			"404 ISSUE_NOT_FOUND, once its rule admits the writer.",
+			"403 PROJECT_SCOPE: the writer's broker token names its project, and the write resolves to none.",
 		Handler:  (&Server{Server: s}).putIssuePlanV2,
 		Resource: "plans", Kind: routing.KindItem, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.PlanRecordInput{}},
@@ -99,7 +103,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredPlanEdit,
 		IDs:                    &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: core.DocumentRefusals([]apicode.Refusal{
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepWriterRefusal,
+			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepWriterRefusal, daemonRecordProofRefusal,
 			legionkit.RunReportForbiddenRefusal, legionkit.RunReportConflictRefusal, GraphMovedRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},

@@ -19,7 +19,7 @@ import (
 
 func TestARatingIsTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps")
 	retro := uuid.NewString()
 	apitest.PutStepOK(t, handler, issue, retro, apitest.WithFields(apitest.RetroIdentity(apitest.DaemonSessionOf("LEG"), 1), map[string]any{"started_at": apitest.StepStart}))
@@ -59,7 +59,7 @@ func (exactLogin) Login(r *http.Request) (string, error) {
 
 func TestTheDaemonsIDIsNoWriterButAsASession(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Identity: exactLogin{}})
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Identity: exactLogin{}})
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps")
 	writer := core.LegionDaemonSessionPrefixForTest + "LEG"
 	plan, retro, run := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -86,19 +86,22 @@ func TestTheDaemonsIDIsNoWriterButAsASession(t *testing.T) {
 	}
 }
 
+// A person and an unproven caller naming a different daemon cannot write the issue's plan.
+// An authorized proven daemon can write a closed issue, but not a missing one. A successful
+// write answers the stored plan without appending an event to the issue stream.
 func TestAPlanWriteIsTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issues := apitest.CreateListedIssues(t, handler, "LEG", 2)
 	issue, closed := issues[0], issues[1]
 	path := "/api/v1/issues/" + issue + "/plans/"
 
 	person := apitest.DispatchRequest(t, handler, http.MethodPut, path+uuid.NewString(), apitest.DefaultPlanBody(nil, 1), "alice")
 	apitest.RequireRefused(t, person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
-	other := apitest.PutPlanRecord(t, handler, issue, uuid.NewString(), apitest.DefaultPlanBody(map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}, 1))
+	other := apitest.SessionRequest(t, handler, http.MethodPut, path+uuid.NewString(), apitest.DefaultPlanBody(apitest.DaemonSessionOf("OTHER"), 1))
 	apitest.RequireRefused(t, other, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG")
 	missing := apitest.PutPlanRecord(t, handler, "LEG-999", uuid.NewString(), apitest.DefaultPlanBody(apitest.DaemonSessionOf("LEG"), 1))
-	apitest.RequireRefused(t, missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
+	apitest.RequireRefused(t, missing, http.StatusForbidden, "PROJECT_SCOPE", "LEG")
 
 	before := apitest.IssueEventTypes(t, handler, issue)
 	id := uuid.NewString()

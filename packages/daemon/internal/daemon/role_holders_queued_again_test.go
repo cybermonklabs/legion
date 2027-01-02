@@ -95,7 +95,7 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 	issue := createScratchDispatchIssue(t, baseURL, "legion")
 	r := newRoleHoldersRig(t)
 	clock := microClock()
-	held := newHeldRoleHoldersPublish(dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)))
+	held := newHeldRoleHoldersPublish(dispatch.New(baseURL, api.DaemonAPIVersion(), scratchDaemonProof(t, gatePublishProject, baseURL)))
 	r.runner.dispatch, r.runner.now, r.runner.clock = held, clock.Now, clock
 
 	r.enqueueAt(issue, clock.Now())

@@ -25,33 +25,55 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-func RecordResult(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
+// RecordResult records a result as the session of the role its body names (implementer where it
+// names none), after the proven daemon publishes that session as the role's holder. The body sent
+// names no role.
+func RecordResult(t *testing.T, daemon apitest.ProvenDaemon, issue string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
+	return RecordResultAsRole(t, daemon, issue, resultRole(body), body)
+}
+
+// RecordResultFromHolder records a result as its role's session (implementer where the body names
+// none), which must already hold the role. The body sent names no role.
+func RecordResultFromHolder(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return recordResultAs(t, handler, issue, resultRole(body), body)
+}
+
+// RecordResultAsRole records body on issue as the session ses-<role>, after the proven daemon gives
+// that session role. A role outside legionclaim.Roles records as the person alice. The body names no
+// role.
+func RecordResultAsRole(t *testing.T, daemon apitest.ProvenDaemon, issue, role string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	if slices.Contains(legionclaim.Roles, role) {
+		HoldRole(t, daemon, issue, role, "ses-"+role)
+	}
+	return recordResultAs(t, daemon, issue, role, body)
+}
+
+// resultRole takes the role body names out of it, implementer where it names none.
+func resultRole(body map[string]any) string {
 	role, named := body["role"].(string)
 	if !named {
 		role = "implementer"
 	}
 	delete(body, "role")
-	return RecordResultAsRole(t, handler, issue, role, body)
+	return role
 }
 
-// RecordResultAsRole records body on issue as the session ses-<role>, after it gives that session
-// role. A role outside legionclaim.Roles records as the person alice. The body names no role.
-func RecordResultAsRole(t *testing.T, handler http.Handler, issue, role string, body map[string]any) *httptest.ResponseRecorder {
+func recordResultAs(t *testing.T, handler http.Handler, issue, role string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	if !slices.Contains(legionclaim.Roles, role) {
 		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "alice")
 	}
-	session := "ses-" + role
-	HoldRole(t, handler, issue, role, session)
-	body["actor"] = map[string]any{"kind": "session", "id": session}
+	body["actor"] = map[string]any{"kind": "session", "id": "ses-" + role}
 	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
 }
 
-func HoldRole(t *testing.T, handler http.Handler, issue, role, session string) {
+func HoldRole(t *testing.T, daemon apitest.ProvenDaemon, issue, role, session string) {
 	t.Helper()
 	holders := []issues.IssueRoleHolderForTest{{Role: role, Session: session}}
-	for _, stored := range ReadRoleHolders(t, handler, issue).Holders {
+	for _, stored := range ReadRoleHolders(t, daemon, issue).Holders {
 		if stored.Role == role && stored.Session == session {
 			return
 		}
@@ -59,7 +81,7 @@ func HoldRole(t *testing.T, handler http.Handler, issue, role, session string) {
 			holders = append(holders, issues.IssueRoleHolderForTest{Role: stored.Role, Session: stored.Session})
 		}
 	}
-	response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
+	response := apitest.DaemonStepRequest(t, daemon, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": holders, "actor": map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue)},
 	})
 	if response.Code != http.StatusOK {
@@ -77,13 +99,13 @@ func IssueInRepository(t *testing.T, handler http.Handler, project, repo, title 
 	return apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": title, "spec": "A spec\n"}, "alice")
 }
 
-func ResultsGitHub(t *testing.T, repos map[string]bool, compare func(base, head string) string) (http.Handler, *store.Store) {
+func ResultsGitHub(t *testing.T, repos map[string]bool, compare func(base, head string) string) (*DaemonStepHandler, *store.Store) {
 	t.Helper()
 	return ResultsGitHubHolding(t, repos, nil, compare)
 }
 
 // drives `GET /repos/{owner}/{repo}/commits/{sha}`, the read refuseUnknownCommit turns on. A
-func ResultsGitHubHolding(t *testing.T, repos, held map[string]bool, compare func(base, head string) string) (http.Handler, *store.Store) {
+func ResultsGitHubHolding(t *testing.T, repos, held map[string]bool, compare func(base, head string) string) (*DaemonStepHandler, *store.Store) {
 	t.Helper()
 	return ResultsGitHubWithDefaultBranch(t, repos, held, "main", compare)
 }
@@ -93,7 +115,7 @@ func ResultsGitHubWithDefaultBranch(
 	repos, held map[string]bool,
 	defaultBranch string,
 	compare func(base, head string) string,
-) (http.Handler, *store.Store) {
+) (*DaemonStepHandler, *store.Store) {
 	t.Helper()
 	return ResultsGitHubWithDeletedBranch(t, repos, held, defaultBranch, apitest.NoDeletedBranch, compare)
 }
@@ -103,7 +125,7 @@ func ResultsGitHubWithDeletedBranch(
 	repos, held map[string]bool,
 	defaultBranch, deletedBranch string,
 	compare func(base, head string) string,
-) (http.Handler, *store.Store) {
+) (*DaemonStepHandler, *store.Store) {
 	t.Helper()
 	return ResultsGitHubAnswering(t, repos, held, defaultBranch, func(base, head string) (int, string) {
 		if deletedBranch != apitest.NoDeletedBranch && base == deletedBranch {
@@ -118,7 +140,7 @@ func ResultsGitHubAnswering(
 	repos, held map[string]bool,
 	defaultBranch string,
 	answer func(base, head string) (int, string),
-) (http.Handler, *store.Store) {
+) (*DaemonStepHandler, *store.Store) {
 	t.Helper()
 	handler, database, _ := ResultsGitHubServed(t, repos, held, defaultBranch, answer)
 	return handler, database
@@ -130,9 +152,9 @@ func ResultsGitHubServed(
 	defaultBranch string,
 	answer func(base, head string) (int, string),
 	routes ...apitest.GitHubRoute,
-) (http.Handler, *store.Store, *api.ServerForTest) {
+) (*DaemonStepHandler, *store.Store, *api.ServerForTest) {
 	t.Helper()
-	handler, database, _, served := NewRegisteredTestServer(t, ResultsGitHubOptions(t, repos, held, defaultBranch, answer, routes...))
+	handler, database, _, served := NewStepTestServer(t, ResultsGitHubOptions(t, repos, held, defaultBranch, answer, routes...))
 	return handler, database, served
 }
 
@@ -279,13 +301,13 @@ func ProbeGitHubOf(t *testing.T, served *api.ServerForTest, repo string) {
 	}
 }
 
-func LinkedRepositoriesGitHub(t *testing.T, linked *apitest.LinkedGitHub) (http.Handler, *store.Store) {
+func LinkedRepositoriesGitHub(t *testing.T, linked *apitest.LinkedGitHub) (*DaemonStepHandler, *store.Store) {
 	t.Helper()
 	handler, database, _ := LinkedRepositoriesGitHubWith(t, linked, TestServerOptions{})
 	return handler, database
 }
 
-func LinkedRepositoriesGitHubWith(t *testing.T, linked *apitest.LinkedGitHub, options TestServerOptions) (http.Handler, *store.Store, core.Deps) {
+func LinkedRepositoriesGitHubWith(t *testing.T, linked *apitest.LinkedGitHub, options TestServerOptions) (*DaemonStepHandler, *store.Store, core.Deps) {
 	t.Helper()
 	pemText := apitest.FixtureAppPEM(t)
 	linked.StateReads, linked.ReadThroughs, linked.Compares = map[string]int{}, map[string]int{}, map[string]int{}
@@ -431,11 +453,11 @@ func LinkedRepositoriesGitHubWith(t *testing.T, linked *apitest.LinkedGitHub, op
 	}})
 	options.App = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
 	options.GithubAPIBase = upstream
-	handler, database, deps, _ := NewRegisteredTestServer(t, options)
+	handler, database, deps, _ := NewStepTestServer(t, options)
 	return handler, database, deps
 }
 
-func ReadThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Store, *api.ServerForTest, *apitest.CommitPullsFake) {
+func ReadThroughGitHub(t *testing.T, repos ...string) (*DaemonStepHandler, *store.Store, *api.ServerForTest, *apitest.CommitPullsFake) {
 	t.Helper()
 	standIn := NewReadThroughStandIn(t, repos...)
 	handler, database, served := standIn.Process(t, nil)
@@ -493,7 +515,7 @@ func NewReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repo
 	}
 }
 
-func (s ReadThroughStandIn) Process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *api.ServerForTest) {
+func (s ReadThroughStandIn) Process(t *testing.T, database *store.Store) (*DaemonStepHandler, *store.Store, *api.ServerForTest) {
 	t.Helper()
 	options := TestServerOptions{
 		App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.Pem},
@@ -503,7 +525,7 @@ func (s ReadThroughStandIn) Process(t *testing.T, database *store.Store) (http.H
 	if s.Records != nil {
 		options.StagedCI, options.CiRecords = true, s.Records.Reader
 	}
-	handler, database, _, served := NewRegisteredTestServer(t, options)
+	handler, database, _, served := NewStepTestServer(t, options)
 	return handler, database, served
 }
 
@@ -515,17 +537,17 @@ func ForgetCommitPullReads(t *testing.T, served *api.ServerForTest) {
 	}
 }
 
-func ResultsGitHubCI(t *testing.T) (http.Handler, *store.Store, *apitest.CiRecordRig, *githubtest.Counter) {
+func ResultsGitHubCI(t *testing.T) (*DaemonStepHandler, *store.Store, *apitest.CiRecordRig, *githubtest.Counter) {
 	t.Helper()
 	return ResultsGitHubCIOf(t, map[string]bool{"acme/widgets": true})
 }
 
-func ResultsGitHubCIOf(t *testing.T, repos map[string]bool) (http.Handler, *store.Store, *apitest.CiRecordRig, *githubtest.Counter) {
+func ResultsGitHubCIOf(t *testing.T, repos map[string]bool) (*DaemonStepHandler, *store.Store, *apitest.CiRecordRig, *githubtest.Counter) {
 	t.Helper()
 	options, github := ResultsGitHubCountedOptions(t, repos, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.CiRecord = apitest.NewCIRecordRig(t)
-	handler, database, _, served := NewRegisteredTestServer(t, options)
+	handler, database, _, served := NewStepTestServer(t, options)
 	ProbeGitHubOf(t, served, "acme/widgets")
 	return handler, database, options.CiRecord, github
 }

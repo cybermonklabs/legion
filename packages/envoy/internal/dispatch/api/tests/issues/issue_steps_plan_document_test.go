@@ -49,7 +49,7 @@ func requireStepsDocument(t *testing.T, label string, raw json.RawMessage, want 
 
 func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Plans of runs")
 	artifact, firstPlan := uuid.NewString(), uuid.NewString()
 	daemon := apitest.DaemonSessionOf("LEG")
@@ -189,7 +189,7 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 
 func TestIssueStepsRunWithoutStartTakesItsGenerationsNewestPlan(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Run with no start")
 	artifact, node := uuid.NewString(), uuid.NewString()
 	daemon := apitest.DaemonSessionOf("LEG")

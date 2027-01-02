@@ -37,11 +37,11 @@ var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/
 // a read in the harness, whose test reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
-	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
+	world := testserver.SeedAsOfWorld(t, rig.Daemon, rig.Database)
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Daemon)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	later := rig.Cut(t)

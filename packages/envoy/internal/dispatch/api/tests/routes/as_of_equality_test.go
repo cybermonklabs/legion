@@ -94,7 +94,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	visits := apptest.VisitsOfEntries(t, true, answers)
 	options.Register = apptest.RegisterModules
 	rig := testserver.NewTracedAsOfRig(t, options)
-	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
+	world := testserver.SeedAsOfWorld(t, rig.Daemon, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
 	callers := slices.DeleteFunc(rig.Callers(t), func(caller apitest.AsOfReader) bool { return caller.Token == "asof-read-only" })
@@ -164,7 +164,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 		}
 	}
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Daemon)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time().Add(time.Second))

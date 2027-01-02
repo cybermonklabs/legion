@@ -108,7 +108,7 @@ func TestADeployAfterTheCutLeavesAResultAsItWas(t *testing.T) {
 		":::check{#c when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe running program answers.\n:::\n")
 	apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 101, apitest.HeadCommit, issue, "main", apitest.MergeCommit)
 	apitest.PostDeploy(t, rig.Handler, apitest.DeployBody("renderer", apitest.MergeCommit), http.StatusCreated)
-	if response := testserver.RecordResult(t, rig.Handler, issue, apitest.ResultBody("c", "pass", apitest.MergeCommit, map[string]any{"role": "tester", "observed": "It answered."})); response.Code != http.StatusCreated {
+	if response := testserver.RecordResult(t, rig.Daemon, issue, apitest.ResultBody("c", "pass", apitest.MergeCommit, map[string]any{"role": "tester", "observed": "It answered."})); response.Code != http.StatusCreated {
 		t.Fatalf("record the result: status=%d body=%s", response.Code, response.Body.String())
 	}
 	results := "/api/v1/issues/" + issue + "/results"
@@ -158,7 +158,7 @@ type pastResults struct {
 func newPastResults(t *testing.T) pastResults {
 	t.Helper()
 	rig, github := newPastResultsRig(t)
-	handler, database := rig.Handler, rig.Database
+	handler, database := rig.Daemon, rig.Database
 	issue := testserver.IssueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut").Key
 	past := pastResults{
 		BrokerTokenRig: rig, github: github, caller: testserver.NewBrokerCaller(t), issue: issue, target: "/api/v1/issues/" + issue + "/results",
@@ -429,7 +429,7 @@ func TestWhatChangesAfterTheCutLeavesItsResultsAsTheyWere(t *testing.T) {
 func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 	t.Parallel()
 	rig, github := newPastResultsRig(t)
-	handler, database := rig.Handler, rig.Database
+	handler, database := rig.Daemon, rig.Database
 	const role, session = "checker", "ses-checker"
 	issue := testserver.IssueInRepository(t, handler, "RPSC", "acme/widgets", "A role changes hands").Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
@@ -493,7 +493,7 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 	t.Parallel()
 	rig, github := newPastResultsRig(t)
-	handler, database := rig.Handler, rig.Database
+	handler, database := rig.Daemon, rig.Database
 	type recording struct{ role, verdict, commit string }
 	keepsBoth := func(t *testing.T, issue, refusal string, older, newer recording) {
 		t.Helper()
@@ -728,7 +728,7 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	options := testserver.ResultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.DeferBlockIndexBlocks = indexedAfterTheCutBlockBound
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, _, served := testserver.NewStepTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")
 	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.PastResultsChecks).Artifact.ID
@@ -777,7 +777,7 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 		v2Words = "The command exits successfully and prints a receipt."
 		added   = "The receipt identifies the command."
 	)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, project, "Results at the approval cut", "A spec\n")
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + issue.Key

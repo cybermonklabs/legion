@@ -57,11 +57,24 @@ func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key s
 	core.WriteError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", key))
 }
 
-func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, key string) {
-	daemon := core.LegionDaemonSessionOf(key)
+func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, session string) {
 	core.WriteError(w, r, apicode.RoleHolderNotProven, fmt.Sprintf(
-		"project %s records proven sessions, so it takes the role holders of %s only on a credential that proves the session it publishes as: session %s, or session legion-daemon:<P> on a broker token that names project P. This request's credential does not prove session %s.",
-		project, key, daemon, daemon))
+		"the credential does not prove the daemon session %s required to publish role holders", session))
+}
+
+// roleHolderPublisher is the writer of the role-holder routes: a credential that proves the daemon
+// session it names, whatever the project's proven_sessions (writeRoleHoldersNotProven).
+func (s *Server) roleHolderPublisher(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (core.IssueWriter, bool) {
+	writer, err := s.RequestWriter(r, supplied)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return core.IssueWriter{}, false
+	}
+	if !writer.Actor.Proven {
+		writeRoleHoldersNotProven(w, r, writer.Actor.ID)
+		return core.IssueWriter{}, false
+	}
+	return writer, true
 }
 
 const maxRoleHolderSessionBytes = 256
@@ -116,9 +129,8 @@ func putIssueRoleHoldersFrom[A any](
 	expectedRevision *int64,
 	shape roleHolderShape[A],
 ) {
-	writer, err := s.RequestWriter(r, input.Actor)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	writer, ok := (&Server{Server: s}).roleHolderPublisher(w, r, input.Actor)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -186,36 +198,20 @@ func putIssueRoleHoldersFrom[A any](
 			return
 		}
 		if same {
-			if !writer.Actor.Proven {
-				var project string
-				var provenSessions bool
-				if err := s.Deps.Store.Pool.QueryRow(r.Context(), `
-					select i.project_key, p.proven_sessions
-					from issues i join projects p on p.key = i.project_key where i.key = $1
-				`, key).Scan(&project, &provenSessions); err != nil {
-					s.WriteHandlerError(w, r, err)
-					return
-				}
-				if provenSessions {
-					writeRoleHoldersNotProven(w, r, project, key)
-					return
-				}
-			}
 			routing.WriteJSON(w, http.StatusOK, stored)
 			return
 		}
 	}
 
-	var issue, project string
-	var provenSessions bool
+	var issue string
 	var now time.Time
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
 			return err
 		}
 		return lockFoundIssueAndRead(ctx, tx, key, `
-			select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
-		`, &issue, &project, &provenSessions, &now)
+			select key, clock_timestamp() from issues where key = $1
+		`, &issue, &now)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeRoleHoldersIssueNotFound(w, r, key)
@@ -226,10 +222,6 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if provenSessions && !writer.Actor.Proven {
-		writeRoleHoldersNotProven(w, r, project, key)
-		return
-	}
 	before, revision, _, err := legionkit.ReadIssueRoleHolderSetRevised(r.Context(), tx, issue)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

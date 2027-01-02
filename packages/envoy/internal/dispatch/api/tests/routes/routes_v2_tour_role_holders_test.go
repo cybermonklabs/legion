@@ -25,7 +25,7 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	issue := tour.Issue(t)
 	stored := tour.PublishRoleHolders(t, issue, testserver.TourHolders)
 
-	republished := tour.Request(t, route, testserver.RoleHolderPublication(issue, apitest.ReversedTour(testserver.TourHolders)), "")
+	republished := tour.Request(t, route, testserver.RoleHolderPublication(t, tour, issue, apitest.ReversedTour(testserver.TourHolders)), "")
 	again := tour.AnswersWhileTheIssueLockIsHeld(t, issue.Key, republished)
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
@@ -62,7 +62,7 @@ func TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing(t *testi
 	}
 	stored := tour.PublishRoleHolders(t, issue, holders)
 
-	republished := tour.Request(t, route, testserver.RoleHolderPublication(issue, apitest.ReversedTour(holders)), "")
+	republished := tour.Request(t, route, testserver.RoleHolderPublication(t, tour, issue, apitest.ReversedTour(holders)), "")
 	again := tour.AnswersWhileTheIssueLockIsHeld(t, issue.Key, republished)
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
@@ -89,7 +89,7 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 		t.Fatalf("the fold names %+v, want implementer and the tester's works-step session ses-tour-tester-a", fold.Holders)
 	}
 
-	republished := tour.Request(t, route, testserver.RoleHolderPublication(issue, apitest.ReversedTour(holders)), "")
+	republished := tour.Request(t, route, testserver.RoleHolderPublication(t, tour, issue, apitest.ReversedTour(holders)), "")
 	again := tour.AnswersWhileTheIssueLockIsHeld(t, issue.Key, republished)
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored by-session set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func EachHeadResult(t *testing.T, handler http.Handler, issue, check, role, verdict, commit string) string {
+func EachHeadResult(t *testing.T, handler apitest.ProvenDaemon, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	fields := map[string]any{"role": role}
 	if verdict == "fail" {

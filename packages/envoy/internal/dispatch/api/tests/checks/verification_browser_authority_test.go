@@ -64,7 +64,7 @@ func TestBrowserVerificationDisplayAndMergeAuthorityBeforePersistence(t *testing
 				hold.VersionedStore = docs.NewPgVersioned(database)
 				return hold
 			}
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+			handler, database, _, served := testserver.NewStepTestServer(t, options)
 			unhold := sync.OnceFunc(func() { close(hold.resume) })
 			t.Cleanup(unhold)
 			issue := testserver.IssueInRepository(t, handler, "VBRW", repo, "Check the browser authority boundary")

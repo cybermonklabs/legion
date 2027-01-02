@@ -68,7 +68,7 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	input := core.V2Body[attestationInput](r)
-	actor, ok := s.RequireActor(w, r, input.Actor)
+	actor, ok := s.provenRecordWriter(w, r, input.Actor, attestationRecordProof)
 	if !ok {
 		return
 	}

@@ -109,7 +109,7 @@ func TestAHiddenResultDecidesAWriteOnARequestPoolForEverybody(t *testing.T) {
 func TestAHiddenResultThatCIReplacedDuringAReadOnARequestPoolLeavesTheCheckUnread(t *testing.T) {
 	t.Parallel()
 	c := newHiddenCICheck(t, "")
-	testserver.EachHeadResult(t, c.rig.Handler, c.owner, "k1", "tester", "pass", apitest.HeadCommit)
+	testserver.EachHeadResult(t, c.rig.Daemon, c.owner, "k1", "tester", "pass", apitest.HeadCommit)
 	handler := testserver.RoutesOnRequests(t, c.rig.Database, c.rig.Served, "GET /api/v1/issues/{key}/results")
 	read := func(login string) (displaymodel.CheckBlock, *httptest.ResponseRecorder) {
 		t.Helper()

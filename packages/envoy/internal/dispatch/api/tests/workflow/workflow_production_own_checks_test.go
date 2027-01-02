@@ -107,7 +107,7 @@ func TestVerifiedTaskCloseRequiresTheArchitectsPassOnABuildContainingTheMerge(t 
 			requirePending()
 
 			architect := f.Worker(t, "session-architect")
-			testserver.HoldRole(t, f.Handler, f.Issue.Key, "architect", architect.Token)
+			testserver.HoldRole(t, f.StepHandler(t), f.Issue.Key, "architect", architect.Token)
 			record := func(commit string) apitest.RecordedResult {
 				t.Helper()
 				serveVerificationCommit(f, commit, func(w http.ResponseWriter, _ *http.Request) {
@@ -629,7 +629,7 @@ func passAfterMerge(t *testing.T, f testserver.TaskSettlementFixture, check, com
 func recordPassAt(t *testing.T, f testserver.TaskSettlementFixture, check, commit string, compare http.HandlerFunc) {
 	t.Helper()
 	serveVerificationCommit(f, commit, compare)
-	recorded := testserver.RecordResult(t, f.Handler, f.Issue.Key, apitest.ResultBody(check, "pass", commit, map[string]any{"role": ""}))
+	recorded := testserver.RecordResult(t, f.StepHandler(t), f.Issue.Key, apitest.ResultBody(check, "pass", commit, map[string]any{"role": ""}))
 	apitest.WantStatus(t, "record the pass of "+check, recorded, http.StatusCreated)
 }
 

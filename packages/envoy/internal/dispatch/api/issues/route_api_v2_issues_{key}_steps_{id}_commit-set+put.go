@@ -21,28 +21,27 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of the run, with the fields of its identity PUT /issues/{key}/steps/{id} takes, which make the record " +
 			"where the run's start and end have not landed yet; each field the record does not hold yet is set and " +
 			"every field it holds is left, so each is written once and lands before or after the run's start and " +
-			"end, and a field left out, null or empty states nothing. The actor must be session " +
-			"legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another project's " +
-			"daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER " +
-			"otherwise, or " +
-			"403 ACTOR_SESSION_MISMATCH where the token proves another session). Before the airlock a bearer caller names its own session, so a caller whose credential " +
-			"proves no session and acts for no person, such as the shared token, can name the session of the " +
-			"issue's project's daemon. " + stepAssigneeText + "A broker token that " +
-			"proves the session of the issue's project's daemon writes only while it holds legion-status. " +
-			stepEventText + " Answers 200 the record as it stands after the " +
+			"end, and a field left out, null or empty states nothing. A daemon writes as session legion-daemon:<PROJECT> " +
+			"using a broker token that proves that session and holds legion-status, even if the request changes nothing. " +
+			"If PROJECT is not the issue's project, the token must also name PROJECT. " +
+			"A token that proves another session than the actor names is 403 ACTOR_SESSION_MISMATCH. " +
+			"Among writers that the route's earlier checks admit, Dispatch refuses an unauthorized " +
+			"writer with 403 STEP_WRITER. " + stepAssigneeText + stepEventText +
+			" Answers 200 the record as it stands after the " +
 			"write, " + stepRecordText + "; a body every field of which the record holds as sent answers the record " +
 			"and writes nothing. A commit outside its form and a fix_check of a record of kind retro or merge, by " +
 			"the kind the body names or the kind the record holds, are 400 STEP_INPUT naming the field, and a " +
 			"fix_check holding U+0000 is 400 NUL_CHARACTER; an id whose record is a run of another issue is 409 " +
 			"STEP_OTHER_ISSUE, a write that names no identity to an id no record has 404 STEP_NOT_FOUND, and an " +
 			"issue that does not exist 404 ISSUE_NOT_FOUND.",
-		Handler:     (&Server{Server: s}).putIssueStepCommits,
-		GoingExempt: goingWriteLegionRecord,
-		Resource:    "commit-set", Kind: routing.KindSingleton,
+		Handler:                (&Server{Server: s}).putIssueStepCommits,
+		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredStepCommits,
+		GoingExempt:            goingWriteLegionRecord,
+		Resource:               "commit-set", Kind: routing.KindSingleton,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: stepCommitsInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		IDs:      &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
-		Refusals: stepWriteRefusals(),
+		Refusals: stepWriteRefusals(daemonRecordProofRefusal),
 	}
 })

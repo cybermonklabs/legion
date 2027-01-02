@@ -31,12 +31,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every boot. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
 			"lowercase with one trailing .git trimmed, and null clears it. " +
 			"proven_sessions turns the project's " +
-			"proven-sessions setting on (true) or off (false): with it on, a role-holder publication passes only on " +
-			"a credential that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
-			"broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise). Where the child-status rule applies, " +
-			"setting a child to todo as architect requires both the architect's own credential and a holder published " +
-			"with the daemon's proof. The same proof is needed for the architect exception when a child inherits " +
-			"priority zero, and to record a result with a role. " +
+			"proven-sessions setting on (true) or off (false). Daemon role-holder publications always need session proof. " +
+			"With the setting on, where the child-status rule applies, setting a child to todo as architect requires " +
+			"both the architect's own credential and a holder published with the daemon's proof. The same proof " +
+			"is needed for the architect exception when a child inherits priority zero, and to record a result with a role. " +
 			"After every Dispatch replica runs this release, restart the project's Legion daemon with its own " +
 			"broker token. Wait for its boot publications to record proof for each issue with a live role claim " +
 			"before enabling the setting. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +

@@ -55,7 +55,7 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 				testserver.AwaitSettled(t, f.Database, verification.Artifact.ID)
 				// A check with no result at the head keeps no pull request out of the bot's group
 				// under the owner's interim (mergebot.Ready), so the unresolved check holds a failure.
-				apitest.WantStatus(t, "record proof's failure at the head", testserver.RecordResult(t, f.Handler, f.Issue.Key,
+				apitest.WantStatus(t, "record proof's failure at the head", testserver.RecordResult(t, f.StepHandler(t), f.Issue.Key,
 					apitest.ResultBody("proof", "fail", apitest.TaskWorkflowHead, map[string]any{"role": "", "observed": "The delivered work failed."})),
 					http.StatusCreated)
 				settleRounds(t, f.Settler, f.Issue.Key)

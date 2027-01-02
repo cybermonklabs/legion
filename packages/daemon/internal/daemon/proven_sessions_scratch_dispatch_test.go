@@ -39,8 +39,8 @@ func (p *provenSessionsRun) checks() []provenSessionsCheck {
 		{"proven-sessions-setting", p.setting, false},
 		{"daemon-role-holders-carry-the-proof", p.daemonPublication, false},
 		{"managing-architect-todo-taken", p.architectTodo, false},
-		{"forged-role-holders-refused", p.forgedRoleHolders, true},
-		{"forged-architect-todo-refused", p.forgedArchitectTodo, true},
+		{"forged-role-holders-refused", p.forgedRoleHolders, false},
+		{"forged-architect-todo-refused", p.forgedArchitectTodo, false},
 		{"named-architect-without-proof-refused", p.namedArchitectTodo, false},
 	}
 }

@@ -157,7 +157,7 @@ func TestAnIssuesLegionLiveView(t *testing.T) {
 }
 
 func legionLiveViewRows(t *testing.T) {
-	handlerA, databaseA, depsA := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handlerA, databaseA, depsA, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	rig := testserver.HubOn(t, handlerA, databaseA, depsA, testserver.NewStillHubClock(), nil)
 	handlerB, databaseB, depsB := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.SecondProcess(t, rig.Database)})
 	rigB := testserver.HubOn(t, handlerB, databaseB, depsB, testserver.NewStillHubClock(), nil)
@@ -299,7 +299,7 @@ func legionLiveViewRows(t *testing.T) {
 	}
 
 	from = notesAt()
-	apitest.PutStepOK(t, rig.Handler, "LIVE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LIVE")))
+	apitest.PutStepOK(t, handlerA, "LIVE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LIVE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
 	for _, page := range pages {
@@ -329,7 +329,7 @@ func legionLiveViewRows(t *testing.T) {
 	for _, page := range pages {
 		marks[page] = page.Mark(t)
 	}
-	apitest.PutStepOK(t, rig.Handler, "LIVE-2", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LIVE")))
+	apitest.PutStepOK(t, handlerA, "LIVE-2", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LIVE")))
 	for _, page := range pages {
 		page.unread(t, marks[page], "L-11, a run of another issue", workflowstore.RunsChannel, "LIVE-2")
 	}
@@ -351,7 +351,7 @@ func legionLiveViewRows(t *testing.T) {
 		t.Fatalf("L-12: write run A: %v", err)
 	}
 	from = notesAt()
-	apitest.PutStepOK(t, rig.Handler, "LIVE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LIVE")))
+	apitest.PutStepOK(t, handlerA, "LIVE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LIVE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
 	for _, page := range pages {
@@ -378,7 +378,7 @@ func legionLiveViewRows(t *testing.T) {
 	}
 
 	from = notesAt()
-	apitest.PutStepOK(t, rig.Handler, "BARE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("BARE")))
+	apitest.PutStepOK(t, handlerA, "BARE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("BARE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "BARE-1")
 	for _, page := range barePages {
@@ -413,7 +413,7 @@ func legionLiveViewRows(t *testing.T) {
 	}
 
 	from = notesAt()
-	apitest.PutStepOK(t, rig.Handler, "BARE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("BARE")))
+	apitest.PutStepOK(t, handlerA, "BARE-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("BARE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "BARE-1")
 	for _, page := range barePages {

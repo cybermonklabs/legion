@@ -374,7 +374,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
 			t.Fatalf("found %d close events before the independent result", got)
 		}
-		testserver.CloseCheckResult(t, rig.Handler, rig.Issue.Key, check, "pass", reason802Squash)
+		testserver.CloseCheckResult(t, rig.StepHandler(t), rig.Issue.Key, check, "pass", reason802Squash)
 		request := uuid.NewString()
 		body := map[string]any{"request_id": request, "expected_revision": rig.Revision(t)}
 		first := rig.Call(t, http.MethodPost, "/close", rig.Daemon, body)
@@ -406,7 +406,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 	})
 	t.Run("finalized-pull-excludes-reported-commit", func(t *testing.T) {
 		rig, compares := newFinalizedRig(t, "diverged")
-		testserver.CloseCheckResult(t, rig.Handler, rig.Issue.Key, check, "pass", reason802Squash)
+		testserver.CloseCheckResult(t, rig.StepHandler(t), rig.Issue.Key, check, "pass", reason802Squash)
 		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task, reportedCommit,
 			"not part of the history of finalized pull request head "+reason802PullHead, "The protected merge is "+reason802Squash)
 		if compares.Load() == 0 {
@@ -453,7 +453,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		}
 		verification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md", apitest.CiCheckBlock(check, `when="default_branch"`))
 		apitest.ApproveVersion(t, rig.Handler, verification.Artifact.ID, "alice", 1)
-		testserver.CloseCheckResult(t, rig.Handler, rig.Issue.Key, check, "pass", reason802Squash)
+		testserver.CloseCheckResult(t, rig.StepHandler(t), rig.Issue.Key, check, "pass", reason802Squash)
 		if stands := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), check).PassStands; stands.Answer != model.PassStandsYes || stands.Commit != reason802Squash {
 			t.Fatalf("check pass stands = %+v, want a standing pass at %s", stands, reason802Squash)
 		}

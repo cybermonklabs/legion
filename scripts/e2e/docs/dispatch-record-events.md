@@ -5,7 +5,8 @@
   Dispatch publishes each step and plan write of the Legion daemon that sets a field as a record:
   a row of the events log that no issue owns, published once on `notifications.dispatch.record.<PROJECT>.<KEY>.<type>` and on no issue subject, carrying the issue's key and project, the route's answer and `changed`.
   A record never moves the issue's `last_seq`, so no `expected_sequence` fence refuses a write for it and no reader's unread dot lights for it.
-  The rig drives real `envoy-dispatch` builds over HTTP against a loopback PostgreSQL the caller names, a NATS of the run's own, the e2e harness's fake Envoy and fake GitHub, and, for one mode, a real `cmd/listener`
+  The rig drives real `envoy-dispatch` builds over HTTP against a loopback PostgreSQL the caller names, a NATS of the run's own, the e2e harness's fake Envoy, fake GitHub and fake secrets broker ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), and, for one mode, a real `cmd/listener`.
+  Dispatch takes a daemon's step, plan and role-holder writes only from a broker token that proves the daemon's session, so `acc.ts` trades its fixture identity at that broker for each project's `legion-daemon:<PROJECT>` token and sends every daemon write with it under `DPoP`.
 
 ```sh
 # On any Linux host with the tools below, after `bun install --frozen-lockfile` at the checkout's root,

@@ -20,6 +20,8 @@ func init() { addTourSteps("role-holders", roleHoldersTourSteps) }
 
 func roleHoldersTourSteps() []TourStep {
 	issueMissing := []TourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
+	daemonWriteIssueMissing := []TourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound,
+		As: func(*testing.T, *RouteTour, string) TourCaller { return TourBearer("agent-token") }}}
 	return []TourStep{
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-set", Status: http.StatusOK,
@@ -31,9 +33,9 @@ func roleHoldersTourSteps() []TourStep {
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return RoleHolderPublication(tour.Issue(t), TourHolders)
+				return RoleHolderPublication(t, tour, tour.Issue(t), TourHolders)
 			},
-			Missing: issueMissing,
+			Missing: daemonWriteIssueMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Name: "the set it holds, in another order",
@@ -41,9 +43,9 @@ func roleHoldersTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
 				tour.PublishRoleHolders(t, issue, TourHolders)
-				return RoleHolderPublication(issue, apitest.ReversedTour(TourHolders))
+				return RoleHolderPublication(t, tour, issue, apitest.ReversedTour(TourHolders))
 			},
-			Missing: issueMissing,
+			Missing: daemonWriteIssueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-session-set", Status: http.StatusOK,
@@ -56,9 +58,9 @@ func roleHoldersTourSteps() []TourStep {
 			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
-				return RoleHolderPublication(issue, TourSessionHolders(issue))
+				return RoleHolderPublication(t, tour, issue, TourSessionHolders(issue))
 			},
-			Missing: issueMissing,
+			Missing: daemonWriteIssueMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Name: "the set it holds, in another order",
@@ -67,9 +69,9 @@ func roleHoldersTourSteps() []TourStep {
 				issue := tour.Issue(t)
 				holders := TourSessionHolders(issue)
 				tour.PublishRoleHolderSessionSet(t, issue, holders)
-				return RoleHolderPublication(issue, apitest.ReversedTour(holders))
+				return RoleHolderPublication(t, tour, issue, apitest.ReversedTour(holders))
 			},
-			Missing: issueMissing,
+			Missing: daemonWriteIssueMissing,
 		},
 	}
 }
@@ -77,7 +79,7 @@ func roleHoldersTourSteps() []TourStep {
 func (tour *RouteTour) PublishRoleHolders(t *testing.T, issue apitest.TourIssue, holders []issues.IssueRoleHolderForTest) issues.IssueRoleHoldersForTest {
 	t.Helper()
 	published := tour.Send(t, tour.StepRoute(t, TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"}),
-		RoleHolderPublication(issue, holders), "")
+		RoleHolderPublication(t, tour, issue, holders), "")
 	if published.Code != http.StatusOK {
 		t.Fatalf("publish the role holders of %s: %d %s", issue.Key, published.Code, published.Body.String())
 	}
@@ -103,7 +105,7 @@ func (tour *RouteTour) AnswersWhileTheIssueLockIsHeld(t *testing.T, issueKey str
 func (tour *RouteTour) PublishRoleHolderSessionSet(t *testing.T, issue apitest.TourIssue, holders []legionkit.IssueRoleHolderSetEntryForTest) legionkit.IssueRoleHolderSetForTest {
 	t.Helper()
 	published := tour.Send(t, tour.StepRoute(t, TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set"}),
-		RoleHolderPublication(issue, holders), "")
+		RoleHolderPublication(t, tour, issue, holders), "")
 	if published.Code != http.StatusOK {
 		t.Fatalf("publish the by-session set of %s: %d %s", issue.Key, published.Code, published.Body.String())
 	}

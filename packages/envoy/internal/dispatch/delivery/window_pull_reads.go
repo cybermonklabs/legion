@@ -19,7 +19,7 @@ import (
 
 const windowReviewPages = 10
 
-func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost, repairs *windowRepairBatch) (seen map[int]bool, err error) {
+func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost, repairs *windowRepairBatch, inventory *OpenPullInventory) (seen map[int]bool, err error) {
 	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + windowCorePullSelection + `}}}rateLimit{cost}}`
 	seen = map[int]bool{}
 	every := slices.Contains(r.every, repo.full)
@@ -46,6 +46,9 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			return nil, err
 		}
 		pulls := data.Repository.PullRequests
+		if pulls.PageInfo.HasNextPage == nil || pulls.Nodes == nil {
+			inventory.Heads = nil
+		}
 		var passOver map[int]bool
 		if !every {
 			if passOver, err = r.passOverOwed(ctx, answered, pulls.Nodes, repairs); err != nil {
@@ -76,6 +79,13 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 					continue
 				}
 			}
+			if inventory.Heads != nil {
+				if _, duplicate := inventory.Heads[pull.Number]; duplicate || pull.State != "OPEN" || pull.Head == "" {
+					inventory.Heads = nil
+				} else {
+					inventory.Heads[pull.Number] = pull.Head
+				}
+			}
 			wrote, err := r.readPull(ctx, answered, pull, started, cost)
 			if !wrote && err == nil {
 				continue
@@ -93,10 +103,10 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			failed = append(failed, err)
 		}
 		r.markReviewsSeen(ctx, answered.full, pulls.Nodes)
-		if !pulls.PageInfo.HasNextPage {
+		if pulls.PageInfo.HasNextPage == nil || !*pulls.PageInfo.HasNextPage {
 			return seen, nil
 		}
-		if cursor, err = nextWindowCursor(cursor, pulls.PageInfo); err != nil {
+		if cursor, err = nextWindowCursor(cursor, windowPage{EndCursor: pulls.PageInfo.EndCursor}); err != nil {
 			return nil, err
 		}
 	}

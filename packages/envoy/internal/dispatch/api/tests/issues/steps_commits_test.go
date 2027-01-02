@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -40,7 +42,7 @@ func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 	daemon := apitest.DaemonSessionOf("LEG")
 	for _, version := range apitest.CommitSetVersions {
 		t.Run(version, func(t *testing.T) {
-			handler := testserver.NewTestHandler(t)
+			handler := testserver.NewStepTestHandler(t)
 			issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps written at "+version)
 			first, fix, tester := uuid.NewString(), uuid.NewString(), uuid.NewString()
 
@@ -111,7 +113,7 @@ func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 	daemon := apitest.DaemonSessionOf("LEG")
 	for _, version := range apitest.CommitSetVersions {
 		t.Run(version, func(t *testing.T) {
-			handler := testserver.NewTestHandler(t)
+			handler := testserver.NewStepTestHandler(t)
 			issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps refused at "+version)
 			other := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "A run of another issue", "force": true}, "alice").Key
 			retro, elsewhere := uuid.NewString(), uuid.NewString()
@@ -148,7 +150,15 @@ func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 					map[string]any{"actor": daemon, "start_commit": apitest.HeadX}, apicode.StepNotFound},
 			} {
 				t.Run(row.name, func(t *testing.T) {
-					response := apitest.SessionRequest(t, handler, http.MethodPut, row.target, row.body)
+					var response *httptest.ResponseRecorder
+					switch row.code {
+					case apicode.IssueNotFound:
+						response = apitest.DispatchRequest(t, handler, http.MethodPut, row.target, row.body, "alice")
+					case apicode.StepWriter:
+						response = apitest.SessionRequest(t, handler, http.MethodPut, row.target, row.body)
+					default:
+						response = apitest.DaemonStepRequest(t, handler, row.target, row.body)
+					}
 					apitest.RequireRefused(t, response, row.code.Status(), row.code.Name())
 				})
 			}
@@ -178,7 +188,7 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 	commits := map[string]any{"start_commit": apitest.HeadX, "fix_check": "k-ci"}
 	for _, version := range apitest.CommitSetVersions {
 		t.Run(version, func(t *testing.T) {
-			handler := testserver.NewTestHandler(t)
+			handler := testserver.NewStepTestHandler(t)
 			issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps written at "+version)
 			recorded := uuid.NewString()
 			apitest.PutStepOK(t, handler, issue, recorded, apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")))
@@ -189,7 +199,7 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 					apitest.RequireRefused(t, person, http.StatusForbidden, apicode.StepWriter.Name())
 				})
 				for _, session := range []string{core.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
-					refused := apitest.PutCommits(t, handler, version, issue, id, apitest.WithFields(apitest.StepIdentity(map[string]any{"kind": "session", "id": session}), commits))
+					refused := apitest.SessionRequest(t, handler, http.MethodPut, apitest.CommitSetPath(version, issue, id), apitest.WithFields(apitest.StepIdentity(map[string]any{"kind": "session", "id": session}), commits))
 					t.Run("the commits of "+id+" as "+session, func(t *testing.T) {
 						apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.StepWriter.Name())
 					})
@@ -205,6 +215,19 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 			}
 		})
 	}
+
+	checkStepRouteRequiresProof(t, "", map[string]any{"result": "passed", "ended_at": apitest.StepEnd},
+		func(t *testing.T, run workflowstore.StepRead) {
+			if run.Result != "passed" || run.EndedAt == nil || !run.EndedAt.Equal(apitest.StepEnd) {
+				t.Errorf("proven step did not store the passing result: %s", apitest.AsJSON(t, run))
+			}
+		})
+	checkStepRouteRequiresProof(t, "/commit-set", map[string]any{"start_commit": apitest.HeadX, "end_commit": apitest.HeadY},
+		func(t *testing.T, run workflowstore.StepRead) {
+			if run.StartCommit != apitest.HeadX || run.EndCommit != apitest.HeadY {
+				t.Errorf("proven commit-set did not store start and end commits: %s", apitest.AsJSON(t, run))
+			}
+		})
 }
 
 func TestTheProjectReadCountsFixes(t *testing.T) {
@@ -218,7 +241,7 @@ func TestTheProjectReadCountsFixes(t *testing.T) {
 		{"the control: one of them names none", false, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			handler, database := testserver.NewTestHandlerWithStore(t)
+			handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 			issues := apitest.CreateListedIssues(t, handler, "LEG", 2)
 			fixed, plain := issues[0], issues[1]
 			daemon := apitest.DaemonSessionOf("LEG")

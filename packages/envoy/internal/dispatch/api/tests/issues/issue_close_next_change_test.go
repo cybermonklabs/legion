@@ -54,7 +54,7 @@ func TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge(t 
 	}
 	record := func(check, verdict, commit string) string {
 		t.Helper()
-		return testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", verdict, commit)
+		return testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, check, "tester", verdict, commit)
 	}
 	type blocked struct {
 		code apicode.Code

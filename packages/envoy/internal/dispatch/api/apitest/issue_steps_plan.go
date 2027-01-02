@@ -4,7 +4,6 @@ package apitest
 
 import (
 	"fmt"
-	"net/http"
 	"testing"
 	"time"
 
@@ -42,7 +41,7 @@ func NotStarted(names ...string) []string {
 	return planned
 }
 
-func StartRun(t *testing.T, handler http.Handler, project, issue, task, role string, place int, generation int, started time.Time) string {
+func StartRun(t *testing.T, handler ProvenDaemon, project, issue, task, role string, place int, generation int, started time.Time) string {
 	t.Helper()
 	id := uuid.NewString()
 	PutStepOK(t, handler, issue, id, map[string]any{

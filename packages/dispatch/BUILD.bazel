@@ -1235,6 +1235,7 @@ filegroup(
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
+        "//packages/cipher-client:srcs",
     ] + E2E_READS["e2e/hand-written-rows.ts"] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
     visibility = ["//docs/site:__pkg__"],
 )
@@ -2688,6 +2689,7 @@ _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     ":e2e_group_configs",
     ":layout_postgres_template",
     "//:package.json",
+    "//packages/cipher-client:srcs",
     "//packages/contracts:dist",
     "//packages/contracts:srcs",
     "//packages/design:srcs",
@@ -2817,6 +2819,8 @@ e2e_import_closure(
         "package.json",
         "tsconfig.json",
         "web/src/api/paths.ts",
+        "web/src/lib/issue-key.ts",
+        "//packages/cipher-client:srcs",
     ],
     reads = {
         path: module
@@ -2895,6 +2899,7 @@ filegroup(
     name = "verification_results_proof",
     srcs = glob(
         [
+            "e2e/fake-broker*.ts",
             "e2e/fake-github*.ts",
             "e2e/harness-*.ts",
             "e2e/testdata/github-provider/**/*.json",
@@ -2909,6 +2914,7 @@ filegroup(
         "e2e/subject-matches.ts",
         "package.json",
         ":pg_url",
+        "//packages/test-fixtures:srcs",
     ],
     visibility = ["//scripts:__pkg__"],
 )
@@ -2935,7 +2941,10 @@ filegroup(
 )
 
 exports_files(
-    ["e2e/fake-listener-account-token"],
+    [
+        "e2e/fake-broker-account-token",
+        "e2e/fake-listener-account-token",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 

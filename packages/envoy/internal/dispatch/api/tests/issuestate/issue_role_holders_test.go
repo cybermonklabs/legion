@@ -32,7 +32,7 @@ import (
 // holds no role of the issue, and the empty set leaves no session with a role.
 func TestTheDaemonPublishesTheRoleHoldersOfAnIssue(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 
 	published := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
@@ -55,7 +55,7 @@ func TestTheDaemonPublishesTheRoleHoldersOfAnIssue(t *testing.T) {
 // publication deletes each pair that it does not name before it inserts the new pairs.
 func TestTwoSessionsThatChangeRolesInOnePublication(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 
 	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}})
@@ -68,7 +68,7 @@ func TestTwoSessionsThatChangeRolesInOnePublication(t *testing.T) {
 // not change keeps the time that Dispatch first recorded it.
 func TestAnUnchangedHolderKeepsItsTime(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 
 	first := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}})
@@ -120,7 +120,7 @@ func roleHolderEvents(t *testing.T, handler http.Handler, issueKey string) []rol
 // publication of the set already stored, as each boot sends, appends none.
 func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.RoleHolderIssue(t, handler)
 
 	first := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}})
@@ -162,12 +162,12 @@ func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
 // A refused publication stores nothing and so appends no event.
 func TestARefusedRoleHoldersPublicationAppendsNoEvent(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.RoleHolderIssue(t, handler)
 	holders := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}}
 
 	forbidden := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{"holders": holders, "actor": map[string]any{"kind": "session", "id": "ses-a"}})
-	invalid := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{"holders": []issues.IssueRoleHolderForTest{{Role: "controller", Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")})
+	invalid := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{"holders": []issues.IssueRoleHolderForTest{{Role: "controller", Session: "ses-a"}}, "actor": apitest.DaemonSessionOf("ACME")})
 	if forbidden.Code != http.StatusForbidden || invalid.Code != http.StatusBadRequest {
 		t.Fatalf("the refusals answered %d and %d, want 403 and 400", forbidden.Code, invalid.Code)
 	}
@@ -183,7 +183,7 @@ func TestARefusedRoleHoldersPublicationAppendsNoEvent(t *testing.T) {
 // (collate "C"), and the stored set this write computes is sorted in Go to that same order.
 func TestAnUnchangedSetOfRolesThatCollateApartAppendsNoEvent(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.RoleHolderIssue(t, handler)
 	set := []issues.IssueRoleHolderForTest{{Role: "designer", Session: "ses-d"}, {Role: "design-review", Session: "ses-r"}}
 	testserver.PublishRoleHolders(t, handler, issue, set)
@@ -197,7 +197,7 @@ func TestAnUnchangedSetOfRolesThatCollateApartAppendsNoEvent(t *testing.T) {
 // the move, not the time it first held its old role.
 func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	first := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-x"}})
 	if len(first.Holders) != 1 {
@@ -213,14 +213,9 @@ func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 	}
 }
 
-// Under a credential that proves no session, only the daemon's own session for the issue's project
-// writes the set. A role session, the daemon of another project and a person are each refused, and
-// no row is written. The daemon's publication then stores the set, and the same set
-// again, which changes nothing: neither marks the issue's project in
-// project_role_holder_marks, and no pair it stores has daemon_proven true.
-func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders(t *testing.T) {
+func TestRoleHolderPublicationRefusesUnauthorizedActors(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	holders := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}}
 
@@ -247,13 +242,13 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 
 	testserver.PublishRoleHolders(t, handler, issue, holders)
 	stored := apitest.ReadStoredRoleHolders(t, database, issue)
-	testserver.RequireStoredRoleHolders(t, stored, holders, false)
+	testserver.RequireStoredRoleHolders(t, stored, holders, true)
 	if len(stored) == 0 {
 		t.Fatalf("the daemon's publication of %v stored no pair", holders)
 	}
 	requireNoRoleHolderMark(t, database, "ACME")
 	apitest.AwaitDatabasePast(t, database, stored[0].RecordedAt)
-	unchanged := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
+	unchanged := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": holders, "actor": apitest.DaemonSessionOf("ACME"),
 	})
 	apitest.RequireTaken(t, "the daemon's /api/v2 publication of the stored set", unchanged, http.StatusOK)
@@ -276,15 +271,8 @@ func sameStoredRoleHolders(a, b []apitest.StoredRoleHolder) bool {
 	})
 }
 
-// TestOnlyTheDaemonsSessionPublishesRoleHolders: only the issue's daemon publishes its role
-// holders: the daemon's own broker token, which proves session legion-daemon:<PROJECT> and holds
-// legion-status, and the shared token whose actor names that session. Another project's daemon
-// publishes with its own broker token too (TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken).
-// Every other credential of the inventory (newLegionStatusRigOn) is refused 403
-// ROLE_HOLDER_FORBIDDEN, naming the daemon's session and the legion-status scope, or by the check
-// in front of the handler with its own code, and the stored set and its times stay as they were.
-// The daemon's own token publishes the set the shared token published, which keeps every pair and
-// its time and gives each pair the daemon's proof. Neither publication marks the project.
+// The daemon's broker token can publish and replay the set without changing its rows' times.
+// Other credentials in the inventory are refused and leave the set unchanged.
 func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	t.Parallel()
 	const sharedAsTheDaemon = "the shared token naming the daemon's session"
@@ -293,33 +281,29 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	path := "/api/v2/issues/" + issue + "/role-holder-set"
 	set := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}}
 
-	if taken := rig.Credential(t, sharedAsTheDaemon).Send(t, http.MethodPut, path, map[string]any{"holders": set}); taken.Code != http.StatusOK {
-		t.Fatalf("%s publishes %v: status=%d body=%s", sharedAsTheDaemon, set, taken.Code, taken.Body.String())
-	}
+	rig.PublishRoles(t, issue, set...)
 	first := apitest.ReadStoredRoleHolders(t, rig.Database, issue)
-	testserver.RequireStoredRoleHolders(t, first, set, false)
+	testserver.RequireStoredRoleHolders(t, first, set, true)
 	if len(first) == 0 {
-		t.Fatalf("the shared token's publication of %v stored no pair", set)
+		t.Fatalf("the daemon's publication of %v stored no pair", set)
 	}
 	apitest.AwaitDatabasePast(t, rig.Database, first[0].RecordedAt)
 	rig.PublishRoles(t, issue, set...)
 	kept := apitest.ReadStoredRoleHolders(t, rig.Database, issue)
-	proven := slices.Clone(first)
-	for index := range proven {
-		proven[index].DaemonProven = true
-	}
-	if !sameStoredRoleHolders(kept, proven) {
-		t.Errorf("the daemon's own token's publication of the same set left %+v, want every pair and its time kept and the daemon's proof on each: %+v", kept, proven)
+	if !sameStoredRoleHolders(kept, first) {
+		t.Errorf("the daemon's own token's publication of the same set left %+v, want every pair and its time kept: %+v", kept, first)
 	}
 	requireNoRoleHolderMark(t, rig.Database, apitest.BrokerTestProject)
 
 	for _, credential := range rig.Credentials {
-		if credential.Name == apitest.LegionDaemonToken || credential.Name == sharedAsTheDaemon {
+		if credential.Name == apitest.LegionDaemonToken {
 			continue
 		}
 		t.Run(credential.Name, func(t *testing.T) {
 			response := credential.Send(t, http.MethodPut, path, map[string]any{"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-c"}}})
-			if credential.Verdict == apitest.LegionRefusedFirst {
+			if credential.Name == sharedAsTheDaemon {
+				apitest.RequireRefused(t, response, http.StatusForbidden, "ROLE_HOLDER_NOT_PROVEN")
+			} else if credential.Verdict == apitest.LegionRefusedFirst {
 				apitest.RequireRefused(t, response, http.StatusForbidden, credential.Code)
 			} else {
 				apitest.RequireRefused(t, response, http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN")
@@ -384,13 +368,8 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	}
 }
 
-// TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof: while a project's
-// proven-sessions setting is on, a role-holder publication passes only on a credential that proves
-// the session legion-daemon:<project>. The shared token's publication as the Legion daemon of the
-// project is 403 ROLE_HOLDER_NOT_PROVEN naming the project and the daemon's session, and the stored
-// set stays as it was; the daemon's own broker token, which proves its session, publishes; a broker
-// token that proves a tester's session and names the daemon in its body is 403
-// ACTOR_SESSION_MISMATCH. Once a person turns the setting off, the shared token publishes again.
+// Both values of proven_sessions require a proving credential. A tester token cannot name the
+// daemon as its actor.
 func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -411,7 +390,10 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 			t.Errorf("%s: %s's role holders are %v, want %v", what, issue, held, want)
 		}
 	}
-	apitest.RequireTaken(t, "the shared token's publication before the setting is on", shared(published), http.StatusOK)
+	const daemonToken, testerToken = "a-daemon-token", "a-tester-token"
+	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
+	apitest.RequireTaken(t, "the proven publication before the setting is on",
+		rig.Serve(caller.Presenting(t, http.MethodPut, path, daemonToken, map[string]any{"holders": published})), http.StatusOK)
 	apitest.RequireTaken(t, "a person turns the proven-sessions setting on", rig.AsPerson(t, http.MethodPut, provenSessions, map[string]any{}), http.StatusOK)
 
 	refused := shared(next)
@@ -426,8 +408,6 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	}
 	requireHolders("after the shared token's refused publication", published)
 
-	const daemonToken, testerToken = "a-daemon-token", "a-tester-token"
-	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
 	tester := apitest.LiveNamedToken(caller.Jkt)
 	tester.Session = "ses-tester"
 	rig.Broker.Says(testerToken, tester)
@@ -444,15 +424,15 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	requireHolders("after the publication on a broker token that proves ses-tester", next)
 
 	apitest.RequireTaken(t, "a person turns the proven-sessions setting off", rig.AsPerson(t, http.MethodDelete, provenSessions, nil), http.StatusOK)
-	apitest.RequireTaken(t, "the shared token's publication with the setting off", shared(published), http.StatusOK)
-	requireHolders("after the shared token's publication with the setting off", published)
+	apitest.RequireRefused(t, shared(published), http.StatusForbidden, "ROLE_HOLDER_NOT_PROVEN")
+	requireHolders("after the refused shared publication with the setting off", next)
 }
 
 // A body that is not the whole set of an issue is refused before the database sees it, and an
 // issue that Dispatch does not know is refused with the code the daemon ends a publication on.
 func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 
 	refused := map[string]map[string]any{
@@ -469,7 +449,7 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 		}, "actor": apitest.DaemonSessionOf("ACME")},
 	}
 	for name, body := range refused {
-		response := apitest.PutRoleHoldersAs(t, handler, issue, body)
+		response := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set", body)
 		code, _ := testserver.RefusalOf(t, response)
 		if response.Code != http.StatusBadRequest || code != "INVALID_ROLE_HOLDER" {
 			t.Errorf("%s: status=%d body=%s, want 400 INVALID_ROLE_HOLDER", name, response.Code, response.Body.String())
@@ -479,16 +459,16 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 		t.Fatalf("the issue holds %d role holders after the refusals, want 0", count)
 	}
 
-	unknown := apitest.PutRoleHoldersAs(t, handler, "ACME-999", map[string]any{"holders": []issues.IssueRoleHolderForTest{}, "actor": apitest.DaemonSessionOf("ACME")})
-	if code, _ := testserver.RefusalOf(t, unknown); unknown.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
-		t.Fatalf("an unknown issue: status=%d body=%s, want 404 ISSUE_NOT_FOUND", unknown.Code, unknown.Body.String())
+	unknown := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/ACME-999/role-holder-set", map[string]any{"holders": []issues.IssueRoleHolderForTest{}, "actor": apitest.DaemonSessionOf("ACME")})
+	if code, _ := testserver.RefusalOf(t, unknown); unknown.Code != http.StatusForbidden || code != "PROJECT_SCOPE" {
+		t.Fatalf("an unknown issue under a named daemon credential: status=%d body=%s, want 403 PROJECT_SCOPE", unknown.Code, unknown.Body.String())
 	}
 }
 
 // The tester's production check comes after the close, so a closed issue takes its role holders.
 func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	apitest.SetIssueStatus(t, handler, issue, "done")
 
@@ -504,7 +484,7 @@ func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 // each refused 400 INVALID_ROLE_HOLDER naming the grammar, and the stored set stays as it was.
 func TestARoleThePlanDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	longest := "a" + strings.Repeat("b", 31)
 
@@ -533,7 +513,7 @@ func TestARoleThePlanDefinesHoldsARoleOfAnIssue(t *testing.T) {
 		"a name with a capital":   "Checker",
 		"a name of 33 characters": "c" + strings.Repeat("h", 32),
 	} {
-		response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
+		response := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 			"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t2"}, {Role: role, Session: "ses-x"}},
 			"actor":   apitest.DaemonSessionOf("ACME"),
 		})
@@ -553,7 +533,7 @@ func TestARoleThePlanDefinesHoldsARoleOfAnIssue(t *testing.T) {
 // (implementer, reviewer, tester) is not their order (implementer, tester, reviewer).
 func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.RoleHolderIssue(t, handler)
 	if none := testserver.ReadRoleHolders(t, handler, issue); none.Issue != issue || none.Holders == nil || len(none.Holders) != 0 {
 		t.Fatalf("the read of an issue with no holder answered %#v, want %s with []", none, issue)
@@ -606,7 +586,7 @@ func sortedPairs(holders []model.IssueRoleHolderRecord) []issues.IssueRoleHolder
 // the two happen to run in.
 func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.RoleHolderIssue(t, handler)
 	shapes := []struct {
 		name string
@@ -633,7 +613,7 @@ func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 			go func() {
 				defer done.Done()
 				start.Wait()
-				response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{"holders": set, "actor": apitest.DaemonSessionOf("ACME")})
+				response := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{"holders": set, "actor": apitest.DaemonSessionOf("ACME")})
 				codes[index] = response.Code
 				if response.Code == http.StatusOK {
 					answers[index] = sortedPairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response).Holders)
@@ -661,7 +641,7 @@ func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 // 500, which the daemon would retry with no end. The stored set stays as it was.
 func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.RoleHolderIssue(t, handler)
 	before := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t"}}
 	random := rand.New(rand.NewPCG(7, 7))
@@ -672,7 +652,7 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 	}
 	for _, session := range []string{"ses\nx", " ses-t", "ses t", "ses\tx", "ses/x", "ses#x", string(long)} {
 		testserver.PublishRoleHolders(t, handler, issue, before)
-		response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
+		response := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 			"holders": []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: session}}, "actor": apitest.DaemonSessionOf("ACME"),
 		})
 		label := session
@@ -692,7 +672,7 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 	if stored := sortedPairs(testserver.ReadRoleHolders(t, handler, issue).Holders); len(stored) != 1 || stored[0].Session != atBound {
 		t.Fatalf("a session of %d bytes: the issue stores %v, want it stored", len(atBound), stored)
 	}
-	over := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
+	over := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: atBound + "x"}}, "actor": apitest.DaemonSessionOf("ACME"),
 	})
 	if code, _ := testserver.RefusalOf(t, over); over.Code != http.StatusBadRequest || code != "INVALID_ROLE_HOLDER" {

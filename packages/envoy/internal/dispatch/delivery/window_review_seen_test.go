@@ -114,7 +114,7 @@ func TestTheListMarksAReviewOfAPullItPassesOver(t *testing.T) {
 	fake.pulls = append(fake.pulls, unknown)
 	fake.mu.Unlock()
 	setPull7(fake, pull, "head-7c", "CHANGES_REQUESTED")
-	if _, err := r.readOpen(t.Context(), repo, &windowPassCost{}, &windowRepairBatch{}); err != nil {
+	if _, err := r.readOpen(t.Context(), repo, &windowPassCost{}, &windowRepairBatch{}, &OpenPullInventory{}); err != nil {
 		t.Fatal(err)
 	}
 	var head string
@@ -231,7 +231,7 @@ func TestARefusedReviewMarkFailsNoListRead(t *testing.T) {
 	}
 	refuseReviewMarks(t, r)
 	setPull7(fake, pull, "head-7b", "CHANGES_REQUESTED")
-	if _, err := r.readOpen(t.Context(), repo, &windowPassCost{}, &windowRepairBatch{}); err != nil {
+	if _, err := r.readOpen(t.Context(), repo, &windowPassCost{}, &windowRepairBatch{}, &OpenPullInventory{}); err != nil {
 		t.Errorf("the list read failed with its review mark: %v", err)
 	}
 	expectReviewSeen(t, r, "the list read, its mark refused", false, "")

@@ -622,10 +622,11 @@ func TestTaskCutoverKeepsTheEarlierStepRecordsReadable(t *testing.T) {
 	apitest.WantStatus(t, "record the earlier release's positional plan", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
 		"source": "default", "generation": 1, "tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "reviewer"}}},
 	}), http.StatusOK)
-	built := apitest.StartRun(t, rig.Handler, project, issue, "default", "implementer", 1, 1, apitest.At(10))
-	apitest.PutStepOK(t, rig.Handler, issue, built, map[string]any{"actor": apitest.DaemonSessionOf(project),
+	daemon := rig.StepHandler(t)
+	built := apitest.StartRun(t, daemon, project, issue, "default", "implementer", 1, 1, apitest.At(10))
+	apitest.PutStepOK(t, daemon, issue, built, map[string]any{"actor": apitest.DaemonSessionOf(project),
 		"task": "default", "step": 1, "kind": "step", "role": "implementer", "generation": 1, "result": "passed", "ended_at": apitest.At(20)})
-	review := apitest.StartRun(t, rig.Handler, project, issue, "default", "reviewer", 2, 1, apitest.At(30))
+	review := apitest.StartRun(t, daemon, project, issue, "default", "reviewer", 2, 1, apitest.At(30))
 	steps := func(what string) ([]model.StepRecord, []model.StepRecord) {
 		t.Helper()
 		page := apitest.DecodeBody[struct {

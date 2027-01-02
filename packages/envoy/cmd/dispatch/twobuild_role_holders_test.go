@@ -8,12 +8,41 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func roleHolderAgent() http.Header {
-	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
+// twoBuildDaemonOrigin is the Dispatch origin (DISPATCH_SERVER_URL) a daemon's proofs name: the
+// verifier takes a proof only for that origin, so a fixed one serves whatever port each build holds.
+const twoBuildDaemonOrigin = "http://127.0.0.1:6901"
+
+// twoBuildDaemonBroker starts a broker of daemons' tokens and gives the settings that point a build at it.
+func twoBuildDaemonBroker(t *testing.T) (*ciphertokentest.StubBroker, map[string]string) {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	return broker, map[string]string{
+		"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "daemon-account", "fixture-account"),
+		"DISPATCH_SERVER_URL":                       twoBuildDaemonOrigin,
+	}
+}
+
+// sendAsDaemon sends one write as project's daemon, which proves its session with a broker token
+// bound to a new key, so no proof is spent twice.
+func sendAsDaemon(t *testing.T, p *dispatchProcess, broker *ciphertokentest.StubBroker, project, method, path, body string) httpAnswer {
+	t.Helper()
+	caller := ciphertokentest.NewCaller(t)
+	token := "two-build-daemon-" + caller.JKT()
+	broker.Says(token, ciphertoken.Introspection{
+		Active: true, ClientID: cipheroauth.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+		Person: dispatchTestLogin, Session: cipheroauth.LegionDaemonSessionPrefix + project, Scope: cipheroauth.ScopeLegionStatus,
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}, Thumbprint: caller.JKT(),
+	})
+	return p.send(t, method, path, body, caller.Signed(t, method, twoBuildDaemonOrigin+path, token).Header)
 }
 
 func roleHolderBody(t *testing.T, session string, body map[string]any) string {
@@ -97,8 +126,9 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	broker, env := twoBuildDaemonBroker(t)
+	previous := builds.startPrevious(t, env)
+	current := builds.startCurrent(t, env)
 	project := uniqueProjectKey(t, "RHM")
 	current.createProject(t, project, "A project the previous build publishes to")
 	outOfDate := []roleHolderPair{{"architect", "ses-2"}, {"tester", "ses-1"}, {"reviewer", "ses-out-of-date"}}
@@ -141,8 +171,8 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 					if planted {
 						holdOutOfDateOlderRoleHolders(t, builds.database, issue, outOfDate)
 					}
-					answer := publication.build.send(t, http.MethodPut, fmt.Sprintf(route.put, issue),
-						roleHolderBody(t, "legion-daemon:"+project, map[string]any{"holders": publication.set}), roleHolderAgent())
+					answer := sendAsDaemon(t, publication.build, broker, project, http.MethodPut, fmt.Sprintf(route.put, issue),
+						roleHolderBody(t, cipheroauth.LegionDaemonSessionPrefix+project, map[string]any{"holders": publication.set}))
 					if answer.status != http.StatusOK {
 						t.Fatalf("%s: %s", what, answer)
 					}

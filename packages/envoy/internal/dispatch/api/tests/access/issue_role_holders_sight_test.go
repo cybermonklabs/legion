@@ -80,8 +80,8 @@ func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T)
 			},
 		},
 	} {
-		testserver.PublishRoleHolderSessionSet(t, f.Rig.Handler, f.Seen.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: first}})
-		testserver.PublishRoleHolderSessionSet(t, f.Rig.Handler, f.Seen.Issue, published.set)
+		testserver.PublishRoleHolderSessionSet(t, f.Rig.Daemon, f.Seen.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: first}})
+		testserver.PublishRoleHolderSessionSet(t, f.Rig.Daemon, f.Seen.Issue, published.set)
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			t.Run(published.name+", to "+login, func(t *testing.T) {
 				for path, want := range map[string]map[string][]holder{

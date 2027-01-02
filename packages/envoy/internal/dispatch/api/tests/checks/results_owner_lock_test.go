@@ -72,7 +72,7 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 		reading:  make(chan struct{}),
 		reread:   make(chan struct{}),
 	}
-	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _ := testserver.NewDaemonInteractionServer(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		apitest.ShutDownAtEnd(t, service)
 		reads.API = service
@@ -87,13 +87,14 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 	issue := apitest.CreateInteractionIssue(t, handler, "RESL", "A check reworded under the write", "A spec\n")
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	reads.artifactID = verification.Artifact.ID
+	testserver.HoldRole(t, handler, issue.Key, "implementer", "ses-implementer")
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), heldCheckReadKey{}, true)))
 	})
 	recorded := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		recorded <- testserver.RecordResult(t, marked, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
+		recorded <- testserver.RecordResultFromHolder(t, marked, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 	}()
 
 	testwait.Receive(t, "the route's resolve to reach the check's words", reads.resolved)
@@ -135,8 +136,9 @@ func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
 	reads := &heldResultStatements{
 		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
 	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: reads})
-	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
+	handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: reads})
+	other, _ := testserver.OneConnectionHandler(t, deps)
+	otherProcess := &testserver.DaemonStepHandler{Handler: other, Broker: handler.Broker, Caller: handler.Caller}
 	issue := apitest.CreateInteractionIssue(t, handler, "RESL", "A result that waits to write", "A spec\n")
 	path := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, path, "verification.md", ":::check{#k1 when=\"after_merge\"}\nThe gateway returns the expected response.\n:::\n")
@@ -525,7 +527,7 @@ func (d *contendedCheckReads) Text(ctx context.Context, artifactID string) (stri
 func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 	t.Parallel()
 	reads := &contendedCheckReads{stop: t.Context().Done(), held: make(chan int), let: make(chan struct{}, core.ResolutionAttemptsForTest)}
-	handler, _ := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, _, _ := testserver.NewDaemonInteractionServer(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		apitest.ShutDownAtEnd(t, service)
 		reads.API = service
@@ -535,13 +537,14 @@ func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "RESC", "A check reworded at every attempt", "A spec\n")
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	reads.artifactID = verification.Artifact.ID
+	testserver.HoldRole(t, handler, issue.Key, "implementer", "ses-implementer")
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), heldCheckReadKey{}, true)))
 	})
 	recorded := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		recorded <- testserver.RecordResult(t, marked, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
+		recorded <- testserver.RecordResultFromHolder(t, marked, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 	}()
 
 	for _, words := range []string{siblingChecksReworded, siblingChecksRewordedAgain} {
@@ -626,7 +629,7 @@ func TestResultRecordedDuringAVerificationDraftUsesTheApprovedCheck(t *testing.T
 
 func TestResultForDraftOnlyCheckIsRecordedBeforeApproval(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	const project = "RESDA"
 	issue := apitest.CreateInteractionIssue(t, handler, project, "Record against a draft-only check", "A spec\n")
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
@@ -872,7 +875,7 @@ func TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest(t *te
 		read:      make(chan struct{}),
 		restored:  make(chan struct{}),
 	}
-	handler, _ := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, _, _ := testserver.NewDaemonInteractionServer(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		apitest.ShutDownAtEnd(t, service)
 		reads.API = service
@@ -882,13 +885,14 @@ func TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest(t *te
 	issue := apitest.CreateInteractionIssue(t, handler, "RESA", "A check reworded and restored", "A spec\n")
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	reads.artifactID = verification.Artifact.ID
+	testserver.HoldRole(t, handler, issue.Key, "implementer", "ses-implementer")
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), heldCheckReadKey{}, true)))
 	})
 	recorded := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		recorded <- testserver.RecordResult(t, marked, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
+		recorded <- testserver.RecordResultFromHolder(t, marked, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 	}()
 
 	testwait.Receive(t, "the route's resolve to reach the check's words", reads.resolving)

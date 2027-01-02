@@ -13,11 +13,14 @@ import {
   createProject,
   e2eAgentToken,
   patchIssue,
+  putIssuePlanRecord,
   putStep,
+  putStepCommitSet,
+  putStepExperiment,
   recordCheckResult,
 } from "./api";
 import { recorderActor } from "./issue-page-g";
-import { daemonOf, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
+import { daemonOf, putPlan, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
 import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
@@ -553,7 +556,7 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
     [olderPlan, 1, longTask],
     [currentPlan, 2, "verify"],
   ] as const) {
-    await putFinishedRecord(`${earlierPath}/plans/${id}`, {
+    await putIssuePlanRecord(earlier.key, id, {
       artifact_id: crypto.randomUUID(),
       generation,
       source: "owner",
@@ -581,7 +584,7 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
     result: "passed",
     started_at: at("09:10"),
   });
-  await putFinishedRecord(`${earlierPath}/steps/${fix}/commit-set`, {
+  await putStepCommitSet(earlier.key, fix, {
     ...implementation,
     fix_check: "build",
   });

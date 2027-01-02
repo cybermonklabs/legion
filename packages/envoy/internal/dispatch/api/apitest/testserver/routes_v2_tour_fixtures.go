@@ -73,14 +73,15 @@ type RouteTour struct {
 	beside                      []core.ApiRouteForTest
 }
 
-func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
+func RoleHolderPublication[T any](t *testing.T, tour *RouteTour, issue apitest.TourIssue, holders []T) TourRequest {
+	t.Helper()
 	return TourRequest{
 		Path: map[string]string{"key": issue.Key},
 		Body: map[string]any{
 			"holders": holders,
 			"actor":   map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 		},
-		As: TourBearer("agent-token"),
+		As: tour.ProvenDaemon(t, issue),
 	}
 }
 
@@ -422,10 +423,33 @@ func StepWriteOf(issue apitest.TourIssue, run string, body map[string]any) TourR
 	}
 }
 
+// ProvenStepWriteOf is StepWriteOf sent by the issue's daemon on a broker token that proves it.
+func (tour *RouteTour) ProvenStepWriteOf(t *testing.T, issue apitest.TourIssue, run string, body map[string]any) TourRequest {
+	t.Helper()
+	request := StepWriteOf(issue, run, body)
+	request.As = tour.ProvenDaemon(t, issue)
+	return request
+}
+
+// ProvenDaemon is the issue's project daemon, legion-daemon:<P>, on a broker token that proves it.
+func (tour *RouteTour) ProvenDaemon(t *testing.T, issue apitest.TourIssue) TourCaller {
+	t.Helper()
+	caller := NewBrokerCaller(t)
+	token := "tour-daemon-" + uuid.NewString()
+	tour.BrokerSays(token, LiveDaemonTokenOf(caller.Jkt, tour.ProjectOf(t, issue)))
+	return TourCaller{Token: token, Broker: caller}
+}
+
+// StepHandler serves the tour and sends each daemon record as a proven daemon.
+func (tour *RouteTour) StepHandler(t *testing.T) *DaemonStepHandler {
+	t.Helper()
+	return &DaemonStepHandler{Handler: tour.Handler, Broker: tour.BrokerTokens, Caller: NewBrokerCaller(t)}
+}
+
 func (tour *RouteTour) WriteStep(t *testing.T, issue apitest.TourIssue, run string, body map[string]any) model.StepRecord {
 	t.Helper()
 	written := tour.Send(t, tour.StepRoute(t, TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"}),
-		StepWriteOf(issue, run, body), "")
+		tour.ProvenStepWriteOf(t, issue, run, body), "")
 	if written.Code != http.StatusOK {
 		t.Fatalf("write step %s of %s: %d %s", run, issue.Key, written.Code, written.Body.String())
 	}
@@ -435,7 +459,7 @@ func (tour *RouteTour) WriteStep(t *testing.T, issue apitest.TourIssue, run stri
 func (tour *RouteTour) WritePlan(t *testing.T, issue apitest.TourIssue, plan string, body map[string]any) model.PlanRecord {
 	t.Helper()
 	written := tour.Send(t, tour.StepRoute(t, TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}),
-		StepWriteOf(issue, plan, body), "")
+		tour.ProvenStepWriteOf(t, issue, plan, body), "")
 	if written.Code != http.StatusOK {
 		t.Fatalf("write plan %s of %s: %d %s", plan, issue.Key, written.Code, written.Body.String())
 	}

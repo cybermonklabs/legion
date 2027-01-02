@@ -30,7 +30,7 @@ type roleAnswer struct {
 	RoleNotice string                   `json:"role_notice"`
 }
 
-func roleIssue(t *testing.T, handler http.Handler, holders []issues.IssueRoleHolderForTest) string {
+func roleIssue(t *testing.T, handler *testserver.DaemonStepHandler, holders []issues.IssueRoleHolderForTest) string {
 	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "ACME", "Role of a result", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
@@ -59,7 +59,7 @@ func named(check, verdict, commit, role string) map[string]any {
 
 func TestARoleNamedOnAResultIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{
 		{Role: "implementer", Session: "ses-impl"},
 		{Role: "tester", Session: "ses-tester"},
@@ -96,7 +96,7 @@ func TestARoleNamedOnAResultIsRefused(t *testing.T) {
 func TestFurtherResultRoutesRefuseAndLogANamedRole(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{})
 	baseline := apitest.DatabaseFingerprint(t, database)
 	for _, route := range []struct {
@@ -171,7 +171,7 @@ func TestAResultsOnlyCredentialRefusesAndLogsANamedRole(t *testing.T) {
 func TestANamedRoleOnAResultEmitsOneRefusalLine(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}})
 	path := "/api/v1/issues/" + issue + "/results"
 
@@ -234,7 +234,7 @@ func TestANamedRoleOnAResultEmitsOneRefusalLine(t *testing.T) {
 func TestAKeyedNamedRoleRefusalLogsEachSubmission(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{})
 	path := "/api/v1/issues/" + issue + "/results"
 	body := named("k1", "pass", apitest.HeadCommit, "tester")
@@ -313,7 +313,7 @@ const noRoleLine = "recorded with no role of the issue."
 
 func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}})
 
 	plain := recordAs(t, handler, issue, "ses-tester", unnamed("k1", "pass", apitest.HeadCommit))
@@ -336,7 +336,7 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 // result is stored with no role too, and its answer says nothing of a role.
 func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{})
 
 	answer := recordAs(t, handler, issue, "ses-none", unnamed("k1", "pass", apitest.HeadCommit))
@@ -361,7 +361,7 @@ func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 
 func TestTheDryRunPrintsTheRoleTheSessionHolds(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-tester"}})
 	for _, each := range []struct{ session, want string }{
 		{session: "ses-tester", want: "recorded by tester."},
@@ -382,7 +382,7 @@ func TestTheDryRunPrintsTheRoleTheSessionHolds(t *testing.T) {
 // where it holds no role, with no role.
 func TestAChildsSessionRecordsAParentsCheckUnderItsRoleOnTheChild(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	parent := roleIssue(t, handler, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-parent"}})
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "ACME", "title": "Child", "parent": parent, "force": true}, "alice"))
@@ -403,7 +403,7 @@ func TestAChildsSessionRecordsAParentsCheckUnderItsRoleOnTheChild(t *testing.T) 
 // old session holds no role from then, and the role it names is not taken.
 func TestARelaunchedRoleSessionTakesTheRoleFromTheOldSession(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-1"}})
 	if first := recordAs(t, handler, issue, "ses-1", unnamed("k1", "pass", apitest.HeadCommit)); first.Result.Role != "tester" {
 		t.Fatalf("ses-1 holds tester: stored role %q", first.Result.Role)
@@ -421,7 +421,7 @@ func TestARelaunchedRoleSessionTakesTheRoleFromTheOldSession(t *testing.T) {
 // session records with no role.
 func TestAnEndedClaimsSessionRecordsWithNoRole(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := roleIssue(t, handler, []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t"}})
 	if before := recordAs(t, handler, issue, "ses-t", unnamed("k1", "pass", apitest.HeadCommit)); before.Result.Role != "tester" {
 		t.Fatalf("ses-t holds tester: stored role %q", before.Result.Role)
@@ -491,10 +491,8 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 	issue := rig.PersonIssue(t, map[string]any{"spec": "A spec\n"}).Key
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
-	apitest.RequireTaken(t, "publish the tester's session", apitest.PutRoleHoldersAs(t, rig.Handler, issue, map[string]any{
-		"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: apitest.BrokerTestSession}},
-		"actor":   apitest.DaemonSessionOf(apitest.BrokerTestProject),
-	}), http.StatusOK)
+	rig.PublishRoles(t, issue, issues.IssueRoleHolderForTest{Role: "tester", Session: apitest.BrokerTestSession})
+	testserver.MarkRoleHolderUnproven(t, rig.Database, issue, apitest.BrokerTestSession)
 
 	if off := recordAs(t, rig.Handler, issue, apitest.BrokerTestSession, unnamed("k1", "pass", apitest.HeadCommit)); off.Result.Role != "tester" {
 		t.Fatalf("the shared token named the tester's session before the setting was on: stored role %q, want tester", off.Result.Role)

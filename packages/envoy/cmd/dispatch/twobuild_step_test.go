@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,13 +49,14 @@ const laneReadProjects = "/api/v1/projects"
 func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.T) {
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
 		b := unmigratedPair(t, earlier)
-		old := b.startPrevious(t, nil)
+		broker, env := twoBuildDaemonBroker(t)
+		old := b.startPrevious(t, env)
 		before := laneRegistry(t, b.database)
 		if len(before) != 1 {
 			t.Fatalf("registry before migration = %v, want only the earlier build", before)
 		}
 		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
-		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))
+		issue := seedLaneStepIssue(t, old, broker, earlyStart.Add(time.Minute))
 		requireLaneStepReads(t, old, issue, laneRunBeforeMigration)
 
 		unlock := holdReleaseAssetLock(t, b.database)
@@ -69,9 +71,9 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 			t.Fatalf("migrate changed the serving registry from %v to %v", before, got)
 		}
 		requireLaneStepReads(t, old, issue, laneRunBeforeMigration)
-		writeLaneRun(t, old, issue, laneRunAfterMigration, earlyStart)
+		writeLaneRun(t, old, broker, issue, laneRunAfterMigration, earlyStart)
 
-		current := b.startCurrent(t, nil)
+		current := b.startCurrent(t, env)
 		if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
 			t.Fatalf("registry after readiness = %v, want candidate beside %v", got, before)
 		}
@@ -88,23 +90,24 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testing.T) {
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
 		b := unmigratedPair(t, earlier)
-		old := b.startPrevious(t, nil)
+		broker, env := twoBuildDaemonBroker(t)
+		old := b.startPrevious(t, env)
 		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
-		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))
+		issue := seedLaneStepIssue(t, old, broker, earlyStart.Add(time.Minute))
 		stop(t, old)
 		b.migrateLane(t, b.executable)
-		current := b.startCurrent(t, nil)
+		current := b.startCurrent(t, env)
 		current.createProject(t, "BACK", "Written by the candidate")
 		before := laneRegistry(t, b.database)
 		if len(before) != 1 {
 			t.Fatalf("registry before rollback = %v, want only the candidate", before)
 		}
-		old = b.startPrevious(t, nil)
+		old = b.startPrevious(t, env)
 		if _, err := readLaneProjects(old, "Written by the candidate"); err != nil {
 			t.Fatalf("restarted earlier build: %v", err)
 		}
 		requireLaneStepReads(t, old, issue, laneRunBeforeMigration)
-		writeLaneRun(t, old, issue, laneRunAfterMigration, earlyStart)
+		writeLaneRun(t, old, broker, issue, laneRunAfterMigration, earlyStart)
 		for _, p := range []*dispatchProcess{old, current} {
 			requireLaneStepReads(t, p, issue, laneRunAfterMigration, laneRunBeforeMigration)
 		}
@@ -128,21 +131,26 @@ var (
 	laneRunAfterMigration  = laneRun{ID: "f8aafcf0-621a-4061-9c72-6b5027d41389", Result: "failed"}
 )
 
-func seedLaneStepIssue(t *testing.T, p *dispatchProcess, started time.Time) string {
+func seedLaneStepIssue(t *testing.T, p *dispatchProcess, broker *ciphertokentest.StubBroker, started time.Time) string {
 	t.Helper()
 	p.createProject(t, seedProject, "Workflow steps across migration")
 	issue, _ := p.createIssueIn(t, seedProject, "The issue whose steps survive migration", "# Steps\n")
-	writeLaneRun(t, p, issue, laneRunBeforeMigration, started)
+	writeLaneRun(t, p, broker, issue, laneRunBeforeMigration, started)
 	return issue
 }
 
-func writeLaneRun(t *testing.T, p *dispatchProcess, issue string, run laneRun, started time.Time) {
+// writeLaneRun writes run as the daemon of seedProject, which proves its session with a broker token.
+func writeLaneRun(t *testing.T, p *dispatchProcess, broker *ciphertokentest.StubBroker, issue string, run laneRun, started time.Time) {
 	t.Helper()
-	seedAgentCall(t, p, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+run.ID, map[string]any{
+	path := "/api/v1/issues/" + issue + "/steps/" + run.ID
+	body := jsonBody(t, map[string]any{
 		"actor": seedSession("legion-daemon:" + seedProject),
 		"task":  "default", "step": 2, "kind": "step", "role": "implementer", "type": "implementation", "generation": 1,
 		"started_at": started, "ended_at": started.Add(time.Second), "result": run.Result,
-	}, http.StatusOK)
+	})
+	if answer := sendAsDaemon(t, p, broker, seedProject, http.MethodPut, path, body); answer.status != http.StatusOK {
+		t.Fatalf("PUT %s as the daemon of %s: %s, want 200", path, seedProject, answer)
+	}
 }
 
 func requireLaneStepReads(t *testing.T, p *dispatchProcess, issue string, want ...laneRun) {

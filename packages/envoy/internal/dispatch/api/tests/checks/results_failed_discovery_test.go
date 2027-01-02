@@ -1630,7 +1630,7 @@ func (r *discoveryRig) Record(t *testing.T, name, check, verdict, commit string)
 	if verdict == "fail" {
 		fields = map[string]any{"failed": 1}
 	}
-	response := testserver.RecordResult(t, r.stack.rig.Handler, r.issue, apitest.ResultBody(check, verdict, commit, fields))
+	response := testserver.RecordResult(t, r.stack.rig.Daemon, r.issue, apitest.ResultBody(check, verdict, commit, fields))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record %s: status=%d body=%s", name, response.Code, response.Body.String())
 	}

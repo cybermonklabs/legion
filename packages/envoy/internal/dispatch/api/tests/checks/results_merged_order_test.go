@@ -94,7 +94,7 @@ func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head,
 }
 
 type mergedOrderRig struct {
-	handler http.Handler
+	handler *testserver.DaemonStepHandler
 	github  *githubtest.Counter
 	issue   string
 }
@@ -109,7 +109,7 @@ func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 			fmt.Fprint(w, `[]`)
 		}})
 	options.CiRecord = apitest.NewCIRecordRig(t)
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
+	handler, database, _, _ := testserver.NewStepTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESMO", "acme/widgets", "Two merges").Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", mergedOrderVerification)
 	pulls.Set(71, mergedPull(issue, 71, mergedOrderF71, mergedOrderM71, mergedOrderT1))

@@ -6,12 +6,11 @@ set +x
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
-         FAKE_GITHUB_PORT=9022 DATABASE_URL=postgres://… DEV_SIGNIN_LOGIN=alice \
-         DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:4222 ci-check.sh
+Usage: DISPATCH_URL=http://127.0.0.1:$DISPATCH_E2E_PORT DISPATCH_TOKEN=e2e-token PROJECT=CORE \
+         DEV_SIGNIN_LOGIN=alice DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:4222 ci-check.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; the server must
-       read the fake GitHub on FAKE_GITHUB_PORT, whose repositories the run replaces,
-       DATABASE_URL must be the server's own database, where the run stages pull request heads,
+       run inside e2e/acceptance/with-harness.sh with the fake broker and fake GitHub enabled;
+       DATABASE_URL must be the harness database, where the run stages pull request heads,
        and DISPATCH_E2E_NATS_URLS the bus the server was started with, where the run's listener
        publishes the copies of the CI deliveries it posts)
 USAGE
@@ -41,6 +40,7 @@ require_commands bun curl jq psql sha1sum cut go openssl
 read_bearer
 
 readonly base="${DISPATCH_URL%/}"
+require_role_holder_harness
 # shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
 readonly project="$PROJECT"
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"

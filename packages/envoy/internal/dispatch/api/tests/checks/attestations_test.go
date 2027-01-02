@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -22,18 +23,78 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func putAttestationAt(t *testing.T, handler http.Handler, prefix, issue, key string, body any) *httptest.ResponseRecorder {
+func putAttestationAt(t *testing.T, handler apitest.ProvenDaemon, prefix, issue, key string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.SessionRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/attestations/"+key, body)
+	return apitest.DaemonStepRequest(t, handler, prefix+"/issues/"+issue+"/attestations/"+key, body)
+}
+
+func TestAttestationWriteRequiresProvenDaemonSession(t *testing.T) {
+	t.Parallel()
+	for _, version := range apitest.CommitSetVersions {
+		for _, provenSessions := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/proven_sessions=%t", strings.TrimPrefix(version, "/api/"), provenSessions), func(t *testing.T) {
+				handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
+				apitest.CreateAdviceProject(t, handler, "LEG")
+				testserver.SetDaemonWriteTestProvenSessions(t, handler, "LEG", provenSessions)
+				for _, name := range []string{"create", "replay"} {
+					t.Run(name, func(t *testing.T) {
+						issue := testserver.CreateAdviceIssue(t, handler, "LEG", "Attestation "+name, nil).Key
+						target := version + "/issues/" + issue + "/attestations/1/a/c/1"
+						read := func() []workflowstore.Attestation {
+							t.Helper()
+							got, err := workflowstore.IssueAttestations(t.Context(), database.Pool, issue)
+							if err != nil {
+								t.Fatalf("read stored attestations: %v", err)
+							}
+							return got
+						}
+						step := uuid.NewString()
+						body := apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), step, "pass")
+						writeProven := func() {
+							t.Helper()
+							apitest.RequireTaken(t, "proven attestation write", apitest.DaemonStepRequest(t, handler, target, body), http.StatusOK)
+							for _, got := range read() {
+								if got.Task == "a" && got.Issue == issue && got.Generation == 1 && got.Attester == "c" &&
+									got.Place == 1 && got.Step == step && got.Entry == 1 && got.Attempt == 1 &&
+									got.SourceHead == apitest.HexOf("a") && got.ReadHead == apitest.HexOf("c") && got.Verdict == "pass" &&
+									got.Report == body["report"] && got.Writer.Proven && got.Writer.ID == "legion-daemon:LEG" &&
+									!got.WrittenAt.IsZero() {
+									return
+								}
+							}
+							t.Errorf("proven write did not store the attestation for task a, step %s, with its facts and proven writer: %+v", step, read())
+						}
+						if name == "replay" {
+							writeProven()
+						}
+						before := read()
+						if name == "create" && len(before) != 0 {
+							t.Fatalf("creation fixture already holds an attestation: %+v", before)
+						}
+						events := testserver.DaemonProofIssueEvents(t, database, issue)
+						testserver.ExpectStepProofRefusal(t, apitest.SessionRequest(t, handler, http.MethodPut, target, body), "legion-daemon:LEG")
+						testserver.RequireUnchangedDaemonProofIssueEvents(t, database, issue, events)
+						if after := read(); !reflect.DeepEqual(after, before) {
+							t.Errorf("shared attestation write changed storage: before %+v, after %+v", before, after)
+						}
+						if name == "create" {
+							writeProven()
+						}
+					})
+				}
+			})
+		}
+	}
 }
 
 // The daemon writes an attestation at /api/v1 and at /api/v2, each answering it as it stands, and a
 // person reads every attestation of the issue at /api/v2, in key order. A write that leaves out a
 // member, a place that is no whole number and a verdict outside its words are 400 STEP_INPUT naming
-// each; an issue Dispatch does not hold is 404 ISSUE_NOT_FOUND.
+// each. The proven daemon's token names its project, LEG, so a write to an issue Dispatch does not
+// hold resolves to no project and withinProjectScope refuses it with 403 PROJECT_SCOPE.
 func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Attested work")
 	v1Step, v2Step := uuid.NewString(), uuid.NewString()
 
@@ -89,8 +150,8 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 		}
 	}
 	missing := putAttestationAt(t, handler, "/api/v1", "LEG-999", "1/a/c/1", apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), v1Step, "pass"))
-	if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.V1Name() {
-		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 404 ISSUE_NOT_FOUND", missing.Code, missing.Body.String())
+	if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusForbidden || code != apicode.ProjectScope.V1Name() {
+		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 403 PROJECT_SCOPE", missing.Code, missing.Body.String())
 	}
 }
 
@@ -124,7 +185,7 @@ func TestAnAttestationOfAHiddenProjectNamesDispatchAsItsWriter(t *testing.T) {
 
 func TestAttestationReadFollowsTheRegisteredPlanTaskIncarnations(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A reused task slug")
 	actor := apitest.DaemonSessionOf("LEG")
 	planID, artifactID := uuid.NewString(), uuid.NewString()
@@ -136,7 +197,7 @@ func TestAttestationReadFollowsTheRegisteredPlanTaskIncarnations(t *testing.T) {
 			tasks = append(tasks, map[string]any{"id": "c", "block_id": c, "steps": []string{"tester"}, "needs": []string{"a"}})
 		}
 		body := map[string]any{"actor": actor, "generation": 1, "source": "owner", "artifact_id": artifactID, "version": version, "tasks": tasks}
-		got := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+planID, body)
+		got := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/plans/"+planID, body)
 		if got.Code != http.StatusOK {
 			t.Fatalf("write plan version %d: %d %s", version, got.Code, got.Body)
 		}
@@ -257,13 +318,6 @@ func TestOnlyTheDaemonWritesAnAttestation(t *testing.T) {
 	}
 }
 
-func acceptanceBody() map[string]any {
-	return map[string]any{
-		"task": "default", "step": 4, "kind": "step", "role": "acceptance", "generation": 1,
-		"result": "passed", "ended_at": apitest.StepEnd, "repo": "acme/widgets", "pull_request": 12,
-	}
-}
-
 func madeByOf(t *testing.T, database *store.Store, issue, id string) model.Actor {
 	t.Helper()
 	steps, err := workflowstore.IssueSteps(context.Background(), database.Pool, issue)
@@ -296,7 +350,7 @@ func TestTheAssigneeRecordsAnAcceptanceOfAPullRequest(t *testing.T) {
 		if prefix == "/api/v2" {
 			id = uuid.NewString()
 		}
-		if written := apitest.DispatchRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+id, acceptanceBody(), "alice"); written.Code != http.StatusOK {
+		if written := apitest.DispatchRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+id, apitest.AcceptanceBody(), "alice"); written.Code != http.StatusOK {
 			t.Fatalf("her acceptance at %s: status=%d body=%s, want 200", prefix, written.Code, written.Body.String())
 		}
 		commits := apitest.DispatchRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+id+"/commit-set",
@@ -321,7 +375,7 @@ func TestTheAssigneeRecordsAnAcceptanceOfAPullRequest(t *testing.T) {
 	}
 	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
 	agents := uuid.NewString()
-	if written := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+agents+"?session=alice-agent", acceptanceBody(), token); written.Code != http.StatusOK {
+	if written := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+agents+"?session=alice-agent", apitest.AcceptanceBody(), token); written.Code != http.StatusOK {
 		t.Fatalf("her agent's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 	}
 	if maker := madeByOf(t, database, issue, agents); maker.Kind != "user" || maker.ID != "alice" || maker.Act == nil || maker.Act.Session != "alice-agent" {
@@ -344,7 +398,7 @@ func TestAnAcceptanceTakesTheSessionTheBodyNames(t *testing.T) {
 	}
 	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
 	id := uuid.NewString()
-	body := apitest.WithFields(acceptanceBody(), map[string]any{"actor": map[string]any{"kind": "session", "id": "alice-agent"}})
+	body := apitest.WithFields(apitest.AcceptanceBody(), map[string]any{"actor": map[string]any{"kind": "session", "id": "alice-agent"}})
 	if written := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+id, body, token); written.Code != http.StatusOK {
 		t.Fatalf("her agent's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 	}
@@ -360,10 +414,10 @@ func TestAnAcceptanceTakesTheSessionTheBodyNames(t *testing.T) {
 // not; the rating route, which stays the daemon's, keeps its words.
 func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Accepted by nobody else")
 	daemons := uuid.NewString()
-	daemonAcceptance := apitest.WithFields(acceptanceBody(), map[string]any{"actor": apitest.DaemonSessionOf("LEG")})
+	daemonAcceptance := apitest.WithFields(apitest.AcceptanceBody(), map[string]any{"actor": apitest.DaemonSessionOf("LEG")})
 	if written := apitest.PutStep(t, handler, issue, daemons, daemonAcceptance); written.Code != http.StatusOK {
 		t.Fatalf("the daemon's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 	}
@@ -374,14 +428,18 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 		status              int
 		code, said          string
 	}{
-		{"another person", "bob", under + uuid.NewString(), acceptanceBody(), http.StatusForbidden, apicode.StepWriter.Name(), "is not that person"},
-		{"a run of another role", "alice", under + uuid.NewString(), apitest.WithFields(acceptanceBody(), map[string]any{"role": "reviewer"}), http.StatusForbidden, apicode.StepWriter.Name(), "records an acceptance alone"},
+		{"another person", "bob", under + uuid.NewString(), apitest.AcceptanceBody(), http.StatusForbidden, apicode.StepWriter.Name(), "is not that person"},
+		{"a run of another role", "alice", under + uuid.NewString(), apitest.WithFields(apitest.AcceptanceBody(), map[string]any{"role": "reviewer"}), http.StatusForbidden, apicode.StepWriter.Name(), "records an acceptance alone"},
 		{"the daemon's run", "alice", under + daemons + "/commit-set", map[string]any{"end_commit": apitest.HexOf("f")}, http.StatusForbidden, apicode.StepWriter.Name(), "writes only an acceptance it made itself"},
-		{"the rating route", "alice", under + uuid.NewString() + "/rating", apitest.WithFields(acceptanceBody(), map[string]any{"rating": 3, "rating_reason": "A reason."}), http.StatusForbidden, apicode.StepWriter.Name(), ""},
+		{"the rating route", "alice", under + uuid.NewString() + "/rating", apitest.WithFields(apitest.AcceptanceBody(), map[string]any{"rating": 3, "rating_reason": "A reason."}), http.StatusForbidden, apicode.StepWriter.Name(), ""},
 	} {
 		refused := apitest.DispatchRequest(t, handler, http.MethodPut, tc.target, tc.body, tc.login)
-		if code, text := testserver.RefusalOf(t, refused); refused.Code != tc.status || code != tc.code || !strings.Contains(text, tc.said) {
+		code, text := testserver.RefusalOf(t, refused)
+		if refused.Code != tc.status || code != tc.code || !strings.Contains(text, tc.said) {
 			t.Errorf("%s: status=%d body=%s, want %d %s saying %q", tc.name, refused.Code, refused.Body.String(), tc.status, tc.code, tc.said)
+		}
+		if (tc.name == "another person" || tc.name == "the daemon's run") && strings.Contains(text, "must prove the daemon session") {
+			t.Errorf("%s: the assignee refusal gives daemon credential guidance: %s", tc.name, text)
 		}
 	}
 	if record := apitest.StepOf(t, handler, issue, daemons); record.EndCommit != nil {
@@ -391,7 +449,7 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update issues set assignee = null where key = $1`, issue); err != nil {
 		t.Fatalf("leave the issue with no assignee: %v", err)
 	}
-	unassigned := apitest.DispatchRequest(t, handler, http.MethodPut, under+uuid.NewString(), acceptanceBody(), "alice")
+	unassigned := apitest.DispatchRequest(t, handler, http.MethodPut, under+uuid.NewString(), apitest.AcceptanceBody(), "alice")
 	if code, text := testserver.RefusalOf(t, unassigned); unassigned.Code != http.StatusForbidden || code != apicode.StepWriter.Name() || !strings.Contains(text, "has no assignee") {
 		t.Fatalf("an issue with no assignee: status=%d body=%s, want 403 STEP_WRITER saying it has no assignee", unassigned.Code, unassigned.Body.String())
 	}
@@ -403,16 +461,16 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 // appends none, and so do the refused writes: bob's acceptance and her commits on the daemon's run.
 func TestAnAssigneesAcceptanceAppendsItsStepRecorded(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Accepted with an event")
 	daemons := uuid.NewString()
-	if written := apitest.PutStep(t, handler, issue, daemons, apitest.WithFields(acceptanceBody(), map[string]any{"actor": apitest.DaemonSessionOf("LEG")})); written.Code != http.StatusOK {
+	if written := apitest.PutStep(t, handler, issue, daemons, apitest.WithFields(apitest.AcceptanceBody(), map[string]any{"actor": apitest.DaemonSessionOf("LEG")})); written.Code != http.StatusOK {
 		t.Fatalf("the daemon's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 	}
 	before := len(apitest.StepEventsOf(t, database, issue))
 
 	id := workflowstore.AcceptanceStepID(issue, "acme/widgets", 12, apitest.HexOf("e"))
-	body := apitest.WithFields(acceptanceBody(), map[string]any{"end_commit": apitest.HexOf("e")})
+	body := apitest.WithFields(apitest.AcceptanceBody(), map[string]any{"end_commit": apitest.HexOf("e")})
 	if written := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body, "alice"); written.Code != http.StatusOK {
 		t.Fatalf("her acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 	}
@@ -441,7 +499,7 @@ func TestAnAssigneesAcceptanceAppendsItsStepRecorded(t *testing.T) {
 		}
 	}
 	under := "/api/v1/issues/" + issue + "/steps/"
-	if refused := apitest.DispatchRequest(t, handler, http.MethodPut, under+uuid.NewString(), acceptanceBody(), "bob"); refused.Code != http.StatusForbidden {
+	if refused := apitest.DispatchRequest(t, handler, http.MethodPut, under+uuid.NewString(), apitest.AcceptanceBody(), "bob"); refused.Code != http.StatusForbidden {
 		t.Fatalf("bob's acceptance: status=%d body=%s, want 403", refused.Code, refused.Body.String())
 	}
 	if refused := apitest.DispatchRequest(t, handler, http.MethodPut, under+daemons+"/commit-set", map[string]any{"end_commit": apitest.HexOf("f")}, "alice"); refused.Code != http.StatusForbidden {
@@ -463,7 +521,7 @@ func TestAnAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) 
 	handler := testserver.NewTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Accepted once, written thrice")
 	id := workflowstore.AcceptanceStepID(issue, "acme/widgets", 12, apitest.HexOf("e"))
-	body := apitest.WithFields(acceptanceBody(), map[string]any{"end_commit": apitest.HexOf("e")})
+	body := apitest.WithFields(apitest.AcceptanceBody(), map[string]any{"end_commit": apitest.HexOf("e")})
 	for _, prefix := range []string{"/api/v1", "/api/v1", "/api/v2"} {
 		if written := apitest.DispatchRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+id, body, "alice"); written.Code != http.StatusOK {
 			t.Fatalf("her acceptance at %s: status=%d body=%s, want 200", prefix, written.Code, written.Body.String())
@@ -491,7 +549,7 @@ func TestAnAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) 
 // route, which sets it.
 func TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Commits through their own route")
 	daemon := apitest.DaemonSessionOf("LEG")
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -502,7 +560,7 @@ func TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit(t *testing.T) {
 			t.Fatalf("the rating at %s: status=%d body=%s, want 200", prefix, ratedAt.Code, ratedAt.Body.String())
 		}
 		drawn := uuid.NewString()
-		drawnAt := apitest.SessionRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+drawn+"/experiment",
+		drawnAt := apitest.DaemonStepRequest(t, handler, prefix+"/issues/"+issue+"/steps/"+drawn+"/experiment",
 			apitest.WithFields(apitest.ImplementerStart(daemon), map[string]any{"experiment": "pace", "variant": "fast", "end_commit": apitest.HexOf("b")}))
 		if drawnAt.Code != http.StatusOK {
 			t.Fatalf("the experiment at %s: status=%d body=%s, want 200", prefix, drawnAt.Code, drawnAt.Body.String())
@@ -526,19 +584,19 @@ func TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit(t *testing.T) {
 // and each is refused 403 STEP_WRITER rather than answered with another writer's record.
 func TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Records no other person changes")
 	hers := uuid.NewString()
-	if written := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+hers, acceptanceBody(), "alice"); written.Code != http.StatusOK {
+	if written := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+hers, apitest.AcceptanceBody(), "alice"); written.Code != http.StatusOK {
 		t.Fatalf("her acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 	}
-	refused := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+hers, acceptanceBody(), "bob")
+	refused := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+hers, apitest.AcceptanceBody(), "bob")
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.StepWriter.V1Name() {
 		t.Fatalf("bob's write of her acceptance with her body: status=%d body=%s, want 403 STEP_WRITER", refused.Code, refused.Body.String())
 	}
 
 	daemons := uuid.NewString()
-	apitest.PutStepOK(t, handler, issue, daemons, apitest.WithFields(acceptanceBody(), map[string]any{"actor": apitest.DaemonSessionOf("LEG")}))
+	apitest.PutStepOK(t, handler, issue, daemons, apitest.WithFields(apitest.AcceptanceBody(), map[string]any{"actor": apitest.DaemonSessionOf("LEG")}))
 	apitest.PutCommitsOK(t, handler, "/api/v2", issue, daemons, map[string]any{"actor": apitest.DaemonSessionOf("LEG"), "end_commit": apitest.HexOf("d")})
 	held := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+daemons+"/commit-set", map[string]any{"end_commit": apitest.HexOf("d")}, "alice")
 	if code, _ := testserver.RefusalOf(t, held); held.Code != http.StatusForbidden || code != apicode.StepWriter.V1Name() {
@@ -551,7 +609,7 @@ func TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing(t *test
 // rule reads the attesters as a change.
 func TestThePlanRouteTakesEachTasksAttesters(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A plan with attesters")
 	body := func(attesters bool) map[string]any {
 		tasks := []map[string]any{
@@ -565,18 +623,18 @@ func TestThePlanRouteTakesEachTasksAttesters(t *testing.T) {
 		return map[string]any{"actor": apitest.DaemonSessionOf("LEG"), "generation": 1, "source": "default", "tasks": tasks}
 	}
 	id := uuid.NewString()
-	without := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+id, body(false))
+	without := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/plans/"+id, body(false))
 	if without.Code != http.StatusOK || !strings.Contains(without.Body.String(), `"attesters":null`) {
 		t.Fatalf("a plan written without attesters: status=%d body=%s, want 200 with attesters null", without.Code, without.Body.String())
 	}
-	filled := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+id, body(true))
+	filled := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/plans/"+id, body(true))
 	plan := apitest.DecodeBody[model.PlanRecord](t, filled)
 	if filled.Code != http.StatusOK || len(plan.Tasks) != 2 || plan.Tasks[0].Attesters == nil ||
 		!slices.Equal(*plan.Tasks[0].Attesters, []model.PlanAttester{{Task: "a", Place: 2}, {Task: "c", Place: 1}}) ||
 		plan.Tasks[1].Attesters == nil || len(*plan.Tasks[1].Attesters) != 0 {
 		t.Fatalf("the write at the plan's version: status=%d body=%s, want its attesters filled in", filled.Code, filled.Body.String())
 	}
-	refused := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+uuid.NewString(), func() map[string]any {
+	refused := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/plans/"+uuid.NewString(), func() map[string]any {
 		written := body(true)
 		written["tasks"].([]map[string]any)[0]["attesters"] = []map[string]any{{"task": "z", "place": 1}}
 		return written

@@ -137,7 +137,7 @@ func inRoleOrder(holders []issues.IssueRoleHolderForTest) []issues.IssueRoleHold
 func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
-	shared, daemon := rig.Credential(t, apitest.LegionSharedToken), rig.Credential(t, apitest.LegionDaemonToken)
+	daemon := rig.Credential(t, apitest.LegionDaemonToken)
 	first := []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-implementer-1"}, {Role: "tester", Session: "ses-tester-1"}}
 	second := []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-implementer-2"}, {Role: "tester", Session: "ses-tester-1"}}
 	third := []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: "ses-reviewer-3"}}
@@ -166,9 +166,6 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			put := func(t *testing.T, credential apitest.LegionCredential, issue string, holders []issues.IssueRoleHolderForTest, expected ...int64) *httptest.ResponseRecorder {
 				t.Helper()
 				body := map[string]any{"holders": holders}
-				if credential.Name == apitest.LegionSharedToken {
-					body["actor"] = apitest.DaemonSessionOf(apitest.BrokerTestProject)
-				}
 				if len(expected) > 0 {
 					body["expected_revision"] = expected[0]
 				}
@@ -216,7 +213,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			t.Run("each replacement moves it by one and answers the revision a read gives", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
 				for want, holders := range [][]issues.IssueRoleHolderForTest{first, second, swapped} {
-					if revision := stores(t, shared, issue, holders); revision != int64(want+1) {
+					if revision := stores(t, daemon, issue, holders); revision != int64(want+1) {
 						t.Errorf("replacement %d, of %v, answered revision %d, want %d", want+1, holders, revision, want+1)
 					}
 				}
@@ -224,31 +221,40 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 
 			t.Run("a republication of the stored pairs leaves it, also where it gives them the daemon's proof", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				revision := stores(t, shared, issue, first)
+				revision := stores(t, daemon, issue, first)
 				reordered := slices.Clone(first)
 				slices.Reverse(reordered)
-				if again := stores(t, shared, issue, reordered); again != revision {
+				if again := stores(t, daemon, issue, reordered); again != revision {
 					t.Errorf("the stored pairs again, in another order, answered revision %d, want %d", again, revision)
 				}
+				// Main's case, from pairs stored without proof, as a publication before this rule
+				// stored them: the change of daemon_proven alone in the holders by session leaves the
+				// revision, and the daemon's republication of the same pairs records its proof and
+				// leaves it too.
+				execInOneTransaction(t, rig.Database, issue, `update issue_role_session_holders set daemon_proven = false where issue_key = $1`)
+				requireRevision(t, issue, revision, "an update of daemon_proven alone in the holders by session")
 				if republished := stores(t, daemon, issue, first); republished != revision {
-					t.Errorf("the stored pairs again on the daemon's own token answered revision %d, want %d", republished, revision)
+					t.Errorf("the stored pairs again on the daemon's own token, over pairs stored without proof, answered revision %d, want %d", republished, revision)
+				}
+				if unproven := apitest.CountRows(t, rig.Database, `select count(*) from issue_role_session_holders where issue_key = $1 and not daemon_proven`, issue); unproven != 0 {
+					t.Errorf("after the daemon's republication %d holders by session hold no proof, want none: the republication records it", unproven)
 				}
 				testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, rig.Database, issue), first, true)
 			})
 
 			t.Run("an update that writes each pair as it was leaves it, and a PUT naming the revision read before it stores", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				revision := stores(t, shared, issue, first)
+				revision := stores(t, daemon, issue, first)
 				execInOneTransaction(t, rig.Database, issue, `update issue_role_session_holders set session = session, role = role where issue_key = $1`)
 				requireRevision(t, issue, revision, "an update that sets each pair to itself")
-				if next := stores(t, shared, issue, second, revision); next != revision+1 {
+				if next := stores(t, daemon, issue, second, revision); next != revision+1 {
 					t.Errorf("the PUT naming revision %d answered revision %d, want %d", revision, next, revision+1)
 				}
 			})
 
 			t.Run("a transaction that deletes the set and inserts one by statement moves it by one and is read back", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				revision := stores(t, shared, issue, first)
+				revision := stores(t, daemon, issue, first)
 				for step, replacement := range []struct {
 					what    string
 					holders []issues.IssueRoleHolderForTest
@@ -268,7 +274,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 
 			t.Run("an update in place of a pair's session or role, which no build writes, raises the stored revision by one", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				revision := stores(t, shared, issue, first)
+				revision := stores(t, daemon, issue, first)
 				for step, statement := range []string{
 					`update issue_role_session_holders set session = 'ses-raw' where issue_key = $1 and role = 'tester'`,
 					`update issue_role_session_holders set role = 'reviewer' where issue_key = $1 and role = 'tester'`,
@@ -282,22 +288,22 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 
 			t.Run("a clear and a repopulation of a surviving issue move it twice, and the issue keeps its row", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				revision := stores(t, shared, issue, first)
-				cleared := stores(t, shared, issue, []issues.IssueRoleHolderForTest{})
+				revision := stores(t, daemon, issue, first)
+				cleared := stores(t, daemon, issue, []issues.IssueRoleHolderForTest{})
 				if cleared != revision+1 {
 					t.Errorf("the clear answered revision %d, want %d", cleared, revision+1)
 				}
 				if row, held := storedRevisionRow(t, rig.Database, issue); !held || row != cleared {
 					t.Errorf("the cleared issue's revision row reads %d (held %t), want %d", row, held, cleared)
 				}
-				if again := stores(t, shared, issue, first); again != revision+2 {
+				if again := stores(t, daemon, issue, first); again != revision+2 {
 					t.Errorf("the repopulation answered revision %d, want %d", again, revision+2)
 				}
 			})
 
 			t.Run("a change of a claim, of works_step or of daemon_proven alone in the by-session set leaves it", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				revision := stores(t, shared, issue, first)
+				revision := stores(t, daemon, issue, first)
 				for _, statement := range []string{
 					`update issue_role_session_holders set claim = 'claim-of-another', works_step = true where issue_key = $1`,
 					`update issue_role_session_holders set claim = '', works_step = false where issue_key = $1`,
@@ -314,18 +320,18 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				if revision, pairs := read(t, issue); revision != 0 || !slices.Equal(pairs, inRoleOrder(first)) {
 					t.Errorf("a set stored before the migration reads revision %d with %v, want 0 with %v", revision, pairs, first)
 				}
-				if again := stores(t, shared, issue, first); again != 0 {
+				if again := stores(t, daemon, issue, first); again != 0 {
 					t.Errorf("the set stored before the migration, published again, answered revision %d, want 0", again)
 				}
-				if next := stores(t, shared, issue, second, 0); next != 1 {
+				if next := stores(t, daemon, issue, second, 0); next != 1 {
 					t.Errorf("the PUT naming revision 0 answered revision %d, want 1", next)
 				}
 			})
 
 			t.Run("a PUT naming another revision than the stored one answers 409 ROLE_HOLDERS_CHANGED and stores nothing", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				stores(t, shared, issue, first)
-				revision := stores(t, shared, issue, second, 1)
+				stores(t, daemon, issue, first)
+				revision := stores(t, daemon, issue, second, 1)
 				if revision != 2 {
 					t.Fatalf("the PUT naming the stored revision 1 answered revision %d, want 2", revision)
 				}
@@ -345,7 +351,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 					{"other pairs at revision 0", third, 0},
 				} {
 					t.Run(attempt.name, func(t *testing.T) {
-						apitest.RequireRefused(t, put(t, shared, issue, attempt.holders, attempt.expected), http.StatusConflict, "ROLE_HOLDERS_CHANGED")
+						apitest.RequireRefused(t, put(t, daemon, issue, attempt.holders, attempt.expected), http.StatusConflict, "ROLE_HOLDERS_CHANGED")
 					})
 				}
 				if after := apitest.ReadStoredRoleHolders(t, rig.Database, issue); !sameStoredRoleHolders(after, before) {
@@ -359,8 +365,8 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 
 			t.Run("a negative expected_revision is 400 INVALID_ROLE_HOLDER", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				revision := stores(t, shared, issue, first)
-				apitest.RequireRefused(t, put(t, shared, issue, second, -1), http.StatusBadRequest, "INVALID_ROLE_HOLDER")
+				revision := stores(t, daemon, issue, first)
+				apitest.RequireRefused(t, put(t, daemon, issue, second, -1), http.StatusBadRequest, "INVALID_ROLE_HOLDER")
 				if stored, pairs := read(t, issue); stored != revision || !slices.Equal(pairs, inRoleOrder(first)) {
 					t.Errorf("after the refusal %s reads revision %d with %v, want %d with %v", issue, stored, pairs, revision, first)
 				}
@@ -368,7 +374,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 
 			t.Run("of two PUTs at once that name one revision and each change the pairs, one stores and the other answers 409 ROLE_HOLDERS_CHANGED", func(t *testing.T) {
 				issue := rig.Issue(t, nil, "", "")
-				revision := stores(t, shared, issue, first)
+				revision := stores(t, daemon, issue, first)
 				apitest.AwaitNoSettlementOwed(t, rig.Database)
 				ctx := context.Background()
 				holding, err := rig.Database.Pool.Begin(ctx)
@@ -386,7 +392,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 					done.Add(1)
 					go func() {
 						defer done.Done()
-						answers[index] = put(t, shared, issue, set, revision)
+						answers[index] = put(t, daemon, issue, set, revision)
 					}()
 				}
 				type places struct{ AtLock, InMemory int }

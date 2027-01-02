@@ -4,7 +4,6 @@ package outbox
 
 import (
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,7 +26,7 @@ import (
 
 const recordOwner = "4c3b2a1d-5f6e-4b7a-9d8c-9f0e1a2b3c4d"
 
-func writeRecordedRun(t *testing.T, handler http.Handler) {
+func writeRecordedRun(t *testing.T, daemon recordDaemon) {
 	t.Helper()
 	start := time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 	step := func(more map[string]any) map[string]any {
@@ -41,15 +40,15 @@ func writeRecordedRun(t *testing.T, handler http.Handler) {
 	}
 	plan := "/api/v1/issues/" + recordIssueKey + "/plans/" + recordPlanID
 	run := "/api/v1/issues/" + recordIssueKey + "/steps/" + recordStepID
-	recordWrite(t, handler, plan, map[string]any{
+	recordWrite(t, daemon, plan, map[string]any{
 		"generation": 1, "source": "default",
 		"tasks": []map[string]any{{"id": "default", "steps": []string{"planner", "implementer", "tester", "reviewer"}}},
 	})
-	recordWrite(t, handler, run, step(map[string]any{"agent": "legion-tt-tt-1-tester", "started_at": start}))
-	recordWrite(t, handler, run, step(map[string]any{
+	recordWrite(t, daemon, run, step(map[string]any{"agent": "legion-tt-tt-1-tester", "started_at": start}))
+	recordWrite(t, daemon, run, step(map[string]any{
 		"result": "failed", "ended_at": start.Add(25 * time.Minute), "returned_to": 1, "model": "anthropic/claude-opus-5",
 	}))
-	recordWrite(t, handler, plan, map[string]any{
+	recordWrite(t, daemon, plan, map[string]any{
 		"generation": 1, "source": "owner", "artifact_id": recordOwner, "version": 2,
 		"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "tester"}}},
 	})
@@ -112,7 +111,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		recordIssueKey); err != nil {
 		t.Fatalf("claim %s: %v", recordIssueKey, err)
 	}
-	writeRecordedRun(t, answerRoute(t, database, broker))
+	writeRecordedRun(t, recordRoute(t, database, broker))
 	recorded := recordRowsOf(t, database, recordIssueKey)
 	wantTypes := []string{"plan.recorded", "step.recorded", "step.recorded", "plan.recorded"}
 	if len(recorded) != len(wantTypes) {

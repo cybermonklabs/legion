@@ -30,23 +30,47 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// authorizeStoredPlanEdit is the AuthorizeStoredSuccess hook of the v2 plan row. It asks a
+// credential that repeats a request under an Idempotency-Key what the handler asks a writer, as
+// the plan holds now: a positional plan (no tasks, no text edit) only from a credential that proves
+// the daemon session it names (provenRecordWriter), and a plan of tasks or an imported plan's text
+// edit only from a writer the issue's current plan selection admits (taskPlanWriter). It answers
+// the stored answer unchanged to a writer it admits.
 func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	input := core.V2Body[core.PlanRecordInput](r)
-	if input.PreviousVersion == nil {
+	if textEdit, taskForm := input.PlanForm(input.StoreTasks()); !textEdit && !taskForm {
+		if _, ok := s.provenRecordWriter(w, r, input.Actor, planRecordProof); !ok {
+			return nil, false
+		}
 		return stored, true
 	}
-	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return nil, false
-	}
-	key, tasks := r.PathValue("key"), input.StoreTasks()
-	_, taskForm := input.PlanForm(tasks)
-	if err := core.RequireTaskPlanVersion(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
-		s.WriteHandlerError(w, r, err)
+	if _, _, ok := s.taskPlanWriter(w, r, r.PathValue("key"), input); !ok {
 		return nil, false
 	}
 	return stored, true
+}
+
+// taskPlanWriter is the writer of a plan of tasks or of an imported plan's text edit on issue key,
+// with the issue's project: a writer the issue's current plan selection admits
+// (core.RequireTaskPlanVersion). It answers the refusal it meets, and ok is false after one.
+func (s *Server) taskPlanWriter(w http.ResponseWriter, r *http.Request, key string, input core.PlanRecordInput) (writer core.IssueWriter, project string, ok bool) {
+	project, err := issues.ProjectOf(r.Context(), s.Deps.Store.Pool, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return core.IssueWriter{}, "", false
+	}
+	writer, err = s.RequestWriter(r, input.Actor)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return core.IssueWriter{}, "", false
+	}
+	tasks := input.StoreTasks()
+	_, taskForm := input.PlanForm(tasks)
+	if err := core.RequireTaskPlanVersion(r.Context(), s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return core.IssueWriter{}, "", false
+	}
+	return writer, project, true
 }
 
 func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string, writer model.Actor) ([]model.Event, error) {
@@ -156,20 +180,12 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	}
 	graphWrite := false
 	if taskForm || textEdit {
+		var ok bool
+		writer, project, ok = s.taskPlanWriter(w, r, key, input)
+		if !ok {
+			return
+		}
 		var err error
-		if project, err = issues.ProjectOf(ctx, s.Deps.Store.Pool, key); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		writer, err = s.RequestWriter(r, input.Actor)
-		if err != nil {
-			s.WriteAuthenticationError(w, r, err)
-			return
-		}
-		if err := core.RequireTaskPlanVersion(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		holder, err = core.ReadTaskPlanHolder(ctx, s.Deps.Store.Pool, key)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -213,7 +229,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks)
 	} else if !textEdit {
 		var ok bool
-		actor, ok = s.RequireActor(w, r, input.Actor)
+		actor, ok = s.provenRecordWriter(w, r, input.Actor, planRecordProof)
 		if !ok {
 			return
 		}

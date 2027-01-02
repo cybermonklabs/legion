@@ -65,7 +65,7 @@ func deadlineResults(t *testing.T, handler http.Handler, issue, path string) api
 	return read
 }
 
-func latencyResults(t *testing.T, handler http.Handler, issue, check string, count int) ([]string, []string) {
+func latencyResults(t *testing.T, handler *testserver.DaemonStepHandler, issue, check string, count int) ([]string, []string) {
 	t.Helper()
 	var commits, ids []string
 	for index := range count {
@@ -141,7 +141,7 @@ func TestAResultsReadStoresAPullRequestOnceHoweverManyCommitsNameIt(t *testing.T
 	t.Parallel()
 	standIn := testserver.NewReadThroughStandIn(t, parityRepo)
 	statements := &apitest.StatementCounter{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	handler, database, _, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{
 		App: &auth.AppConfig{ClientID: "Iv1.test", PEM: standIn.Pem}, GithubAPIBase: standIn.Upstream, Tracer: statements,
 	})
 	issue, commits, ids := cutShortIssue(t, handler, served, "NAMED")
@@ -185,7 +185,7 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 		t.Run(fmt.Sprintf("branch=%t", branch), func(t *testing.T) {
 			t.Parallel()
 			held, arrived, free := heldFetches(t)
-			var handler http.Handler
+			var handler *testserver.DaemonStepHandler
 			var database *store.Store
 			var served *api.ServerForTest
 			var github *apitest.CommitPullsFake

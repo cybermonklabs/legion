@@ -1,0 +1,5 @@
+kind: Fixed
+body: Require proof for daemon writes of step evidence, plans, role holders and attestations. Protect pull-request fields on proven daemon runs.
+time: 2026-12-21T11:08:38.053892617Z
+custom:
+    Issue: pr11599

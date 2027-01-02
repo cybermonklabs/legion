@@ -344,6 +344,7 @@ bun_build(
         "e2e/testdata/quoted-metadata-neutral.json",
         "e2e/verification-results.sh",
         "e2e/verification-results.ts",
+        "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/dispatch:verification_results_proof",
         "//scripts/e2e/lib:dispatch-results-rig.ts",
@@ -366,6 +367,7 @@ bun_build(
         data = [
             ":verification_results_bundle",
             "//:bazel_pins",
+            "//packages/dispatch:e2e/fake-broker-account-token",
             "//packages/dispatch:e2e/fake-listener-account-token",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
             "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
@@ -963,6 +965,7 @@ bun_test(
     bun_args = ["scripts/e2e/results-many-heads-receipts.test.ts"],
     data = [
         ":e2e_files",
+        "//packages/cipher-client:srcs",
         "//packages/dispatch:fake_github_ids",
         "//packages/dispatch:pg_url",
         "//packages/test-fixtures:srcs",

@@ -79,7 +79,7 @@ func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectA
 	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, "")
 	observe(parent.Issue, intermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
 	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
-	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.IntegrationCommit)
+	testserver.RecordAfterMerge(t, child.StepHandler(t), child.Issue, check, "tester", "pass", apitest.IntegrationCommit)
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
 
 	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
@@ -123,11 +123,11 @@ func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectA
 		}
 	}
 	provenArchitect(t)
-	offMain := testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "fail", apitest.IntegrationCommit)
+	offMain := testserver.RecordAfterMerge(t, child.StepHandler(t), child.Issue, check, "tester", "fail", apitest.IntegrationCommit)
 	if sent, open := notices(t, offMain), defects(t); len(sent) != 0 || len(open) != 0 {
 		t.Fatalf("control: a failure at the merging pull's head, off main, sent %v and holds the defects %v open, want neither", sent, open)
 	}
-	failed := testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "fail", apitest.MergeCommit)
+	failed := testserver.RecordAfterMerge(t, child.StepHandler(t), child.Issue, check, "tester", "fail", apitest.MergeCommit)
 	provenArchitect(t)
 	told := func(t *testing.T, when string) {
 		t.Helper()
@@ -147,7 +147,7 @@ func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectA
 		t.Fatalf("the child closed with its defect %s open: %s", failed, refused.Body.String())
 	}
 	told(t, "after a refused close")
-	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
+	testserver.RecordAfterMerge(t, child.StepHandler(t), child.Issue, check, "tester", "pass", apitest.MergeCommit)
 	told(t, "after a later pass at the merge")
 	childTasks = append(childTasks, apitest.CloseTask("fix", map[string]any{"merges": false, "fixes_defect": failed}))
 	apitest.WantStatus(t, "plan the fix of the failure at the merge", child.PutPlan(t, uuid.NewString(), map[string]any{"tasks": childTasks}), http.StatusOK)

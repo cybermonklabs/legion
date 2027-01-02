@@ -77,7 +77,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		})))
 	options.CiRecords = f
 	options.StagedCI = true
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, deps, served := testserver.NewStepTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "CIREC", repo, "Record tests when the named job did not run")
 	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -298,7 +298,7 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	state := cirecord.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true}
 	state.SettledHash = state.Hash()
 	f.Set(state, true, nil)
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 	issue := testserver.IssueInRepository(t, handler, "CIREADY", repo, "Record a result once the listener verifies job absence")
 	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -349,7 +349,7 @@ func TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository(t *testing
 	state := cirecord.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true}
 	state.SettledHash = state.Hash()
 	f.Set(state, true, nil)
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 	issue := testserver.IssueInRepository(t, handler, "CIREWORD", repo, "Reword a check while writing a result")
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 	const controls = `negative_control="Make the fixture fail."`
@@ -397,7 +397,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			f := &apitest.ListenerBridgeFixture{}
 			absent := settledBridgeFixture("")
 			f.Set(absent, true, nil)
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			handler, database, deps, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIEVICT", repo, "Keep CI authority after an old head leaves the bucket")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -513,7 +513,7 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 	f := &apitest.ListenerBridgeFixture{}
 	absent := settledBridgeFixture("")
 	f.Set(absent, true, nil)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+	handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 	issue := testserver.IssueInRepository(t, handler, "CIWORDS", repo, "Keep CI authority through a branch-only edit")
 	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
 		Repo: repo, Number: 70, HeadRef: partRef, HeadSHA: apitest.HeadCommit, BaseRef: "main",
@@ -579,7 +579,7 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 			t.Parallel()
 			f := &apitest.ListenerBridgeFixture{}
 			f.Set(settledBridgeFixture(""), true, nil)
-			handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIFRESH", repo, "Fresh CI authority includes unseen historical versions")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 			if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`, repo, 70, partRef); err != nil {
@@ -685,7 +685,7 @@ func testCIRunLeavesTheAgentResultInCharge(t *testing.T, repo string) {
 		legacyBridgeRun(apitest.HeadCommit, apitest.CompletedRun(23, "ci", "success")))
 	options.CiRecords = f
 	options.StagedCI = true
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, deps, served := testserver.NewStepTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "CIROLLUP", repo, "Record the check's own result when the whole-suite job ran")
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -806,7 +806,7 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 			const repo = "acme/widgets"
 			listener := &apitest.ListenerBridgeFixture{}
 			listener.Set(settledBridgeFixture(""), true, nil)
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
+			handler, database, deps, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIRO", repo, "Read-only access must not supersede a stored result")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -897,7 +897,7 @@ func TestCIAtAMergedHeadReadsUnreadOnceTheListenersRecordExpired(t *testing.T) {
 			const repo = "acme/widgets"
 			f := &apitest.ListenerBridgeFixture{}
 			f.Set(settledBridgeFixture(""), true, nil)
-			handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIMERGE", repo, "Judge a final merged head after CI retention expires")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -945,7 +945,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 		})))
 	options.CiRecords = f
 	options.StagedCI = true
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, deps, served := testserver.NewStepTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "CISHARE", repo, "Read every pull request that held the commit")
 	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 	apitest.WriteHeadOf(t, database, repo, 71, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
@@ -1168,7 +1168,7 @@ func TestLegacyListedRunSupersedesAnAbsentJobResult(t *testing.T) {
 				func(string, string) (int, string) { return http.StatusOK, "diverged" },
 				legacyBridgeRun(apitest.HeadCommit, run(2, "other", "success"), listed))
 			options.CiRecords, options.StagedCI = f, true
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+			handler, database, deps, served := testserver.NewStepTestServer(t, options)
 			workflows := map[string]string{}
 			if row.workflow != "" {
 				workflows[listedName] = apitest.CiWorkflowPath

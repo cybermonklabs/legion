@@ -146,7 +146,7 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 						verdict = "fail"
 					}
 					recorded := apitest.DecodeBody[struct{ Result struct{ ID string } }](t,
-						apitest.WantStatus(t, "record the result", testserver.RecordResult(t, rig.Handler, rig.Issue,
+						apitest.WantStatus(t, "record the result", testserver.RecordResult(t, rig.StepHandler(t), rig.Issue,
 							apitest.ResultBody("k1", verdict, result, nil)), http.StatusCreated))
 					if recorded.Result.ID == "" {
 						t.Fatal("the recorded check has no result ID")
@@ -263,7 +263,7 @@ func TestAnIssueWithManyMergesAsksGitHubOnlyAboutItsTasksMerge(t *testing.T) {
 
 	rig.Record(t, "k1", "fail", earlier)
 	recorded := apitest.DecodeBody[struct{ Result struct{ ID string } }](t,
-		apitest.WantStatus(t, "record the later failure", testserver.RecordResult(t, rig.Handler, rig.Issue,
+		apitest.WantStatus(t, "record the later failure", testserver.RecordResult(t, rig.StepHandler(t), rig.Issue,
 			apitest.ResultBody("k1", "fail", later, nil)), http.StatusCreated))
 	if recorded.Result.ID == "" {
 		t.Fatal("the later failure has no result ID")
@@ -307,7 +307,7 @@ func TestAVerifiedCloseReadsAgainForAMergeItsReadDidNotCover(t *testing.T) {
 	rig.ProtectedMerge(t, 70)
 	rig.Record(t, "k1", "pass", apitest.MergeCommit)
 	recorded := apitest.DecodeBody[struct{ Result struct{ ID string } }](t,
-		apitest.WantStatus(t, "record the later failure", testserver.RecordResult(t, rig.Handler, rig.Issue,
+		apitest.WantStatus(t, "record the later failure", testserver.RecordResult(t, rig.StepHandler(t), rig.Issue,
 			apitest.ResultBody("k1", "fail", later, nil)), http.StatusCreated))
 
 	closes := issuekit.Of(rig.Served.Server)

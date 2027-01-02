@@ -20,7 +20,7 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 		bound   = 20
 		project = "RESPA"
 	)
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: bound})
+	handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: bound})
 	parent := apitest.CreateInteractionIssue(t, handler, project, "Parent with unindexed approval", "A spec\n")
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + parent.Key

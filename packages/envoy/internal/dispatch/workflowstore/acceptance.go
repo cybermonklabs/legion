@@ -39,21 +39,7 @@ func AcceptanceSteps(ctx context.Context, q store.Queryer, issue string) ([]Step
 	if err != nil || plan == nil {
 		return nil, err
 	}
-	type place struct {
-		task string
-		step int
-	}
-	var acceptance []StepRead
-	positions := map[place]int{}
-	for _, task := range plan.Tasks {
-		for index, name := range task.Steps {
-			if name == "acceptance:owner" {
-				positions[place{task.ID, index + 1}] = len(acceptance)
-				acceptance = append(acceptance, StepRead{Step: Step{Task: task.ID, Place: index + 1,
-					Generation: plan.Generation, Kind: StepKindStep, Role: RoleAcceptance}})
-			}
-		}
-	}
+	acceptance := plannedAcceptance(plan)
 	if len(acceptance) == 0 {
 		return nil, nil
 	}
@@ -61,14 +47,46 @@ func AcceptanceSteps(ctx context.Context, q store.Queryer, issue string) ([]Step
 	if err != nil {
 		return nil, err
 	}
+	fillAcceptanceSlots(acceptance, steps, Step.madeByDaemonSession)
+	return acceptance, nil
+}
+
+func plannedAcceptance(plan *Plan) []StepRead {
+	if plan == nil {
+		return nil
+	}
+	var acceptance []StepRead
+	for _, task := range plan.Tasks {
+		for index, name := range task.Steps {
+			if name == "acceptance:owner" {
+				acceptance = append(acceptance, StepRead{Step: Step{Task: task.ID, Place: index + 1,
+					Generation: plan.Generation, Kind: StepKindStep, Role: RoleAcceptance}})
+			}
+		}
+	}
+	return acceptance
+}
+
+func fillAcceptanceSlots(acceptance, steps []StepRead, matchesDaemon func(Step) bool) {
+	if len(acceptance) == 0 {
+		return
+	}
+	generation := acceptance[0].Generation
+	type place struct {
+		task string
+		step int
+	}
+	positions := make(map[place]int, len(acceptance))
+	for i := range acceptance {
+		positions[place{acceptance[i].Task, acceptance[i].Place}] = i
+	}
 	for i := range steps {
 		step := &steps[i]
-		if step.Generation != plan.Generation || step.Kind != StepKindStep || step.Role != RoleAcceptance || !step.madeByDaemonSession() {
+		if step.Generation != generation || step.Kind != StepKindStep || step.Role != RoleAcceptance || !matchesDaemon(step.Step) {
 			continue
 		}
 		if index, held := positions[place{step.Task, step.Place}]; held {
 			acceptance[index] = *step
 		}
 	}
-	return acceptance, nil
 }

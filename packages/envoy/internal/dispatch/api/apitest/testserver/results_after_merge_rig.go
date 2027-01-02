@@ -20,7 +20,7 @@ import (
 )
 
 type AfterMergeRig struct {
-	Handler  http.Handler
+	Handler  *DaemonStepHandler
 	Database *store.Store
 	Served   *api.ServerForTest
 	Github   *apitest.AfterMergeGitHub
@@ -35,7 +35,7 @@ func NewAfterMergeRig(t *testing.T) *AfterMergeRig {
 func NewAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSource) *AfterMergeRig {
 	t.Helper()
 	options, github := AfterMergeGitHubOptions(t, source)
-	handler, database, deps, served := NewRegisteredTestServer(t, options)
+	handler, database, deps, served := NewStepTestServer(t, options)
 	if source != nil && deps.GitHub != nil {
 		t.Fatal("the results token source enabled the App client")
 	}
@@ -105,7 +105,7 @@ func (r *AfterMergeRig) Read(t *testing.T, issue string) map[string]apitest.Afte
 	return apitest.ReadAfterMerge(t, r.Handler, issue)
 }
 
-func RecordAfterMerge(t *testing.T, handler http.Handler, issue, check, role, verdict, commit string) string {
+func RecordAfterMerge(t *testing.T, handler apitest.ProvenDaemon, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	fields := map[string]any{"role": role}
 	if verdict == "fail" {

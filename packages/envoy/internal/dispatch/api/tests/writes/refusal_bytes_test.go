@@ -611,7 +611,7 @@ func apiLinkedReadRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = io.WriteString(w, `{"message":"Server Error"}`)
 	})
-	linked, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	linked, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{
 		GithubTestOptions: apitest.GithubTestOptions{
 			App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: apitest.FixtureAppPEM(t)},
 			GithubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP}),

@@ -1,0 +1,5 @@
+kind: Added
+body: Start one read-only daemon proof census per Dispatch process with DISPATCH_DAEMON_PROOF_CENSUS or the daemonProofCensusRun component input. The census reports open pull requests that would lose acceptance or Legion classification. An unread inventory does not count as zero impact. Empty by default.
+time: 2026-12-21T17:24:50.978809502Z
+custom:
+    Issue: pr11599

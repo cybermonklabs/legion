@@ -42,7 +42,7 @@ func identifierForms(value string) []string {
 // parser still refuses an interior CR. A fix_check keeps its exact bytes and set-once rule.
 func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	projects := 0
 	issue := func(t *testing.T) string {
 		t.Helper()

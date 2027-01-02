@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -29,6 +30,13 @@ import (
 
 func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) http.Handler {
 	t.Helper()
+	return apiRoute(t, database, broker, nil)
+}
+
+// apiRoute is answerRoute whose API also takes the secrets broker's access tokens that
+// brokerTokens verifies; nil takes none, as a Dispatch with no broker configured.
+func apiRoute(t *testing.T, database *store.Store, broker *events.Broker, brokerTokens *ciphertoken.Verifier) http.Handler {
+	t.Helper()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
@@ -42,7 +50,7 @@ func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) htt
 	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store: database, Identity: identity.HeaderIdentity{People: people},
-		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
+		AgentTokens: tokens, BrokerTokens: brokerTokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
 	})
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)

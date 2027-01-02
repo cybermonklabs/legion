@@ -27,6 +27,14 @@ func StepIdentity(actor map[string]any) map[string]any {
 	}
 }
 
+// AcceptanceBody is the assignee's passing acceptance step of acme/widgets#12, with no actor.
+func AcceptanceBody() map[string]any {
+	return map[string]any{
+		"task": "default", "step": 4, "kind": "step", "role": "acceptance", "generation": 1,
+		"result": "passed", "ended_at": StepEnd, "repo": "acme/widgets", "pull_request": 12,
+	}
+}
+
 func ImplementerStart(actor map[string]any) map[string]any {
 	body := StepIdentity(actor)
 	body["agent"] = "legion-leg-leg-1-implementer"
@@ -48,14 +56,14 @@ func WithFields(body map[string]any, more map[string]any) map[string]any {
 	return merged
 }
 
-func PutStep(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
+func PutStep(t *testing.T, daemon ProvenDaemon, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return SessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body)
+	return DaemonStepRequest(t, daemon, "/api/v1/issues/"+issue+"/steps/"+id, body)
 }
 
-func PutStepOK(t *testing.T, handler http.Handler, issue, id string, body any) model.StepRecord {
+func PutStepOK(t *testing.T, daemon ProvenDaemon, issue, id string, body any) model.StepRecord {
 	t.Helper()
-	response := PutStep(t, handler, issue, id, body)
+	response := PutStep(t, daemon, issue, id, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("write step %s of %s: status=%d body=%s, want 200", id, issue, response.Code, response.Body.String())
 	}
@@ -154,7 +162,7 @@ func StepRead(t *testing.T, handler http.Handler, issue, id string) model.StepRe
 	return steps[index]
 }
 
-func PutExperiment(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
+func PutExperiment(t *testing.T, daemon ProvenDaemon, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return SessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id+"/experiment", body)
+	return DaemonStepRequest(t, daemon, "/api/v1/issues/"+issue+"/steps/"+id+"/experiment", body)
 }

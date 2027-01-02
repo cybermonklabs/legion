@@ -124,6 +124,8 @@ type windowTestGitHub struct {
 	beforeQuery          func()
 	beforeQueue          func()
 	beforeList           func()
+	omitListPaging       bool
+	omitListNodes        bool
 	beforeQueueOf        func(ctx context.Context, repo string)
 	beforeDirect         func()
 	beforeDirectContext  func(context.Context)
@@ -382,6 +384,17 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				refused["stack"] = nil
 				nodes[0] = refused
 				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "stack"))
+			}
+			if state.omitListPaging {
+				if paging, _ := list["pageInfo"].(map[string]any); paging != nil {
+					delete(paging, "hasNextPage")
+				}
+			}
+			if state.omitListNodes {
+				delete(list, "nodes")
+			}
+			if strings.Contains(body.Query, "defaultBranchRef{target{oid}}") {
+				repository["defaultBranchRef"] = map[string]any{"target": map[string]any{"oid": strings.Repeat("b", 40)}}
 			}
 			data["repository"] = repository
 		case strings.Contains(body.Query, "node(id:$id)"):

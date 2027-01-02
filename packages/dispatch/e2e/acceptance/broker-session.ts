@@ -69,9 +69,18 @@ async function send(
   out: string,
   body: string | undefined
 ) {
+  const target = new URL(url);
+  if (
+    !["http:", "https:"].includes(target.protocol) ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname) ||
+    target.username !== "" ||
+    target.password !== ""
+  ) {
+    throw new Error("Fake broker tokens are only for loopback Dispatch harnesses");
+  }
   const key = JSON.parse(readFileSync(keyFile, "utf8")) as JsonWebKey;
   const token = readFileSync(tokenFile, "utf8").trim();
-  const response = await fetch(url, {
+  const response = await fetch(target, {
     body,
     headers: {
       Authorization: `DPoP ${token}`,
@@ -79,6 +88,7 @@ async function send(
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     method,
+    redirect: "manual",
   });
   writeFileSync(out, new Uint8Array(await response.arrayBuffer()));
   process.stdout.write(String(response.status));

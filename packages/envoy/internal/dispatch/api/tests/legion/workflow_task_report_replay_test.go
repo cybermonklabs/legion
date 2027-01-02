@@ -229,7 +229,7 @@ func TestCurrentAcceptanceWrongCommitIsInputButLateWrongCommitIsStale(t *testing
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "accept", "role": "acceptance"})
 	worker := f.Worker(t, "session-architect")
-	publication := testserver.RoleHolderPublication(f.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: worker.Token}})
+	publication := testserver.RoleHolderPublication(t, f.RouteTour, f.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: worker.Token}})
 	apitest.WantStatus(t, "assign the architect as the proven daemon",
 		f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon, publication.Body), http.StatusOK)
 	attempt := f.Take(t, "accept", f.Team)
@@ -254,7 +254,7 @@ func TestAnAcceptanceTaskLaunchesOnlyUnderItsIssuesOwnArchitect(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "accept", "role": "acceptance"})
 	own := f.Worker(t, "session-child-architect")
 	parent := f.Worker(t, "session-parent-architect")
-	publication := testserver.RoleHolderPublication(f.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: own.Token}})
+	publication := testserver.RoleHolderPublication(t, f.RouteTour, f.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: own.Token}})
 	apitest.WantStatus(t, "assign the issue's own architect as the proven daemon",
 		f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon, publication.Body), http.StatusOK)
 	attempt := f.Take(t, "accept", f.Team)

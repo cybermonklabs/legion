@@ -27,9 +27,9 @@ func pullRequestOfRecord(t *testing.T, raw json.RawMessage) string {
 	return string(members["repo"]) + " " + string(members["pull_request"])
 }
 
-func putStepAt(t *testing.T, handler http.Handler, version, issue, id string, body map[string]any) string {
+func putStepAt(t *testing.T, handler *testserver.DaemonStepHandler, version, issue, id string, body map[string]any) string {
 	t.Helper()
-	response := apitest.SessionRequest(t, handler, http.MethodPut, version+"/issues/"+issue+"/steps/"+id, body)
+	response := apitest.DaemonStepRequest(t, handler, version+"/issues/"+issue+"/steps/"+id, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("write step %s of %s at %s: status=%d body=%s, want 200", id, issue, version, response.Code, response.Body.String())
 	}
@@ -83,7 +83,7 @@ func TestTheStepRouteWritesItsPullRequestOnce(t *testing.T) {
 	pull12 := map[string]any{"repo": "acme/widgets", "pull_request": 12}
 	for _, version := range stepRouteVersions {
 		t.Run(version, func(t *testing.T) {
-			handler := testserver.NewTestHandler(t)
+			handler := testserver.NewStepTestHandler(t)
 			issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps on a pull request at "+version)
 			first, second, none := uuid.NewString(), uuid.NewString(), uuid.NewString()
 
@@ -123,7 +123,7 @@ func TestAStepWriteWithoutAPullRequestIsTakenAsBefore(t *testing.T) {
 	daemon := apitest.DaemonSessionOf("LEG")
 	for _, version := range stepRouteVersions {
 		t.Run(version, func(t *testing.T) {
-			handler := testserver.NewTestHandler(t)
+			handler := testserver.NewStepTestHandler(t)
 			issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps of an older daemon at "+version)
 			id := uuid.NewString()
 			if got := putStepAt(t, handler, version, issue, id, apitest.ImplementerStart(daemon)); got != "null null" {
@@ -149,7 +149,7 @@ func TestAStepWriteWithoutAPullRequestIsTakenAsBefore(t *testing.T) {
 func TestAV2StepWriteThatAddsAPullRequestIsAChange(t *testing.T) {
 	t.Parallel()
 	daemon := apitest.DaemonSessionOf("LEG")
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A run that learns its pull request")
 	id := uuid.NewString()
 	putStepAt(t, handler, "/api/v2", issue, id, apitest.ImplementerStart(daemon))
@@ -169,7 +169,7 @@ func TestAStepWriteRefusesAPullRequestOutsideItsForm(t *testing.T) {
 	daemon := apitest.DaemonSessionOf("LEG")
 	for _, version := range stepRouteVersions {
 		t.Run(version, func(t *testing.T) {
-			handler := testserver.NewTestHandler(t)
+			handler := testserver.NewStepTestHandler(t)
 			issue := testserver.CreateTestIssue(t, handler, "LEG", "A run refused its pull request at "+version)
 			id := uuid.NewString()
 			putStepAt(t, handler, version, issue, id, apitest.ImplementerStart(daemon))
@@ -185,7 +185,7 @@ func TestAStepWriteRefusesAPullRequestOutsideItsForm(t *testing.T) {
 				{"a repo of three parts", map[string]any{"repo": "acme/widgets/extra", "pull_request": 12}},
 			} {
 				t.Run(row.name, func(t *testing.T) {
-					response := apitest.SessionRequest(t, handler, http.MethodPut, version+"/issues/"+issue+"/steps/"+id, apitest.WithFields(apitest.StepIdentity(daemon), row.body))
+					response := apitest.DaemonStepRequest(t, handler, version+"/issues/"+issue+"/steps/"+id, apitest.WithFields(apitest.StepIdentity(daemon), row.body))
 					apitest.RequireRefused(t, response, apicode.StepInput.Status(), apicode.StepInput.Name())
 				})
 			}

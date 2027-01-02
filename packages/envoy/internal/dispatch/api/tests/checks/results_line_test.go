@@ -54,7 +54,7 @@ func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 
 func TestRecordedLineKeepsReferencesAndMasksCredentials(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	token := credentialstest.SecretOf("a GitHub token")
@@ -80,7 +80,7 @@ func TestRecordedLineKeepsReferencesAndMasksCredentials(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAResultLineKeepsServedAndFormerHosts(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{
 		ServedOrigins: []string{"https://b.example.test"}, FormerOrigins: []string{"https://old.example.test"},
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
@@ -110,7 +110,7 @@ func TestAResultLineKeepsServedAndFormerHosts(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	apitest.CreateTestProject(t, handler, "ACME")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
@@ -131,7 +131,7 @@ func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 
 func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	target := "/api/v1/issues/" + issue.Key + "/results/dry-run"

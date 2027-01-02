@@ -1709,7 +1709,7 @@ func TestVerifiedCloseRefusesACurrentIntermediateMerge(t *testing.T) {
 	rig.ApproveVerification(t, apitest.CiCheckBlock("production", `when="after_merge"`))
 	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 70, apitest.HeadCommit, rig.Issue, "maintenance", apitest.BaseMergeCommit)
 	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, 70)
-	result := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "production", "tester", "pass", apitest.BaseMergeCommit)
+	result := testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, "production", "tester", "pass", apitest.BaseMergeCommit)
 	read := testserver.ReadChecksV2(t, rig.Handler, rig.Issue)
 	current := apitest.StandsAt(t, read, "production", result, "the recorded intermediate merge", model.CommitAtBasis, false)
 	if current.Basis == nil || current.Basis.Branch != "maintenance" {
@@ -2324,7 +2324,7 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 	j := newChildJoinedMerge(t, testserver.NewCloseRig(t, "VCLCJ"))
 	child := j.child
 	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
-	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.IntegrationCommit)
+	testserver.RecordAfterMerge(t, child.StepHandler(t), child.Issue, check, "tester", "pass", apitest.IntegrationCommit)
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
 
 	j.observe(t, j.terminalIssue, j.terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
@@ -2333,7 +2333,7 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 	apitest.WantBases(t, "the child's check uses the terminal pull's protected merge", apitest.ReadAfterMerge(t, child.Handler, child.Issue)["d1"],
 		apitest.BranchBasis("main", apitest.MergeCommit))
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
-	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
+	testserver.RecordAfterMerge(t, child.StepHandler(t), child.Issue, check, "tester", "pass", apitest.MergeCommit)
 	request := uuid.NewString()
 	testserver.WantClosed(t, child.Close(t, child.Daemon, request, child.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := child.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
@@ -2355,7 +2355,7 @@ func TestAChildCheckOfAParentsJoinedMergeComparesNothingWithNoGitHubReader(t *te
 	}
 	j.observe(t, j.terminalIssue, j.terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
 	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
-	pass := testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
+	pass := testserver.RecordAfterMerge(t, child.StepHandler(t), child.Issue, check, "tester", "pass", apitest.MergeCommit)
 	for _, read := range []struct {
 		route   string
 		results apitest.IssueResults

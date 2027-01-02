@@ -70,7 +70,7 @@ func checksByBlockID(t *testing.T, handler http.Handler, target, list string) ma
 // out pass_stands; /api/v2 answers no as_of.
 func TestEachCheckOfTheResultsAnswerNamesItsOwnersRepository(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	parent := testserver.IssueInRepository(t, handler, "ROWN", "acme/widgets", "The parent names no repository").Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent, "verification.md", ownerRepoParentChecks)
 	child := apitest.CreatedIssue(t, "create the child", apitest.CreateIssueUnder(t, handler, "ROWN", "The child names its own repository", parent,

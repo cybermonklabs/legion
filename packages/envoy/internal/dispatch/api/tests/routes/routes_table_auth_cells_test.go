@@ -23,6 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// daemonRecordProofMounts are the daemon record writes whose handlers take the record only from a
+// credential that proves the daemon's session (requireDaemonRecordProof), so the shared token naming
+// the daemon, which the routes' rules admit, is refused 403 STEP_WRITER there.
+var daemonRecordProofMounts = []string{"PUT /api/v1/issues/{key}/steps/{id}", "PUT /api/v2/issues/{key}/steps/{id}",
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set", "PUT /api/v2/issues/{key}/steps/{id}/commit-set",
+	"PUT /api/v1/issues/{key}/steps/{id}/experiment", "PUT /api/v2/issues/{key}/steps/{id}/experiment",
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+	"PUT /api/v1/issues/{key}/plans/{id}", "PUT /api/v2/issues/{key}/plans/{id}"}
+
 // Every row's caller rule is checked against what the server does to an anonymous request, a
 // person's sign-in cookie, the deployment's shared bearer token and a person's own tokens, so
 // neither the declaration nor GET /api/v1 can describe a route the server refuses (or admits)
@@ -48,14 +59,21 @@ import (
 //     router test hold it to refuse.
 //   - callerBearer refuses the cookie with its route's code and admits the shared token.
 //   - callerLegionDaemon and callerRoleHolderDaemon refuse the cookie and each of the person's
-//     tokens with their code, since each holds person, and admit the shared token, which acts for
-//     no person, naming in its body the daemon of the path's project. They refuse the shared token
-//     naming another session with their code, on TEST-1, a key of no issue, before any handler
-//     reads the issue.
+//     tokens with their code, since each holds person. They admit the shared token, which acts for
+//     no person, naming in its body the daemon of the path's project, except on a route whose
+//     handler takes a daemon record only from a credential that proves the daemon's session
+//     (daemonRecordProofMounts, whose refusal callerHandlerChecks holds): there they admit a broker
+//     token that proves the daemon of the path's project, which its body names. They refuse the
+//     shared token naming another session with their code, on TEST-1, a key of no issue, before
+//     any handler reads the issue.
 //   - callerStepWriter admits the cookie and each of the person's tokens, whose write the
 //     transaction holds to the issue's assignee once it reads the issue, which no probe reaches:
-//     the walk's TEST-1 is no issue. It admits the shared token naming the daemon of the path's
-//     project and refuses the shared token naming another session with its code.
+//     the walk's TEST-1 is no issue. It admits a broker token that proves the daemon of the path's
+//     project, which its body names, and refuses the shared token naming another session with its
+//     code.
+//   - callerIssuePlan answers a plan of the path's issue: the shared token naming the issue's
+//     daemon is refused 403 STEP_WRITER, since it proves no session, and a broker token that
+//     proves that daemon writes it.
 //   - callerProjectDaemon refuses the cookie with its code. The person's tokens and the shared
 //     token, also where its body names the daemon of the path's project, prove no session, and the
 //     route's body names no writer, so each is answered 400 ACTOR_KIND before the rule judges it,
@@ -145,6 +163,14 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	signed := testserver.NewBrokerCaller(t)
 	provenDaemon := authProbe{name: "broker-proven daemon of AUTH", brokerToken: "route-auth-daemon"}
 	broker.Says(provenDaemon.brokerToken, testserver.LiveDaemonTokenOf(signed.Jkt, "AUTH"))
+	provenPathDaemon := authProbe{name: "broker-proven daemon of the path's project", brokerToken: "route-auth-path-daemon", session: core.LegionDaemonSessionOfForTest("TEST-1")}
+	broker.Says(provenPathDaemon.brokerToken, testserver.LiveDaemonTokenOf(signed.Jkt, "TEST"))
+	issueDaemon := func(route core.ApiRouteForTest) authProbe {
+		if slices.Contains(daemonRecordProofMounts, route.Method+" "+route.Pattern) {
+			return provenPathDaemon
+		}
+		return daemon
+	}
 	provenWorker := authProbe{name: "broker-proven worker of AUTH", brokerToken: "route-auth-worker"}
 	worker := apitest.LiveNamedToken(signed.Jkt)
 	worker.Session, worker.Projects = "ses_route_auth_work01", []string{"AUTH"}
@@ -265,9 +291,9 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-				expectAdmitted(t, route, daemon)
+				expectAdmitted(t, route, issueDaemon(route))
 			case core.CallerStepWriterForTest:
-				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, daemon} {
+				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, issueDaemon(route)} {
 					expectAdmitted(t, route, caller)
 				}
 				expectRefusedWith(t, route, bearer, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
@@ -292,14 +318,15 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 				wrongActor := strings.Replace(positional, "legion-daemon:AUTH", "s2", 1)
 				expectPolicyAnswer(t, route, bearer, wrongActor, http.StatusForbidden, apicode.StepWriter)
-				expectPolicyAnswer(t, route, bearer, positional, http.StatusOK, apicode.Code{})
+				expectPolicyAnswer(t, route, bearer, positional, http.StatusForbidden, apicode.StepWriter)
+				expectPolicyAnswer(t, route, provenDaemon, positional, http.StatusOK, apicode.Code{})
 				expectPolicyAnswer(t, route, bearer, task, http.StatusForbidden, apicode.StepWriter)
 				expectPolicyAnswer(t, route, bearer, taskWithoutRole, http.StatusForbidden, apicode.StepWriter)
 				expectPolicyAnswer(t, route, provenDaemon, taskWithoutRole, http.StatusBadRequest, apicode.PlanInput)
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
-				expectAdmitted(t, route, daemon)
+				expectAdmitted(t, route, issueDaemon(route))
 			case core.CallerTaskExecutionDaemonForTest:
 				const body = `{"binding_id":"00000000-0000-0000-0000-000000000003","team_run":"00000000-0000-0000-0000-000000000004","execution_model":"probe"}`
 				expectPolicyAnswer(t, route, anonymous, body, http.StatusUnauthorized, apicode.NoIdentity)

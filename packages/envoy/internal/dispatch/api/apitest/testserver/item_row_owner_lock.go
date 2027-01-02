@@ -28,6 +28,11 @@ type ItemRowFixture struct {
 func NewItemRowFixture(t *testing.T, options TestServerOptions, title, spec string) ItemRowFixture {
 	t.Helper()
 	handler, database, deps, served := NewRegisteredTestServer(t, options)
+	return SeedItemRowFixture(t, handler, database, deps, served, title, spec)
+}
+
+func SeedItemRowFixture(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest, title, spec string) ItemRowFixture {
+	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "LOCK", title, spec)
 	return ItemRowFixture{
 		Handler:    handler,

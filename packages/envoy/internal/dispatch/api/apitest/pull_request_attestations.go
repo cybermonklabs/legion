@@ -26,9 +26,9 @@ func ListedAttestations(t *testing.T, handler http.Handler, issue string) []mode
 	return DecodeBody[model.IssueAttestations](t, got).Attestations
 }
 
-func NamedAttestation(t *testing.T, handler http.Handler, prefix, issue, pair string, body map[string]any) *httptest.ResponseRecorder {
+func NamedAttestation(t *testing.T, daemon ProvenDaemon, prefix, issue, pair string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return SessionRequest(t, handler, http.MethodPut, NamedAttestationPath(prefix, issue, pair), body)
+	return DaemonStepRequest(t, daemon, NamedAttestationPath(prefix, issue, pair), body)
 }
 
 func RequireAttestationResponse(t *testing.T, got *httptest.ResponseRecorder) model.AttestationRecord {

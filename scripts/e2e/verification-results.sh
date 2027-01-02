@@ -11,7 +11,7 @@ if [ "${1:-}" = --bundle ]; then
   mkdir -p "$out/testdata"
   bun build --target=bun --format=esm --entry-naming='[name].[ext]' --outdir="$out" \
     scripts/e2e/verification-results.ts \
-    packages/dispatch/e2e/fake-envoy.ts packages/dispatch/e2e/fake-github.ts
+    packages/dispatch/e2e/fake-envoy.ts packages/dispatch/e2e/fake-github.ts packages/dispatch/e2e/fake-broker.ts
   cp -- scripts/e2e/testdata/quoted-metadata-neutral.json "$out/testdata/"
   cp -R -- packages/dispatch/e2e/testdata/github-provider "$out/testdata/"
   exit
@@ -62,15 +62,18 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   driver=$bundle/verification-results.js
   fake_envoy=$bundle/fake-envoy.js
   fake_github=$bundle/fake-github.js
+  dispatch_broker_program=$bundle/fake-broker.js
   [ -x "$nats_bin" ] || fail "the declared natsd is not executable"
 fi
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | AGENT_SECRETS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
 
 work=''
 nats_pid=''
@@ -87,6 +90,7 @@ cleanup() {
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
+  stop_pid "$dispatch_broker_pid"
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"
@@ -155,6 +159,13 @@ begin reset-database
 empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 pass
 
+begin broker
+if [ -n "${TEST_SRCDIR:-}" ]; then
+  bun_bin=$(command -v bun) || fail "the Bazel proof's tools put no bun on PATH"
+fi
+dispatch_broker_start
+pass
+
 begin nats
 start_event_bus "$nats_bin" "$work/nats-store"
 note "JetStream on $nats_url"
@@ -214,10 +225,12 @@ verification_settings=(
 if [ -z "$dispatch_port" ]; then
   setting_flags "${verification_settings[@]}"
   start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
-    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
+    env "${dispatch_broker_dispatch_env[@]}" "$dispatch_bin"
 else
   start_with_settings dispatch "${verification_settings[@]}" \
-    DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" -- "$dispatch_bin"
+    DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" -- \
+    env "${dispatch_broker_dispatch_env[@]}" "$dispatch_bin"
 fi
 dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
@@ -231,7 +244,8 @@ VERIFICATION_RESULTS_E2E_AGENT_TOKEN=$agent_token \
   VERIFICATION_RESULTS_E2E_CASES=$cases \
   VERIFICATION_RESULTS_E2E_DATABASE_URL=$database_url \
   VERIFICATION_RESULTS_E2E_DISPATCH_CLI=$dispatch_cli \
-  bun "$driver" "$dispatch_url" "$nats_url" "$github_url" ||
+  env "${dispatch_broker_daemon_env[@]}" \
+    bun "$driver" "$dispatch_url" "$nats_url" "$github_url" ||
   status=$?
 kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the run; see $work/logs/dispatch.log"
 case "$status" in

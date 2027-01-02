@@ -3,8 +3,6 @@
 package apitest
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -15,7 +13,7 @@ const (
 var HeadRuleVerification = CiCheckBlock("k1", `negative_control="A build whose server does not build."`)
 
 type HeadRuleRig struct {
-	Handler  http.Handler
+	Handler  ProvenDaemon
 	Database *store.Store
 	Issue    string
 }

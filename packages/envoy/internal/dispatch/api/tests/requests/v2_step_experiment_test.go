@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,7 +20,7 @@ import (
 
 func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of an experiment")
 	other := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "A run of another issue", "force": true}, "alice").Key
 	daemon := apitest.DaemonSessionOf("LEG")
@@ -43,11 +44,11 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	}
 
 	for key, id := range map[string]string{issue: run, other: elsewhere} {
-		if started := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+key+"/steps/"+id, apitest.ImplementerStart(daemon)); started.Code != http.StatusOK {
+		if started := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+key+"/steps/"+id, apitest.ImplementerStart(daemon)); started.Code != http.StatusOK {
 			t.Fatalf("start the run %s of %s on /api/v2: status=%d body=%s, want 200", id, key, started.Code, started.Body.String())
 		}
 	}
-	written := apitest.SessionRequest(t, handler, http.MethodPut, experimentOf(issue, run), pair("planning", "b"))
+	written := apitest.DaemonStepRequest(t, handler, experimentOf(issue, run), pair("planning", "b"))
 	if written.Code != http.StatusOK {
 		t.Fatalf("write the variant of %s on /api/v2: status=%d body=%s, want 200", run, written.Code, written.Body.String())
 	}
@@ -71,7 +72,7 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	requireTheRun("after the write")
 
 	for _, again := range []struct{ name, variant string }{{"the same pair again", "b"}, {"a second variant", "a"}} {
-		response := apitest.SessionRequest(t, handler, http.MethodPut, experimentOf(issue, run), pair("planning", again.variant))
+		response := apitest.DaemonStepRequest(t, handler, experimentOf(issue, run), pair("planning", again.variant))
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", again.name, response.Code, response.Body.String())
 		}
@@ -87,7 +88,9 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 		want         apicode.Code
 	}{
 		{"an undeclared query key", experimentOf(issue, run) + "?zz_undeclared=1", pair("planning", "c"), apicode.QueryKeyUnknown},
-		{"an issue that does not exist", experimentOf("LEG-99999", run), pair("planning", "c"), apicode.IssueNotFound},
+		// The proven daemon's token names its project, LEG, so withinProjectScope refuses a key no
+		// issue has before the handler reads it, as the issue key census states for these writes.
+		{"an issue that does not exist", experimentOf("LEG-99999", run), pair("planning", "c"), apicode.ProjectScope},
 		{"a body naming neither", experimentOf(issue, run), pair("", ""), apicode.StepInput},
 		{"a body naming the variant alone", experimentOf(issue, run), pair("", "c"), apicode.StepInput},
 		{"an experiment outside the daemon's rule for names", experimentOf(issue, run), pair("Planning", "c"), apicode.StepInput},
@@ -96,7 +99,13 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 		{"a run of another issue", experimentOf(issue, elsewhere), pair("planning", "c"), apicode.StepOtherIssue},
 		{"a pair with no identity to an id no record has", experimentOf(issue, uuid.NewString()), pair("planning", "c"), apicode.StepNotFound},
 	} {
-		response := apitest.SessionRequest(t, handler, http.MethodPut, refused.target, refused.body)
+		var response *httptest.ResponseRecorder
+		switch refused.want {
+		case apicode.StepWriter:
+			response = apitest.SessionRequest(t, handler, http.MethodPut, refused.target, refused.body)
+		default:
+			response = apitest.DaemonStepRequest(t, handler, refused.target, refused.body)
+		}
 		code, text := testserver.RefusalOf(t, response)
 		if response.Code != refused.want.Status() || code != refused.want.Name() {
 			t.Errorf("%s: status=%d code=%s error=%q, want %d %s", refused.name, response.Code, code, text, refused.want.Status(), refused.want.Name())

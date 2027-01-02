@@ -45,7 +45,7 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	run := uuid.NewString()
 	started := tour.WriteStep(t, issue, run, apitest.TourStepStart())
 
-	again := tour.Request(t, route, testserver.StepWriteOf(issue, run, apitest.TourStepStart()), "")
+	again := tour.Request(t, route, tour.ProvenStepWriteOf(t, issue, run, apitest.TourStepStart()), "")
 	response := tour.AnsweredWhileTheRowIsHeld(t, workflowstore.KindStep, run, again, "the start again")
 	if response.Code != http.StatusOK {
 		t.Fatalf("the start again: %d %s, want 200 with the record", response.Code, response.Body.String())
@@ -60,7 +60,7 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 		t.Fatalf("the end answered %+v, want the started record ended passed", ended)
 	}
 
-	broken := tour.Send(t, route, testserver.StepWriteOf(issue, run, apitest.WithFields(apitest.TourStepEnd(), map[string]any{
+	broken := tour.Send(t, route, tour.ProvenStepWriteOf(t, issue, run, apitest.WithFields(apitest.TourStepEnd(), map[string]any{
 		"answers": []map[string]any{apitest.ModelCalls(apitest.ModelA, 0)},
 	})), "")
 	if code, text := testserver.RefusalOf(t, broken); broken.Code != apicode.StepInput.Status() || code != apicode.StepInput.Name() {
@@ -121,7 +121,11 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 			}},
 	} {
 		t.Run(again.name, func(t *testing.T) {
-			sending := tour.Request(t, again.route, testserver.StepWriteOf(issue, again.id, again.body), "")
+			request := testserver.StepWriteOf(issue, again.id, again.body)
+			if again.kind == workflowstore.KindPlan {
+				request.As = tour.ProvenDaemon(t, issue)
+			}
+			sending := tour.Request(t, again.route, request, "")
 			response := tour.AnsweredWhileTheRowIsHeld(t, again.kind, again.id, sending, again.name)
 			if response.Code != http.StatusOK || !again.stands(t, response) {
 				t.Fatalf("%s: %d %s, want 200 with the record as it stands", again.name, response.Code, response.Body.String())

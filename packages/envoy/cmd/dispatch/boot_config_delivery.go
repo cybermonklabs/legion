@@ -22,6 +22,7 @@ import (
 type deliveryBootConfig struct {
 	ClosePullRequests              bool
 	MergeWindowRepos               []string
+	DaemonProofCensus              string
 	MergeWindowWorkerURL           string
 	MergeWindowContentsTokens      githubapp.RepositoryTokenSource
 	MergeWindowQueueCaps           mergewindow.QueueCaps
@@ -100,6 +101,7 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 			}
 		}
 	}
+	boot.DaemonProofCensus = env.get("DISPATCH_DAEMON_PROOF_CENSUS")
 	if mergeWindowReposValid {
 		boot.MergeBotProfiles, err = mergeBotProfiles(env, boot.MergeWindowRepos)
 	} else {

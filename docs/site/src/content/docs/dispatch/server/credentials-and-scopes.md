@@ -119,6 +119,22 @@ An agent token is not a substitute, whatever scopes it holds; see the current-si
 
 ## Legion status scope
 
+Daemon writes of steps, commits, experiments, plan records, role holders, and attestations require a credential that proves the daemon session.
+This applies on both API versions, with `proven_sessions` on or off, even when the write would change nothing.
+The issue's assignee can still record their own acceptance.
+
+Dispatch returns `403 STEP_WRITER` for an otherwise authorized step, commit, experiment, plan, or attestation write that lacks proof.
+Role-holder publication returns `403 ROLE_HOLDER_NOT_PROVEN`.
+Both errors name the missing session proof.
+The refused write changes no records and adds no events.
+
+On a run created by a proven Legion daemon, only a credential that proves that same session may supply a repository and pull-request number that differ from the stored values.
+This also applies to `/rating`.
+Other writers receive `403 STEP_WRITER` for a different pair.
+An exact replay still succeeds if the route admits the writer.
+The run keeps the first pair even when its proven maker sends a different one.
+The rating score and reason keep their existing authorization.
+
 Removing a Legion issue's `legion` label requires a person or the project's proven controller.
 With `proven_sessions` enabled, changing the parent of Legion work or moving it to `triage`, `icebox`, `backlog` or `done` generally requires the same authority.
 A proven managing architect can park an active child, resume an eligible park it made in the same session, or move work within its own Legion tree.

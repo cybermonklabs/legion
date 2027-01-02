@@ -165,12 +165,12 @@ func TestExternallyMergedWorkClosesWithItsApprovedChecks(t *testing.T) {
 					core.WriteJSON(w, http.StatusOK, map[string]string{"status": "diverged"})
 				})
 			}
-			testserver.RecordAfterMerge(t, f.Handler, f.Issue.Key, smoke, "tester", "pass", apitest.MergeCommit)
+			testserver.RecordAfterMerge(t, f.StepHandler(t), f.Issue.Key, smoke, "tester", "pass", apitest.MergeCommit)
 			integrationCommit := apitest.MergeCommit
 			if tc.withholdCheck {
 				integrationCommit = apitest.TaskWorkflowHead
 			}
-			testserver.RecordAfterMerge(t, f.Handler, f.Issue.Key, integration, "tester", "pass", integrationCommit)
+			testserver.RecordAfterMerge(t, f.StepHandler(t), f.Issue.Key, integration, "tester", "pass", integrationCommit)
 			checksStand := func() {
 				t.Helper()
 				read := apitest.ReadAfterMerge(t, f.Handler, f.Issue.Key)

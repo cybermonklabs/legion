@@ -1,0 +1,5 @@
+kind: Fixed
+body: Describe the session proof required for Dispatch daemon writes and the pull-request fields on proven daemon runs.
+time: 2026-12-21T11:54:30.340279916Z
+custom:
+    Issue: pr11599

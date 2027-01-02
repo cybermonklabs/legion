@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func ciCheckRefusal(id, rule string) string {
@@ -183,7 +185,8 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 // ci_check still hold for such a check: a ci_check beside a run is refused and stores nothing.
 func TestACICheckOnACheckHoldingAResultIsWritten(t *testing.T) {
 	t.Parallel()
-	handler, _, broken := testserver.NewBrokenTestServer(t)
+	var broken *apitest.InvalidLoadOnceStore
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.BrokenTestServerOptions(&broken))
 	issue := apitest.CreateInteractionIssue(t, handler, "CIR", "CI checks", "A spec\n")
 	ordinary := apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary)
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ordinary)
@@ -339,7 +342,7 @@ func TestACheckHoldingHandResultsBecomesCIsAcrossAnOpenPullRequest(t *testing.T)
 // a cut after it reads c1 as CI's, as the present read does, with the earlier pass still listed.
 func TestAReadAtACutAfterTheConversionReadsTheCheckAsCIs(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "CIA", "CI checks", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
@@ -413,7 +416,7 @@ func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 // serves none for any of them.
 func TestACheckWithNeitherCICheckNorRunStoresAsToday(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CIN", "Ordinary checks", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#c1}\nThe server builds at the head.\n:::\n\n"+apitest.CiCheckBlock("c2", `run="go test ./..." ci_check=" "`)+"\n"+
@@ -466,7 +469,11 @@ func ciCheckRefusalEvents(t *testing.T, handler http.Handler, issueKey string) [
 // before the ci_check. A second settlement, after the peer edits elsewhere, repairs nothing again.
 func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 	t.Parallel()
-	documents, handler, _ := testserver.BrowserDocumentService(t)
+	var documents *docs.Service
+	handler, _, _ := testserver.NewDaemonInteractionServer(t, func(database *store.Store) docs.API {
+		documents = testserver.NewBrowserDocumentService(t, database, nil)
+		return documents
+	})
 	issue := apitest.CreateInteractionIssue(t, handler, "CIS", "CI checks", "A spec\n")
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
 	id := verification.Artifact.ID

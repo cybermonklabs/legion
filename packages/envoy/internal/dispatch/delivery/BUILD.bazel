@@ -123,6 +123,7 @@ go_library(
         "window_link_reads.go",
         "window_mergeable.go",
         "window_nohooks.go",
+        "window_open_inventory.go",
         "window_pass_cost.go",
         "window_pull_reads.go",
         "window_pull_writes.go",

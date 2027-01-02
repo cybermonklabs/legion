@@ -262,7 +262,7 @@ func TestACloseReadsStoredPlanRefusalsBeforeOutsideState(t *testing.T) {
 				apitest.RequireTaken(t, "approve the close's Verification", rig.Serve(rig.class.Request(t, http.MethodPost,
 					"/api/v1/artifacts/"+verification+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
 			}
-			testserver.PublishRoleHolders(t, rig.Handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: apitest.BrokerTestSession}})
+			testserver.PublishRoleHolders(t, rig.Daemon, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: apitest.BrokerTestSession}})
 			result := apitest.RecordResultAsSession(t, rig.Handler, issue, apitest.BrokerTestSession,
 				apitest.ResultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), nil))
 			if result.Role != "reviewer" || result.CheckArtifactID != verification {
@@ -283,7 +283,7 @@ func TestACloseReadsStoredPlanRefusalsBeforeOutsideState(t *testing.T) {
 			if !row.malformedPlan {
 				planVersion++
 			}
-			apitest.PutPlanRecordOK(t, rig.Handler, issue, writeMissingID, map[string]any{
+			apitest.PutPlanRecordOK(t, rig.Daemon, issue, writeMissingID, map[string]any{
 				"actor": apitest.DaemonSessionOf(matrixIssuesUnruled), "generation": 1, "source": "owner",
 				"artifact_id": planArtifact, "version": planVersion,
 				"tasks": []map[string]any{{"id": "default", "steps": []string{"checker", "reviewer"}}},

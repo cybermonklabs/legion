@@ -38,9 +38,11 @@ browser_expect=${DISPATCH_RECORD_EVENTS_BROWSER_EXPECT:-records-dark}
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | AGENT_SECRETS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
+# shellcheck source-path=SCRIPTDIR source=../lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
 
 work=''
 run_db=''
@@ -67,6 +69,7 @@ cleanup() {
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
+  stop_pid "$dispatch_broker_pid"
   stop_pid "$keep_a_pid"
   if run_passed "$rc"; then
     [ -z "$db_created" ] || psql_env DATABASE_URL -X -q -v ON_ERROR_STOP=1 -c "drop database if exists $run_db with (force)" >/dev/null
@@ -130,6 +133,7 @@ FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatc
 await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy to answer /healthz" curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
 FAKE_GITHUB_PORT=$github_port start_process fake_github bun "$root/packages/dispatch/e2e/fake-github.ts"
 await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" curl -fsS --max-time 2 "http://127.0.0.1:$github_port/healthz"
+dispatch_broker_start
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 : >"$evidence/bus.jsonl"
@@ -139,7 +143,8 @@ pass
 
 start_server() {
   local name=$1 build=$2 keeper=$3 port=$4 web=${5:-$2}
-  start_kept "server_$name" "$keeper" DISPATCH_LISTEN_FD \
+  setting_flags "${dispatch_broker_dispatch_env[@]}"
+  start_kept "server_$name" "$keeper" DISPATCH_LISTEN_FD "${setting_flags[@]}" \
     --setting PATH="$PATH" --setting TMPDIR="$work" --setting HOME=/nonexistent \
     --setting XDG_CACHE_HOME=/nonexistent --setting XDG_CONFIG_HOME=/nonexistent --setting XDG_DATA_HOME=/nonexistent \
     --setting DATABASE_URL="$run_url" --setting DISPATCH_AGENT_TOKEN="$agent_token" \
@@ -161,7 +166,7 @@ start_server() {
 drive() {
   local phase=$1 url=$2
   shift 2
-  ACC_AGENT_TOKEN=$agent_token ACC_DATABASE_URL=$database_url ACC_DATABASE_NAME=$run_db \
+  ACC_DATABASE_URL=$database_url ACC_DATABASE_NAME=$run_db env "${dispatch_broker_daemon_env[@]}" \
     bun "$here/acc.ts" "$phase" --dispatch "$url" --nats "$nats_url" --bus "$evidence/bus.jsonl" \
     --state "$evidence/state.json" "$@" 2>&1 | tee -a "$evidence/driver.log"
   return "${PIPESTATUS[0]}"
@@ -202,7 +207,7 @@ case "$mode" in
     begin "browser: $(cat "$new/COMMIT")'s server with $(cat "$web/COMMIT")'s web build, expecting $browser_expect"
     start_server new "$new" keep_a "$port_a" "$web"
     drive browser-seed "http://127.0.0.1:$port_a" || fail "acc.ts browser-seed failed"
-    ACC_AGENT_TOKEN=$agent_token ACC_DATABASE_URL=$database_url ACC_DATABASE_NAME=$run_db \
+    ACC_DATABASE_URL=$database_url ACC_DATABASE_NAME=$run_db env "${dispatch_broker_daemon_env[@]}" \
       bun "$here/browser.ts" --dispatch "http://127.0.0.1:$port_a" --nats "$nats_url" --bus "$evidence/bus.jsonl" \
       --state "$evidence/state.json" --expect "$browser_expect" --evidence "$evidence" 2>&1 | tee -a "$evidence/driver.log"
     [ "${PIPESTATUS[0]}" = 0 ] || fail "browser.ts failed"

@@ -78,12 +78,12 @@ func (g *ciEachHeadGitHub) requireNoCIRead(t *testing.T, what string) {
 	apitest.RequireNoCIReadOfGitHub(t, g.counter, what)
 }
 
-func resultsGitHubOfHeads(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) (http.Handler, *store.Store, *api.ServerForTest) {
+func resultsGitHubOfHeads(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) (*testserver.DaemonStepHandler, *store.Store, *api.ServerForTest) {
 	t.Helper()
 	options, counter := testserver.ResultsGitHubCountedOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	github.record, github.counter = apitest.NewCIRecordRig(t), counter
 	options.CiRecord = github.record
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, _, served := testserver.NewStepTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, slices.Sorted(maps.Keys(repos))[0])
 	return handler, database, served
 }

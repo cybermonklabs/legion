@@ -43,7 +43,15 @@ func (row lensAdmissionRow) stands() string {
 	return row.on
 }
 
-func lensAdmissionRows(t *testing.T, rig testserver.ReasoningRig) []lensAdmissionRow {
+// newLensResultRig is a reasoning rig on a stub broker, so the result its rows record holds its
+// role through the proven daemon: Dispatch takes a daemon's role holders from that credential alone.
+func newLensResultRig(t *testing.T) (testserver.ReasoningRig, *testserver.DaemonStepHandler) {
+	t.Helper()
+	handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
+	return testserver.SeedReasoningRig(t, handler, database, deps), handler
+}
+
+func lensAdmissionRows(t *testing.T, rig testserver.ReasoningRig, daemon *testserver.DaemonStepHandler) []lensAdmissionRow {
 	t.Helper()
 	created := func(what string, code int, body string) {
 		t.Helper()
@@ -76,7 +84,7 @@ func lensAdmissionRows(t *testing.T, rig testserver.ReasoningRig) []lensAdmissio
 	child := apitest.DecodeBody[model.Issue](t, childAnswer)
 	other := apitest.CreateInteractionIssue(t, rig.Handler, "OTHER", "Other work", "Other words.")
 	otherComment := apitest.CreateReferenceAPIComment(t, rig.Handler, other.Key, "A comment of another issue.")
-	recorded := testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody(rig.Check, "pass", apitest.HeadCommit, nil))
+	recorded := testserver.RecordResult(t, daemon, rig.Issue, apitest.ResultBody(rig.Check, "pass", apitest.HeadCommit, nil))
 	created("a result", recorded.Code, recorded.Body.String())
 	result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result
 	return []lensAdmissionRow{
@@ -96,9 +104,9 @@ func lensAdmissionRows(t *testing.T, rig testserver.ReasoningRig) []lensAdmissio
 
 func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewReasoningRig(t)
+	rig, daemon := newLensResultRig(t)
 	ctx := context.Background()
-	rows := lensAdmissionRows(t, rig)
+	rows := lensAdmissionRows(t, rig, daemon)
 	var resultLens issues.LensInvokedForTest
 	var result lensAdmissionRow
 	for _, row := range rows {
@@ -197,8 +205,8 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 
 func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewReasoningRig(t)
-	for _, row := range lensAdmissionRows(t, rig) {
+	rig, daemon := newLensResultRig(t)
+	for _, row := range lensAdmissionRows(t, rig, daemon) {
 		t.Run(row.name, func(t *testing.T) {
 			const verdict, finding = "The verdict.", "The finding."
 			write := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+row.owner+"/lenses",
@@ -245,9 +253,9 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 
 func TestAV2LensWriteAppendsNoEvent(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewReasoningRig(t)
+	rig, daemon := newLensResultRig(t)
 	ctx := context.Background()
-	recorded := testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody(rig.Check, "pass", apitest.HeadCommit, nil))
+	recorded := testserver.RecordResult(t, daemon, rig.Issue, apitest.ResultBody(rig.Check, "pass", apitest.HeadCommit, nil))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
@@ -448,8 +456,8 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 
 func TestAReferenceToARecordedResultResolvesItLive(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewReasoningRig(t)
-	recorded := testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody(rig.Check, "pass", apitest.HeadCommit, nil))
+	rig, daemon := newLensResultRig(t)
+	recorded := testserver.RecordResult(t, daemon, rig.Issue, apitest.ResultBody(rig.Check, "pass", apitest.HeadCommit, nil))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}

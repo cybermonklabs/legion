@@ -84,12 +84,12 @@ func (mixed mixedRuns) made() []string {
 func (mixed mixedRuns) holdAndAttest(t *testing.T) {
 	t.Helper()
 	issue := mixed.Issue.Key
-	testserver.PublishRoleHolderSessionSet(t, mixed.Handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
+	mixed.PublishRoleHolderSessionSet(t, mixed.Issue, []legionkit.IssueRoleHolderSetEntryForTest{
 		{Role: "architect", Session: "ses-architect", Claim: testserver.ClaimTokenOf(issue, "architect"), WorksStep: true},
 		{Role: "tester", Session: "ses-own", Claim: testserver.ClaimTokenOf(issue, "tester")},
 		{Role: "tester", Session: "ses-keyed", Claim: testserver.ClaimTokenOf(issue, "implementer"), WorksStep: true},
 	})
-	apitest.WantStatus(t, "write an attestation", mixed.Call(t, http.MethodPut, "/attestations/1/default/default/3", testserver.TourBearer("agent-token"), map[string]any{
+	apitest.WantStatus(t, "write an attestation", mixed.Call(t, http.MethodPut, "/attestations/1/default/default/3", mixed.Daemon, map[string]any{
 		"actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)),
 		"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": apitest.HeadX, "read_head": apitest.HeadX, "verdict": "pass",
 	}), http.StatusOK)
@@ -1102,7 +1102,7 @@ func TestTheRunsOfAnIssueDoNotMixOldAccessWithNewRuns(t *testing.T) {
 	database := storetest.Open(t)
 	commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits)})
-	writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	writer, _, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Store: database})
 	issue := testserver.CreateTestIssue(t, writer, project, "An issue that turns private")
 	path := "/api/v2/issues/" + issue + "/runs"
 	var run string

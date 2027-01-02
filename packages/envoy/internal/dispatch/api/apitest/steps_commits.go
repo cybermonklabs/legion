@@ -21,14 +21,14 @@ func CommitSetPath(version, issue, id string) string {
 	return version + "/issues/" + issue + "/steps/" + id + "/commit-set"
 }
 
-func PutCommits(t *testing.T, handler http.Handler, version, issue, id string, body any) *httptest.ResponseRecorder {
+func PutCommits(t *testing.T, daemon ProvenDaemon, version, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return SessionRequest(t, handler, http.MethodPut, CommitSetPath(version, issue, id), body)
+	return DaemonStepRequest(t, daemon, CommitSetPath(version, issue, id), body)
 }
 
-func PutCommitsOK(t *testing.T, handler http.Handler, version, issue, id string, body any) model.StepRecord {
+func PutCommitsOK(t *testing.T, daemon ProvenDaemon, version, issue, id string, body any) model.StepRecord {
 	t.Helper()
-	response := PutCommits(t, handler, version, issue, id, body)
+	response := PutCommits(t, daemon, version, issue, id, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("write the commits of step %s of %s at %s: status=%d body=%s, want 200", id, issue, version, response.Code, response.Body.String())
 	}

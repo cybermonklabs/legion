@@ -430,6 +430,7 @@ go_library(
         "project_repositories.go",
         "project_scope.go",
         "projection_store.go",
+        "proven_daemon.go",
         "public_sockets_e3.go",
         "pull_request_attestations.go",
         "push_subscriptions.go",

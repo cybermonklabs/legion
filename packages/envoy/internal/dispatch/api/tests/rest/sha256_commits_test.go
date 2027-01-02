@@ -88,7 +88,7 @@ func TestARunOfASHA256RepositoryRecordsItsCommits(t *testing.T) {
 	for _, version := range apitest.CommitSetVersions {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			handler := testserver.NewTestHandler(t)
+			handler := testserver.NewStepTestHandler(t)
 			issue := testserver.CreateTestIssue(t, handler, "LEG", "A run in a SHA-256 repository at "+version)
 			run := uuid.NewString()
 			apitest.PutStepOK(t, handler, issue, run, apitest.ImplementerStart(daemon))

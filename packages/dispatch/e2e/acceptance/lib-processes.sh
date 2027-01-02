@@ -9,6 +9,7 @@ readonly listen_limit=180
 
 pids=()
 server_pid=""
+broker_port=""
 
 require_local_database() {
   database_host="${database_url#*://}"
@@ -67,6 +68,14 @@ start_fakes() {
   envoy_port="$fake_port"
   start_fake "fake GitHub" fake-github.ts
   github_port="$fake_port"
+}
+
+# Dispatch takes a daemon's role holders only from a broker token that proves the daemon
+# session (hold_roles in lib.sh). A driver that calls hold_roles starts this broker before
+# boot_server, and each server it boots then reads it.
+start_fake_broker() {
+  start_fake "fake secrets broker" fake-broker.ts
+  broker_port="$fake_port"
 }
 
 start_nats() {
@@ -130,10 +139,12 @@ print(hmac.new(os.environ["LISTENER_SECRET"].encode(), sys.stdin.buffer.read(), 
 }
 
 boot_server() {
-  local waited=0 addr
+  local waited=0 addr broker=(DISPATCH_E2E_AGENT_SECRETS_URL=)
+  [[ -z "$broker_port" ]] || broker=(FAKE_BROKER_PORT="$broker_port")
   env -u DISPATCH_E2E_PORT -u DISPATCH_E2E_PROCESSES -u DISPATCH_E2E_SIGNIN -u DISPATCH_E2E_LISTEN_FROM \
+    -u DISPATCH_E2E_AGENT_SECRETS_URL \
     DATABASE_URL="$database_url" FAKE_ENVOY_PORT="$envoy_port" FAKE_GITHUB_PORT="$github_port" \
-    DISPATCH_E2E_AGENT_SECRETS_URL= DISPATCH_E2E_SERVER_BIN="$3" \
+    "${broker[@]}" DISPATCH_E2E_SERVER_BIN="$3" \
     DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY="$baseline_signin_key" \
     bash "$e2e_dir/run-server.sh" >"$work/$2.log" 2>&1 &
   server_pid="$!"

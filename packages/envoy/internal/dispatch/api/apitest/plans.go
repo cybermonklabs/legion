@@ -26,14 +26,14 @@ func DefaultPlanBody(actor map[string]any, generation int) map[string]any {
 	}
 }
 
-func PutPlanRecord(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
+func PutPlanRecord(t *testing.T, daemon ProvenDaemon, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return SessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+id, body)
+	return DaemonStepRequest(t, daemon, "/api/v1/issues/"+issue+"/plans/"+id, body)
 }
 
-func PutPlanRecordOK(t *testing.T, handler http.Handler, issue, id string, body any) model.PlanRecord {
+func PutPlanRecordOK(t *testing.T, daemon ProvenDaemon, issue, id string, body any) model.PlanRecord {
 	t.Helper()
-	response := PutPlanRecord(t, handler, issue, id, body)
+	response := PutPlanRecord(t, daemon, issue, id, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("write plan %s of %s: status=%d body=%s, want 200", id, issue, response.Code, response.Body.String())
 	}
@@ -76,7 +76,7 @@ type Run struct {
 	Result         string
 }
 
-func RecordRuns(t *testing.T, handler http.Handler, project, issue string, runs ...Run) []string {
+func RecordRuns(t *testing.T, handler ProvenDaemon, project, issue string, runs ...Run) []string {
 	t.Helper()
 	ids := make([]string, len(runs))
 	for index, each := range runs {

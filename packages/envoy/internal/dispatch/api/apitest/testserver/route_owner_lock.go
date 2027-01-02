@@ -20,11 +20,21 @@ type RouteFixture struct {
 
 func (b RouteFixture) Issue(t *testing.T, title string) ItemRowFixture {
 	t.Helper()
-	spec := b.Spec
-	if spec == "" {
-		spec = "A spec.\n"
+	return NewItemRowFixture(t, b.Options, title, b.IssueSpec())
+}
+
+// DaemonIssue is Issue on a server whose handler also sends daemon records as a proven daemon.
+func (b RouteFixture) DaemonIssue(t *testing.T, title string) (ItemRowFixture, *DaemonStepHandler) {
+	t.Helper()
+	handler, database, deps, served := NewStepTestServer(t, b.Options)
+	return SeedItemRowFixture(t, handler, database, deps, served, title, b.IssueSpec()), handler
+}
+
+func (b RouteFixture) IssueSpec() string {
+	if b.Spec == "" {
+		return "A spec.\n"
 	}
-	return NewItemRowFixture(t, b.Options, title, spec)
+	return b.Spec
 }
 
 func MentionRetryWrite(

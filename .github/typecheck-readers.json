@@ -6,6 +6,7 @@
     "//packages/pi-legion:typecheck"
   ],
   "packages/cipher-client": [
+    "//docs/site:typecheck",
     "//packages/claude-envoy:typecheck",
     "//packages/dispatch:typecheck_e2e",
     "//packages/envoy-client:typecheck",

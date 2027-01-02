@@ -32,12 +32,18 @@ func BrowserDocumentServerLoggingTo(t testing.TB, logger *slog.Logger) (*docs.Se
 	t.Helper()
 	var documentService *docs.Service
 	handler, database, _, served := NewInteractionServer(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{
-			Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond,
-			Identity: apitest.HeaderIdentity(database), Logger: logger,
-		})
-		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+		documentService = NewBrowserDocumentService(t, database, logger)
 		return documentService
 	})
 	return documentService, handler, database, served
+}
+
+func NewBrowserDocumentService(t testing.TB, database *store.Store, logger *slog.Logger) *docs.Service {
+	t.Helper()
+	service := docs.New(docs.Deps{
+		Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond,
+		Identity: apitest.HeaderIdentity(database), Logger: logger,
+	})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
+	return service
 }

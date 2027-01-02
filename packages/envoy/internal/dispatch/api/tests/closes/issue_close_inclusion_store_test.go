@@ -394,7 +394,7 @@ func TestAVerifiedCloseAndItsCheckReadWaitForAHungWorkerOnce(t *testing.T) {
 		rig, counter := newCountedInclusionCloseRig(t, one, compare(side))
 		rig.setupReport(t, apitest.CloseRepo, passed, finalHead, squash, inclusionPull)
 		rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
-		testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", later)
+		testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, check, "tester", "pass", later)
 		mu.Lock()
 		compared[side] = nil
 		mu.Unlock()

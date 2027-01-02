@@ -195,7 +195,9 @@ class FakeDispatch {
     const who =
       headers.Authorization === "Bearer e2e-token"
         ? "agent"
-        : (/dsession=([^;]+)/.exec(headers.Cookie ?? "")?.[1] ?? "nobody");
+        : headers.Authorization?.startsWith("DPoP ") && headers.DPoP !== undefined
+          ? "daemon"
+          : (/dsession=([^;]+)/.exec(headers.Cookie ?? "")?.[1] ?? "nobody");
     const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
     this.calls.push({ method, path: url.pathname, who, body });
     const route = `${method} ${url.pathname}`;
@@ -1247,7 +1249,7 @@ describe("tester-proof", () => {
       {
         method: "PUT",
         path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
-        who: "agent",
+        who: "daemon",
         body: {
           holders: [{ role: "implementer", session: seedDispatch.IMPLEMENTER.id }],
           actor: { kind: "session", id: `legion-daemon:${WORLD_PROJECT.key}` },
@@ -1300,7 +1302,7 @@ describe("tester-proof", () => {
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
       path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
-      who: "agent",
+      who: "daemon",
       body: {
         holders: [{ role: "tester", session: runSession.id }],
         actor: { kind: "session", id: `legion-daemon:${WORLD_PROJECT.key}` },

@@ -36,7 +36,7 @@ func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
 			const session = "ses-bridge-reviewer"
 			f := &apitest.ListenerBridgeFixture{}
 			f.Set(settledBridgeFixture(""), true, nil)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			handler, database, _, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIATTEST", repo, "An absent job is the assigned tester's check")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			testserver.CreateIssueDocument(t, handler, issue.Key, "plan.md",
@@ -87,7 +87,7 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 			const project = "CIPLAN"
 			f := &apitest.ListenerBridgeFixture{}
 			f.Set(settledBridgeFixture(""), true, nil)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			handler, database, _, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, project, repo, "The selected plan assigns the absent-job check")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			body := apitest.DefaultPlanBody(apitest.DaemonSessionOf(project), 1)
@@ -194,7 +194,7 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 			const session = "ses-ci-checker"
 			f := &apitest.ListenerBridgeFixture{}
 			f.Set(settledBridgeFixture(""), true, nil)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			handler, database, _, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, project, repo, "An absent job uses the role type of the recorded step")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			daemon := apitest.DaemonSessionOf(project)
@@ -272,7 +272,7 @@ func (q *ciAttesterPlanReads) WithOwnerReads(_ context.Context, _ store.OwnerRul
 func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 	t.Parallel()
 	const project = "CIORDER"
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	parent := apitest.CreateInteractionIssue(t, handler, project, "Two inherited checks", "A spec.\n")
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md",
 		apitest.CheckStatesBlock("alpha", "", "The first check runs.")+apitest.CheckStatesBlock("zeta", "", "The last check runs.")).Artifact.ID

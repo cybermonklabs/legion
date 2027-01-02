@@ -809,8 +809,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 	claim := `null::text, false`
 	if claims {
-		claim = `merge_bot_claimed_issue(h), exists (select from merge_bot_pull_request_claims k
-				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
+		claim = windowClaimedIssue + ", " + windowClaimDeclared
 	}
 	return `
 		with recursive subjects as (
@@ -822,7 +821,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			where lower(h.repo) = lower($1) and h.state = 'open' and ` + hiddenCredit("h.repo", windowHeldID) + `
 		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
+			h.checked_at, ` + windowLinkReadOwed + `
 				or h.number in (select number from hidden),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),

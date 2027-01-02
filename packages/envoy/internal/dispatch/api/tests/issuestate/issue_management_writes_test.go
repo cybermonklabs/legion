@@ -609,14 +609,15 @@ func TestTurningOnProvenSessionsWaitsForAWriteJudgedWithProofOff(t *testing.T) {
 }
 
 // TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn (R38: one setting for the whole
-// judgement): in a project that the parent-status rule does not list, the shared token publishes
-// the managing architect on a Legion root while proven sessions are off, and a person then turns
-// them on, so that holder is no longer eligible. The architect's park of its working child is held
-// once it has read the child under its locks. A person's turn-off, sent on a backend of its own,
-// must queue behind the park and not answer until it is released; the released park is judged with
-// proof on, by the guard and by both role reads, and is refused 403 STATUS_WRITE_NOT_PERMITTED,
-// changing nothing; then the turn-off answers. The wait ends on the turn-off's answer, which fails
-// the row, or on its backend queueing behind the park; no clock bounds it.
+// judgement): in a project that the parent-status rule does not list, the managing architect of a
+// Legion root is held as a daemon publication without proof left it while proven sessions are off,
+// and a person then turns them on, so that holder is no longer eligible. The architect's park of
+// its working child is held once it has read the child under its locks. A person's turn-off, sent
+// on a backend of its own, must queue behind the park and not answer until it is released; the
+// released park is judged with proof on, by the guard and by both role reads, and is refused 403
+// STATUS_WRITE_NOT_PERMITTED, changing nothing; then the turn-off answers. The wait ends on the
+// turn-off's answer, which fails the row, or on its backend queueing behind the park; no clock
+// bounds it.
 func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 	t.Parallel()
 	serving := testserver.UnlistedProject.Serving
@@ -625,10 +626,11 @@ func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 	rig := testserver.NewLegionStatusRigOn(t, serving)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.Issue(t, nil, root, "in_progress")
-	apitest.RequireTaken(t, "the shared token publishes the architect while proven sessions are off", rig.Credential(t, apitest.LegionSharedToken).Send(t, http.MethodPut,
-		"/api/v2/issues/"+root+"/role-holder-session-set", map[string]any{
-			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.ChildStatusArchitect}},
-		}), http.StatusOK)
+	// The shared token is no proof of the daemon and is refused even while proven sessions are off,
+	// so the proven daemon publishes the architect and the holder is then stored as a publication
+	// without proof left it.
+	testserver.PublishRoleHolderSessionSet(t, rig.Daemon, root, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.ChildStatusArchitect}})
+	testserver.MarkRoleHolderUnproven(t, rig.Database, root, apitest.ChildStatusArchitect)
 	project := "/api/v2/projects/" + apitest.BrokerTestProject
 	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPatch, project, map[string]any{"proven_sessions": true}), http.StatusOK)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -876,8 +878,12 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 						t.Run(route.Version+"/"+stage, func(t *testing.T) {
 							root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 							holders := []issues.IssueRoleHolderForTest{testserver.ArchitectOf(rootArchitect)}
-							apitest.RequireTaken(t, "publish the architect while proven sessions are off", legacyDaemon.Send(t, http.MethodPut,
-								"/api/v2/issues/"+root+"/role-holder-set", map[string]any{"holders": holders}), http.StatusOK)
+							// A publication that proves no daemon session is refused now (ROLE_HOLDER_NOT_PROVEN), so
+							// the legacy holder is published by the daemon and then stored as such a publication left it.
+							apitest.RequireRefused(t, legacyDaemon.Send(t, http.MethodPut, "/api/v2/issues/"+root+"/role-holder-set",
+								map[string]any{"holders": holders}), http.StatusForbidden, "ROLE_HOLDER_NOT_PROVEN")
+							rig.PublishRoles(t, root, holders...)
+							testserver.MarkRoleHolderUnproven(t, rig.Database, root, rootArchitect)
 							requireDisplayHolder(t, rig, root, rootArchitect, "architect", false)
 							requireRootDisplayRefused(t, rig, root, route, architect, stage)
 

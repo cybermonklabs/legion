@@ -151,7 +151,7 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 	t.Helper()
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
 	options.Settle = time.Hour
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, deps, served := testserver.NewStepTestServer(t, options)
 	documents := deps.Docs.(*docs.Service)
 	rig := &testserver.AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
 	issue := rig.Issue(t, "Close beside a full Verification", fullVerificationChecks(apitest.CiCheckOrdinary))

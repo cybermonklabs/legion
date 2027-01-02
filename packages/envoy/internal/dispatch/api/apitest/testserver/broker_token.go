@@ -37,7 +37,7 @@ type BrokerCaller struct {
 	key    *ecdsa.PrivateKey
 }
 
-func NewBrokerCaller(t *testing.T) *BrokerCaller {
+func NewBrokerCaller(t testing.TB) *BrokerCaller {
 	t.Helper()
 	key := apitest.ContractSigningKey(t)
 	caller := ciphertokentest.NewCallerWith(t, key)
@@ -70,6 +70,7 @@ func (c *BrokerCaller) PresentingUpload(t *testing.T, path, token, filename, con
 
 type BrokerTokenRig struct {
 	Handler  http.Handler
+	Daemon   *DaemonStepHandler
 	Deps     core.Deps
 	Database *store.Store
 	Broker   *ciphertokentest.StubBroker
@@ -89,7 +90,8 @@ func NewBrokerTokenRigOn(t *testing.T, serving TestServerOptions, options ...fun
 	}}, options...)
 	serving.BrokerTokens = apitest.StubBrokerTokens(t, broker, options...)
 	handler, database, deps, served := NewRegisteredTestServer(t, serving)
-	return &BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
+	daemon := &DaemonStepHandler{Handler: handler, Broker: broker, Caller: NewBrokerCaller(t)}
+	return &BrokerTokenRig{Handler: handler, Daemon: daemon, Deps: deps, Database: database, Broker: broker, Served: served}
 }
 
 // AgentOf gives the requests of an agent that acts for person, with a token of the secrets broker that

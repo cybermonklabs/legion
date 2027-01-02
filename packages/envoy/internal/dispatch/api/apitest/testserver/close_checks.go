@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func CloseCheckResult(t *testing.T, handler http.Handler, issue, check, verdict, commit string) {
+func CloseCheckResult(t *testing.T, handler apitest.ProvenDaemon, issue, check, verdict, commit string) {
 	t.Helper()
 	apitest.RequireTaken(t, "record "+verdict+" of "+check, RecordResult(t, handler, issue, apitest.ResultBody(check, verdict, commit, nil)), http.StatusCreated)
 }

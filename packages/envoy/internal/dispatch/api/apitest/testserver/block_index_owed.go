@@ -23,7 +23,7 @@ import (
 
 type owedSpecRig struct {
 	t                    *testing.T
-	Handler              http.Handler
+	Handler              *DaemonStepHandler
 	Database             *store.Store
 	Deps                 core.Deps
 	Served               *api.ServerForTest
@@ -40,7 +40,7 @@ func NewOwedSpecRig(t *testing.T) owedSpecRig {
 
 func NewOwedSpecRigOn(t *testing.T, options TestServerOptions) owedSpecRig {
 	t.Helper()
-	handler, database, deps, served := NewRegisteredTestServer(t, options)
+	handler, database, deps, served := NewStepTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "OWED", "A spec past the block bound", apitest.OwedSpecFirstVersion)
 	rig := owedSpecRig{t: t, Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, Routes: apitest.NodeRoutes{Version: "v1"},
 		Spec: "dispatch://" + issue.Key + "/spec", SpecID: issue.PrimaryArtifactID}
@@ -65,7 +65,7 @@ func NewOwedSpecRigOn(t *testing.T, options TestServerOptions) owedSpecRig {
 
 func NewOwedSpecRigHolding(t *testing.T, first, blocks string) owedSpecRig {
 	t.Helper()
-	handler, database, deps, _ := NewRegisteredTestServer(t, TestServerOptions{Settle: time.Hour})
+	handler, database, deps, _ := NewStepTestServer(t, TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "OWED", "A spec past the block bound", first)
 	if indexed := apitest.BlockIndexVersion(t, database, issue.PrimaryArtifactID); indexed == nil || *indexed != 1 {
 		t.Fatalf("the spec's first version is indexed at %v, want version 1, which its own write indexes", indexed)

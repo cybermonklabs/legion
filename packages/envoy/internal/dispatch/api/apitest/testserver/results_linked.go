@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-func RecordStored(t *testing.T, handler http.Handler, issue, check, commit string) displaymodel.CheckResult {
+func RecordStored(t *testing.T, handler apitest.ProvenDaemon, issue, check, commit string) displaymodel.CheckResult {
 	t.Helper()
 	recorded := RecordResult(t, handler, issue, apitest.ResultBody(check, "pass", commit, nil))
 	if recorded.Code != http.StatusCreated {

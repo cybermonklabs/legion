@@ -248,7 +248,7 @@ func TestMergeBotStagingRefusesInvalidReads(t *testing.T) {
 	const route = "/api/v2/merge-bot/staging?"
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NoMergeBot: true})
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, route+"repo=acme/widgets&day=2026-12-07", nil, "alice"), http.StatusNotFound, "FEATURE_OFF")
-	handler, _ = testserver.NewTestHandlerWithStore(t)
+	enabled, _ := testserver.NewTestHandlerWithStore(t)
 	for _, bad := range []struct {
 		query, login, code string
 		status             int
@@ -257,7 +257,7 @@ func TestMergeBotStagingRefusesInvalidReads(t *testing.T) {
 		{"repo=acme/widgets&day=no-date", "alice", "INVALID_QUERY", 400},
 		{"repo=acme&day=2026-12-07", "alice", "INVALID_REPOSITORY", 400},
 	} {
-		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, route+bad.query, nil, bad.login), bad.status, bad.code)
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, enabled, http.MethodGet, route+bad.query, nil, bad.login), bad.status, bad.code)
 	}
 }
 

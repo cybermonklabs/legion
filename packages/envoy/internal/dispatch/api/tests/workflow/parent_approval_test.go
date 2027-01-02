@@ -627,7 +627,7 @@ func TestParentApprovalRequiresAProvenPublicationOfTheOwner(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewParentApprovalFixture(t)
 	if apitest.ListedProvenSessions(t, f.Rig.Handler, apitest.BrokerTestProject) {
-		t.Fatal("the fixture project must allow the shared credential to publish role holders")
+		t.Fatal("the fixture project must leave proven sessions off")
 	}
 	child := f.Child(t, f.ParentRequirementRef())
 	verification := f.Verification(t, child.Key, f.Check("new-check", "The read gives the entry's title."))
@@ -637,10 +637,14 @@ func TestParentApprovalRequiresAProvenPublicationOfTheOwner(t *testing.T) {
 		"holders": holders,
 		"actor":   apitest.DaemonSessionOf(apitest.BrokerTestProject),
 	})
-	apitest.RequireTaken(t, "republish the same parent architect using the shared credential", republished, http.StatusOK)
+	apitest.RequireTaken(t, "republish the same parent architect using the shared credential", republished, http.StatusForbidden)
+	if code, _ := testserver.RefusalOf(t, republished); code != "ROLE_HOLDER_NOT_PROVEN" {
+		t.Fatalf("the shared credential's publication returned %q, want ROLE_HOLDER_NOT_PROVEN", code)
+	}
+	testserver.MarkRoleHolderUnproven(t, f.Rig.Database, f.Parent.Key, apitest.BrokerTestSession)
 	stored := testserver.ReadRoleHolderSessionSet(t, f.Rig.Handler, f.Parent.Key).Holders
 	if len(stored) != 1 || stored[0].Role != "architect" || stored[0].Session != apitest.BrokerTestSession || stored[0].Claim != holders[0].Claim || !stored[0].WorksStep {
-		t.Fatalf("shared publication changed the architect binding: %+v", stored)
+		t.Fatalf("the refused publication changed the architect binding: %+v", stored)
 	}
 
 	input := map[string]any{

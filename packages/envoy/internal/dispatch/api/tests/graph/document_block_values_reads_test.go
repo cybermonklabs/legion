@@ -41,7 +41,7 @@ type writtenBlocks struct {
 func writeBlocksToRead(t *testing.T) writtenBlocks {
 	t.Helper()
 	rig := testserver.NewAsOfRig(t)
-	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
+	world := testserver.SeedAsOfWorld(t, rig.Daemon, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
 
@@ -103,7 +103,7 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Daemon)
 	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+public.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A block of a later version.\n"}},
 		"summary": "One more block",

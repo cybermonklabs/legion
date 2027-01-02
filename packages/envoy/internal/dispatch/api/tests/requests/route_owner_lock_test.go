@@ -43,10 +43,10 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the document edit route", route: "POST /api/v1/artifacts/{id}/edits (editArtifact)", ready: readyDocumentEdit, events: []string{"artifact.version"}},
 	{name: "the mention retry route", route: "POST /api/v1/comments/{id}/deliveries (claimCommentDeliveryAttempt)", ready: readyMentionRetry},
 	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (claimCommentDeliveryAttempt)", ready: readyMessageRetry, events: []string{"comment.delivery"}},
-	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheRecordingIssue, events: []string{"issue.role_holders_changed", "result.recorded"}},
-	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue, events: []string{"issue.role_holders_changed", "result.recorded"}},
+	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: withSeparateRouteFixture(readyResultHeldOnTheRecordingIssue), events: []string{"result.recorded"}},
+	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: withSeparateRouteFixture(readyResultHeldOnTheChecksIssue), events: []string{"result.recorded"}},
 	{name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)", ready: readyDesignGates},
-	{name: "the role holders route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)", ready: readyRoleHolders, events: []string{"issue.role_holders_changed"}},
+	{name: "the role holders route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)", ready: withSeparateRouteFixture(readyRoleHolders), events: []string{"issue.role_holders_changed"}},
 	{name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)", ready: readyProjectDefaultAssignee, events: []string{"settings.project_default_assignee.updated"}},
 	{name: "the project gated steps route", route: "PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps)", ready: readyProjectGatedSteps, events: []string{"project.updated"}},
 	{name: "the project proven sessions on route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOn, events: []string{"project.updated"}},
@@ -374,16 +374,17 @@ func readyMessageRetry(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 		})
 }
 
-func readyResultRecord(t *testing.T, base *ownerLockServer, heldOnTheChecksIssue bool) apitest.LockedItemWrite {
+func readyResultRecord(t *testing.T, base testserver.RouteFixture, heldOnTheChecksIssue bool) apitest.LockedItemWrite {
 	t.Helper()
-	fixture := base.Issue(t, "Result record")
+	fixture, daemon := base.DaemonIssue(t, "Result record")
 	verification := apitest.UploadDocument(t, fixture.Handler, "/api/v1/issues/"+fixture.IssueKey, "verification.md", apitest.TwoChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": ownerLockProject(fixture), "title": "Child", "parent": fixture.IssueKey, "force": true}, "alice"))
+	testserver.HoldRole(t, daemon, child.Key, "implementer", "ses-implementer")
 	var reworded int
 	write := fixture.RouteWrite(t, "the result it records",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return testserver.RecordResult(t, handler, child.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 2}))
+			return testserver.RecordResultFromHolder(t, handler, child.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"failed": 2}))
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated {
@@ -414,11 +415,11 @@ func readyResultRecord(t *testing.T, base *ownerLockServer, heldOnTheChecksIssue
 	return write
 }
 
-func readyResultHeldOnTheRecordingIssue(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
+func readyResultHeldOnTheRecordingIssue(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	return readyResultRecord(t, base, false)
 }
 
-func readyResultHeldOnTheChecksIssue(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
+func readyResultHeldOnTheChecksIssue(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	return readyResultRecord(t, base, true)
 }
 
@@ -444,14 +445,16 @@ func readyDesignGates(t *testing.T, base *ownerLockServer) apitest.LockedItemWri
 		})
 }
 
-func roleHolderRouteWrite(t *testing.T, base *ownerLockServer, path string, holder func(session string) any) apitest.LockedItemWrite {
+func roleHolderRouteWrite(t *testing.T, base testserver.RouteFixture, path string, holder func(session string) any) apitest.LockedItemWrite {
 	t.Helper()
-	fixture := base.Issue(t, "Role holder "+path)
+	fixture, daemon := base.DaemonIssue(t, "Role holder "+path)
 	project := core.LegionProjectOfForTest(fixture.IssueKey)
 	url := strings.ReplaceAll(path, "{key}", fixture.IssueKey)
 	publish := func(handler http.Handler, session string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, handler, http.MethodPut, url,
-			map[string]any{"holders": []any{holder(session)}, "actor": apitest.DaemonSessionOf(project)})
+		request := daemon.DaemonRequest(t, url, map[string]any{"holders": []any{holder(session)}, "actor": apitest.DaemonSessionOf(project)})
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
 	}
 	if seeded := publish(fixture.Handler, "ses-a"); seeded.Code != http.StatusOK {
 		t.Fatalf("seed the issue's tester: status=%d body=%s", seeded.Code, seeded.Body.String())
@@ -470,7 +473,7 @@ func roleHolderRouteWrite(t *testing.T, base *ownerLockServer, path string, hold
 		})
 }
 
-func readyRoleHolders(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
+func readyRoleHolders(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	t.Helper()
 	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}/role-holder-set",
 		func(session string) any { return map[string]any{"role": "tester", "session": session} })

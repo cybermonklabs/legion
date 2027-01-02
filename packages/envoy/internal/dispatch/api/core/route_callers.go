@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type CallerRefusal func(s *Server, r *http.Request, actor model.Actor, human bool) bool
@@ -377,13 +376,13 @@ func (s *Server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule
 	switch rule.Kind {
 	case routing.CallerRoleHolderDaemon:
 		WriteError(w, r, CallerRuleRefusalCode(rule), fmt.Sprintf(
-			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
+			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on its own broker token with %s, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 			key, LegionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
 	case routing.CallerStepWriter:
 		WriteError(w, r, CallerRuleRefusalCode(rule), fmt.Sprintf(
-			"only %s; or, for a run of role %s alone, the issue's assignee, on a credential that holds the %s scope",
-			IssueDaemonText(rule.Record, key), workflowstore.RoleAcceptance, model.ScopePerson))
+			"%s The issue's assignee can write only an acceptance run, with a credential that holds the %s scope.",
+			ProvenStepWriterText(key), model.ScopePerson))
 	default:
-		WriteError(w, r, CallerRuleRefusalCode(rule), "only "+IssueDaemonText(rule.Record, key))
+		WriteError(w, r, CallerRuleRefusalCode(rule), ProvenDaemonRecordText(rule.Record, key))
 	}
 }

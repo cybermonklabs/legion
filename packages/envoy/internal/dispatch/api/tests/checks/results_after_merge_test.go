@@ -268,16 +268,16 @@ func TestAScopedLinkedAfterMergeResultNamesTheRepositoryItCouldNotRead(t *testin
 	const own, linked = "acme/widgets", "acme/tools"
 	for _, row := range []struct {
 		name, project, reason string
-		serve                 func(t *testing.T) (http.Handler, *store.Store)
+		serve                 func(t *testing.T) (*testserver.DaemonStepHandler, *store.Store)
 	}{
-		{"no GitHub reader", "RELSN", model.ReasonNoGitHubReader, func(t *testing.T) (http.Handler, *store.Store) {
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+		{"no GitHub reader", "RELSN", model.ReasonNoGitHubReader, func(t *testing.T) (*testserver.DaemonStepHandler, *store.Store) {
+			handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 			if deps.ResultsGitHubForAPI() != nil {
 				t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
 			}
 			return handler, database
 		}},
-		{"a reader GitHub refuses the linked repository", "RELSR", model.ReasonRepositoryUnreadable, func(t *testing.T) (http.Handler, *store.Store) {
+		{"a reader GitHub refuses the linked repository", "RELSR", model.ReasonRepositoryUnreadable, func(t *testing.T) (*testserver.DaemonStepHandler, *store.Store) {
 			return testserver.LinkedRepositoriesGitHub(t, &apitest.LinkedGitHub{
 				Hidden: []string{linked}, Held: map[string][]string{own: {apitest.AfterMergeM}},
 			})

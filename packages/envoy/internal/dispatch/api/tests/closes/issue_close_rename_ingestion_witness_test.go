@@ -176,7 +176,7 @@ func TestAPassAtTheMergeOfARenamedRepositoryLetsTheVerifiedCloseThrough(t *testi
 			}
 			checks := []string{"k5", "k6"}
 			for _, check := range checks {
-				result := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.MergeCommit)
+				result := testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, check, "tester", "pass", apitest.MergeCommit)
 				if tc.stored != "" {
 					apitest.SeedExec(t, rig.Database, "the repository name the result row holds",
 						`update check_results set commit_repo = $2 where id = $1::uuid`, result, tc.stored)
@@ -258,7 +258,7 @@ func TestARepositoryThatTookTheOldNameDoesNotAnswerForTheRenamedOne(t *testing.T
 			}
 			checks := []string{"k5", "k6"}
 			for _, check := range checks {
-				result := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", tc.commit)
+				result := testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, check, "tester", "pass", tc.commit)
 				if tc.stands {
 					// The pass was recorded in the renamed repository. A record through the old name
 					// after another repository took it stores that repository's id, and its pass is not
@@ -306,7 +306,7 @@ func TestAMergeRowWithoutAGitHubIDCountsByItsName(t *testing.T) {
 		apitest.CloseRepo, 70)
 	checks := []string{"k5", "k6"}
 	for _, check := range checks {
-		testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.MergeCommit)
+		testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, check, "tester", "pass", apitest.MergeCommit)
 	}
 	read := apitest.ReadResults(t, rig.Handler, rig.Issue)
 	for _, check := range checks {
@@ -405,7 +405,7 @@ func TestAVerifiedChildCloseUsesItsParentsMergeInARenamedRepository(t *testing.T
 				apitest.WantBases(t, "the child's check uses the parent's protected merge in the renamed repository", d1, apitest.BranchBasis("main", apitest.MergeCommit))
 			}
 			check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
-			testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
+			testserver.RecordAfterMerge(t, child.StepHandler(t), child.Issue, check, "tester", "pass", apitest.MergeCommit)
 			request := uuid.NewString()
 			response := child.Close(t, child.Daemon, request, child.Revision(t))
 			if !tc.credited {

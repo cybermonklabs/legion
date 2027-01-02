@@ -25,6 +25,13 @@ type MarksRig struct {
 func NewMarksRig(t *testing.T, issues int) *MarksRig {
 	t.Helper()
 	handler, database, _ := NewTestServer(t, TestServerOptions{})
+	return SeedMarksRig(t, handler, database, issues)
+}
+
+// SeedMarksRig is NewMarksRig on handler and database: a rig whose daemon records a test sends
+// through a DaemonStepHandler it built itself.
+func SeedMarksRig(t *testing.T, handler http.Handler, database *store.Store, issues int) *MarksRig {
+	t.Helper()
 	r := &MarksRig{Handler: handler, Database: database}
 	r.Project(t, apitest.MarksProject, apitest.MarksOwnRepo)
 	for n := 1; n <= issues; n++ {

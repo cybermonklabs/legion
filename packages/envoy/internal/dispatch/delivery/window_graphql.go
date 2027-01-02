@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -176,11 +177,80 @@ func (p *windowGitHubPull) leave(fact, cause string) {
 type windowOpenRead struct {
 	Repository *struct {
 		NameWithOwner string `json:"nameWithOwner"`
-		PullRequests  *struct {
-			PageInfo windowPage         `json:"pageInfo"`
-			Nodes    []windowGitHubPull `json:"nodes"`
+		DefaultBranch *struct {
+			Name   string             `json:"name"`
+			Target windowReadinessOID `json:"target"`
+		} `json:"defaultBranchRef"`
+		PullRequests *struct {
+			PageInfo struct {
+				HasNextPage *bool  `json:"hasNextPage"`
+				EndCursor   string `json:"endCursor"`
+			} `json:"pageInfo"`
+			Nodes []windowGitHubPull `json:"nodes"`
 		} `json:"pullRequests"`
 	} `json:"repository"`
+}
+
+func (r *WindowReconcile) openListQuery(repositoryFields string) string {
+	return `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner ` + repositoryFields + `pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + windowCorePullSelection + `}}}rateLimit{cost}}`
+}
+
+type censusOpenPage windowOpenRead
+
+// CensusOpenInventory reads the complete open pull request list without recording window facts.
+func (r *WindowReconcile) CensusOpenInventory(ctx context.Context, repo string) (OpenPullInventory, error) {
+	target, err := settingRepo(repo)
+	if err != nil {
+		return OpenPullInventory{}, err
+	}
+	var base string
+	inventory := OpenPullInventory{Repo: repo, Heads: make(map[int]string), DirectBase: &base}
+	query := r.openListQuery("defaultBranchRef{target{oid}} ")
+	var cost windowPassCost
+	var cursor *string
+	for {
+		var data censusOpenPage
+		started, err := r.query(ctx, target, query,
+			map[string]any{"owner": target.owner, "name": target.name, "cursor": cursor}, &data, &cost)
+		if err != nil {
+			return OpenPullInventory{}, err
+		}
+		repository := data.Repository
+		if repository == nil || repository.PullRequests == nil || !strings.EqualFold(repository.NameWithOwner, repo) {
+			return OpenPullInventory{}, fmt.Errorf("the open pull request list did not answer for %s", repo)
+		}
+		if cursor == nil {
+			inventory.PassAt = started
+			if branch := repository.DefaultBranch; branch != nil {
+				base = branch.Target.OID
+			}
+		}
+		pulls := repository.PullRequests
+		if pulls.PageInfo.HasNextPage == nil || pulls.Nodes == nil {
+			return OpenPullInventory{}, errors.New("the open pull request list returned an incomplete page")
+		}
+		for _, pull := range pulls.Nodes {
+			if pull.Number <= 0 || pull.State != "OPEN" || pull.Head == "" {
+				return OpenPullInventory{}, fmt.Errorf("the open pull request list returned an incomplete open head for #%d", pull.Number)
+			}
+			if _, duplicate := inventory.Heads[pull.Number]; duplicate {
+				return OpenPullInventory{}, fmt.Errorf("the open pull request list returned #%d more than once", pull.Number)
+			}
+			inventory.Heads[pull.Number] = pull.Head
+		}
+		if err := ctx.Err(); err != nil {
+			return OpenPullInventory{}, err
+		}
+		if !*pulls.PageInfo.HasNextPage {
+			return inventory, nil
+		}
+		if cursor == nil {
+			query = r.openListQuery("")
+		}
+		if cursor, err = nextWindowCursor(cursor, windowPage{EndCursor: pulls.PageInfo.EndCursor}); err != nil {
+			return OpenPullInventory{}, err
+		}
+	}
 }
 
 type windowDirectRead struct {

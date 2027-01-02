@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 )
 
-func requireCLITaskRecords(t *testing.T, cli cliBuild, server *dispatchProcess, serverName string) {
+func requireCLITaskRecords(t *testing.T, cli cliBuild, server *dispatchProcess, broker *ciphertokentest.StubBroker, serverName string) {
 	home := t.TempDir()
 	project := uniqueProjectKey(t, "REC")
 	server.createProject(t, project, "Task records")
@@ -31,17 +33,23 @@ func requireCLITaskRecords(t *testing.T, cli cliBuild, server *dispatchProcess, 
 		ID string `json:"id"`
 	}
 	getJSON(t, server, "/api/v1/issues/"+issue+"/artifacts/plan.md", &planDocument)
-	seedAgentCall(t, server, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+uuid.NewString(), map[string]any{
+	writeAsDaemon := func(path string, body map[string]any) {
+		t.Helper()
+		if answer := sendAsDaemon(t, server, broker, project, http.MethodPut, path, jsonBody(t, body)); answer.status != http.StatusOK {
+			t.Fatalf("PUT %s as the daemon of %s: %s, want 200", path, project, answer)
+		}
+	}
+	writeAsDaemon("/api/v1/issues/"+issue+"/plans/"+uuid.NewString(), map[string]any{
 		"actor": daemon, "generation": 1, "source": "owner", "artifact_id": planDocument.ID, "version": 1,
 		"tasks": []map[string]any{{"id": "build", "steps": []string{"implementer"}, "needs": []string{}}},
-	}, http.StatusOK)
+	})
 	started := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	for i, result := range []string{"failed", "passed"} {
 		at := started.Add(time.Duration(i) * time.Minute)
-		seedAgentCall(t, server, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+uuid.NewString(), map[string]any{
+		writeAsDaemon("/api/v1/issues/"+issue+"/steps/"+uuid.NewString(), map[string]any{
 			"actor": daemon, "task": "build", "step": 1, "kind": "step", "role": "implementer", "type": "implementation",
 			"agent": agent, "model": model, "generation": 1, "started_at": at, "ended_at": at.Add(30 * time.Second), "result": result,
-		}, http.StatusOK)
+		})
 	}
 
 	for _, row := range []struct {

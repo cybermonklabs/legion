@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -66,7 +67,7 @@ const siblingChecksRewordedAgain = ":::check{#k1 surface=\"cli\" run=\"go test .
 // of the fold would store "" for the dropped session.
 func TestAResultTakesItsRoleFromTheBySessionSet(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	tok := testserver.ClaimTokenOf(issue, "tester")
 	testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
@@ -111,7 +112,7 @@ func writeBranchAnswer(t *testing.T, database *store.Store, repo, branch, sha st
 // If this test fails because it is brittle, delete it.
 func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESL", "Line", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 
@@ -160,7 +161,7 @@ func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 
 func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
 	t.Parallel()
-	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, db, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESROLE", "Result role", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks)
@@ -192,7 +193,7 @@ func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
 // refused until the caller names which document it means.
 func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	parent := apitest.CreateInteractionIssue(t, handler, "RES", "Parent", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.TwoChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -271,7 +272,7 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 // rather than the first.
 func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESN", "Newest first", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 
@@ -367,7 +368,7 @@ func requireV2ReadsTheSameResults(t *testing.T, handler http.Handler, issue, che
 func TestAReadOfSomeResultsFetchesTheObservedTextOfThoseAlone(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: trace})
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Tracer: trace})
 	issue := apitest.CreateInteractionIssue(t, handler, "STANDR", "What a standing read fetches", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	observed := map[string]string{}
@@ -443,7 +444,7 @@ func TestTheV2ChecksReadRefusesTheFormsTheV1ReadRefuses(t *testing.T) {
 
 func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "STAND", "Standing results", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	for range 12 {
@@ -562,7 +563,7 @@ func TestResultsStandingPropertyFixture(t *testing.T) {
 // A pass that counts a skipped case contradicts itself.
 func TestResultRefusesAPassThatCountsASkippedCase(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESC", "Contradiction", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 
@@ -582,7 +583,7 @@ func TestResultRefusesAPassThatCountsASkippedCase(t *testing.T) {
 // result route's exemption is not what lets it through.
 func TestClosedIssueTakesAnAfterMergeResultAndStillRefusesADocumentWrite(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESX", "Closed", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks)
@@ -1663,7 +1664,7 @@ func TestAfterMergeResultIsUnknownWithNoDefaultBranchNamed(t *testing.T) {
 // pass_stands stays unknown for read_failed, as it is for a repository a reader cannot see.
 func TestAfterMergeResultIsUnknownWithNoGitHubReader(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	if deps.ResultsGitHubForAPI() != nil {
 		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
 	}
@@ -1696,7 +1697,7 @@ func TestAfterMergeResultIsUnknownWithNoGitHubReader(t *testing.T) {
 // unknown for read_failed, as each is for a repository a reader cannot see.
 func TestBeforeMergeAndDefaultBranchResultsAreUnknownWithNoGitHubReader(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, _, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	if deps.ResultsGitHubForAPI() != nil {
 		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
 	}
@@ -1859,7 +1860,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{
 		App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		GithubAPIBase: upstream.URL,
 	})
@@ -1920,7 +1921,7 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{
 		App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		GithubAPIBase: upstream.URL,
 	})
@@ -1940,7 +1941,7 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 // is a declared field of the contract, and a reader takes it for when the run happened.
 func TestRecordedResultAnswersTheTimeItWasStored(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESA", "Stored at", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 
@@ -2022,7 +2023,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{
 		App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		GithubAPIBase: upstream.URL,
 	})
@@ -2740,7 +2741,11 @@ func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {
 // moved, and a further result against either check needs proof that the named CI job is absent.
 func TestACICheckABrowserGivesACheckHoldingAResultMakesItCIs(t *testing.T) {
 	t.Parallel()
-	documents, handler, _ := testserver.BrowserDocumentService(t)
+	var documents *docs.Service
+	handler, _, _ := testserver.NewDaemonInteractionServer(t, func(database *store.Store) docs.API {
+		documents = testserver.NewBrowserDocumentService(t, database, nil)
+		return documents
+	})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESCR", "Raced", "A spec\n")
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("c2", apitest.CiCheckOrdinary))
@@ -3324,7 +3329,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		rig, github := fixture.rig, fixture.github
 		issue := testserver.IssueInRepository(t, rig.Handler, "RORP", "acme/widgets", "Opened after the record")
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
-		recorded := apitest.DecodeBody[results.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
+		recorded := apitest.DecodeBody[results.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Daemon, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 		github.answersPulls(apitest.OpenPullAt(91, issue.Key))
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
@@ -3352,7 +3357,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n"+
 				apitest.AfterMergeAndDefaultChecks)
 		record := func(check, commit string) string {
-			return apitest.DecodeBody[results.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
+			return apitest.DecodeBody[results.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Daemon, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
 		}
 		atHead := record("k1", apitest.HeadCommit)
 		atMerge := record("k4", apitest.BaseMergeCommit)

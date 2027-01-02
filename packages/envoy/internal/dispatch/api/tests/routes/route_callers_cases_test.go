@@ -123,6 +123,17 @@ func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserve
 		}
 		for _, key := range keys {
 			tour, request := step.SetupMethod(t, tour)
+			if request.As.Broker != nil {
+				// A write that its setup sends as a proven daemon goes instead on the shared credential,
+				// which proves no session, so the rule judges the writer by the actor the body names: the
+				// daemon of the issue the setup made, which the changed key makes a writer of no issue.
+				body, _ := request.Body.(map[string]any)
+				actor, _ := body["actor"].(map[string]any)
+				if actor["id"] != core.LegionDaemonSessionOfForTest(request.Path["key"]) {
+					t.Fatalf("%s: the setup names actor %v, want the daemon of %s", step.NameMethod(), body["actor"], request.Path["key"])
+				}
+				request.As = testserver.TourBearer("agent-token")
+			}
 			if request.As != testserver.TourBearer("agent-token") || !route.Ref.Entry && mount.At != nil && !request.Chooses(t, tour, route, mount.At.Entry) {
 				continue
 			}

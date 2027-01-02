@@ -210,8 +210,9 @@ func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	builds.startPrevious(t, nil)
-	builds.startCurrent(t, nil)
+	broker, env := twoBuildDaemonBroker(t)
+	builds.startPrevious(t, env)
+	builds.startCurrent(t, env)
 	for _, direction := range []struct {
 		cli           cliBuild
 		server, other *dispatchProcess
@@ -226,7 +227,7 @@ func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 	}
 	previous, head := builds.previousCLI(), builds.current()
 	t.Run(previous.name+" reads the task records of the "+builds.buildName(head), func(t *testing.T) {
-		requireCLITaskRecords(t, previous, head, builds.buildName(head))
+		requireCLITaskRecords(t, previous, head, broker, builds.buildName(head))
 	})
 }
 

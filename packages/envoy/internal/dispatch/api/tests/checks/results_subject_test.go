@@ -44,7 +44,7 @@ func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
 
 func TestAnAuthorWritesACheckSubjectAndProgram(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESAW", "An author's marks", apitest.TwoRequirements)
 	owner := "/api/v1/issues/" + issue.Key
 	opening := `:::check{#k8 serves="dispatch://` + issue.Key + `/spec#b-r1" surface="cli"` +

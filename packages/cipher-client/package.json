@@ -15,7 +15,8 @@
     },
     "./dpop": {
       "types": "./src/dpop.ts",
-      "bun": "./src/dpop.ts"
+      "bun": "./src/dpop.ts",
+      "node": "./src/dpop.ts"
     },
     "./environment": {
       "types": "./src/environment.ts",

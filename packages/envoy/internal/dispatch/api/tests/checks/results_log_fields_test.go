@@ -132,7 +132,7 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			options := testserver.ResultsGitHubOptions(t, map[string]bool{failedReadRepo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" }, gitHub.routes()...)
 			options.Logger = slog.Default()
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+			handler, database, _, served := testserver.NewStepTestServer(t, options)
 			issue := testserver.IssueInRepository(t, handler, "LOGF", failedReadRepo, "Read the results while one read fails")
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", row.verification)
 			if recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)); recorded.Code != http.StatusCreated {

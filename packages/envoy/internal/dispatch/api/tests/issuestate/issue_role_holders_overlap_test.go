@@ -33,14 +33,19 @@ func waitsForIssueOwnerLock(t *testing.T, database *store.Store, issue string, p
 func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	owner := store.IssueOwner(issue)
 	first := legionkit.IssueRoleHolderSetEntryForTest{Role: "architect", Session: "ses-first"}
 	second := legionkit.IssueRoleHolderSetEntryForTest{Role: "tester", Session: "ses-second"}
-	publish := func(handler http.Handler, holders ...legionkit.IssueRoleHolderSetEntryForTest) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+	publication := func(holders ...legionkit.IssueRoleHolderSetEntryForTest) *http.Request {
+		return handler.DaemonRequest(t, "/api/v2/issues/"+issue+"/role-holder-session-set",
 			map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))})
+	}
+	publish := func(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
 	}
 
 	firstStore, firstPID := testserver.OneConnectionStore(t, deps)
@@ -68,7 +73,8 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 
 	secondHandler, secondPID := testserver.OneConnectionHandler(t, deps)
 	secondAnswered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { secondAnswered <- publish(secondHandler, first, second) }()
+	secondRequest := publication(first, second)
+	go func() { secondAnswered <- publish(secondHandler, secondRequest) }()
 	if early := testwait.Until(t, "the second write to queue for "+owner.LockKey()+", its transaction begun", func() (*httptest.ResponseRecorder, bool) {
 		select {
 		case response := <-secondAnswered:
@@ -81,7 +87,8 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	}
 
 	firstAnswered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { firstAnswered <- publish(firstHandler, first) }()
+	firstRequest := publication(first)
+	go func() { firstAnswered <- publish(firstHandler, firstRequest) }()
 	if response := testwait.Receive(t, "the first write, on the backend that holds "+owner.LockKey(), firstAnswered); response.Code != http.StatusOK {
 		t.Fatalf("the first write: status=%d body=%s", response.Code, response.Body.String())
 	}

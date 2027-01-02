@@ -74,7 +74,7 @@ func factsOfProjectPlans(t *testing.T, handler http.Handler, login string, proje
 
 func TestTheListOfDoneIssuesCarriesTheFactsOfTheirPlans(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
 	seen, hidden := apitest.CreateListedIssues(t, handler, "SEEN", 3), apitest.CreateListedIssues(t, handler, "VAULT", 2)
 	planned, crossed, idle := seen[0], seen[1], seen[2]

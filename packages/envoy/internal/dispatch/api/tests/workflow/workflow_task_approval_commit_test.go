@@ -623,7 +623,7 @@ func TestAFailAtAMergeOfMainKeepsTheCheckOutAtTheNextMergeOfMain(t *testing.T) {
 				t.Fatalf("the gate at the merge of main %s: %v", r.forward, err)
 			}
 			if row.failAtF {
-				apitest.WantStatus(t, "record proof's fail at "+r.forward, testserver.RecordResult(t, f.Handler, f.Issue.Key,
+				apitest.WantStatus(t, "record proof's fail at "+r.forward, testserver.RecordResult(t, f.StepHandler(t), f.Issue.Key,
 					apitest.ResultBody("proof", "fail", r.forward, map[string]any{"role": "", "failed": 1,
 						"observed": "The delivered work failed at " + r.forward + "."})), http.StatusCreated)
 			}
@@ -879,7 +879,7 @@ func TestEachMergeOfMainKeepsThePlannedPassesAndWaitsForEachManualDecision(t *te
 
 			decider := f.Worker(t, "session-forward-merge-decider")
 			if row.rerun {
-				recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "run proof again at "+moved, testserver.RecordResult(t, f.Handler, f.Issue.Key,
+				recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "run proof again at "+moved, testserver.RecordResult(t, f.StepHandler(t), f.Issue.Key,
 					apitest.ResultBody("proof", "pass", moved, map[string]any{"role": "", "observed": "The merged work passed at " + moved + ".",
 						"negative_control": "Reverted the merge's change of the input proof reads, and proof failed."})), http.StatusCreated)).Result
 				if recorded.CommitSHA != moved || recorded.Verdict != "pass" {
@@ -1233,7 +1233,7 @@ func (r *approvalCommitRig) launchNumber(t *testing.T, attempt string, number in
 func (r *approvalCommitRig) prove(t *testing.T, head string) {
 	t.Helper()
 	for _, check := range r.checks {
-		recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record "+check+"'s pass at "+head, testserver.RecordResultAsRole(t, r.f.Handler, r.f.Issue.Key, "",
+		recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record "+check+"'s pass at "+head, testserver.RecordResultAsRole(t, r.f.StepHandler(t), r.f.Issue.Key, "",
 			apitest.ResultBody(check, "pass", head, map[string]any{"observed": "The delivered work passed at " + head + "."})), http.StatusCreated)).Result
 		if recorded.ID == "" || recorded.CommitSHA != head || recorded.Verdict != "pass" {
 			t.Fatalf("%s's result at %s is %+v; want a pass at that commit", check, head, recorded)

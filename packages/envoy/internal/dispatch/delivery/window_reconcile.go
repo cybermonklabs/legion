@@ -43,6 +43,8 @@ type WindowReconcile struct {
 	legacyCI            CIRecords
 	repos               []string
 	every               []string
+	openInventory       func(OpenPullInventory)
+	inventoryDone       <-chan struct{}
 	readiness           []string
 	logger              *slog.Logger
 	attributor          *Attributor
@@ -100,6 +102,14 @@ func (r *WindowReconcile) WithLegacyCI(reader CIRecords) *WindowReconcile {
 // where Legion can publish a verdict regardless of approval.
 func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile {
 	r.every = slices.Clone(repos)
+	return r
+}
+
+// WithOpenPullInventory observes completed repository passes in every-pull-request mode.
+// It does not change which repositories or pull requests the reconciler reads.
+func (r *WindowReconcile) WithOpenPullInventory(done <-chan struct{}, observe func(OpenPullInventory)) *WindowReconcile {
+	r.openInventory = observe
+	r.inventoryDone = done
 	return r
 }
 
@@ -452,8 +462,17 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
 		return whole, keep(err)
 	}
+	var inventory OpenPullInventory
 	if whole {
-		if stage, err = r.completePullRequests(ctx, repo, cost); err != nil {
+		if r.openInventory != nil && slices.Contains(r.every, full) {
+			select {
+			case <-r.inventoryDone:
+				r.openInventory, r.inventoryDone = nil, nil
+			default:
+				inventory.Heads = make(map[int]string)
+			}
+		}
+		if stage, err = r.completePullRequests(ctx, repo, cost, &inventory); err != nil {
 			return whole, keep(err)
 		}
 	} else {
@@ -550,10 +569,14 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		}
 		return changed, err
 	})
+	if err == nil && inventory.Heads != nil && ctx.Err() == nil {
+		inventory.Repo, inventory.PassAt, inventory.ClaimsOnly = full, queue.started, true
+		r.openInventory(inventory)
+	}
 	return whole, err
 }
 
-func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, cost *windowPassCost) (string, error) {
+func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, cost *windowPassCost, inventory *OpenPullInventory) (string, error) {
 	repairs, err := r.loadWindowRepairs(ctx, repo.full, nil)
 	if err != nil {
 		return "read repairs owed", err
@@ -562,7 +585,7 @@ func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowR
 	if err != nil {
 		return "retained pull requests before the list", err
 	}
-	seen, err := r.readOpen(ctx, repo, cost, repairs)
+	seen, err := r.readOpen(ctx, repo, cost, repairs, inventory)
 	var retainedErr error
 	if _, limited := githubapp.AsRateLimit(err); ctx.Err() == nil && seen != nil && !limited {
 		retainedErr = r.readRetained(ctx, repo, seen, cost, repairs, retained...)

@@ -227,7 +227,7 @@ func legionCardDisagreements(card core.LegionBoardCardForTest, answer apitest.Wi
 
 func TestAnIssuesLegionRead(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	apitest.SeedLegionProjects(t, handler, "FULL", "FAILED", "NOLINE", "UNREAD", "NEVERREAD", "NODAEMON")
 	for _, project := range []string{"FULL", "FAILED", "NOLINE", "UNREAD", "NEVERREAD", "NODAEMON"} {
 		apitest.NameLegionDaemon(t, handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
@@ -635,7 +635,7 @@ func TestAnIssuesLegionReadLogsAWaitItCannotRead(t *testing.T) {
 
 func TestAnIssuesLegionReadCountsTheRunsRevision(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	apitest.SeedLegionProjects(t, handler, "RUNS")
 	apitest.NameLegionDaemon(t, handler, "RUNS", "http://legion-runs.invalid:13370")
 	key := apitest.SeedLegionIssue(t, database, "RUNS", 1, "An issue the daemon runs", "a", nil, "")

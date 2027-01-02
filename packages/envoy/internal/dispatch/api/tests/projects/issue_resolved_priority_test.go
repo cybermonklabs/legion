@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -554,9 +553,8 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 		seed := proven.FreshSeed(t)
 		proven.PublishSeedRoles(t, seed)
 		legacy := proven.PersonIssue(t, map[string]any{"priority": 0}).Key
-		apitest.RequireTaken(t, "shared token publishes the legacy parent's architect before the switch", apitest.PutRoleHoldersAs(t, proven.Handler, legacy, map[string]any{
-			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []issues.IssueRoleHolderForTest{testserver.ArchitectOf(apitest.ArchitectOfM0)},
-		}), http.StatusOK)
+		proven.PublishRoles(t, legacy, testserver.ArchitectOf(apitest.ArchitectOfM0))
+		testserver.MarkRoleHolderUnproven(t, proven.Database, legacy, apitest.ArchitectOfM0)
 		apitest.RequireTaken(t, "a person turns the proven-sessions setting on", proven.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true}), http.StatusOK)
 		t.Run("M0's architect named on the shared token", func(t *testing.T) {
 			title, response := proven.FileChild(t, proven.Credential(t, apitest.LegionSharedToken).Send, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfM0, nil)

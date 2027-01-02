@@ -109,7 +109,7 @@ func cutShort(t *testing.T, handler http.Handler, request *http.Request, held <-
 	return sent
 }
 
-func cutShortIssue(t *testing.T, handler http.Handler, served *api.ServerForTest, project string) (string, []string, []string) {
+func cutShortIssue(t *testing.T, handler *testserver.DaemonStepHandler, served *api.ServerForTest, project string) (string, []string, []string) {
 	t.Helper()
 	issue := testserver.IssueInRepository(t, handler, project, parityRepo, "A read its caller leaves")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityBeforeMergeCheck)
@@ -200,7 +200,7 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	rig.Broker.Says(parityWriterToken, pair.writing)
 	rig.Broker.Says(parityReadOnlyToken, pair.narrowed)
 	standingResultsClock(rig.Served)
-	issue, _, _ := cutShortIssue(t, rig.Handler, rig.Served, "NARROW")
+	issue, _, _ := cutShortIssue(t, rig.Daemon, rig.Served, "NARROW")
 	github := newCutShortGitHub(t, issue, checkkit.CommitPullReadConcurrencyForTest)
 	standIn.Fake.Answers(github.Answer(t.Context()))
 	found := apitest.ParityStored(t, rig.Database)

@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -122,6 +124,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Error("dispatch: start the merge bot", "error", err)
 		startup.exitBoot()
 	}
+	var census *censusInventories
+	var readDirectInventory func(context.Context, string) (delivery.OpenPullInventory, error)
 	readGitHub := startup.deliveryGitHubReader()
 	// One reader of the default branch's rules serves the window's reads, its judgment and the merge
 	// bot, so they share its validators. readGitHub is the App's client where there is one.
@@ -132,13 +136,20 @@ func (startup *startupState) startGitHubLoops() func() {
 		judgeRules = branchRules
 	}
 	if readGitHub != nil && runner.allows(jobMergeWindowReconcile) {
-		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
+		botRepos, inventories := planWindowInventories(boot, mergeWindow)
+		census = inventories
 		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithBranchRules(branchRules).
 			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
 		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
+		}
+		if census != nil {
+			readDirectInventory = window.CensusOpenInventory
+			if len(botRepos) > 0 {
+				window.WithOpenPullInventory(census.done, census.observe)
+			}
 		}
 		runner.startJob(jobMergeWindowReconcile, func() {
 			windowLeases := leases.jobs[jobMergeWindowReconcile]
@@ -203,6 +214,14 @@ func (startup *startupState) startGitHubLoops() func() {
 		})
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
+	}
+	if boot.DaemonProofCensus != "" {
+		reader := apiMoveDelivery.NewGateReader(appCtx.APIDeps(), appCtx.ConflictWorker())
+		go runDaemonProofCensus(ctx, boot.DaemonProofCensus, cmp.Or(buildCommit, buildversion.String()), boot.MergeWindowRepos,
+			slog.Default(),
+			func(ctx context.Context) apiMoveDelivery.DaemonProofCensusReport {
+				return reader.DaemonProofCensus(ctx, boot.MergeWindowRepos, census.await(ctx, readDirectInventory))
+			})
 	}
 
 	var cancelStopped <-chan struct{}

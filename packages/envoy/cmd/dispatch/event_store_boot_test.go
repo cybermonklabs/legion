@@ -20,6 +20,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventstoreaccess"
@@ -42,6 +45,10 @@ const eventStoreAppliedLine = "dispatch: the ClickHouse event store is at its ne
 const eventStoreCIReadDeadline = 3 * time.Minute
 
 const eventStoreQuietAfter = 10 * time.Second
+
+// eventStoreDaemonOrigin is the Dispatch origin (DISPATCH_SERVER_URL) the daemon's proofs name: the
+// verifier takes a proof only for that origin, so a fixed one serves whatever port the process holds.
+const eventStoreDaemonOrigin = "http://127.0.0.1:6902"
 
 func noEventStoreMigrationApplied() lineWant {
 	return logLine(eventStoreAppliedLine).where(`applied="[]" or "null"`, func(line dispatchlog.Line) bool {
@@ -109,7 +116,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		t.Fatalf("step 1: the built store already records %s versions at or after %s", pending, newest)
 	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
-	first := bootEventStoreDispatch(t, databaseURL, store)
+	first := bootEventStoreDispatch(t, databaseURL, store, nil)
 	first.awaitLoggedLine(t, logLine(eventStoreAppliedLine))
 	versions := recordedVersions(t, store)
 	pending := slices.DeleteFunc(slices.Clone(versions), func(version string) bool { return slices.Contains(prepared, version) })
@@ -171,7 +178,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		}
 	}
 	recorded := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version")
-	second := bootEventStoreDispatch(t, databaseURL, store)
+	second := bootEventStoreDispatch(t, databaseURL, store, nil)
 	second.awaitLoggedLine(t, noEventStoreMigrationApplied())
 	if again := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version"); again != recorded {
 		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
@@ -206,7 +213,12 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	options.Logger = envoybustest.Logger(t)
 	store := telemetrytest.Start(t, options)
 	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
-	first := bootEventStoreDispatch(t, databaseURL, store)
+	broker := ciphertokentest.NewStubBroker(t)
+	first := bootEventStoreDispatch(t, databaseURL, store, map[string]string{
+		"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "event-store-account", "fixture-account"),
+		"DISPATCH_SERVER_URL":                       eventStoreDaemonOrigin,
+	})
 	first.awaitLoggedLine(t, logLine(eventStoreAppliedLine))
 	store.StartReader(t)
 	store.GrantReaders(t)
@@ -269,7 +281,7 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	content := storeCount(t, store, "SELECT uniqExact(type, issue_key, JSONExtractString(payload, 'status')) FROM ("+store.TypedView(t, "dispatch_events")+") WHERE "+inProgressEvents(project, issue))
 	step2 := sameContent{owners: owners, content: content}
 	t.Logf("step 2: %s's two moves to in_progress are %d rows FINAL under event ids %s; the copy of events.dispatch_events with no key, keyed on the content (type, issue_key, status), counts %d against %d owners", issue, owners, ids, content, owners)
-	recordRun(t, first, project, issue)
+	recordRun(t, first, broker, project, issue)
 	awaitEveryEventPublished(t, database)
 	store.Settle(t)
 	requireRecordRows(t, store, database, project, issue)
@@ -317,9 +329,12 @@ func eventStoreSettings(clickHouseURL string) map[string]string {
 	}
 }
 
-func bootEventStoreDispatch(t *testing.T, databaseURL string, store *telemetrytest.Store) *dispatchProcess {
+// bootEventStoreDispatch starts Dispatch on the event store; more adds to, or replaces, its settings.
+func bootEventStoreDispatch(t *testing.T, databaseURL string, store *telemetrytest.Store, more map[string]string) *dispatchProcess {
 	t.Helper()
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: store.NATSURL, SkipProvision: true, Env: eventStoreSettings(store.URL)})
+	settings := eventStoreSettings(store.URL)
+	maps.Copy(settings, more)
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: store.NATSURL, SkipProvision: true, Env: settings})
 	process.waitHealthy(t)
 	return process
 }
@@ -454,9 +469,20 @@ const (
 	eventStoreRunID  = "7a1c0d2e-3b4f-4a5b-8c6d-7e8f9a0b1c2d"
 )
 
-func recordRun(t *testing.T, process *dispatchProcess, project, issue string) {
+// recordRun writes a run's plan and its step's start and end as the daemon of project, with the
+// broker token that proves its session (legion-daemon:<project>): Dispatch takes a daemon's records
+// from no other credential.
+func recordRun(t *testing.T, process *dispatchProcess, broker *ciphertokentest.StubBroker, project, issue string) {
 	t.Helper()
-	daemon := map[string]string{"kind": "session", "id": "legion-daemon:" + project}
+	session := cipheroauth.LegionDaemonSessionPrefix + project
+	daemon := map[string]string{"kind": "session", "id": session}
+	caller := ciphertokentest.NewCaller(t)
+	token := "event-store-daemon-" + caller.JKT()
+	broker.Says(token, ciphertoken.Introspection{
+		Active: true, ClientID: cipheroauth.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+		Person: dispatchTestLogin, Session: session, Scope: cipheroauth.ScopeLegionStatus,
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}, Thumbprint: caller.JKT(),
+	})
 	identity := func(more map[string]any) map[string]any {
 		body := map[string]any{"actor": daemon, "task": "default", "step": 2, "kind": "step", "role": "implementer", "type": "implementation", "generation": 1}
 		maps.Copy(body, more)
@@ -478,7 +504,8 @@ func recordRun(t *testing.T, process *dispatchProcess, project, issue string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer := process.send(t, http.MethodPut, "/api/v1/issues/"+issue+write.path, string(body), http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
+		path := "/api/v1/issues/" + issue + write.path
+		answer := process.send(t, http.MethodPut, path, string(body), caller.Signed(t, http.MethodPut, eventStoreDaemonOrigin+path, token).Header)
 		if answer.status != http.StatusOK {
 			t.Fatalf("step 2: the daemon of %s writes %s of %s: %s, want 200", project, write.what, issue, answer)
 		}

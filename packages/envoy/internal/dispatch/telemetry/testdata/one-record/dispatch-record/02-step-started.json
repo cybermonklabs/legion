@@ -7,7 +7,14 @@
     "project": "TT",
     "seq": 0,
     "type": "step.recorded",
-    "actor": { "kind": "session", "id": "legion-daemon:TT" },
+    "actor": {
+      "kind": "session",
+      "id": "legion-daemon:TT",
+      "owner": "alice",
+      "project": "TT",
+      "act": { "session": "legion-daemon:TT", "session_proven": true },
+      "proven": true
+    },
     "notify": false,
     "created_at": "2026-12-16T06:21:39.228716Z",
     "payload": {

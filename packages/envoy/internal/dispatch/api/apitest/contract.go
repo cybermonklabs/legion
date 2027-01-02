@@ -35,7 +35,7 @@ type ContractRig struct {
 	DispatchStore *dispatchstore.Store `json:"-"`
 }
 
-func ContractSigningKey(t *testing.T) *ecdsa.PrivateKey {
+func ContractSigningKey(t testing.TB) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

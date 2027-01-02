@@ -134,7 +134,7 @@ func namedNumbers(t *testing.T, pattern *regexp.Regexp, text string) [][]int {
 
 func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	daemon := apitest.DaemonSessionOf("LEG")
 	apitest.CreateTestProject(t, handler, "LEG")
 	root := testserver.CreateProjectIssue(t, handler, "LEG", "An issue above the two", "")
@@ -487,7 +487,7 @@ func readsRunNodes(statement returnedStatement) bool {
 func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.T) {
 	t.Parallel()
 	counter := &returnedRows{}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: counter})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Tracer: counter})
 	apitest.CreateTestProject(t, handler, "LEG")
 	const stepLimit = 200
 	ran := map[string]int{}
@@ -571,7 +571,7 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 
 func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	daemon := apitest.DaemonSessionOf("LEG")
 	apitest.CreateTestProject(t, handler, "LEG")
 	busy := testserver.CreateProjectIssue(t, handler, "LEG", "An issue past a page of runs over two planned tasks and two others", "")
@@ -630,7 +630,7 @@ func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(
 
 func TestIssueListIncludeStepsStopsWithinTheUnplannedTasks(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	apitest.CreateTestProject(t, handler, "LEG")
 	issue := testserver.CreateProjectIssue(t, handler, "LEG", "An issue crossing the cap in its unplanned tasks", "")
 	daemon := apitest.DaemonSessionOf("LEG")
@@ -675,7 +675,7 @@ func TestIssueListIncludeStepsStopsWithinTheUnplannedTasks(t *testing.T) {
 func TestIssueListIncludeStepsKeepsThePlansSnapshot(t *testing.T) {
 	t.Parallel()
 	probe := &apitest.HoldConversationStatement{Prefix: "\n\t\twith selected as materialized ("}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Tracer: probe})
 	apitest.CreateTestProject(t, handler, "LEG")
 	issue := testserver.CreateProjectIssue(t, handler, "LEG", "An issue with a newly ordered run", "")
 	plan, daemon := uuid.NewString(), apitest.DaemonSessionOf("LEG")
@@ -717,7 +717,7 @@ func TestIssueListIncludeStepsKeepsThePlansSnapshot(t *testing.T) {
 
 func TestIssueListIncludeStepsPagesAreThePlainPagesWithEachRowsOwnSteps(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	keys := apitest.CreateListedIssues(t, handler, "LEG", 5)
 	for index, key := range keys {
 		for run := range index + 1 {
@@ -794,7 +794,7 @@ func TestIssueListIncludeStepsPagesAreThePlainPagesWithEachRowsOwnSteps(t *testi
 
 func TestIssueListIncludeStepsRefusesAChangedAfterPollForTheStepsRoute(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	apitest.CreateTestProject(t, handler, "LEG")
 	issue := testserver.CreateProjectIssue(t, handler, "LEG", "An issue a step ran on", "")
 	run := apitest.StartRun(t, handler, "LEG", issue, "default", "implementer", 1, 1, apitest.StepStart)
@@ -841,7 +841,7 @@ func createRoutedIssues(t *testing.T, handler http.Handler, project string, coun
 
 func TestEachPageOfAContinuedIssueListCarriesItsIssuesSteps(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler := testserver.NewStepTestHandler(t)
 	keys := createRoutedIssues(t, handler, "LEG", 5)
 	started := 0
 	start := func(key string) {
@@ -991,7 +991,7 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			probe := &apitest.HoldConversationStatement{Prefix: "\n\t\tselect t.seq, t.to_id, n.id, n.attributes, n.made_at,"}
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+			handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Tracer: probe})
 			apitest.CreateTestProject(t, handler, "VAULT")
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
 			issue := testserver.CreateProjectIssue(t, handler, "VAULT", "A run saved after a project became private", "")
@@ -1052,7 +1052,7 @@ func TestAContinuedPageTakesOnlyTheRunsItSendsAndCountsThemAll(t *testing.T) {
 	t.Parallel()
 	const runs, sent = 203, 200
 	counter := &returnedRows{}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: counter})
+	handler, _, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Tracer: counter})
 	for _, key := range createRoutedIssues(t, handler, "LEG", 2) {
 		for run := range runs {
 			apitest.StartRun(t, handler, "LEG", key, "a", "implementer", 1, 1, apitest.StepStart.Add(time.Duration(run)*time.Minute))
@@ -1141,7 +1141,7 @@ func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			probe := &holdReadOfTheTest{apitest.HoldConversationStatement{Prefix: tc.hold}}
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+			handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{Tracer: probe})
 			vault, open := createRoutedIssues(t, handler, "VAULT", 4), createRoutedIssues(t, handler, "OPEN", 4)
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
 			for _, key := range vault {

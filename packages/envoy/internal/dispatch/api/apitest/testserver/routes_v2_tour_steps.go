@@ -20,6 +20,8 @@ func init() { addTourSteps("steps", stepsTourSteps) }
 
 func stepsTourSteps() []TourStep {
 	issueMissing := TourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
+	daemonWriteIssueMissing := issueMissing
+	daemonWriteIssueMissing.As = func(*testing.T, *RouteTour, string) TourCaller { return TourBearer("agent-token") }
 	return []TourStep{
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Status: http.StatusOK,
@@ -54,9 +56,9 @@ func stepsTourSteps() []TourStep {
 				issue := tour.Issue(t)
 				run := uuid.NewString()
 				tour.WriteStep(t, issue, run, apitest.TourStepStart())
-				return StepWriteOf(issue, run, apitest.TourStepEnd())
+				return tour.ProvenStepWriteOf(t, issue, run, apitest.TourStepEnd())
 			},
-			Missing: []TourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+			Missing: []TourMissing{daemonWriteIssueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Status: http.StatusOK,
@@ -74,9 +76,9 @@ func stepsTourSteps() []TourStep {
 				issue := tour.Issue(t)
 				run := uuid.NewString()
 				tour.WriteStep(t, issue, run, apitest.TourStepStart())
-				return StepWriteOf(issue, run, apitest.TourExperiment())
+				return tour.ProvenStepWriteOf(t, issue, run, apitest.TourExperiment())
 			},
-			Missing: []TourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+			Missing: []TourMissing{daemonWriteIssueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Status: http.StatusOK,
@@ -84,16 +86,16 @@ func stepsTourSteps() []TourStep {
 				issue := tour.Issue(t)
 				run := uuid.NewString()
 				tour.WriteStep(t, issue, run, apitest.TourStepStart())
-				return StepWriteOf(issue, run, apitest.TourCommits())
+				return tour.ProvenStepWriteOf(t, issue, run, apitest.TourCommits())
 			},
-			Missing: []TourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+			Missing: []TourMissing{daemonWriteIssueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return StepWriteOf(tour.Issue(t), uuid.NewString(), apitest.TourDefaultPlan())
+				return tour.ProvenStepWriteOf(t, tour.Issue(t), uuid.NewString(), apitest.TourDefaultPlan())
 			},
-			Missing: []TourMissing{issueMissing},
+			Missing: []TourMissing{daemonWriteIssueMissing},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/plans", Status: http.StatusOK,
@@ -108,25 +110,25 @@ func stepsTourSteps() []TourStep {
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return attestationWriteOf(tour.Issue(t))
+				return tour.attestationWriteOf(t, tour.Issue(t))
 			},
-			Missing: []TourMissing{issueMissing},
+			Missing: []TourMissing{daemonWriteIssueMissing},
 		},
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				request := attestationWriteOf(tour.Issue(t))
+				request := tour.attestationWriteOf(t, tour.Issue(t))
 				request.Path["owner"], request.Path["repo"], request.Path["number"] = "acme", "widgets", "12"
 				return request
 			},
-			Missing: []TourMissing{issueMissing},
+			Missing: []TourMissing{daemonWriteIssueMissing},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
 				route := tour.StepRoute(t, TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"})
-				if written := tour.Send(t, route, attestationWriteOf(issue), ""); written.Code != http.StatusOK {
+				if written := tour.Send(t, route, tour.attestationWriteOf(t, issue), ""); written.Code != http.StatusOK {
 					t.Fatalf("write an attestation of %s: %d %s", issue.Key, written.Code, written.Body.String())
 				}
 				return TourRequest{Path: map[string]string{"key": issue.Key}, As: TourPerson("alice")}
@@ -136,14 +138,15 @@ func stepsTourSteps() []TourStep {
 	}
 }
 
-func attestationWriteOf(issue apitest.TourIssue) TourRequest {
+func (tour *RouteTour) attestationWriteOf(t *testing.T, issue apitest.TourIssue) TourRequest {
+	t.Helper()
 	return TourRequest{
 		Path: map[string]string{"key": issue.Key, "generation": "1", "task": "default", "attester": "default", "place": "3"},
 		Body: map[string]any{
 			"actor": map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 			"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": apitest.HeadX, "read_head": apitest.HeadX, "verdict": "pass",
 		},
-		As: TourBearer("agent-token"),
+		As: tour.ProvenDaemon(t, issue),
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -52,4 +53,14 @@ func NewInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, ad
 	(*api.ServerReferencesBoundForTest(srv)) = apitest.TestReferencesClosureBound
 	testcleanup.Add(t, api.ServerWaitBackgroundFuncForTest(srv))
 	return mux, database, deps, srv
+}
+
+// NewDaemonInteractionServer is NewInteractionServer on a stub broker, its handler a DaemonStepHandler.
+func NewDaemonInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, adjust ...func(*api.DepsInput)) (*DaemonStepHandler, *store.Store, *api.ServerForTest) {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	handler, database, _, served := NewInteractionServer(t, makeDocs, append([]func(*api.DepsInput){func(deps *api.DepsInput) {
+		deps.BrokerTokens = apitest.StubBrokerTokens(t, broker)(deps.Store)
+	}}, adjust...)...)
+	return &DaemonStepHandler{Handler: handler, Broker: broker, Caller: NewBrokerCaller(t)}, database, served
 }

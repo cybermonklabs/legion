@@ -67,7 +67,7 @@ func newCloseWordsRig(t *testing.T) *closeWordsRig {
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
 	options.Settle, options.BrowserPeers, options.DeferBlockIndexBlocks = time.Hour, true, 20
 	options.CiRecord = apitest.NewCIRecordRig(t)
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, deps, served := testserver.NewStepTestServer(t, options)
 	apitest.DeliverCIRuns(t, options.CiRecord, apitest.CloseRepo, apitest.HeadCommit,
 		[]map[string]any{apitest.CompletedRun(14, apitest.CiCheckRun, "success")})
 	return &closeWordsRig{

@@ -507,7 +507,7 @@ func TestTheRunOfAStepEventIsReadOnlyWhileAProjectIsHiddenFromTheReader(t *testi
 	recorder := &storetest.StatementArgsRecorder{}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: recorder})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with a run", nil)
-	apitest.PutStepOK(t, rig.Handler, issue, uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.BrokerTestProject)))
+	apitest.PutStepOK(t, rig.Daemon, issue, uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.BrokerTestProject)))
 	head := apitest.EventHead(t, rig.Database)
 	const member = "bob@example.com"
 	apitest.SeedPeople(t, rig.Database, member)

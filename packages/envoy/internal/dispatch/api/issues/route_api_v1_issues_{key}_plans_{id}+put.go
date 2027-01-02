@@ -14,7 +14,7 @@ import (
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/issues/{key}/plans/{id}",
-	Caller:  routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
+	Caller:  routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan record"},
 	Sight:   routing.SightPath, FullMembersOnly: true,
 	OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls, store.OwnerJudgesChecks},
 	Description: "Write the plan for one generation of the issue. " +
@@ -47,16 +47,19 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"pull request inherits, the head or branch of a task's pull request, or the issue that gets a removed task's notice. " +
 		DependencyConflictText +
 		"For a plan that lists steps, the actor must be session legion-daemon:<PROJECT> of the issue's project, or a broker-proven session legion-daemon:<P> " +
-		"of another project with legion-status. A credential with no proven session and no person may name the issue project's daemon. " +
-		"A person or a broker session without legion-status cannot write: 403 ACTOR_SESSION_MISMATCH where a broker session without the scope person names a writer other than itself, " +
-		"or an agent token without the scope person names a Legion daemon's session or another person's, and 403 STEP_WRITER otherwise. " +
+		"of another project with legion-status. An authorized Legion daemon must use a broker token with legion-status that proves its session. " +
+		"A daemon from another project must use a token that also names its own project. " +
+		"A broker session without the scope person that names a writer other than itself is 403 ACTOR_SESSION_MISMATCH, as is an agent token without the scope person that names a Legion daemon's session or another person's. " +
+		"Among writers the route's earlier checks admit, Dispatch refuses any other writer of a plan that lists steps, including one whose credential lacks the required session proof, " +
+		"with 403 STEP_WRITER, even when the plan is unchanged. " +
+		"The project setting proven_sessions does not change this requirement. " +
 		planEventText + " Returns the stored plan with 200. " +
 		"Plan validation refuses invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 with 400 PLAN_INPUT. " +
 		planInputText +
 		"This route takes no text edit: once the caller check admits a request that gives previous_version a value, it returns 400 PLAN_INPUT. " +
 		"A null previous_version counts as absent. " +
 		planSourceDefaultText +
-		"When Dispatch stores the plan, a plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
+		"When Dispatch stores the plan, a plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 403 PROJECT_SCOPE: the writer's broker token names its project, and the write resolves to none.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putIssuePlan(arg0, arg1)
 	},

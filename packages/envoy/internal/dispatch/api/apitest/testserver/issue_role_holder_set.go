@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
-func PublishRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey string, holders []legionkit.IssueRoleHolderSetEntryForTest) legionkit.IssueRoleHolderSetForTest {
+func PublishRoleHolderSessionSet(t *testing.T, daemon apitest.ProvenDaemon, issueKey string, holders []legionkit.IssueRoleHolderSetEntryForTest) legionkit.IssueRoleHolderSetForTest {
 	t.Helper()
-	response := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issueKey+"/role-holder-session-set",
+	response := apitest.DaemonStepRequest(t, daemon, "/api/v2/issues/"+issueKey+"/role-holder-session-set",
 		map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issueKey))})
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", holders, issueKey, response.Code, response.Body.String())

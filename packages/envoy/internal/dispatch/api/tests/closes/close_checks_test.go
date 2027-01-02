@@ -57,17 +57,17 @@ func closeCheckRunsOptions(t *testing.T, serve http.HandlerFunc) testserver.Test
 	return options
 }
 
-func closeCheckRunsServed(t *testing.T, serve http.HandlerFunc, records *apitest.ListenerCIRig) (http.Handler, *store.Store, *api.ServerForTest) {
+func closeCheckRunsServed(t *testing.T, serve http.HandlerFunc, records *apitest.ListenerCIRig) (*testserver.DaemonStepHandler, *store.Store, *api.ServerForTest) {
 	t.Helper()
 	options := closeCheckRunsOptions(t, serve)
 	if records != nil {
 		options.CiRecords = records.Reader
 	}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+	handler, database, _, served := testserver.NewStepTestServer(t, options)
 	return handler, database, served
 }
 
-func closeGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *apitest.CheckRunsFake) {
+func closeGitHubCheckRuns(t *testing.T) (*testserver.DaemonStepHandler, *store.Store, *apitest.CheckRunsFake) {
 	t.Helper()
 	fake := apitest.NewCheckRunsFake()
 	handler, database, _ := closeCheckRunsServed(t, fake.Serve, nil)
@@ -225,7 +225,7 @@ func TestAPassOfEarlierWordsHoldsNoCloseWhileTheIndexIsOwed(t *testing.T) {
 			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" })
 			options.DeferBlockIndexBlocks = bound
-			handler, database, deps := testserver.NewTestServer(t, options)
+			handler, database, deps, _ := testserver.NewStepTestServer(t, options)
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, row.name).Key
 			apitest.CloseCheckDocument(t, handler, issue, check(before))
 			head := apitest.CloseCheckStoredMerge(t, database, issue)
@@ -1085,7 +1085,7 @@ func closeAcrossAChangedStoredBranchAnswer(t *testing.T, throughState bool) {
 			return http.StatusOK, "diverged"
 		})
 	settlement, preparation := &afterCloseSettlementDocs{}, &secondClosePreparationDocs{}
-	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _ := testserver.NewDaemonInteractionServer(t, func(database *store.Store) docs.API {
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		apitest.ShutDownAtEnd(t, documents)
 		settlement.API, preparation.API = documents, settlement
@@ -1131,7 +1131,7 @@ func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
 	github := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	settlement := &afterCloseSettlementDocs{}
-	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, _ := testserver.NewDaemonInteractionServer(t, func(database *store.Store) docs.API {
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		apitest.ShutDownAtEnd(t, documents)
 		settlement.API = documents
@@ -1336,7 +1336,7 @@ func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) 
 			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" })
 			options.Settle, options.Tracer = time.Hour, held
-			handler, database, deps := testserver.NewTestServer(t, options)
+			handler, database, deps, _ := testserver.NewStepTestServer(t, options)
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "The gate goes while the close reads").Key
 			gate := func(steps ...string) {
 				t.Helper()
@@ -1483,7 +1483,7 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	initial := apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)
 	apitest.CloseCheckDocument(t, rig.Handler, child, initial)
 	head := apitest.CloseCheckStoredMerge(t, rig.Database, child)
-	testserver.CloseCheckResult(t, rig.Handler, child, "k1", "pass", head)
+	testserver.CloseCheckResult(t, rig.Daemon, child, "k1", "pass", head)
 	apitest.SettleIssue(t, documents, child)
 	read := apitest.ReadResults(t, rig.Handler, child)
 	if stands := apitest.CheckOf(t, read, "k1").PassStands; stands.Answer != "yes" {

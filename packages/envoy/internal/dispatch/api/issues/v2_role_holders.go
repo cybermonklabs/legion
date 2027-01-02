@@ -38,6 +38,21 @@ func (s *Server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	putIssueRoleHoldersFrom(s.Server, w, r, body, nil, sessionRoleHolderShape)
 }
 
+// authorizeStoredRoleHolders and authorizeStoredRoleHolderSessions are the AuthorizeStoredSuccess
+// hooks of the two v2 role-holder rows. A key's answers are kept per person (requestKeyLogin), and
+// the keyed layer replays a stored answer before the handler runs, so each hook asks of the
+// credential that replays what the write asks (roleHolderPublisher): a stored 200 reaches only a
+// credential that proves the daemon session, as the routes promise even on replay.
+func (s *Server) authorizeStoredRoleHolders(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	_, ok := s.roleHolderPublisher(w, r, core.V2Body[issueRoleHoldersInput](r).Actor)
+	return keptIf(stored, ok)
+}
+
+func (s *Server) authorizeStoredRoleHolderSessions(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	_, ok := s.roleHolderPublisher(w, r, core.V2Body[legionkit.IssueRoleHolderSetInput](r).Actor)
+	return keptIf(stored, ok)
+}
+
 func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key string, sent legionkit.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)

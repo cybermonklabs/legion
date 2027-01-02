@@ -10,6 +10,7 @@ import {
   runDatabase,
   type Stored,
 } from "./check-states-publish-processes";
+import { publishRoleHolders } from "./lib/dispatch-results-rig";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN ?? "";
@@ -741,15 +742,9 @@ note(`the project holds ${repo} by repository ID ${recordedRepository}`);
     content: `How ${issue} is proved.\n\n${check("k1")}\n${check("k2")}`,
     name: "verification.md",
   }).catch((error: unknown) => setupFailed(`${issue}'s Verification document`, error));
-  await call(
-    "PUT",
-    `/api/v2/issues/${encodeURIComponent(issue)}/role-holder-set`,
-    { Authorization: `Bearer ${agentToken}` },
-    {
-      actor: { id: `legion-daemon:${project}`, kind: "session" },
-      holders: [{ role: "tester", session }],
-    }
-  ).catch((error: unknown) => setupFailed(`${issue}'s role holders`, error));
+  await publishRoleHolders(dispatchUrl, issue, { tester: session }).catch((error: unknown) =>
+    setupFailed(`${issue}'s role holders`, error)
+  );
 }
 
 console.log(

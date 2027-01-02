@@ -175,6 +175,7 @@ db boot "read the run's database before the server starts" \
 pass boot "the run's database held no table before the server started"
 
 start_fakes
+start_fake_broker
 fake setup "seed the fake GitHub with $fork (installation 1, public, holding $h1) and $parent (public, the App not installed)" '.'
 DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s \
   boot_server setup "the server" "$server_bin"

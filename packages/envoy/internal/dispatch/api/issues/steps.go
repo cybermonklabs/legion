@@ -89,20 +89,22 @@ func (s *Server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.putIssueStepFrom(w, r, input, apicode.StepInput, nil)
+	s.putIssueStepFrom(w, r, input, apicode.StepInput, nil, false)
 }
 
-func (s *Server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, assignee, ok := s.stepWriter(w, r, input.Actor)
+// putIssueStepFrom writes input as the step route does (writeIssueStep), or with check judges it
+// alone, and says whether the route takes it.
+func (s *Server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool, check bool) bool {
+	actor, assignee, ok := s.provenStepWriter(w, r, input.Actor)
 	if !ok {
-		return
+		return false
 	}
 	write := runWrite(input.StepRun)
 	write.StartOrdinal = input.StartOrdinal
 	if assignee {
 		write.EndCommit = input.EndCommit
 	}
-	s.writeIssueStep(w, r, write, actor, r.PathValue("key"), assignee, unmade, unchanged)
+	return s.writeIssueStep(w, r, write, actor, r.PathValue("key"), assignee, unmade, unchanged, check)
 }
 
 func (s *Server) putIssueStepRating(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +132,7 @@ func (s *Server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 	if input.RatingReason != nil {
 		write.Rating.Reason = lineending.ToLF(*input.RatingReason)
 	}
-	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged)
+	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged, false)
 }
 
 func (s *Server) putIssueStepExperiment(w http.ResponseWriter, r *http.Request) {
@@ -139,19 +141,21 @@ func (s *Server) putIssueStepExperiment(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.putIssueStepExperimentFrom(w, r, input, apicode.StepInput, nil)
+	s.putIssueStepExperimentFrom(w, r, input, apicode.StepInput, nil, false)
 }
 
-func (s *Server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Request, input stepExperimentInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, ok := s.RequireActor(w, r, input.Actor)
+// putIssueStepExperimentFrom writes input as the experiment route does (writeIssueStep), or with
+// check judges it alone, and says whether the route takes it.
+func (s *Server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Request, input stepExperimentInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool, check bool) bool {
+	actor, ok := s.provenRecordWriter(w, r, input.Actor, stepRecordProof)
 	if !ok {
-		return
+		return false
 	}
 	key := r.PathValue("key")
 	if input.Experiment == nil && input.Variant == nil {
 		core.WriteError(w, r, apicode.StepInput,
 			"experiment and variant are required: the experiment route writes the experiment and the variant of the run's issue")
-		return
+		return false
 	}
 	write := runWrite(input.StepRun)
 	write.Experiment = &workflowstore.StepExperiment{}
@@ -161,20 +165,26 @@ func (s *Server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 	if input.Variant != nil {
 		write.Experiment.Variant = *input.Variant
 	}
-	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged)
+	return s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged, check)
 }
 
 func (s *Server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
+	s.putIssueStepCommitsAs(w, r, false)
+}
+
+// putIssueStepCommitsAs writes the commit-set route's body (writeIssueStep), or with check judges
+// it alone, and says whether the route takes it.
+func (s *Server) putIssueStepCommitsAs(w http.ResponseWriter, r *http.Request, check bool) bool {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
-		return
+		return false
 	}
 	input := core.V2Body[stepCommitsInput](r)
-	actor, assignee, ok := s.stepWriter(w, r, input.Actor)
+	actor, assignee, ok := s.provenStepWriter(w, r, input.Actor)
 	if !ok {
-		return
+		return false
 	}
-	if input.FixCheck != nil {
+	if input.FixCheck != nil && !check {
 		apiform.WarnLoneCR(r.Context(), "fix_check", *input.FixCheck)
 	}
 	write := identityWrite(input.StepIdentity)
@@ -182,10 +192,15 @@ func (s *Server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	unchanged := func(stored workflowstore.StepRead) bool {
 		return apiform.ChangesNothing(input, commitsHeld(input, stored), apiform.NoSetterRecorded, "")
 	}
-	s.writeIssueStep(w, r, write, actor, key, assignee, apicode.StepNotFound, unchanged)
+	return s.writeIssueStep(w, r, write, actor, key, assignee, apicode.StepNotFound, unchanged, check)
 }
 
-func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
+// writeIssueStep makes write as actor, as the step routes write a run, and answers the record, or
+// answers the refusal it meets. With check it answers only a refusal: it makes the write in a
+// transaction it rolls back, and answers nothing where the route takes the write. That is how the
+// AuthorizeStoredSuccess hooks ask a repeat under an Idempotency-Key what the route asks the write.
+// It says whether the route takes the write.
+func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool, check bool) bool {
 	shown := func(steps []workflowstore.StepRead, record model.StepRecord) model.StepRecord {
 		record.Attempt = workflowstore.AttemptSeen(steps, record.ID, core.RunSeen(r.Context()))
 		return record
@@ -195,27 +210,54 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 			steps, err := workflowstore.IssueSteps(r.Context(), s.Deps.Store.Pool, key)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
-				return
+				return false
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
 			if index >= 0 && unchanged(steps[index]) {
-				routing.WriteJSON(w, http.StatusOK, shown(steps, steps[index].Record()))
-				return
+				if !check {
+					routing.WriteJSON(w, http.StatusOK, shown(steps, steps[index].Record()))
+				}
+				return true
 			}
 		}
 	}
 
 	tx, project, ok := s.beginRecordWrite(w, r, key)
 	if !ok {
-		return
+		return false
 	}
 	defer tx.Rollback(r.Context())
+	written, set, ok := s.putIssueRun(w, r, tx, write, actor, key, project, assignee, unmade)
+	if !ok || check {
+		return ok
+	}
+	steps, err := workflowstore.IssueSteps(r.Context(), tx, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == written.ID })
+	if index < 0 {
+		s.WriteHandlerError(w, r, fmt.Errorf("the read of %s does not list step %s, which this write holds", key, written.ID))
+		return false
+	}
+	record := steps[index].Record()
+	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
+		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
+	}, shown(steps, record))
+	return true
+}
+
+// putIssueRun makes write in tx as actor, as the step routes write a run: a person's write as the
+// issue's assignee and only its own acceptance (refuseAllButTheAssignee, PutOwnAcceptance), every
+// other writer's with PutStep. It answers the refusal it meets, and ok is false after one.
+func (s *Server) putIssueRun(w http.ResponseWriter, r *http.Request, tx pgx.Tx, write workflowstore.StepWrite, actor model.Actor, key, project string, assignee bool, unmade apicode.Code) (workflowstore.Step, []string, bool) {
 	write.ID, write.Issue, write.Project = r.PathValue("id"), key, &project
 	put := workflowstore.PutStep
 	if assignee {
 		if err := refuseAllButTheAssignee(r.Context(), tx, key, actor); err != nil {
 			s.WriteHandlerError(w, r, err)
-			return
+			return workflowstore.Step{}, nil, false
 		}
 		put = workflowstore.PutOwnAcceptance
 	}
@@ -223,34 +265,22 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	switch {
 	case errors.Is(err, workflowstore.ErrStepUnmade):
 		core.WriteError(w, r, unmade, err.Error())
-		return
 	case errors.Is(err, workflowstore.ErrStepInput):
 		core.WriteError(w, r, apicode.StepInput, err.Error())
-		return
 	case errors.Is(err, workflowstore.ErrStepOtherIssue):
 		core.WriteError(w, r, apicode.StepOtherIssue, otherIssueText(r.Context(), err))
-		return
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
-		core.WriteError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+core.IssueDaemonText("a step record", key))
-		return
+		reason := err.Error()
+		if assignee {
+			reason += fmt.Sprintf(". The daemon session for %s is %s.", key, core.LegionDaemonSessionOf(key))
+		}
+		core.WriteError(w, r, apicode.StepWriter, reason)
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
-		return
+	default:
+		return written, set, true
 	}
-	steps, err := workflowstore.IssueSteps(r.Context(), tx, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == written.ID })
-	if index < 0 {
-		s.WriteHandlerError(w, r, fmt.Errorf("the read of %s does not list step %s, which this write holds", key, written.ID))
-		return
-	}
-	record := steps[index].Record()
-	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
-		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
-	}, shown(steps, record))
+	return workflowstore.Step{}, nil, false
 }
 
 func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, record any, appended ...model.Event) {
@@ -269,6 +299,32 @@ func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pg
 	}
 	s.Publish(r.Context(), appended...)
 	routing.WriteJSON(w, http.StatusOK, record)
+}
+
+// The records requireDaemonRecordProof names, so a hook and its handler refuse a writer in one text.
+const (
+	stepRecordProof        = "this step record"
+	attestationRecordProof = "an attestation record"
+	planRecordProof        = "a plan record"
+)
+
+func requireDaemonStepProof(w http.ResponseWriter, r *http.Request, actor model.Actor) bool {
+	return requireDaemonRecordProof(w, r, actor, stepRecordProof)
+}
+
+func requireDaemonRecordProof(w http.ResponseWriter, r *http.Request, actor model.Actor, record string) bool {
+	if actor.Proven {
+		return true
+	}
+	core.WriteError(w, r, apicode.StepWriter, fmt.Sprintf("the credential must prove the daemon session %s to write %s", actor.ID, record))
+	return false
+}
+
+// provenRecordWriter is the writer of a daemon record: a credential that proves the daemon session
+// it names, and no other (requireDaemonRecordProof).
+func (s *Server) provenRecordWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, bool) {
+	actor, ok := s.RequireActor(w, r, supplied)
+	return actor, ok && requireDaemonRecordProof(w, r, actor, record)
 }
 
 const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
@@ -297,6 +353,52 @@ func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	return actor, false, ok
 }
 
+// provenStepWriter is the writer of the step and commit-set routes: a credential that holds person
+// writes as that person, an assignee's acceptance alone (stepWriter), and every other writer must
+// prove the daemon session it names (requireDaemonStepProof).
+func (s *Server) provenStepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
+	actor, assignee, ok = s.stepWriter(w, r, supplied)
+	if ok && !assignee {
+		ok = requireDaemonStepProof(w, r, actor)
+	}
+	return actor, assignee, ok
+}
+
+// The AuthorizeStoredSuccess hooks of the v2 step, commit-set, experiment, attestation and
+// pull-request attestation rows. A key's answers are kept per person (requestKeyLogin), so two
+// credentials of one person reach the stored answer of one key: a daemon's broker token and its
+// owner's personal token, or the broker tokens of two of that person's daemons. The keyed layer
+// replays that answer before the handler runs. Each hook asks the credential that repeats the
+// request what its handler asks a writer, so a stored 200 reaches only a credential the write would
+// be taken from now. The step, commit-set and experiment hooks run the route's own handler in check
+// mode (writeIssueStep): the writer's proof, the assignee check of a person, the store's checks of
+// the run's maker and its fields, in a transaction they roll back.
+func (s *Server) authorizeStoredStep(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return keptIf(stored, s.putIssueStepV2As(w, r, true))
+}
+
+func (s *Server) authorizeStoredStepCommits(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return keptIf(stored, s.putIssueStepCommitsAs(w, r, true))
+}
+
+func (s *Server) authorizeStoredStepExperiment(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return keptIf(stored, s.putIssueStepExperimentV2As(w, r, true))
+}
+
+func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	_, ok := s.provenRecordWriter(w, r, core.V2Body[attestationInput](r).Actor, attestationRecordProof)
+	return keptIf(stored, ok)
+}
+
+// keptIf is the answer of an AuthorizeStoredSuccess hook that changes no kept answer: the kept
+// answer to a caller the hook admits, and nothing after the refusal it wrote.
+func keptIf(stored []byte, ok bool) ([]byte, bool) {
+	if !ok {
+		return nil, false
+	}
+	return stored, true
+}
+
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
 	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
@@ -308,8 +410,8 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 			held = "the assignee " + *assignee
 		}
 		return core.Errorf(apicode.StepWriter,
-			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person; otherwise %s",
-			key, held, actor.ID, core.IssueDaemonText("a step record", key))
+			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person",
+			key, held, actor.ID)
 	}
 	return nil
 }

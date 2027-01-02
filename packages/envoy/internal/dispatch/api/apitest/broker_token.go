@@ -190,11 +190,11 @@ func StubBrokerArm(t testing.TB) func(ctx context.Context, bound time.Duration) 
 	}
 }
 
-func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+func StubBrokerTokens(t testing.TB, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return StubBrokerTokensAt(t, broker.Server.URL, options...)
 }
 
-func StubBrokerTokensAt(t *testing.T, brokerURL string, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+func StubBrokerTokensAt(t testing.TB, brokerURL string, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
 			BrokerURL:         brokerURL,

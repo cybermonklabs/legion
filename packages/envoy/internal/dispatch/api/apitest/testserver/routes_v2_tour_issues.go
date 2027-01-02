@@ -569,7 +569,7 @@ func (tour *RouteTour) Decision(t *testing.T, issue apitest.TourIssue) (block, s
 func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
 	t.Helper()
 	tour.IssueDocument(t, issue.Key, "verification.md", apitest.TourChecks)
-	recorded := RecordResult(t, tour.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
+	recorded := RecordResult(t, tour.StepHandler(t), issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result on %s: %d %s", issue.Key, recorded.Code, recorded.Body.String())
 	}

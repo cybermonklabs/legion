@@ -29,7 +29,17 @@ import (
 
 func newSettlingMarksRig(t *testing.T, issues int) *testserver.MarksRig {
 	t.Helper()
-	r := testserver.NewMarksRig(t, issues)
+	return settleMarksRig(t, testserver.NewMarksRig(t, issues), issues)
+}
+
+func newSettlingMarksResultRig(t *testing.T, issues int) (*testserver.MarksRig, *testserver.DaemonStepHandler) {
+	t.Helper()
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
+	return settleMarksRig(t, testserver.SeedMarksRig(t, handler, database, issues), issues), handler
+}
+
+func settleMarksRig(t *testing.T, r *testserver.MarksRig, issues int) *testserver.MarksRig {
+	t.Helper()
 	for n := 1; n <= issues; n++ {
 		apitest.UploadDocument(t, r.Handler, fmt.Sprintf("/api/v1/issues/%s-%d", apitest.MarksProject, n), "verification.md", apitest.MarksVerification)
 	}
@@ -82,7 +92,7 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 
 	t.Run("a same-second force push back keeps both heads it replaced", func(t *testing.T) {
 		t.Parallel()
-		r := newSettlingMarksRig(t, 1)
+		r, daemon := newSettlingMarksResultRig(t, 1)
 		r.WriteHead(t, repo, 72, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
 		r.WriteHead(t, repo, 72, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 		r.WriteHead(t, repo, 72, "ACME-1", apitest.PushOf(apitest.FormerB, apitest.FormerA, 10))
@@ -97,7 +107,7 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 		r.RequireFormerHeads(t, "the reconcile's read of A", repo, 72, apitest.FormerA, apitest.FormerB)
 		r.RequireHead(t, "the reconcile's read of A", repo, 72, "open", apitest.FormerA)
 		r.Settle(t)
-		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerB)
+		testserver.EachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", apitest.FormerB)
 		apitest.WantEvents(t, "a tester's fail at B once the reconcile read A", r.Settle(t), apitest.StateWant{Check: "k1", Head: apitest.FormerB, State: "no", Reason: "fail"})
 	})
 
@@ -114,12 +124,12 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 
 	t.Run("a head the reconcile learns records no former head", func(t *testing.T) {
 		t.Parallel()
-		r := newSettlingMarksRig(t, 1)
+		r, daemon := newSettlingMarksResultRig(t, 1)
 		r.WriteHead(t, repo, 74, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
 		r.WriteHead(t, repo, 74, "ACME-1", apitest.PrEventOf("read", apitest.FormerC, 20))
 		r.RequireFormerHeads(t, "the reconcile's move from A to C", repo, 74)
 		r.Settle(t)
-		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
+		testserver.EachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
 		if events := r.Settle(t); len(events) != 0 {
 			t.Fatalf("a result at A, which no push named, published %v, want nothing", apitest.EventLines(events))
 		}
@@ -231,7 +241,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 
 	t.Run("a close delivered after a later push keeps that push's former head alone", func(t *testing.T) {
 		t.Parallel()
-		r := newSettlingMarksRig(t, 2)
+		r, daemon := newSettlingMarksResultRig(t, 2)
 		r.WriteHead(t, repo, 83, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
 		r.WriteHead(t, repo, 83, "ACME-1", apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 		r.WriteHead(t, repo, 83, "ACME-1", apitest.PushOf(apitest.FormerC, apitest.FormerD, 30))
@@ -244,11 +254,11 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 			t.Fatalf("%s#83's closed_at = %v, %v; want %s, the late close's", repo, closedAt, err, apitest.FormerSecond(20))
 		}
 		r.Settle(t)
-		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
+		testserver.EachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
 		if events := r.Settle(t); len(events) != 0 {
 			t.Fatalf("a result at A, of the lifetime before the close, published %v, want nothing", apitest.EventLines(events))
 		}
-		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerC)
+		testserver.EachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", apitest.FormerC)
 		apitest.WantEvents(t, "a result at C", r.Settle(t), apitest.StateWant{Check: "k1", Head: apitest.FormerC, State: "no", Reason: "fail"})
 	})
 
@@ -287,7 +297,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 
 	t.Run("a push after the reopen delivered before it, and a delayed push after it, keep both", func(t *testing.T) {
 		t.Parallel()
-		r := newSettlingMarksRig(t, 2)
+		r, daemon := newSettlingMarksResultRig(t, 2)
 		r.WriteHead(t, repo, 88, "ACME-1", apitest.PrEventOf("opened", apitest.FormerB, 0))
 		r.WriteHead(t, repo, 88, "ACME-1", apitest.PrEventOf("closed", apitest.FormerB, 5))
 		r.WriteHead(t, repo, 88, "ACME-1", apitest.PushOf(apitest.FormerC, apitest.FormerD, 12))
@@ -297,9 +307,9 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		r.RequireFormerHeads(t, "the pushes after the reopen and one before the close", repo, 88, apitest.FormerB, apitest.FormerC)
 		r.RequireHead(t, "the pushes", repo, 88, "open", apitest.FormerD)
 		r.Settle(t)
-		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerB)
+		testserver.EachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", apitest.FormerB)
 		apitest.WantEvents(t, "a result at B", r.Settle(t), apitest.StateWant{Check: "k1", Head: apitest.FormerB, State: "no", Reason: "fail"})
-		testserver.EachHeadResult(t, r.Handler, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
+		testserver.EachHeadResult(t, daemon, "ACME-1", "k1", "tester", "fail", apitest.FormerA)
 		if events := r.Settle(t); len(events) != 0 {
 			t.Fatalf("a result at A, the pre-close push's before, published %v, want nothing", apitest.EventLines(events))
 		}

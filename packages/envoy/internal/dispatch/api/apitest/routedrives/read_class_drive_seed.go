@@ -380,8 +380,9 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		"project": project, "title": "Finished work with a plan",
 	}, http.StatusCreated)).Key
 	daemonActor := apitest.DaemonSessionOf(project)
-	apitest.PutPlanRecordOK(t, w.Rig.Handler, finished, uuid.NewString(), apitest.DefaultPlanBody(daemonActor, 1))
-	apitest.RecordRuns(t, w.Rig.Handler, project, finished,
+	stepHandler := w.Rig.Daemon
+	apitest.PutPlanRecordOK(t, stepHandler, finished, uuid.NewString(), apitest.DefaultPlanBody(daemonActor, 1))
+	apitest.RecordRuns(t, stepHandler, project, finished,
 		apitest.Run{Kind: "step", Role: "planner", Place: 1, Started: new(apitest.At(0)), Ended: new(apitest.At(5)), Result: "passed"},
 		apitest.Run{Kind: "step", Role: "implementer", Place: 2, Started: new(apitest.At(5)), Ended: new(apitest.At(20)), Result: "passed"},
 	)
@@ -389,12 +390,12 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.Values["pullRequestIssue"] = finished
 	apitest.WritePullRequestHeads(t, w.Raw, apitest.PullRequestHead{Repo: "acme/finished-work" + suffix, Number: 1, State: "closed", Issue: finished})
 
-	apitest.PutStepOK(t, w.Rig.Handler, issue.Key, uuid.NewString(), apitest.ImplementerStart(daemonActor))
+	apitest.PutStepOK(t, stepHandler, issue.Key, uuid.NewString(), apitest.ImplementerStart(daemonActor))
 	w.Values["phase"] = "planning"
 	handoff := w.AsSession(t, session, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/planning",
 		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.Values["handoff"] = testserver.IdOf(t, "handoff", handoff)
-	if published := apitest.PutRoleHoldersAs(t, w.Rig.Handler, issue.Key, map[string]any{
+	if published := apitest.DaemonStepRequest(t, stepHandler, "/api/v2/issues/"+issue.Key+"/role-holder-set", map[string]any{
 		"holders": []apiissues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
 	}); published.Code != http.StatusOK {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
@@ -511,7 +512,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	for _, result := range []struct{ check, commit string }{
 		{"k1", apitest.HeadCommit}, {"k4", apitest.BaseMergeCommit}, {"k4", apitest.IntegrationCommit}, {"k5", apitest.MergeCommit},
 	} {
-		if recorded := testserver.RecordResult(t, w.Rig.Handler, issue.Key, apitest.ResultBody(result.check, "pass", result.commit, nil)); recorded.Code != http.StatusCreated {
+		if recorded := testserver.RecordResult(t, w.Rig.Daemon, issue.Key, apitest.ResultBody(result.check, "pass", result.commit, nil)); recorded.Code != http.StatusCreated {
 			t.Fatalf("record %s at %s: status=%d body=%s", result.check, result.commit, recorded.Code, recorded.Body.String())
 		}
 	}

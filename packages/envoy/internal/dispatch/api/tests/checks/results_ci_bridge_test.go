@@ -230,7 +230,7 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	t.Parallel()
 	const repo, block, job = "acme/widgets", "fixture", "runme"
 	const lintRun, lintSuite, realRun, realSuite = 21, 201, 22, 202
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	rig := apitest.NewCIRecordRig(t)
 	rig.Attach(database.Pool)
 	issue := testserver.IssueInRepository(t, handler, "CIEVENT", repo, "Record the agent result only when the event record proves absence")
@@ -326,7 +326,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	const repo, block, job = "acme/widgets", "fixture", "runme"
 	listener := &apitest.ListenerBridgeFixture{}
 	listener.Set(settledBridgeFixture(""), true, nil)
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
+	handler, database, deps, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
 	rig := apitest.NewCIRecordRig(t)
 	rig.Attach(database.Pool)
 	cieventstest.ServeForTest(t, database.Pool)
@@ -395,9 +395,9 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 	t.Run("event", func(t *testing.T) {
 		t.Parallel()
 		r := newGateRig(t, apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
-		testserver.HoldRole(t, r.handler, r.issue, "tester", "ses-tester")
+		testserver.HoldRole(t, r.stepHandler, r.issue, "tester", "ses-tester")
 		r.github.record.Webhook(repo, apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
-		if response := testserver.RecordResultAsRole(t, r.handler, r.issue, "tester", apitest.ResultBody(block, "pass", apitest.HeadCommit, nil)); response.Code != http.StatusCreated {
+		if response := testserver.RecordResultAsRole(t, r.stepHandler, r.issue, "tester", apitest.ResultBody(block, "pass", apitest.HeadCommit, nil)); response.Code != http.StatusCreated {
 			t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
 		}
 		got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
@@ -431,7 +431,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 		t.Parallel()
 		f := &apitest.ListenerBridgeFixture{}
 		f.Set(settledBridgeFixture(""), true, nil)
-		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+		handler, database, _, served := testserver.NewStepTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 		issue := testserver.IssueInRepository(t, handler, "CIGATE", repo, "Gate keeps record gaps distinct from read errors")
 		apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -498,7 +498,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			if eventMode {
 				options.CiEvidence = eventView
 			}
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+			handler, database, deps, served := testserver.NewStepTestServer(t, options)
 			if eventMode {
 				eventView.inner = cievents.StoreReader{Queryer: database.Pool}
 			}

@@ -988,6 +988,7 @@ filegroup(
 filegroup(
     name = "reads_verification_results",
     srcs = [
+        "dispatch-broker.sh",
         "held-port.py",
         "loopback-dsn.py",
         "loopback-dsn.sh",

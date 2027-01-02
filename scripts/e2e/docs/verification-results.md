@@ -2,6 +2,7 @@
 
 The proof runs Dispatch, a JetStream server, two local service fixtures and the real `dispatch` command.
 It checks where a result stands when live pull-request events change its comparison or attribution.
+Before a case that needs a tester, the driver trades the run's fixture identity at the [local secrets broker](./lib/dispatch-broker.md) for `legion-daemon:<PROJECT>` and publishes the issue's role holders with that token and a fresh proof.
 
 ```sh
 bazel test //scripts:verification_results_test

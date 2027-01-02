@@ -20,6 +20,7 @@ go_library(
         "ci_reconcile_passes_read.go",
         "ci_verification.go",
         "covered_repositories.go",
+        "daemon_proof_census.go",
         "deploy_receipts.go",
         "deps_delivery.go",
         "deps_deploys.go",

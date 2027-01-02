@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
@@ -241,13 +242,14 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 	}
 }
 
-func droppedSchemaReads(side *droppedSchemaSide, take string) []droppedSchemaRequest {
+func droppedSchemaReads(side *droppedSchemaSide, take string, asDaemon func(method, path string) http.Header) []droppedSchemaRequest {
+	run := "/api/v1/issues/" + side.issue + "/steps/" + uuid.NewString()
 	return []droppedSchemaRequest{
-		{"a run of the session's", http.MethodPut, "/api/v1/issues/" + side.issue + "/steps/" + uuid.NewString(), map[string]any{
+		{"a run of the session's", http.MethodPut, run, map[string]any{
 			"actor": map[string]string{"kind": "session", "id": "legion-daemon:" + side.project}, "task": "default", "step": 2, "kind": "step",
 			"role": "implementer", "type": "implementation", "generation": 1, "agent": "legion-implementer", "session": side.sessions[0],
 			"started_at": time.Now().UTC().Truncate(time.Second),
-		}, agentBearer()},
+		}, asDaemon(http.MethodPut, run)},
 		{droppedSchemaSteps, http.MethodGet, "/api/v1/issues/" + side.issue + "/steps", nil, asUser(dispatchTestLogin)},
 		{"the issue's comments after the writes", http.MethodGet, "/api/v1/issues/" + side.issue + "/comments", nil, asUser(dispatchTestLogin)},
 		{"the Agents page list after the writes", http.MethodGet, "/api/v2/agents/" + side.sessions[0] + "/comments", nil, asUser(dispatchTestLogin)},
@@ -420,6 +422,20 @@ func keyedAs(key string) http.Header {
 	return header
 }
 
+// droppedSchemaDaemonToken signs method and path with a broker token that proves the session
+// legion-daemon:<project>, the only credential Dispatch takes a daemon's runs from.
+func droppedSchemaDaemonToken(t *testing.T, broker *ciphertokentest.StubBroker, caller *ciphertokentest.Caller, project, method, path string) http.Header {
+	t.Helper()
+	token := "daemon-" + project + "-" + caller.JKT()
+	broker.Says(token, ciphertoken.Introspection{
+		Active: true, ClientID: cipheroauth.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+		Person: dispatchTestLogin, Session: cipheroauth.LegionDaemonSessionPrefix + project, Scope: cipheroauth.ScopeLegionStatus,
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}, Thumbprint: caller.JKT(),
+	})
+	signed := caller.Signed(t, method, releaseOneBrokerOrigin+path, token)
+	return http.Header{"Authorization": signed.Header.Values("Authorization"), "Dpop": signed.Header.Values("DPoP")}
+}
+
 func droppedSchemaDelegatedToken(t *testing.T, broker *ciphertokentest.StubBroker, caller *ciphertokentest.Caller, session, project, method, path string) http.Header {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -496,7 +512,7 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	sides := []*droppedSchemaSide{full, dropped}
 	listener := startReleaseOneListener(t, nil, "full", "dropped")
 	broker := ciphertokentest.NewStubBroker(t)
-	caller := ciphertokentest.NewCaller(t)
+	caller, daemon := ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t)
 	for _, side := range sides {
 		env := listener.env(map[*droppedSchemaSide]string{full: "full", dropped: "dropped"}[side])
 		seedDroppedSchemaSide(t, side, binary, env)
@@ -534,9 +550,11 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		}
 		delegated := droppedSchemaDelegatedToken(t, broker, caller, side.sessions[0], side.project, http.MethodPost, "/api/v2/messages/"+take+"/replies")
 		ask(droppedSchemaRequests(side, direct, take, delegated))
-		ask(droppedSchemaReads(side, take))
+		ask(droppedSchemaReads(side, take, func(method, path string) http.Header {
+			return droppedSchemaDaemonToken(t, broker, daemon, side.project, method, path)
+		}))
 	}
-	for index, request := range append(droppedSchemaRequests(dropped, "", "", nil), droppedSchemaReads(dropped, "")...) {
+	for index, request := range append(droppedSchemaRequests(dropped, "", "", nil), droppedSchemaReads(dropped, "", func(string, string) http.Header { return nil })...) {
 		got, want := answers[dropped.name][index], answers[full.name][index]
 		if got.status != want.status {
 			t.Errorf("%s: the dropped schema answered %s, the full schema %s", request.what, got, want)

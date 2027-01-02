@@ -302,10 +302,12 @@ func issueKeyPathRows() []issueKeyRow {
 		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/rating", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"rating": 3, "rating_reason": "It held.", "actor": issueKeyDaemon(unborn)}
 		})),
-		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/experiment", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
+		// The shared token is no proof of the daemon, so the v1 experiment and plan writes refuse it
+		// before they read the key.
+		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/experiment", http.StatusForbidden, "STEP_WRITER", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"experiment": "e1", "variant": "v1", "actor": issueKeyDaemon(unborn)}
 		})),
-		issueKeyPathRow("PUT /api/v1/issues/{key}/plans/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
+		issueKeyPathRow("PUT /api/v1/issues/{key}/plans/{id}", http.StatusForbidden, "STEP_WRITER", issueKeyRequest(agent, issueKeyPathAnd("id", uuid.NewString()), func(unborn string) any {
 			return map[string]any{"generation": 1, "source": "default", "tasks": []any{}, "actor": issueKeyDaemon(unborn)}
 		})),
 		issueKeyPathRow("POST /api/v1/issues/{key}/constraints", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"standard": "A standard", "reference": "Its notes"}))),

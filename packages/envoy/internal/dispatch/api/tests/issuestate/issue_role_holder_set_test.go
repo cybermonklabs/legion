@@ -27,7 +27,7 @@ import (
 // its role (readIssueActorRole).
 func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	set := []legionkit.IssueRoleHolderSetEntryForTest{
 		{Role: "architect", Session: "ses-arch", Claim: testserver.ClaimTokenOf(issue, "architect"), WorksStep: true},
@@ -82,7 +82,7 @@ func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 // nothing — the claim checks the by-session route carries.
 func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.RoleHolderIssue(t, handler)
 	tester := testserver.ClaimTokenOf(issue, "tester")
 	refused := map[string][]legionkit.IssueRoleHolderSetEntryForTest{
@@ -95,7 +95,7 @@ func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 		"works_step with no claim":       {{Role: "tester", Session: "ses-a", WorksStep: true}},
 	}
 	for name, holders := range refused {
-		response := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+		response := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-session-set",
 			map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf("ACME")})
 		code, _ := testserver.RefusalOf(t, response)
 		if response.Code != http.StatusBadRequest || code != "INVALID_ROLE_HOLDER" {
@@ -114,7 +114,7 @@ func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 // still remove ses-a. A check that compares the fold alone leaves ses-a.
 func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
 		{Role: "tester", Session: "ses-a"},
@@ -126,7 +126,7 @@ func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 		t.Fatalf("before the lossy publication the fold holds %+v, want ses-b", before.Holders)
 	}
 
-	response := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set",
+	response := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set",
 		map[string]any{"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-b"}}, "actor": apitest.DaemonSessionOf("ACME")})
 	if response.Code != http.StatusOK {
 		t.Fatalf("role-holder-set of the fold: status=%d body=%s", response.Code, response.Body.String())
@@ -145,9 +145,9 @@ func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 // oneSessionPerRole off takes the doubled role.
 func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler := testserver.NewStepTestHandler(t)
 	issue := testserver.RoleHolderIssue(t, handler)
-	response := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set",
+	response := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-set",
 		map[string]any{"holders": []issues.IssueRoleHolderForTest{
 			{Role: "tester", Session: "ses-a"}, {Role: "tester", Session: "ses-b"},
 		}, "actor": apitest.DaemonSessionOf("ACME")})
@@ -176,7 +176,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 	t.Parallel()
 	t.Run("GET", func(t *testing.T) {
 		t.Parallel()
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+		handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 		issue := testserver.RoleHolderIssue(t, handler)
 		published := testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
 			{Role: "tester", Session: "ses-a", Claim: testserver.ClaimTokenOf(issue, "implementer")},
@@ -212,7 +212,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 
 	t.Run("previous event fold", func(t *testing.T) {
 		t.Parallel()
-		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+		handler := testserver.NewStepTestHandler(t)
 		issue := testserver.RoleHolderIssue(t, handler)
 		before := testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
 			{Role: "tester", Session: "ses-a", Claim: testserver.ClaimTokenOf(issue, "implementer"), WorksStep: true},
@@ -246,7 +246,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 
 	t.Run("a complete set writes nothing through role-holder-session-set", func(t *testing.T) {
 		t.Parallel()
-		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+		handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 		issue := testserver.RoleHolderIssue(t, handler)
 		stored := testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
 			{Role: "architect", Session: "ses-k", Claim: testserver.ClaimTokenOf(issue, "architect"), WorksStep: true},
@@ -262,7 +262,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 		`); err != nil {
 			t.Fatalf("install the private fixture's write refusal: %v", err)
 		}
-		response := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+		response := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-session-set",
 			map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{
 				{Role: "architect", Session: "ses-o"},
 				{Role: "architect", Session: "ses-k", Claim: testserver.ClaimTokenOf(issue, "architect"), WorksStep: true},
@@ -278,7 +278,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 		}](t, response); !testserver.SameRoleHolderSetAnswer(answer.IssueRoleHolderSetForTest, stored) {
 			t.Errorf("the no-op answered %+v, want the complete authoritative set %+v", answer.IssueRoleHolderSetForTest, stored)
 		}
-		refused := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+		refused := apitest.DaemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/role-holder-session-set",
 			map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: "ses-changed"}}, "actor": apitest.DaemonSessionOf("ACME")})
 		if refused.Code != http.StatusInternalServerError {
 			t.Fatalf("the database did not refuse a changing publication: status=%d body=%s", refused.Code, refused.Body.String())
@@ -299,7 +299,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 // PUT touches the role holders of another issue.
 func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	if _, err := database.Pool.Exec(t.Context(), `drop table issue_role_holders`); err != nil {
 		t.Fatalf("drop the older table: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
 				{"another set", []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}, {Role: "tester", Session: "ses-b"}}, 2},
 				{"no holder", []issues.IssueRoleHolderForTest{}, 3},
 			} {
-				put := apitest.BearerRequest(t, handler, http.MethodPut, fmt.Sprintf(route.put, issue), map[string]any{"holders": publication.holders, "actor": apitest.DaemonSessionOf("ACME")})
+				put := apitest.DaemonStepRequest(t, handler, fmt.Sprintf(route.put, issue), map[string]any{"holders": publication.holders, "actor": apitest.DaemonSessionOf("ACME")})
 				apitest.RequireTaken(t, "the PUT of "+publication.what, put, http.StatusOK)
 				answers := []*httptest.ResponseRecorder{put}
 				for _, path := range route.reads {
@@ -341,7 +341,7 @@ func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
 						t.Errorf("after the PUT of %s a route answered %v, want %v", publication.what, pairs, publication.holders)
 					}
 				}
-				testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue), publication.holders, false)
+				testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue), publication.holders, true)
 				if revision, _ := storedRevisionRow(t, database, issue); revision != publication.revision {
 					t.Errorf("after the PUT of %s the set is at revision %d, want %d", publication.what, revision, publication.revision)
 				}

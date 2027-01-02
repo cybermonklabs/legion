@@ -79,7 +79,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	published(1, "no", "no_result")
 	repairOwed(false, false)
 
-	testserver.EachHeadResult(t, handler, child.Key, "read", "tester", "pass", apitest.EachHeadH1)
+	testserver.EachHeadResult(t, f.Rig.Daemon, child.Key, "read", "tester", "pass", apitest.EachHeadH1)
 	delivery.CheckStatesSettlerPassForTest(settler, ctx)
 	published(1, "yes", "")
 

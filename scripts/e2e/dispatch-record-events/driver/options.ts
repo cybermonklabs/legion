@@ -6,7 +6,6 @@ export interface Options {
   project: string;
   scopeProjects: string;
   scopeOut: string;
-  agentToken: string;
   databaseUrl: string;
   databaseName: string;
 }
@@ -21,7 +20,6 @@ export interface ParsedOptions {
 }
 
 const current: Options = {
-  agentToken: "",
   base: "",
   busFile: "",
   databaseName: "",
@@ -36,7 +34,6 @@ export const options: Readonly<Options> = current;
 
 export function setOptions(values: ParsedOptions): void {
   Object.assign(current, {
-    agentToken: process.env.ACC_AGENT_TOKEN ?? "",
     base: values.dispatch ?? "",
     busFile: values.bus ?? "",
     databaseName: process.env.ACC_DATABASE_NAME ?? "",

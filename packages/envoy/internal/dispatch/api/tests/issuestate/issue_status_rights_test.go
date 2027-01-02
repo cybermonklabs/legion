@@ -37,14 +37,14 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 	rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject}, Settle: time.Hour})
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	daemon := rig.Credential(t, apitest.LegionDaemonToken)
-	shared := rig.Credential(t, apitest.LegionSharedToken)
 	legacyRoot := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	provenRoot := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	holder := legionkit.IssueRoleHolderSetEntryForTest{Role: "architect", Session: apitest.ChildStatusArchitect}
 	legacyPath := "/api/v2/issues/" + legacyRoot + "/role-holder-session-set"
-	apitest.RequireTaken(t, "shared token publishes while proven sessions are off", shared.Send(t, http.MethodPut, legacyPath, map[string]any{
-		"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []legionkit.IssueRoleHolderSetEntryForTest{holder},
+	apitest.RequireTaken(t, "daemon publishes the legacy root's architect", daemon.Send(t, http.MethodPut, legacyPath, map[string]any{
+		"holders": []legionkit.IssueRoleHolderSetEntryForTest{holder},
 	}), http.StatusOK)
+	testserver.MarkRoleHolderUnproven(t, rig.Database, legacyRoot, holder.Session)
 	apitest.RequireTaken(t, "daemon proves both architects before the switch", daemon.Send(t, http.MethodPut,
 		"/api/v2/issues/"+provenRoot+"/role-holder-session-set", map[string]any{
 			"holders": []legionkit.IssueRoleHolderSetEntryForTest{holder, {Role: "architect", Session: "ses-z-other-architect"}},

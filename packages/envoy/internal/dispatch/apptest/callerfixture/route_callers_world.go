@@ -334,7 +334,8 @@ func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceT
 	options.Logger, options.DocumentLogger = logs, logs
 	options.Metrics = metrics.New()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
-	drive.Rig = &testserver.BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker, Served: served}
+	daemon := &testserver.DaemonStepHandler{Handler: handler, Broker: broker, Caller: testserver.NewBrokerCaller(t)}
+	drive.Rig = &testserver.BrokerTokenRig{Handler: handler, Daemon: daemon, Deps: deps, Database: database, Broker: broker, Served: served}
 	if server.Hooks {
 		CallerHookedDocuments(t, drive.Rig.Served, &drive.Rig.Deps, raw)
 	}

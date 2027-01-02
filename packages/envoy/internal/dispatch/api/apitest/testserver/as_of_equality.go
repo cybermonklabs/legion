@@ -50,7 +50,7 @@ type AsOfWorld struct {
 	parentOwner                                               model.SearchOwner
 }
 
-func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *AsOfWorld {
+func SeedAsOfWorld(t *testing.T, handler *DaemonStepHandler, database *store.Store) *AsOfWorld {
 	t.Helper()
 	w := &AsOfWorld{Deleted: map[string]string{}, since: apitest.DatabaseClock(t, database).Add(-time.Hour).Format(time.RFC3339)}
 
@@ -211,7 +211,7 @@ func (w *AsOfWorld) SeedAnsweredThenResolved(t *testing.T, handler http.Handler,
 	apitest.SettleAskAsRecorded(t, database, w.resolved, change)
 }
 
-func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handler http.Handler) {
+func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handler *DaemonStepHandler) {
 	t.Helper()
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.threadRoot,
 		map[string]any{"body": "The " + apitest.AsOfSearchWord + " keeps its log, corrected after the cut."}, "alice")

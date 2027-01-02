@@ -1,6 +1,6 @@
 import { frames, streamCounts } from "../driver/bus";
 import { iso } from "../driver/clock";
-import { type Answer, asDaemon, daemon, type Json, req, signIn } from "../driver/http";
+import { type Answer, asDaemon, type Json, req, signIn } from "../driver/http";
 import { options } from "../driver/options";
 import {
   issueEvents,
@@ -383,12 +383,9 @@ export async function core(): Promise<void> {
   {
     const read = await lastSeq(key);
     await markRead(key, read);
-    const holders = await req(
-      "PUT",
-      `/api/v2/issues/${key}/role-holder-set`,
-      { bearer: options.agentToken },
-      { actor: daemon(), holders: [{ role: "implementer", session: "ses_implementer" }] }
-    );
+    const holders = await asDaemon("PUT", `/api/v2/issues/${key}/role-holder-set`, {
+      holders: [{ role: "implementer", session: "ses_implementer" }],
+    });
     const now = await lastSeq(key);
     check(
       "a change of role holders lights alice's dot, as on main",

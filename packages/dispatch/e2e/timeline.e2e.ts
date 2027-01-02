@@ -2,7 +2,6 @@
  *  and hides from a reader the pull requests of issues that reader does not see */
 
 import AxeBuilder from "@axe-core/playwright";
-import type { PlanRecordInput } from "@legion/contracts";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
@@ -26,6 +25,7 @@ import {
   e2eAgentToken,
   editArtifact,
   patchIssue,
+  putIssuePlanRecord,
   putStep,
 } from "./api";
 import { whileStagedElementsAreCreated } from "./block-schema";
@@ -36,7 +36,7 @@ import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-
 import { onScreen } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { composerField } from "./issue-page-l";
-import { daemonOf, focusedNodeFacts, historyPanel, putPlan } from "./issue-page-m";
+import { focusedNodeFacts, historyPanel, putPlan } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { planFixture } from "./plan-fixture";
@@ -109,22 +109,13 @@ async function putPlanAgain(
   tasks: readonly string[],
   artifactId: string
 ): Promise<void> {
-  const response = await fetch(
-    new URL(`/api/v1/issues/${key}/plans/${crypto.randomUUID()}`, baseUrl),
-    {
-      body: JSON.stringify({
-        actor: daemonOf(key.split("-")[0] ?? key).actor,
-        artifact_id: artifactId,
-        generation: 2,
-        source: "owner",
-        tasks: tasks.map((id) => ({ id, needs: [], steps: [...STEPS] })),
-        version: 2,
-      } satisfies PlanRecordInput),
-      headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
-      method: "PUT",
-    }
-  );
-  if (!response.ok) throw new Error(`the second plan of ${key}: ${await response.text()}`);
+  await putIssuePlanRecord(key, crypto.randomUUID(), {
+    artifact_id: artifactId,
+    generation: 2,
+    source: "owner",
+    tasks: tasks.map((id) => ({ id, needs: [], steps: [...STEPS] })),
+    version: 2,
+  });
 }
 
 async function run(

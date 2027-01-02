@@ -122,7 +122,11 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
 	const sourceRemoval = "/projects/{key}/spec-sources/{owner}/{repo}"
 	onlyACase := testserver.OnlyACaseOf(t, broker.Served, http.MethodDelete, sourceRemoval)
-	handler := testserver.BesideRows(broker.Served, broker.Handler, onlyACase)
+	handler := &testserver.DaemonStepHandler{
+		Handler: testserver.BesideRows(broker.Served, broker.Handler, onlyACase),
+		Broker:  broker.Daemon.Broker,
+		Caller:  broker.Daemon.Caller,
+	}
 	table = slices.Concat(table, requestkit.MountRowForTest(onlyACase))
 
 	owned := seedTwoProjects(t, broker)
@@ -419,7 +423,7 @@ func (node lensOrConstraint) storeAddress() string {
 
 func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProject {
 	t.Helper()
-	handler, database := broker.Handler, broker.Database
+	handler, database := broker.Daemon, broker.Database
 	apitest.CreateDuplicateTestProject(t, handler, "OTH")
 	other := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "OTH", "title": "Another project's issue", "spec": "Other.\n"}, "alice"))
@@ -464,7 +468,7 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		t.Fatalf("seed a spec source: %v", err)
 	}
 	attested := apitest.NamedAttestationPath("/api/v2", issue.Key, "acme/widgets/7")
-	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
+	apitest.RequireAttestationResponse(t, apitest.NamedAttestation(t, handler, "/api/v2", issue.Key, "acme/widgets/7", apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
 	owned.attestationKey = strings.TrimPrefix(attested, "/api/v2/issues/"+issue.Key+"/pull-request-attestations/")
 	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, issue.Key))
 	reasoned := func(target string, body map[string]any) lensOrConstraint {
@@ -626,7 +630,7 @@ func ownedNamed(answer string, owned crossProject) string {
 	return ""
 }
 
-func crossProjectRequest(t *testing.T, handler http.Handler, table []core.ApiRouteForTest, route core.ApiRouteForTest, target string, owned crossProject) *httptest.ResponseRecorder {
+func crossProjectRequest(t *testing.T, handler *testserver.DaemonStepHandler, table []core.ApiRouteForTest, route core.ApiRouteForTest, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
 	type request func(t testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder
 	send := func(as request, body any) *httptest.ResponseRecorder {
@@ -636,21 +640,26 @@ func crossProjectRequest(t *testing.T, handler http.Handler, table []core.ApiRou
 	asAlice := func(t testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, handler, method, target, body, "alice")
 	}
+	// A daemon record goes on the broker token of the daemon its actor names, at the public address.
+	asDaemon := func(body any) *httptest.ResponseRecorder {
+		asked := testserver.AtPublicAddress(t, table, route, target, body)
+		return apitest.DaemonStepRequest(t, handler, asked.Target, asked.Body)
+	}
 	switch unversionedRoute(route) {
 	case "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/commit-set":
-		return send(apitest.SessionRequest, map[string]any{"actor": apitest.DaemonSessionOf(owned.otherKey)})
+		return asDaemon(map[string]any{"actor": apitest.DaemonSessionOf(owned.otherKey)})
 	case "PUT /issues/{key}/steps/{id}/rating":
 		return send(apitest.SessionRequest, map[string]any{
 			"actor": apitest.DaemonSessionOf(owned.otherKey), "rating": 3, "rating_reason": "A rating under another project's key.",
 		})
 	case "PUT /issues/{key}/steps/{id}/experiment":
-		return send(apitest.SessionRequest, map[string]any{
+		return asDaemon(map[string]any{
 			"actor": apitest.DaemonSessionOf(owned.otherKey), "experiment": "planning", "variant": "b",
 		})
 	case "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
-		return send(apitest.SessionRequest, apitest.AttestationBody(apitest.DaemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
+		return asDaemon(apitest.AttestationBody(apitest.DaemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
 	case "PUT /issues/{key}/plans/{id}":
-		return send(apitest.SessionRequest, apitest.DefaultPlanBody(apitest.DaemonSessionOf(owned.otherKey), 1))
+		return asDaemon(apitest.DefaultPlanBody(apitest.DaemonSessionOf(owned.otherKey), 1))
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
 		return send(asAlice, map[string]any{"summary": "A version under another project's key."})
 	}

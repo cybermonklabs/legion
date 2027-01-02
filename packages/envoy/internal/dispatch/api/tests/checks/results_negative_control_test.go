@@ -76,7 +76,7 @@ func storedCheckResultRow(t *testing.T, database *store.Store, id string) string
 
 func TestEachResultWriterRefusesAPassWithNoNegativeControl(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	issue := apitest.CreateInteractionIssue(t, handler, "RESNC", "Negative controls", "A spec\n")
 	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", negativeControlChecks)
@@ -127,7 +127,7 @@ func TestEachResultWriterRefusesAPassWithNoNegativeControl(t *testing.T) {
 
 func TestAFailWithNoNegativeControlIsStillRecorded(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESNF", "Fails with no negative control", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", negativeControlChecks)
 
@@ -159,7 +159,7 @@ func TestAFailWithNoNegativeControlIsStillRecorded(t *testing.T) {
 
 func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESNX", "Closed negative controls", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", negativeControlChecks)
@@ -216,7 +216,7 @@ type negativeControlRoute struct {
 	send     func(t *testing.T, body map[string]any) *httptest.ResponseRecorder
 }
 
-func negativeControlRoutes(handler http.Handler, issueKey string) []negativeControlRoute {
+func negativeControlRoutes(handler *testserver.DaemonStepHandler, issueKey string) []negativeControlRoute {
 	post := func(target string) func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
 		return func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost, target, body, "alice")

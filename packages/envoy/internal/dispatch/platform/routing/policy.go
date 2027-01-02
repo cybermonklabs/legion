@@ -196,9 +196,9 @@ type Caller struct {
 	// session id INVALID_INPUT. Every other kind's code is its kind's (callerRuleRefusalCode), and
 	// register refuses a rule of another kind that names one.
 	Refusal apicode.Code
-	// Record is the record a callerLegionDaemon or callerStepWriter route writes, as its refusal of
-	// a writer that is no daemon of the issue names it: "a step record", "a plan"
-	// (refuseNotTheDaemon).
+	// Record is the record a callerLegionDaemon, callerStepWriter or callerIssuePlan route writes, as
+	// its refusal of a writer that is no daemon of the issue names it: "a step record", "a plan record"
+	// (refuseNotTheDaemon, ProvenDaemonRecordText). The rating routes name RecordStepRating.
 	Record string
 	// NativeSessionID makes a callerNamedSession route read the session id of its path in the form
 	// Envoy routes (native.ValidNativeSessionID), which holds / and no :, since a check-in names its

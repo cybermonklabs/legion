@@ -528,7 +528,7 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	t.Helper()
 	fixture := &keyedFixture{identity: newParityIdentity(t, apitest.FixtureAppPEM(t)), github: newKeyedGitHub(t, lapsing), record: apitest.NewCIRecordRig(t)}
 	fixture.origin = fixture.Process(t, nil)
-	handler, database := fixture.origin.rig.Handler, fixture.origin.rig.Database
+	handler, database := fixture.origin.rig.Daemon, fixture.origin.rig.Database
 	fixture.issue = testserver.IssueInRepository(t, handler, "KEYS", parityRepo, "Work whose results read GitHub").Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+fixture.issue, "verification.md", keyedVerification)
 	apitest.WriteHead(t, database, parityRepo, 41, keyedHead, "open", fixture.issue)
@@ -571,7 +571,7 @@ func newRefreshedPullFixture(t *testing.T) *keyedFixture {
 	t.Helper()
 	fixture := &keyedFixture{identity: newParityIdentity(t, apitest.FixtureAppPEM(t)), github: newKeyedGitHub(t, false)}
 	fixture.origin = fixture.Process(t, nil)
-	handler, database := fixture.origin.rig.Handler, fixture.origin.rig.Database
+	handler, database := fixture.origin.rig.Daemon, fixture.origin.rig.Database
 	fixture.issue = testserver.IssueInRepository(t, handler, "KEYR", parityRepo, "Work whose merge a read refreshes").Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+fixture.issue, "verification.md", parityBeforeMergeCheck)
 	apitest.WriteHeadOnBase(t, database, parityRepo, 51, keyedMergedHead, "merged", fixture.issue, "main")

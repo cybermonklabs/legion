@@ -1,0 +1,12 @@
+go packages/envoy/internal/dispatch/api ^TestTheCommitsRouteRefusesAnotherWriter$ packages/envoy/internal/dispatch/api/steps_proof_test.go packages/envoy/internal/dispatch/api/steps_test.go packages/envoy/internal/dispatch/api/steps_commits_test.go
+go packages/envoy/internal/dispatch/api ^TestAVariantIsTheDaemonsAlone$ packages/envoy/internal/dispatch/api/steps_proof_test.go packages/envoy/internal/dispatch/api/steps_test.go packages/envoy/internal/dispatch/api/steps_commits_test.go
+go packages/envoy/internal/dispatch/api ^TestAnotherProjectsDaemonWritesTheRecordsOfAnIssue$ packages/envoy/internal/dispatch/api/steps_proof_test.go packages/envoy/internal/dispatch/api/steps_test.go packages/envoy/internal/dispatch/api/steps_commits_test.go
+go packages/envoy/internal/dispatch/api ^TestARatingBelongsToARetroRecordAlone$ packages/envoy/internal/dispatch/api/plans_test.go packages/envoy/internal/dispatch/api/steps_proof_test.go packages/envoy/internal/dispatch/api/steps_test.go packages/envoy/internal/dispatch/api/steps_commits_test.go
+go packages/envoy/internal/dispatch/api ^TestDaemonProofCensusReportsOpenPullRequestLosses$ packages/envoy/internal/dispatch/api/daemon_proof_census_test.go
+go packages/envoy/internal/dispatch/api ^TestDaemonProofCensusReportsUnknownInsteadOfZero$ packages/envoy/internal/dispatch/api/daemon_proof_census_test.go
+go packages/envoy/cmd/dispatch ^TestDaemonProofCensusRunsOnlyWhenRequested$ packages/envoy/cmd/dispatch/daemon_proof_census_test.go
+go packages/envoy/infra/gcp ^TestDispatchDaemonProofCensusRequestRenders$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
+go packages/envoy/internal/dispatch/delivery ^TestWindowReconcilePassPublishesOpenPullInventory$ packages/envoy/internal/dispatch/delivery/window_reconcile_every_test.go
+go packages/envoy/internal/dispatch/api ^TestPlanRecordRequiresProvenDaemonSession$ packages/envoy/internal/dispatch/api/plans_test.go
+go packages/envoy/internal/dispatch/api ^TestRoleHolderWritesRequireProvenDaemonSession$ packages/envoy/internal/dispatch/api/issue_role_holders_proof_test.go packages/envoy/internal/dispatch/api/issue_role_holders_test.go
+go packages/envoy/internal/dispatch/api ^TestAttestationWriteRequiresProvenDaemonSession$ packages/envoy/internal/dispatch/api/attestations_test.go

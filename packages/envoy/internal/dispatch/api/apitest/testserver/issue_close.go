@@ -208,7 +208,7 @@ func (rig CloseRig) ApproveVerification(t *testing.T, content string) {
 
 func (rig CloseRig) Record(t *testing.T, check, verdict, commit string) {
 	t.Helper()
-	if response := RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody(check, verdict, commit, nil)); response.Code != http.StatusCreated {
+	if response := RecordResult(t, rig.StepHandler(t), rig.Issue, apitest.ResultBody(check, verdict, commit, nil)); response.Code != http.StatusCreated {
 		t.Fatalf("record a %s of %s at %s: %d %s", verdict, check, commit, response.Code, response.Body.String())
 	}
 }

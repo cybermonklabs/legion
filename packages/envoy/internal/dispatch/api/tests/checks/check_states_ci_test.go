@@ -1297,7 +1297,7 @@ func TestListenerSettlementSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T)
 	t.Parallel()
 	rig := newCheckStatesIntakeRig(t, checkStatesWithTwoJobs)
 	records := &apitest.ListenerBridgeFixture{Repository: apitest.CiJobRepository, Commit: apitest.EachHeadH1}
-	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	handler, _, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{
 		Store: rig.Database, StagedCI: true, CiRecords: records,
 	})
 	rig.Settler = rig.SettlerOf(t, deps, "legacy listener supersession", core.CheckStatesHooksForTest{})
@@ -1509,7 +1509,7 @@ func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
 	requireCheckStatesCIFailure(t, rig, id)
 }
 
-func recordCheckStatesFallback(t *testing.T, handler http.Handler, rig *testserver.CheckStatesRig) string {
+func recordCheckStatesFallback(t *testing.T, handler *testserver.DaemonStepHandler, rig *testserver.CheckStatesRig) string {
 	t.Helper()
 	response := testserver.RecordResultAsRole(t, handler, rig.Issue, "tester", apitest.ResultBody("k4", "pass", apitest.EachHeadH1, nil))
 	if response.Code != http.StatusCreated {

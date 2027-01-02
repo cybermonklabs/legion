@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -39,7 +40,7 @@ func NewSettlerServerWith(t *testing.T, database *store.Store, options apitest.S
 }
 
 type CheckStatesRig struct {
-	Handler      http.Handler
+	Handler      *DaemonStepHandler
 	Database     *store.Store
 	Served       *api.ServerForTest
 	Github       *apitest.GitHubTrap
@@ -66,7 +67,7 @@ func NewCheckStatesRigOf(t *testing.T, verification string, options apitest.Chec
 		database = openCheckStatesCIProject(t)
 	}
 	ci := apitest.NewCIRecordRig(t)
-	handler, database, _ := NewTestServer(t, TestServerOptions{
+	handler, database, _, _ := NewStepTestServer(t, TestServerOptions{
 		Store: database, CiRecord: ci, DeferBlockIndexBlocks: options.DeferBlockIndexBlocks,
 		LeavesOwedSettlements: true,
 	})
@@ -96,10 +97,11 @@ func openCheckStatesCIProject(t *testing.T) *store.Store {
 	return storetest.OpenFilled(t, storetest.Filled{
 		Key: "checks/settler/ci-project",
 		Fill: func(_ context.Context, database *store.Store) error {
-			handler, _, served, stop := NewStoppableTestServer(t, TestServerOptions{Store: database})
+			broker := ciphertokentest.NewStubBroker(t)
+			handler, _, served, stop := NewStoppableTestServer(t, TestServerOptions{Store: database, BrokerTokens: apitest.StubBrokerTokens(t, broker)})
 			defer stop()
 			createCheckStatesProject(t, handler)
-			rig := &CheckStatesRig{Handler: handler, Database: database}
+			rig := &CheckStatesRig{Handler: &DaemonStepHandler{Handler: handler, Broker: broker, Caller: NewBrokerCaller(t)}, Database: database}
 			rig.createFixtureIssue(t, apitest.CheckStatesWithCI)
 			if rig.Issue != checkStatesSeededIssue {
 				t.Fatalf("seeded CI project created issue %s, want %s", rig.Issue, checkStatesSeededIssue)
