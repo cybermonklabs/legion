@@ -857,7 +857,25 @@ func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 	if route.HasCases() {
 		return s.switchHandler(route)
 	}
+	if route.DryRunKey != "" {
+		return s.writeOrDryRun(route)
+	}
 	return s.routeLayers(route)
+}
+
+// writeOrDryRun takes each request through the layers of the write or of its dry run, so that every
+// layer reads of its route what the request is.
+func (s *server) writeOrDryRun(route core.ApiRoute) http.HandlerFunc {
+	trial := route.ForDryRuns()
+	write := s.routeLayers(route)
+	dryRun := withMountedRoute(trial, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(trial))
+	return func(w http.ResponseWriter, r *http.Request) {
+		if route.AsksDryRun(r) {
+			dryRun(w, r)
+			return
+		}
+		write(w, r)
+	}
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
