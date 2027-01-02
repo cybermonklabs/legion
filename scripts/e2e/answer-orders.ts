@@ -1,0 +1,123 @@
+#!/usr/bin/env bun
+// The order driver of the INFRA-204 held orders (scripts/e2e/docs/answer-orders.md). It runs as the
+// COMMAND of scripts/e2e/agent-system.ts, which hands it AGENT_SYSTEM, and writes one evidence
+// directory per case: trace.json, before.json, during.json, after.json and the raw records they
+// come from. verify_orders.py and verify_controls.py read them.
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { asPerson, install, json, makeEvidenceRole, must, now, processes, query, run, system, text } from "./answer-orders/lib";
+
+const usage = `usage: bun scripts/e2e/answer-orders.ts --matrix MATRIX --evidence DIR --gate DIR --model-control DIR
+    --heads FILE --manifest FILE [--successor FILE] [--cells all|KIND/ORDER,...] [--controls all|NAME,...] [--synthetic]
+
+MATRIX is route (prove the Job route with the synthetic stand-in), release-qualification,
+stock-interoperability or refusal-control. --synthetic marks every case it writes synthetic: such a
+case is never a result.`;
+
+const { values } = parseArgs({
+  options: {
+    matrix: { type: "string" },
+    evidence: { type: "string" },
+    gate: { type: "string" },
+    "model-control": { type: "string" },
+    heads: { type: "string" },
+    manifest: { type: "string" },
+    successor: { type: "string" },
+    cells: { type: "string", default: "" },
+    controls: { type: "string", default: "" },
+    synthetic: { type: "boolean", default: false },
+  },
+});
+const { matrix, evidence, heads, manifest } = values;
+if (!matrix || !evidence || !values.gate || !values["model-control"] || !heads || !manifest) {
+  console.error(usage);
+  process.exit(2);
+}
+const here = join(import.meta.dir, "answer-orders");
+const sys = system();
+const say = (...words: unknown[]) => console.log(`answer-orders ${now()}:`, ...words);
+
+/** What every trace names: the tested heads, the staged executables and what ran. */
+function provenance() {
+  const staged = JSON.parse(readFileSync(manifest as string, "utf8"));
+  const measured = Object.fromEntries(
+    ["legion", "legiond"].map((name) => [name, [...new Set(processes(name).map((each) => each.sha256))]])
+  );
+  return { heads: JSON.parse(readFileSync(heads as string, "utf8")), staged, measured };
+}
+
+/** MATRIX route: the Job can build the copy, start it, reach Dispatch and its database, post with
+ * the synthetic stand-in and return the evidence. Nothing here is a result. Each step's outcome is
+ * kept, and the trace is written whatever step fails. */
+async function route(): Promise<number> {
+  const directory = join(evidence as string, "message", "engine-held");
+  mkdirSync(directory, { recursive: true });
+  const record: Record<string, unknown> = { schema: "answer-orders/v1", synthetic: true, matrix: "route", began: now() };
+  const steps: Record<string, unknown>[] = [];
+  record.steps = steps;
+  const step = async <T>(name: string, act: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      const value = await act();
+      steps.push({ step: name, ok: true, value, at: now() });
+      return value;
+    } catch (error) {
+      steps.push({ step: name, ok: false, error: String(error), at: now() });
+      return undefined;
+    }
+  };
+  record.provenance = await step("provenance", async () => provenance());
+  await step("evidence role", () => makeEvidenceRole(sys));
+  const issue = await step("issue", () =>
+    must(asPerson(sys, "POST", "/api/v1/issues", { project: sys.project, title: "answer-orders route", force: true }), "the issue")
+  );
+  const key = text(issue, "key");
+  const message = key
+    ? await step("message", () =>
+        must(asPerson(sys, "POST", `/api/v1/issues/${key}/messages`, { body: "[answer-orders route] a question for the route check" }), "the message")
+      )
+    : undefined;
+  const origin = text(message, "id");
+  record.issue = key || null;
+  record.origin = origin || null;
+  if (origin) {
+    await step("stand-in post", async () => {
+      const post = await run([
+        "bun",
+        join(here, "synthetic-writer.ts"),
+        "--dispatch",
+        sys.dispatch.url,
+        "--token-file",
+        sys.dispatch.token_file,
+        "--origin",
+        JSON.stringify({ recipient: "role:architect", delivery: `${origin}:steer`, route: "dispatch.message_reply", origin }),
+        "--attempt",
+        "1",
+        "--session",
+        "00000000-0000-4000-8000-000000000000",
+        "--body",
+        "SYNTHETIC route reply",
+        "--out",
+        join(directory, "synthetic-writer.json"),
+      ]);
+      return { exit: post.code, stderr: post.err.slice(0, 2000) };
+    });
+    record.replies = await step("stored replies", async () =>
+      Number(await query(sys, `select count(*) from messages where in_reply_to = '${origin.replace(/'/g, "''")}'`))
+    );
+  }
+  record.answer_tables = await step("answer tables", () =>
+    query(sys, "select coalesce(string_agg(table_name, ',' order by table_name), '') from information_schema.tables where table_name like 'answer_%'")
+  );
+  record.daemon_config = sys.daemon?.config && existsSync(sys.daemon.config) ? readFileSync(sys.daemon.config, "utf8") : null;
+  record.ended = now();
+  install(join(directory, "trace.json"), json(record));
+  const failed = steps.filter((each) => !each.ok).map((each) => each.step);
+  say(`route: issue ${key || "none"}, origin ${origin || "none"}; steps failed: ${failed.join(", ") || "none"}`);
+  say("route: evidence in", directory);
+  return failed.length === 0 ? 0 : 1;
+}
+
+if (matrix === "route") process.exit(await route());
+console.error(`answer-orders: matrix ${matrix} is not built yet in this revision`);
+process.exit(2);

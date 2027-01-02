@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# usage: scripts/e2e/answer-orders/job.sh OUT
+#   The body of the cluster Job of the INFRA-204 held orders (scripts/e2e/docs/answer-orders.md). It
+#   runs in the worker image, as its user, from a checkout of ACCEPTANCE_HEAD. Settings, from the Job:
+#     ACCEPTANCE_HEAD  the commit of this script's branch (the runner cbcba8a6 and these files)
+#     MERGE_HEADS      commits merged over it in this order, with spaces between (the Dispatch, engine
+#                      port and transfer-evidence heads); empty for MODE route
+#     SUCCESSOR_HEAD   PR #22620's commit, for TestMessageTurnRepliesAtTheOrigin; empty for MODE route
+#     STOCK_ARCHIVE    a local file: the stock 60b21e0b archive, which the Job fetched by generation
+#     MODE             route, release-qualification, stock-interoperability or refusal-control
+#     HEADS_NOTE       text kept with the heads, such as "infra-8609/agent-system has moved to 8e4b1666"
+#   OUT is a directory; the script leaves OUT/answer-orders.tar.gz (evidence and logs, no tokens)
+#   and prints the readers' verdicts. The exit code is that of the readers, or 2 when no case ran.
+set -uo pipefail
+
+out=$(mkdir -p "$1" && cd "$1" && pwd)
+: "${ACCEPTANCE_HEAD:?}" "${MODE:?}"
+work=$(mktemp -d)
+run=$work/run
+mkdir -p "$work/tmp"
+export TMPDIR=$work/tmp
+mkdir -p "$run/evidence" "$run/gate" "$run/model"
+say() { printf 'answer-orders job %s: %s\n' "$(date -u +%FT%TZ)" "$*"; }
+pack() {
+  # Tokens stay out: every tokens directory, and any file named like a token or a key, is left behind.
+  # The copies' own directories (agent-system.ts makes them under TMPDIR) give their logs and legion.yaml.
+  (cd "$work" && find run tmp \( -name tokens -o -name '*token*' -o -name '*.key' -o -name '*.sock' \) -prune -o -type f -print 2>/dev/null) |
+    tar -czf "$out/answer-orders.tar.gz" -C "$work" -T -
+  say "evidence packed: $(du -h "$out/answer-orders.tar.gz" | cut -f1) in $out/answer-orders.tar.gz"
+}
+trap pack EXIT
+
+say "clone ${ACCEPTANCE_HEAD} and merge: ${MERGE_HEADS:-nothing}"
+git clone -q --filter=blob:none --no-checkout https://github.com/cybermonklabs/legion.git "$work/legion"
+cd "$work/legion" || exit 2
+git fetch -q origin "$ACCEPTANCE_HEAD" ${MERGE_HEADS:-} ${SUCCESSOR_HEAD:-}
+git -c advice.detachedHead=false checkout -q "$ACCEPTANCE_HEAD"
+git config user.name answer-orders && git config user.email answer-orders@example.invalid
+for head in ${MERGE_HEADS:-}; do
+  git merge -q --no-edit "$head" || { say "merge of $head failed"; git diff --name-only --diff-filter=U; exit 2; }
+done
+tree=$(git rev-parse HEAD)
+jq -n --arg tree "$tree" --arg acceptance "$ACCEPTANCE_HEAD" --arg merged "${MERGE_HEADS:-}" \
+  --arg successor "${SUCCESSOR_HEAD:-}" --arg note "${HEADS_NOTE:-}" --arg mode "$MODE" \
+  '{mode:$mode, tree:$tree, acceptance:$acceptance, merged:($merged|split(" ")|map(select(.!=""))), successor:$successor, note:$note}' \
+  >"$run/heads.json"
+say "tree $tree"
+
+dir=$work/built
+bun install --frozen-lockfile >"$run/bun-install.log" 2>&1 || { say "bun install failed"; exit 2; }
+bash scripts/e2e/agent-system-build.sh "$dir" >"$run/agent-system-build.log" 2>&1 || { say "agent-system-build.sh failed"; tail -n 40 "$run/agent-system-build.log"; exit 2; }
+args=(--mode "$MODE")
+[[ -n ${SUCCESSOR_HEAD:-} ]] && args+=(--successor-head "$SUCCESSOR_HEAD")
+[[ -n ${STOCK_ARCHIVE:-} ]] && args+=(--stock-archive "$STOCK_ARCHIVE")
+bash scripts/e2e/answer-orders/build.sh "$dir" "${args[@]}" >"$run/answer-orders-build.log" 2>&1 || { say "build.sh failed"; tail -n 40 "$run/answer-orders-build.log"; exit 2; }
+cp "$dir/answer-orders-manifest.json" "$run/"
+
+copy() { # MATRIX BINARIES EVIDENCE [driver options]
+  local matrix=$1 binaries=$2 evidence=$3 settings=()
+  shift 3
+  printf 'DISPATCH_ANSWER_GATE_DIR=%s\n' "$run/gate" >"$run/dispatch.env"
+  [[ $matrix == stock-interoperability ]] && printf 'DISPATCH_ANSWER_FIXTURE=%s\n' "$run/gate/fixture.json" >>"$run/dispatch.env"
+  [[ $matrix != route ]] && settings=(--settings scripts/e2e/answer-orders/legion-settings.yaml)
+  local successor=()
+  [[ -n ${SUCCESSOR_HEAD:-} ]] && successor=(--successor "$dir/successor/driver.test")
+  say "copy: matrix $matrix, binaries $binaries, evidence $evidence"
+  MODEL_GATEWAY_URL=http://127.0.0.1:18080 MODEL_TOKEN_COMMAND='echo scripted-model' \
+    bun scripts/e2e/agent-system.ts --binaries "$binaries" --program omp "${settings[@]}" --dispatch-env "$run/dispatch.env" \
+    -- bun scripts/e2e/answer-orders.ts --matrix "$matrix" --evidence "$evidence" --gate "$run/gate" \
+    --model-control "$run/model" --heads "$run/heads.json" --manifest "$run/answer-orders-manifest.json" \
+    "${successor[@]}" "$@" 2>&1 | tee "$run/copy-$(basename "$evidence").log"
+  return "${PIPESTATUS[0]}"
+}
+
+bun scripts/e2e/answer-orders/model-front.ts --listen 127.0.0.1:18080 --control "$run/model" \
+  --steps scripts/e2e/answer-orders/quiet-steps.json --log "$run/model/requests.jsonl" \
+  --reply-tool "${ENGINE_REPLY_TOOL:-dispatch_reply,reply}" >"$run/model/front.log" 2>&1 &
+front=$!
+
+code=2
+case $MODE in
+  route)
+    # Two legs. The built pair proves the Job, the driver, Dispatch, its database and the stand-in
+    # whatever the stock pair does; the stock pair then shows whether stock legiond starts in the copy.
+    pair=$work/built-pair
+    cp -al "$dir" "$pair" && rm "$pair/legion/bin/legion" "$pair/legion/bin/legiond" &&
+      cp -p "$dir/built/legion" "$dir/built/legiond" "$pair/legion/bin/"
+    copy route "$pair" "$run/evidence/route-built-pair" --synthetic
+    built_code=$?
+    copy route "$dir" "$run/evidence/route-stock-pair" --synthetic
+    stock_code=$?
+    # The stock loader's own verdict on the legion.yaml that the copy wrote for it.
+    for config in "$TMPDIR"/agent-system.*/legion.yaml; do
+      [[ -f $config ]] || continue
+      say "stock config check of $config"
+      "$dir/stock/legion" config check --config "$config" >"$run/stock-config-check-$(basename "$(dirname "$config")").log" 2>&1
+      echo "exit $?" >>"$run/stock-config-check-$(basename "$(dirname "$config")").log"
+    done
+    say "route legs: built pair exit $built_code, stock pair exit $stock_code"
+    code=$((built_code != 0 ? built_code : stock_code)) ;;
+  release-qualification)
+    # Duplicate detection first: the controls build, with bypass-answer-key before any clean cell.
+    controls=$work/built-controls
+    cp -al "$dir" "$controls" && rm "$controls/bin/dispatch" && cp -p "$dir/controls/dispatch" "$controls/bin/dispatch"
+    copy release-qualification "$controls" "$run/evidence/release-qualification/controls" --controls all
+    python3 -I scripts/e2e/answer-orders/verify_controls.py "$run/evidence/release-qualification/controls" | tee "$run/verify-controls.txt"
+    copy release-qualification "$dir" "$run/evidence/release-qualification/clean" --cells all
+    python3 -I scripts/e2e/answer-orders/verify_orders.py "$run/evidence/release-qualification/clean" --matrix release-qualification | tee "$run/verify-orders.txt"
+    code=${PIPESTATUS[0]} ;;
+  stock-interoperability)
+    copy stock-interoperability "$dir" "$run/evidence/stock-interoperability" --cells all
+    python3 -I scripts/e2e/answer-orders/verify_orders.py "$run/evidence/stock-interoperability" --matrix stock-interoperability | tee "$run/verify-orders.txt"
+    code=${PIPESTATUS[0]} ;;
+  refusal-control)
+    copy refusal-control "$dir" "$run/evidence/refusal-control" --controls stock-release-gate
+    python3 -I scripts/e2e/answer-orders/verify_controls.py "$run/evidence/refusal-control" --control stock-release-gate | tee "$run/verify-controls.txt"
+    code=${PIPESTATUS[0]} ;;
+esac
+kill "$front" 2>/dev/null
+exit "$code"

@@ -1,0 +1,23 @@
+package conversations
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// answerGate is nil in every Dispatch build but the INFRA-204 acceptance runner's, where
+// scripts/e2e/answer-orders/overlay/apply_overlay.py adds this file and the build tag answergate
+// sets the gate (answer_gate_acceptance.go). It sees each authenticated delivery reply before the
+// reply takes its first lock (precheckAnswer), may hold it there, and records its response.
+var answerGate func(w http.ResponseWriter, r *http.Request, req answerGateRequest) (http.ResponseWriter, *http.Request, func(), bool)
+
+// answerGateRequest is what the gate records of one delivery reply.
+type answerGateRequest struct {
+	Route, Origin string
+	Target        *string
+	Attempt       int
+	Caller, Actor model.Actor
+	Answer        AnswerRequest
+	Body          *string
+}
