@@ -58,6 +58,7 @@ interface Store {
   nodes: ConversationNode[];
   readonly sent: Sent[];
   held: Promise<void> | undefined;
+  heldAnswer?: Promise<void>;
   heldRead?: Promise<void>;
   deleted?: string[];
   asked?: string[];
@@ -299,7 +300,9 @@ async function withTree(
     store.sent.push(sent);
     if (store.refuseWrite !== undefined) throw store.refuseWrite;
     await store.held;
-    return write(store, sent.body);
+    const written = write(store, sent.body);
+    await store.heldAnswer;
+    return written;
   }) as never);
   const user = userEvent.setup();
   const view = render(
@@ -411,6 +414,28 @@ test("the answer to one post sends nothing of the next one while the person writ
     await waitFor(() =>
       expect(bodies()).toEqual(["The first note.", "Ship it only if the gate holds."])
     );
+  });
+});
+
+test("a post stands once when the tree is read again after the server stored it and before its answer comes", async () => {
+  const answer = Promise.withResolvers<void>();
+  const store: Store = {
+    held: undefined,
+    heldAnswer: answer.promise,
+    nodes: sampleNodes(),
+    sent: [],
+  };
+  await withTree(store, async ({ client, row, user }) => {
+    await openUnderAnswer(row, user);
+    await user.keyboard("The first note.{Escape}");
+    await waitFor(() => expect(store.nodes).toHaveLength(sampleNodes().length + 1));
+    await act(() => client.invalidateQueries({ queryKey: conversationTreeKey(KEY) }));
+    await act(() => Bun.sleep(50));
+    expect(screen.getAllByText("The first note."), "before the answer").toHaveLength(1);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).toBeNull());
+    expect(within(row("comment/c-new-0")).getByText("The first note.")).toBeTruthy();
+    expect(screen.getAllByText("The first note."), "after the answer").toHaveLength(1);
   });
 });
 

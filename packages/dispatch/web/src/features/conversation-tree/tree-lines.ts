@@ -22,6 +22,10 @@ export interface FrozenWrite {
   readonly request: WriteRequest;
 }
 
+export interface FrozenCreate extends FrozenWrite {
+  readonly among?: { readonly level: string | null; readonly rows: readonly string[] };
+}
+
 export type LineWords = Pick<FrozenWrite, "text" | "negative">;
 
 export interface FrozenEdit extends FrozenWrite {
@@ -48,7 +52,7 @@ export interface Line {
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
-  readonly create?: FrozenWrite;
+  readonly create?: FrozenCreate;
   readonly stored?: StoredNode;
   readonly edit?: FrozenEdit;
   readonly putBack?: string;
