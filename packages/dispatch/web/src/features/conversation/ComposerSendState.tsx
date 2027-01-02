@@ -11,6 +11,8 @@ import {
 import { OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
 import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
+import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import type { TONES } from "./composer-look";
 import type { AnchorRefusal, ComposerAnchor } from "./composer-model";
 import { offersDiscard } from "./composer-send-reason";
@@ -23,6 +25,7 @@ import {
   type SentRequest,
 } from "./send-request";
 import { type AwayDraft, awayKey } from "./unsent-drafts";
+import type { ComposerSend } from "./useComposerSend";
 import type { DraftHomes } from "./useDraftHomes";
 
 function ComposerRefusalRow({
@@ -49,6 +52,29 @@ function ComposerRefusalRow({
         </PaletteScope>
       ) : null}
     </div>
+  );
+}
+
+export function InboxReadBack({
+  outgoing: { inboxThreadId, readHeld, sending, unsettled },
+  quietTone,
+}: {
+  readonly outgoing: Pick<ComposerSend, "inboxThreadId" | "readHeld" | "sending" | "unsettled">;
+  readonly quietTone: string;
+}): ReactNode {
+  const inHeldFoot = useInHeldFoot();
+  if (inboxThreadId === undefined) return null;
+  return (
+    <>
+      {readHeld && !sending && !inHeldFoot ? (
+        <p className={`text-sm ${quietTone}`} role="status">
+          Your message is sent.
+        </p>
+      ) : null}
+      {unsettled === undefined ? null : (
+        <QueryError message={`${INBOX_NOT_REFRESHED} ${unsettled}.`} />
+      )}
+    </>
   );
 }
 

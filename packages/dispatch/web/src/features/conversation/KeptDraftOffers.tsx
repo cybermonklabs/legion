@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import type { MutationKey } from "@tanstack/react-query";
 import type { ReactNode, RefCallback } from "react";
 
@@ -8,6 +8,7 @@ import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { endedWithoutVerdict, SendInterruptedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
+import type { TONES } from "./composer-look";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import {
@@ -156,6 +157,7 @@ export function KeptDraftOffers({
   keptEdit,
   kind,
   left,
+  newerRead,
   offered,
   onDiscardChanged,
   onDropGone,
@@ -163,6 +165,8 @@ export function KeptDraftOffers({
   onTakeChanged,
   onTakeGone,
   onTakeOffered,
+  palette,
+  refusedKind,
 }: {
   readonly changed: SentDraft | undefined;
   readonly gone: readonly GoneReplyDraft[];
@@ -170,16 +174,19 @@ export function KeptDraftOffers({
   readonly keptEdit?: "notHeld" | "unchecked";
   readonly kind: ComposerKind;
   readonly left?: RefCallback<HTMLElement>;
+  readonly newerRead: boolean;
   readonly offered: OfferedDraft | undefined;
   readonly onDiscardChanged: () => void;
   readonly onDropGone: (away: GoneReplyDraft) => void;
   readonly onDropOffered: () => void;
-  readonly onTakeChanged: (() => void) | undefined;
+  readonly onTakeChanged: () => void;
   readonly onTakeGone: (away: GoneReplyDraft) => void;
-  readonly onTakeOffered: (() => void) | undefined;
+  readonly onTakeOffered: () => void;
+  readonly palette: keyof typeof TONES;
+  readonly refusedKind: boolean;
 }): ReactNode {
   return (
-    <>
+    <PaletteScope name={palette === "page" ? "page" : null}>
       {}
       {changed === undefined ? null : (
         <DraftOffer
@@ -187,9 +194,9 @@ export function KeptDraftOffers({
           drop={{ label: OFFER_LABELS.dropEdit, press: onDiscardChanged }}
           left={left}
           take={
-            onTakeChanged === undefined
-              ? undefined
-              : { label: OFFER_LABELS.takeEdit, press: onTakeChanged }
+            newerRead && keptEdit !== "unchecked"
+              ? { label: OFFER_LABELS.takeEdit, press: onTakeChanged }
+              : undefined
           }
         >
           {keptEdit === undefined ? CHANGED_EDIT_LEAD : KEPT_EDIT_WORDS[keptEdit]}
@@ -203,11 +210,7 @@ export function KeptDraftOffers({
           left={left}
           note={offered.note}
           replacement={offered.draft.replacement}
-          take={
-            onTakeOffered === undefined
-              ? undefined
-              : { label: "Use my draft", press: onTakeOffered }
-          }
+          take={refusedKind ? undefined : { label: "Use my draft", press: onTakeOffered }}
         >
           {`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} ${offered.anchor === undefined ? "on a saved version" : `for other words: “${offered.anchor.quote}”`}. It is kept here:`}
         </DraftOffer>
@@ -234,6 +237,6 @@ export function KeptDraftOffers({
           />
         </DraftOffer>
       ))}
-    </>
+    </PaletteScope>
   );
 }
