@@ -73,7 +73,7 @@ func ListedThen(cut string) string {
 				` + column(`a.handed_back_reply_id`, handedBackReplyAt(cut)) + ` as handed_back_reply_id
 			from public.asks a
 			cross join lateral (
-				select e.created_at <= ` + cut + ` as unchanged from public.events e
+				select false as unchanged from public.events e
 				where e.payload->>'id' = a.id::text and e.type in ` + askStateList + ` and e.created_at > '-infinity'
 				order by e.id desc limit 1
 			) newest
