@@ -94,7 +94,7 @@ bun scripts/dispatch/meaning-search-check.ts \
 ```
 
 `--lexeme-database` takes a Postgres URL (`postgres://` or `postgresql://`) or the path of a
-server's `.s.PGSQL.5432` socket. Any Postgres 18 works, as production and CI run 18: the check uses only
+server's `.s.PGSQL.5432` socket. Any Postgres 18 works, as CI runs 18: the check uses only
 the built-in `english` configuration, in one statement per pair with every value bound, and
 reads or writes no table.
 
