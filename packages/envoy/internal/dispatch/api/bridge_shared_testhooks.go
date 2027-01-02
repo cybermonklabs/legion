@@ -509,6 +509,10 @@ func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
 var ServerRouteHandlerForTest = (*server).routeHandler
 
+// ServerMountedForTest serves what v mounted, a module's operations among them, whose routes hold no
+// handler that ServerRouteHandlerForTest could put behind the layers.
+func ServerMountedForTest(v *server) http.Handler { return v.mux.(servedMux).RouteMux.(http.Handler) }
+
 var ServerWithRequestValueForTest = (*server).withRequestValue
 
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
