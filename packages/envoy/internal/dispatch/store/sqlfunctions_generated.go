@@ -53,6 +53,8 @@ var writingSQLFunctions = map[string]struct{}{
 	"check_states_owe_ci_attesters":                         {},
 	"check_states_owe_ci_role_holders":                      {},
 	"check_states_owe_commit":                               {},
+	"check_states_owe_document_retirement":                  {},
+	"check_states_owe_document_role":                        {},
 	"check_states_owe_external_link":                        {},
 	"check_states_owe_former_head":                          {},
 	"check_states_owe_head":                                 {},
