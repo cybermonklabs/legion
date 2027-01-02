@@ -908,7 +908,7 @@ func (h *hiddenTargetRig) answerProbes(t *testing.T, ids ...string) map[string]*
 	return probes
 }
 
-func (h *hiddenTargetRig) agentReadsUnanswered(t *testing.T, ids ...string) {
+func (h *hiddenTargetRig) agentReadsUnanswered(t *testing.T, ids ...string) []*testnats.UnansweredRelay {
 	t.Helper()
 	url, relays := h.url, []*testnats.UnansweredRelay(nil)
 	for _, id := range ids {
@@ -924,6 +924,7 @@ func (h *hiddenTargetRig) agentReadsUnanswered(t *testing.T, ids ...string) {
 		relay.Arm(1000)
 	}
 	h.rebuildRoutes()
+	return relays
 }
 
 func TestAListOfUnresponsiveSessionsJudgesARecordedOneByItsAgentEntryAsTheLookupDoes(t *testing.T) {
@@ -1346,7 +1347,7 @@ func TestALookupNoRuleHoldsProbesARecordedSessionBeforeItReadsItsAgentEntry(t *t
 	if control := h.callDispatch(t, http.MethodGet, path, ""); control.Code != http.StatusOK || !strings.Contains(control.Body.String(), `"state":"unresponsive"`) {
 		t.Fatalf("control: the lookup by a caller no rule holds answers %d %s, want 200 unresponsive", control.Code, control.Body.String())
 	}
-	h.agentReadsUnanswered(t, shownHiddenAgent)
+	agentReads := h.agentReadsUnanswered(t, shownHiddenAgent)[0]
 	const slow = 1900 * time.Millisecond
 	release := make(chan struct{})
 	land := sync.OnceFunc(func() { close(release) })
@@ -1362,5 +1363,8 @@ func TestALookupNoRuleHoldsProbesARecordedSessionBeforeItReadsItsAgentEntry(t *t
 	if got := testwait.Receive(t, "the lookup's answer, though its agent read gets none", answered); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"state":"unresponsive"`) {
 		t.Errorf("the lookup by a caller no rule holds, with a session read of %s and an agent read that does not answer, answers %d %s, want 200 unresponsive inside the %s budget",
 			slow, got.Code, got.Body.String(), listenerSendRequestBudget)
+	}
+	if sent := agentReads.Sent(); sent != 0 {
+		t.Errorf("the lookup read the session's agent entry %d times before it answered, want the probe to answer it with no such read", sent)
 	}
 }
