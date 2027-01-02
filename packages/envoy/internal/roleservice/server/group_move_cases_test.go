@@ -271,12 +271,13 @@ func (m *groupMover) awaitNothingUnconfirmed(t *testing.T) {
 }
 
 type traffic struct {
-	lines []*line
-	stop  chan struct{}
-	ended sync.Once
-	done  sync.WaitGroup
-	open  atomic.Int64
-	again atomic.Int64
+	lines   []*line
+	stop    chan struct{}
+	ended   sync.Once
+	done    sync.WaitGroup
+	open    atomic.Int64
+	again   atomic.Int64
+	longest atomic.Int64
 }
 
 type line struct {
@@ -311,7 +312,9 @@ func (f *traffic) call(do func() (int, []byte)) (status int, body []byte, answer
 	defer pace.Stop()
 	for {
 		f.open.Add(1)
+		asked := time.Now()
 		status, body := do()
+		f.waited(time.Since(asked))
 		f.open.Add(-1)
 		if status != http.StatusServiceUnavailable {
 			return status, body, true
@@ -321,6 +324,15 @@ func (f *traffic) call(do func() (int, []byte)) (status int, body []byte, answer
 		case <-f.stop:
 			return status, body, false
 		case <-pace.C:
+		}
+	}
+}
+
+func (f *traffic) waited(wait time.Duration) {
+	for {
+		longest := f.longest.Load()
+		if int64(wait) <= longest || f.longest.CompareAndSwap(longest, int64(wait)) {
+			return
 		}
 	}
 }
@@ -420,7 +432,7 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	for _, a := range m.agents {
 		a.awaitNothingPending(t)
 	}
-	t.Logf("accepted by sender: %v, and %d answers were \"try again\"", sent, f.again.Load())
+	t.Logf("accepted by sender: %v, %d answers were \"try again\", and the longest call took %s", sent, f.again.Load(), time.Duration(f.longest.Load()).Round(time.Millisecond))
 }
 
 func (f *traffic) wanted(a *agent) map[string]bool {
