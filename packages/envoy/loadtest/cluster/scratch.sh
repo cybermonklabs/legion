@@ -869,7 +869,6 @@ prepare_run() {
   [ -z "${OPT[neighbour-profile]:-}" ] || neighbour_seed "$name" dispatch "$COPY_DIR"
   copy_visibility_check prepare public "nothing was frozen"
   left=$(copy_step_bound) || exit 1
-  repair_wait "$(($(now) + left))" "the finished copy" prepare_prerequisites
   prepare_derived_rows_wait
   prepare_unwritten_wait
   prepare_keyword_option_wait
