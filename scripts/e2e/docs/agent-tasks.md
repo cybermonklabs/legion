@@ -29,9 +29,9 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 
 |Case|What happens|What must hold|
 |---|---|---|
-|`killed-before`|The agent runs a command of 100 seconds, gets a message, and its program is killed before the message is in the conversation|The message is in the conversation once, and the model goes on after it|
+|`killed-before`|The agent runs a command of 100 seconds, gets a message, and its program is killed before the message is in the conversation|The message is in the conversation once, and the model goes on after it; each later start of a task gives the task, says that no task is ready, or says why the task was taken from the agent|
 |`killed-after`|The same, and the program is killed once the message is in the conversation|The same|
-|`launcher-killed`|The same, and the launcher is killed right after the message was written|The same|
+|`launcher-killed`|The same, and the launcher is killed right after the message was written|The message is in the conversation once, and the model goes on after it|
 |`one-message`|Dispatch answers the implementer's first start of a task with 503 for 60 seconds; the plan has two tasks for one implementer|Each launch is announced with one message and no second one in the ten minutes after the last report, and the start that got the 503 gives the task|
 |`ten-pods`|The pod is replaced ten times, each time after its agent got the message about the task and before it read the task|Each launch is announced with one message, and the agent does its task in the eleventh pod|
 |`no-report`|The implementer ends its turn with an open task, no report and no declared wait, and does so again when it is asked|It is asked once, within 5 seconds, and its architect gets one message; after a third such turn nobody gets another one|
@@ -43,7 +43,7 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`cancelled`|The report of a task is refused and stays saved, and the message about its launch is held; the task is cancelled and planned again, and its agent program ends; then the report comes, and the text of that message comes while the new task runs|Dispatch keeps the report as a late one; each start gives the new task, which has one launch and the report of that launch|
 |`pause`|The project is paused during a turn; the agent goes on, reports its first task, and the second one is ready for five minutes|In the pause there is no launch and no message about a task; after it the second task is launched once|
 |`pause-kept`|The control of `pause`: the run notes an end of the pause and does not order it|The judge of `pause` must say that the second task did not start|
-|`live-child`|The agent starts a process that leaves its process group and takes no request to end, and only the agent program is killed while that process writes the time into a file five times each second|That process writes on after the end of the agent program; the work has one more launch, which comes after the last line of that process, and the task has a report|
+|`live-child`|The agent starts a process that leaves its process group and takes no request to end, and only the agent program is killed while that process writes the time into a file five times each second|That process writes on after the end of the agent program; the work has one more launch, which comes after the last line of that process, and the task has a report; each start of a task after the kill has an answer as in `killed-before`|
 |`live-child-unseen`|The control of `live-child`: the run also starts such a process beside the agents, where the launcher does not see it, and that one writes on after the kill|The judge of `live-child` must say that the launch came while a process still ran|
 |`idle`|The plan has a task for the implementer `one`, then one for the implementer `two`, and then a second one for `one`|The message about each task of `one` starts a turn of `one` within a minute, before its first turn and after at least 30 seconds without one; that turn gets the task, which has one launch and a report|
 |`idle-dropped`|The control of `idle`: Envoy confirms the message about each of the two tasks of `one`, and nobody gets it for five minutes, in which `one` runs|The judge of `idle` must say both times that `one` stays idle|
@@ -127,6 +127,13 @@ Repeat such a run.
 - In `launcher-killed`, nobody sees whether the launcher had the message when it was killed.
 
 - In `killed-before`, nobody sees whether the agent program had the message in its memory.
+
+- In `killed-before`, `killed-after` and `live-child`, the start of a task after the kill races with the daemon, which records the new launch in Dispatch only after the first turn of the restarted agent has begun.
+  So one good run does not show that Dispatch never refuses such a start without a reason.
+  Such a refusal, for example `login refused`, stays possible until Dispatch answers every such early start with a reason, and it makes the run exit 1.
+  A start that Dispatch did not answer, for example `timed out`, is no such refusal, and a run with no other start gives UNKNOWN.
+  These cases print how many starts came after the kill and in which turn the task came.
+  That number can be too high, because an answer with a message right behind it counts as the end of a turn.
 
 - `ten-pods` and `no-report` show that Envoy took a message for an agent, not that the agent read it.
   That holds for the agents of the ten ended pods and for the architect.

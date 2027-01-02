@@ -46,7 +46,7 @@ judged_dropped() {
   done
 }
 
-judged_idle() {
+judged_both() {
   if [[ -z $1 || $1 = UNKNOWN* && -n $2 && $2 != UNKNOWN* ]]; then printf '%s' "$2"; else printf '%s' "$1"; fi
 }
 
@@ -113,10 +113,10 @@ test_idle() {
   expect idle-second "the second task was launched 2 times" work "$(work_with "$(of b r2 one 2)" "$(of a r1 one)")"
   expect idle-first "the first task has no report" work "$(work_with "$(of a '' one)")"
   half='the agent stays idle: the message is not there'
-  same "a fault of the second half goes before an unknown first one" "$(judged_idle 'UNKNOWN x' 'y')" y
-  same "a fault of the first half" "$(judged_idle z 'UNKNOWN x')" z
-  same "an unknown second half" "$(judged_idle '' 'UNKNOWN x')" 'UNKNOWN x'
-  same "an unknown first half" "$(judged_idle 'UNKNOWN x' '')" 'UNKNOWN x'
+  same "a fault of the second half goes before an unknown first one" "$(judged_both 'UNKNOWN x' 'y')" y
+  same "a fault of the first half" "$(judged_both z 'UNKNOWN x')" z
+  same "an unknown second half" "$(judged_both '' 'UNKNOWN x')" 'UNKNOWN x'
+  same "an unknown first half" "$(judged_both 'UNKNOWN x' '')" 'UNKNOWN x'
   same "the control, and both stayed idle" "$(judged_dropped "$half" "$half")" ''
   same "the control, and one half was not seen" "$(judged_dropped "$half" 'UNKNOWN x')" 'UNKNOWN x'
   same "the control, and nothing was wrong" "$(judged_dropped "$half" '')" 'UNKNOWN a message about a task was dropped, and the judge did not say that the agent stays idle: it found nothing wrong'
@@ -192,5 +192,5 @@ run_idle() {
   within 10800 "all three tasks have a report" reported 3 || true
   idle_now || unknown "nobody can read what happened"
   { first=$(judge_idle "$dir" 0) && second=$(judge_idle "$dir" 1); } || unknown "the observations cannot be read"
-  end_case "$program $case" "$(judged_idle "$first" "$second")"
+  end_case "$program $case" "$(judged_both "$first" "$second")"
 }
