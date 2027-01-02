@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The map of an issue (`GET /issues/{key}/map`, in v1 and v2) is read on the server's request pool, where the row policies hold the read while row security is on or a member is limited.
+  A card keeps the priority that it has from above a parent its reader doesn't see, and the map names neither that parent nor a source that the reader doesn't see. No answer changes.
+time: 2027-01-02T12:50:00Z
+custom:
+  Issue: INFRA-10018

@@ -49,7 +49,7 @@ func issueMapWalkOf(seen string) string {
 
 var issueMapPrioritiesStatement = `
 	with recursive subjects as (select unnest($1::text[]) as key),
-	` + refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
+	` + refs.IssuePriorityTerms + `
 	select i.key, i.priority, ` + refs.IssuePriorityColumns + `
 	from subjects s join issues i on i.key = s.key
 	` + refs.IssuePriorityJoinOn("i.key")
@@ -87,8 +87,7 @@ func (s *Server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
-	pool := s.Deps.Store.Pool
-	tx, err := pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return issueMapRows{}, err
 	}
@@ -140,7 +139,7 @@ func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	var links []issueMapLink
 	outsideKeys := map[string]bool{}
 	second := &pgx.Batch{}
-	second.Queue(issueMapPrioritiesStatement, drawn).Query(func(rows pgx.Rows) error {
+	second.Queue(core.PriorityStatement(ctx, issueMapPrioritiesStatement), drawn).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var cardKey string
 			var priority, resolved *int

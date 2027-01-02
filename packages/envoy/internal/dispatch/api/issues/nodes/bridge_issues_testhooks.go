@@ -37,6 +37,8 @@ type IssueMapTooLargeForTest = issueMapTooLarge
 
 var IssueMapWalkStatementForTest = issueMapWalkStatement
 
+var IssueMapWalkStatementLimitedForTest = issueMapWalkStatementLimited
+
 var LayoutIssueMapForTest = layoutIssueMap
 
 func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
