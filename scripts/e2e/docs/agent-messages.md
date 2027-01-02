@@ -16,7 +16,7 @@ Each case ends with the message once in the conversation and an answer or a call
 |`cut-before`|During a command of 100 seconds the message is written, and the pod's connections to the NATS hub are cut at once for 30 seconds; the cut ends before the command and before the conversation has the message|Nothing more|
 |`cut-after`|The message is written during such a command, the cut starts 5 seconds later and stands until the conversation has the message; then the run watches for three minutes, in which Envoy's listener sends the unconfirmed message again after 60 seconds|The message stays single|
 |`envoy-agent-killed`|`envoy-agent` is killed 5 seconds after the message was written during such a command; a second message follows once the first one is in the conversation, or after 15 minutes|The second message is in the conversation once too, with an act of the model after it, so `envoy-agent` came back|
-|`model-error`|During such a command the next request to the model from the pod is held for 40 seconds and then refused with status 400; the message is written while that request waits|The conversation has an answer `API Error:` after the message was written, and after it and the message a good answer or a call|
+|`model-error`|During such a command the next request to the model from the pod is held for 40 seconds and then refused with status 400; the message is written while that request waits|The request fails after the message was written, and after both the model gives a good answer or a call|
 |`model-error-body`|The first request to the model that holds the message is refused with status 529, which a new try can clear|A good answer or a call comes after the message and after that refusal|
 |`model-error-refused`|Each request to the model that holds the message is refused with status 400, which no new try clears, until the agent has failed; the run then ends the fault and starts it again with `agent-staging.ts do ISSUE retry CLAIM`, as an operator does|The conversation of the failed agent has the message once; the architect is told once that the agent failed; after the restart the conversation still has the message once, the first request to the model after the restart holds it as often as the refused ones did, and the model acts after it|
 |`after-last-request`|After its report, the implementer runs `echo last-$((40+2))` as its last command; the request to the model that holds `last-42` waits 60 seconds, and the message is written in that time|The delayed request is answered without a call, the message comes after that answer, once, and the model acts after it: one new turn carries it|
@@ -32,7 +32,7 @@ In `model-error-refused` it is UNKNOWN when the agent did not fail or did not st
 In `turn-cancelled`, the person writes through `agent-view-person.ts`.
 `AGENT_VIEW_DISPATCH_URL` is the address of Dispatch, and `STAGING_RUN_DISPATCH_URL` when it is not set.
 `AGENT_VIEW_TOKEN_FILE` names a file with the person's personal token.
-On a copy of the whole system (`STAGING_RUN_TARGET=scratch`), where Dispatch takes the person from the header `X-Dispatch-User`, the script asks Dispatch for a token of `STAGING_RUN_PERSON` when that setting is not there, and deletes the token's file after the second message.
+On a copy of the whole system (`STAGING_RUN_TARGET=scratch`), where Dispatch takes the person from the header `X-Dispatch-User`, the script asks Dispatch for a token of `STAGING_RUN_PERSON` when that setting is not there, and writes it to no file.
 A message that the view did not show within its minute counts as written.
 
 The run ends its fault and its cut also when it breaks off.
@@ -50,6 +50,8 @@ The cases hold for one issue each and can run side by side.
 
 - In `model-error`, the run writes the message when `met` shows that a request waits, so the message is written at most 40 seconds after that request began, and a slow reading can miss that time.
   `after-last-request` has the same limit with its 60 seconds.
+  Claude Code can send a refused request again by itself and write no `API Error:` into the conversation.
+  The run then takes the end of the 40 seconds as the time of the failure.
 
 - A conversation shows that the message stood in it before the model went on.
   It does not show the request to the model itself, which only `model-error-refused` counts.

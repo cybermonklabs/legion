@@ -61,11 +61,12 @@ judge() {
       else both($said) end
     elif $case == "model-error" then
       (first(range($said | length) as $n | select($said[$n] | failed and .at >= $at.said) | $n) // null) as $fail |
+      (if $fail != null or any($said[]; failed) then 0 else ($met[0][0].last // -40) + 40 end) as $hidden |
       if $met_count == 0 then "UNKNOWN the fault met no request to the model"
-      elif $fail == null then "UNKNOWN no request to the model failed after the message was written"
+      elif $fail == null and $hidden < $at.said then "UNKNOWN no request to the model failed after the message was written"
       else once($said; $mark; "the message") as $one |
         if $one != "" then $one
-        elif any($said[([$marks[0], $fail] | max) + 1:][]; acts) | not then "the model gave no answer after the message and the failed request"
+        elif any($said[([$marks[0], $fail] | max) + 1:][]; acts and .at >= $hidden) | not then "the model gave no answer after the message and the failed request"
         else "" end
       end
     elif $case == "model-error-body" then
@@ -194,6 +195,10 @@ self_test() {
   expect model-error "UNKNOWN the fault met no request to the model" met '[{"requests":0}]'
   expect model-error "UNKNOWN no request to the model failed after the message was written" last "[$call,$ended,$message,$answer]"
   expect model-error "UNKNOWN no request to the model failed after the message was written" last "[$call,$early_failure,$message,$answer]"
+  expect model-error "" last "[$call,$ended,$message,$answer]" met '[{"requests":1,"last":19}]'
+  expect model-error "UNKNOWN no request to the model failed after the message was written" last "[$call,$ended,$message,$answer]" met '[{"requests":1,"last":-21}]'
+  expect model-error "UNKNOWN no request to the model failed after the message was written" last "[$call,$early_failure,$message,$answer]" met '[{"requests":1,"last":19}]'
+  expect model-error "the model gave no answer after the message and the failed request" last "[$call,$ended,$message,$answer]" met '[{"requests":1,"last":63}]'
   expect model-error "the model did nothing after the message" last "[$call,$ended,$message,$failed]"
   expect model-error "the model gave no answer after the message and the failed request" last "[$call,$ended,$message,$answer,$failed]"
   expect model-error "the message is 2 times in the conversation" last "[$call,$ended,$failed,$message,$answer,$message]"
@@ -346,7 +351,7 @@ at_work() {
 
 # The person of turn-cancelled. On a copy of the whole system, Dispatch takes the person from a header, and gives the
 # person a token of its own for the live view.
-made_token='' token_file=${AGENT_VIEW_TOKEN_FILE:-}
+token=''
 # shellcheck disable=SC2016
 person_token='
   const dispatch = process.env.STAGING_RUN_DISPATCH_URL, person = process.env.STAGING_RUN_PERSON;
@@ -359,21 +364,21 @@ person_token='
   if (!said.token) { console.error(`Dispatch gave the person no token: ${answer.status} ${said.error ?? ""}`); process.exit(1); }
   process.stdout.write(said.token);'
 person_login() {
-  [ -z "$token_file" ] || return 0
+  [ -z "${AGENT_VIEW_TOKEN_FILE:-}" ] || return 0
   [ "${STAGING_RUN_TARGET:-}" = scratch ] || { echo "AGENT_VIEW_TOKEN_FILE names no file of a person" >&2; return 1; }
   [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] && [ -n "${STAGING_RUN_PERSON:-}" ] || { echo "STAGING_RUN_DISPATCH_URL and STAGING_RUN_PERSON are needed" >&2; return 1; }
-  token_file=$(mktemp) && made_token=yes && bun -e "$person_token" >"$token_file"
+  token=$(bun -e "$person_token")
 }
 view() {
-  env AGENT_VIEW_DISPATCH_URL="${AGENT_VIEW_DISPATCH_URL:-$STAGING_RUN_DISPATCH_URL}" AGENT_VIEW_TOKEN_FILE="$token_file" \
-    bun "$root/scripts/e2e/agent-view-person.ts" "$@"
+  env AGENT_VIEW_DISPATCH_URL="${AGENT_VIEW_DISPATCH_URL:-$STAGING_RUN_DISPATCH_URL}" AGENT_VIEW_TOKEN_FILE="${AGENT_VIEW_TOKEN_FILE:-/dev/fd/3}" \
+    bun "$root/scripts/e2e/agent-view-person.ts" "$@" 3< <(printf '%s' "$token")
 }
 # view_said FILE: the person's message was written, also when the view did not show its row in time.
 view_said() { [[ $(<"$1") == *"does not come to the view"* ]]; }
 
 agent_gone() {
   keep pod pod-now || return 1
-  if jq -e '. == null' "$dir/pod-now.json" >/dev/null; then return 0; fi
+  if jq -e --argjson before "$(jq .pod_before "$dir/moments.json")" '. == null or .uid != $before' "$dir/pod-now.json" >/dev/null; then return 0; fi
   staging read "$issue" agents >"$dir/agents-now.json" 2>/dev/null || return 1
   jq -e '[.[] | select(.role == "implementer")] == []' "$dir/agents-now.json" >/dev/null
 }
@@ -535,7 +540,6 @@ case $case in
     moment said2 "$(now)"
     view say "$session" "$second_text" >"$dir/said2.json" 2>"$dir/said2.txt" || view_said "$dir/said2.txt" ||
       unknown "the second message of the person was not written: $(tail -n 1 "$dir/said2.txt")"
-    [ -z "$made_token" ] || rm -f "$token_file"
     within 1200 "the agent has both messages and acts after them" settled || true
     finish
     ;;
