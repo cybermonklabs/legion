@@ -124,7 +124,7 @@ func TestDispatchAnswersTheReadsOfTheBrokersJudgeCheck(t *testing.T) {
 	)
 }
 
-func TestDispatchAnswersTheBrokersProjectReadsAsTheOldRoutesDo(t *testing.T) {
+func TestDispatchAnswersTheBrokersProjectReads(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
 	const member, restricted, stranger = "another-member@example.com", "restricted-reader@example.com", "nobody-here@example.com"
@@ -150,10 +150,8 @@ func TestDispatchAnswersTheBrokersProjectReadsAsTheOldRoutesDo(t *testing.T) {
 	}
 	for _, path := range append(paths, "/projects/"+apitest.PrivateTestProject+"/membership") {
 		newStatus, now := answer("/api/internal" + path)
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			if oldStatus, old := answer(version + path); oldStatus != newStatus || !reflect.DeepEqual(old, now) {
-				t.Errorf("GET %s answers %d %v on /api/internal, want %d %v as on %s", path, newStatus, now, oldStatus, old, version)
-			}
+		if publicStatus, public := answer("/api/v2" + path); publicStatus != newStatus || !reflect.DeepEqual(public, now) {
+			t.Errorf("GET %s answers %d %v on /api/internal, want %d %v as on /api/v2", path, newStatus, now, publicStatus, public)
 		}
 	}
 

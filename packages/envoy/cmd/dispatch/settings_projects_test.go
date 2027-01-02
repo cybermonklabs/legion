@@ -24,7 +24,7 @@ func (subject subjectVerifier) VerifyClaims(context.Context, string, ...any) (st
 
 func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/access/person?person=someone@example.com", nil)
 	request.Header.Set("Authorization", "Bearer header.payload.signature")
 	response := httptest.NewRecorder()
 	routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t), OIDC: subjectVerifier(subject)}).ServeHTTP(response, request)
