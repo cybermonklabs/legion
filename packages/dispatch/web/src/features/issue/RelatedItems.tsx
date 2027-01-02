@@ -161,6 +161,7 @@ function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
 }
 
 function relatedAskStanding(state: string | undefined): string {
+  if (state === undefined) return "Answer state not reported";
   switch (state) {
     case "open":
       return "Open";

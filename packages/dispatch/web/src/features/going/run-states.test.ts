@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { GOING_ERROR_AGENT_UNAVAILABLE, GOING_ERROR_NO_MODEL_CONFIGURED } from "@legion/contracts";
 
 import { NO_MODEL_WORDS } from "./answer-status";
-import { endWords, providerRefused, reasonCode, withdrawalOf } from "./run-states";
+import { endWords, providerRefused, type RunState, reasonCode, withdrawalOf } from "./run-states";
 
 test("a bound reads as a pause at the run's level with what it did so far, and offers Continue", () => {
   expect(
@@ -190,4 +190,8 @@ test("a withdrawal by another writer's delete and one by the run's own delete ar
   expect(endWords("stopped_person", byOther, "standard", "read 2 items")?.text).toBe(
     "Dispatch withdrew this answer because a comment or message it read was deleted."
   );
+});
+
+test("a run state this reader does not know ends with no words", () => {
+  expect(endWords("paused" as RunState, "", "standard", "")).toBeUndefined();
 });
