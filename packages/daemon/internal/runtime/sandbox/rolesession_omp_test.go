@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
@@ -120,7 +121,7 @@ func TestPodLaunchedWorkerRoutesPathGhThroughItsGitHubSession(t *testing.T) {
 		AgentSecretsTokenDir, tokens, AgentSecretsKeyDir, keys, GHConfigDir, owners,
 		StateDir, filepath.Join(mounted, "state"),
 		scratchRoot, scratch,
-		goBuildCache, filepath.Join(mounted, "go", "build"), goModCache, filepath.Join(mounted, "go", "mod"))
+		rolestart.TreeRoot+"/go/build", filepath.Join(mounted, "go", "build"), rolestart.TreeRoot+"/go/mod", filepath.Join(mounted, "go", "mod"))
 	probe.Check(t, argv, env, spec.BootToken, "", shimwire.GitHubCipherEnabled)
 }
 
