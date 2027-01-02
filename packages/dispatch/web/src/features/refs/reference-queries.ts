@@ -27,7 +27,7 @@ import {
 import { useContext } from "react";
 import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { routeUrl } from "../../api/paths";
+import { type PathsOf, type Result, routeUrl } from "../../api/paths";
 import { owesRefresh } from "../../api/query-refresh";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { ReferenceReadsHeld } from "./reference-reads-held";
@@ -80,23 +80,21 @@ export const REFERENCE_READ = {
   retryOnMount: notAnsweredMissing,
 } as const;
 
-type AnswerReader = (body: never) => unknown;
-
-interface SingleReadMarks {
-  readonly answer?: AnswerReader;
+interface SingleReadMarks<Path extends PathsOf<"get">> {
+  readonly answer?: (body: Result<Path, "get">) => unknown;
   readonly enables?: true;
   readonly unannounced?: true;
 }
 
-export function singleRead(
-  pattern: string,
+export function singleRead<Path extends PathsOf<"get">>(
+  pattern: Path,
   params: Readonly<Record<string, string | undefined>>,
   query?: Readonly<Record<string, string | undefined>>,
-  { answer, enables, unannounced }: SingleReadMarks = {}
+  { answer, enables, unannounced }: SingleReadMarks<Path> = {}
 ): {
   meta?: {
     readonly referenceRead: string;
-    readonly referenceReadAnswer?: AnswerReader;
+    readonly referenceReadAnswer?: unknown;
     readonly referenceReadEnables?: true;
     readonly referenceReadUnannounced?: true;
   };

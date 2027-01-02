@@ -2629,7 +2629,7 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
     const comments = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
+      (url) => url.pathname === `/api/v2/issues/${issue.key}/comments`,
       async (route) => {
         held += 1;
         await comments.promise;

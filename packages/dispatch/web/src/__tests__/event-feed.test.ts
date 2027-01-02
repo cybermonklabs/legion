@@ -11,7 +11,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { hasPendingAskThreadInvalidation } from "../api/ask-thread-freshness";
 import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import { doneIssuesKey, issueCountQuery } from "../api/done-issues";
 import { subscribeReload } from "../api/event-compatibility";
 import {
@@ -2517,6 +2517,53 @@ test("references.published refreshes each read that its document's index can cha
   const refreshed = reads.filter(([key]) => queryClient.getQueryState(key)?.isInvalidated === true);
   expect(refreshed.map(([key]) => key)).toEqual(reads.slice(0, 8).map(([key]) => key));
 });
+
+test.each([
+  ["references.published", () => eventsByType["references.published"]],
+  ["an issue document's artifact.version", () => eventsByType["artifact.version"]],
+  [
+    "a project document's artifact.version",
+    () =>
+      event(
+        "artifact.version",
+        { artifact_id: "artifact-3" },
+        { artifact_id: "artifact-3", issue_key: null, project: "CORE" }
+      ),
+  ],
+] as const)(
+  "%s reads a block of its document again where no index held that block",
+  async (_name, incoming) => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["artifacts", "HOLDS-1"], [{ id: "artifact-3" }]);
+    queryClient.setQueryData(["artifacts", "OTHER-1"], [{ id: "artifact-4" }]);
+    queryClient.setQueryData(["artifact-ref", "CORE/order-md"], { id: "artifact-3" });
+    queryClient.setQueryData(["artifact-ref", "CORE/other-md"], { id: "artifact-4" });
+    queryClient.setQueryData(["doc-summary", "CORE", "plan-md"], { id: "artifact-3" });
+    const block = "b-0e4f6a52-3a0f-4d6b-9a8e-7f3f6a1c2b10";
+    const blockOf = (document: string) =>
+      ["references", "to", `dispatch://${document}#${block}`, "node"] as const;
+    const again = [
+      "HOLDS-1/spec",
+      "HOLDS-1/artifact/plan-md",
+      "CORE/artifact/order-md",
+      "CORE/artifact/plan-md",
+    ].map(blockOf);
+    const left = ["OTHER-1/spec", "CORE/artifact/other-md", "CORE/artifact/unread-md"].map(blockOf);
+    const answered = blockOf("HOLDS-1/artifact/answered-md");
+    queryClient.setQueryData(answered, { edges: [], node: { id: "x", kind: "block" } });
+    const reached: QueryKey[] = [];
+    const owners = [...again, ...left, answered].map((queryKey) =>
+      ownQuery(queryClient, queryKey, () => reached.push(queryKey))
+    );
+    for (const queryKey of [...again, ...left]) {
+      const queryFn = () => Promise.reject(new ApiError(404, { error: "No such block." }));
+      await queryClient.fetchQuery({ queryFn, queryKey, retry: false }).catch(() => undefined);
+    }
+    refreshQueries(queryClient, eventRefreshTargets(incoming(), "alice"));
+    for (const owner of owners) owner.stop();
+    expect(reached).toEqual(again);
+  }
+);
 
 test.each([
   "comment.created",

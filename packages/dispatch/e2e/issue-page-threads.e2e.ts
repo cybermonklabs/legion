@@ -980,19 +980,17 @@ test.skip("a reply with a quote begins its own record, and a thread on a deleted
 }, async ({ browser }) => {
   await phase(browser, seedThreads, async (page, seed) => {
     const page1 = await readAs<{
-      readonly threads: readonly {
-        readonly comment: {
-          readonly id: string;
-          readonly node_anchor?: { readonly node?: { readonly state?: string } };
-        };
+      readonly items: readonly {
+        readonly id: string;
+        readonly node_anchor?: { readonly node?: { readonly state?: string } };
       }[];
-    }>(`/api/v1/issues/${seed.key}/comments?order=activity&person=in&limit=20&node_anchor=true`);
-    const gone = page1.threads.filter((row) => row.comment.node_anchor?.node?.state === "gone");
+    }>(`/api/v2/issues/${seed.key}/comment-threads?person=in&limit=20&node_anchor=true`);
+    const gone = page1.items.filter((row) => row.node_anchor?.node?.state === "gone");
     expect(gone.length, "the seed holds no thread on a node deleted in Graph").toBeGreaterThan(0);
     await loadThreads(page, seed.key);
     await drawEveryPage(page, "All");
-    for (const { comment } of gone) {
-      const row = threadRow(page, comment.id);
+    for (const { id } of gone) {
+      const row = threadRow(page, id);
       await expect(
         row.locator(SELECTORS.gone),
         "a row on a deleted node draws no words for it"
@@ -1001,7 +999,7 @@ test.skip("a reply with a quote begins its own record, and a thread on a deleted
         row.locator(SELECTORS.mark),
         "a row on a deleted node draws no mark"
       ).toHaveCount(1);
-      await openRow(page, seed.key, comment.id);
+      await openRow(page, seed.key, id);
       await expect(openedRecord(page).locator(SELECTORS.gone)).toHaveText(GONE_NODE);
       await expect(openedRecord(page).locator(SELECTORS.nodeLink)).toHaveCount(0);
       await page.goBack();
@@ -2485,7 +2483,7 @@ test.describe("Spec refused reply recovery", () => {
       await linkThirdRequirement(key, spec);
       await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
       await refuseNestedOutlineReply(page, seed, words);
-      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const commentsPath = `/api/v2/issues/${key}/comments`;
       const traffic = watchApiRequests(page);
       const held = await holdRequests(page, "GET", new RegExp(`${literal(commentsPath)}(?:\\?|$)`));
       try {
@@ -3759,7 +3757,7 @@ test("a message address whose turn lands after Tab keeps the focus on the reader
     const released = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seed.key}/comments`,
+      (url) => url.pathname === `/api/v2/issues/${seed.key}/comments`,
       async (route) => {
         if (route.request().method() === "GET") {
           held += 1;

@@ -1,19 +1,19 @@
 import type { CommentThreadPage } from "@legion/contracts";
+import type {
+  CommentReadV2,
+  PageOfCommentThreadLogItemV2,
+} from "@legion/contracts/dispatch-api-v2";
 
-import type { CommentRead, CommentWithTrees } from "./types";
+import type { CommentRead } from "./types";
 
-type CommentThreadAnswer = CommentWithTrees & { readonly replies: CommentWithTrees[] | null };
-
-interface CommentThreadsAnswer {
-  readonly items: readonly (CommentThreadAnswer & { readonly last_activity_at: string })[] | null;
-  readonly total: number;
-}
-
-export function commentRead({ replies, ...comment }: CommentThreadAnswer): CommentRead {
+export function commentRead({ replies, ...comment }: CommentReadV2): CommentRead {
   return { comment, replies };
 }
 
-export function commentThreadPage({ items, total }: CommentThreadsAnswer): CommentThreadPage {
+export function commentThreadPage({
+  items,
+  total,
+}: PageOfCommentThreadLogItemV2): CommentThreadPage {
   const threads = (items ?? []).map(({ last_activity_at, ...thread }) => ({
     ...commentRead(thread),
     last_activity_at,

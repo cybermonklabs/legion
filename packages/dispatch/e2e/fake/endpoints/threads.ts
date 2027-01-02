@@ -1,5 +1,8 @@
 import type { Actor, AskRead, IssueAskRow, MyReplyRow } from "@legion/contracts";
-import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import {
+  DEFAULT_THREAD_PAGE_LIMIT,
+  MAX_THREAD_PAGE_LIMIT,
+} from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { CommentWithTrees, MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
@@ -352,10 +355,23 @@ const commentDetail: Endpoint = {
   path: "/api/v2/comments/{id}",
 };
 
+const THREAD_PAGE_VALUES: Readonly<Record<string, RegExp>> = {
+  author: /\S/u,
+  before:
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
+  person: /^(in|none)$/u,
+};
+
 const issueCommentThreads: Endpoint = {
   answer: (world, ask) => {
     heldIssue(world, named(issueCommentThreads, ask).key);
-    const limit = singleQuery(ask, "limit") ?? String(MAX_THREAD_PAGE_LIMIT);
+    for (const [name, form] of Object.entries(THREAD_PAGE_VALUES)) {
+      const value = singleQuery(ask, name);
+      if (value !== undefined && !form.test(value)) {
+        throw new UnmodelledRequest(`the server refuses ${name}=${value}`);
+      }
+    }
+    const limit = singleQuery(ask, "limit") ?? String(DEFAULT_THREAD_PAGE_LIMIT);
     if (!/^\d+$/u.test(limit) || Number(limit) < 1 || Number(limit) > MAX_THREAD_PAGE_LIMIT) {
       return refusal(
         "INVALID_LIMIT",
@@ -378,20 +394,27 @@ const issueCommentThreads: Endpoint = {
 const issueComments: Endpoint = {
   answer: (world, ask) => {
     const issue = heldIssue(world, named(issueComments, ask).key);
-    if ((singleQuery(ask, "artifact") ?? "").trim() !== "") return answers([]);
-    const listed: Result<"/api/v1/issues/{key}/comments", "get"> = world.threads
-      .filter((held) => held.issue.key === issue.key)
+    const limit = Number(singleQuery(ask, "limit") ?? "50");
+    const offset = Number(singleQuery(ask, "offset") ?? "0");
+    const onDocument = (singleQuery(ask, "artifact") ?? "").trim() !== "";
+    const listed = world.threads
+      .filter((held) => !onDocument && held.issue.key === issue.key)
       .flatMap((thread) => repliesOf(world, thread).map((given) => reply(thread, given)))
       .sort(
         (left, right) =>
           compareTimestamps(left.created_at, right.created_at) ||
           (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
       );
-    return answers(listed);
+    return answers({
+      items: listed.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: listed.length,
+    } satisfies Result<"/api/v2/issues/{key}/comments", "get">);
   },
   method: "GET",
-  path: "/api/v1/issues/{key}/comments",
-  queries: ["artifact"],
+  path: "/api/v2/issues/{key}/comments",
+  queries: ["artifact", "limit", "offset"],
 };
 
 export const threadEndpoints: readonly Endpoint[] = [

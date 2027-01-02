@@ -802,7 +802,7 @@ test("a Threads post an old tab kept out lands with the first post and refreshes
     page.on("request", (sent) => {
       if (
         sent.method() === "GET" &&
-        new URL(sent.url()).pathname === `/api/v1/issues/${issue.key}/comments`
+        new URL(sent.url()).pathname === `/api/v2/issues/${issue.key}/comment-threads`
       ) {
         order.push("read comments");
       }

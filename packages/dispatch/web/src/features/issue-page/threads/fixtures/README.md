@@ -1,8 +1,10 @@
 # Threads fixtures
 
-Answers of the real Dispatch server, captured whole for the unit tests of Threads
-(dispatch://INFRA-5704). The unit tests read server shapes only
-from these files. Do not edit a file by hand: capture it again with its command below.
+Answers of the real Dispatch server, captured whole for the unit tests of Threads.
+The unit tests read server shapes only from these files.
+The comment files hold the form of `/api/v1`: `commentAnswer` and `commentThreadsAnswer` in
+`web/src/__tests__/comment-fixture.ts` turn them into the form of `/api/v2`, which the page reads.
+Do not edit a file by hand: capture it again with its command below.
 
 - **Commit**: `d8c74fdb236d8b9080defc9eadd4dcdab3db80ac` (the stack base B), with the seed
   `seedThreads({ second: true })` of `packages/dispatch/e2e/issue-page-threads.ts` added in the
