@@ -379,8 +379,15 @@ whose conflict result GitHub has not answered as a `MERGEABLE` answer would leav
 it, so it marks such a pull request Not judged for that result alone only where
 the cap gives its head a place, and it gives a wait for the cap where the cap
 gives none. No verdict stands where another pull request at the same head is
-Held or Not judged: the window gives such a head no admission. With no such
-verdict, an unanswered result keeps
+Held or Not judged: the window gives such a head no admission. The exception is
+a verdict marked `OwnRun`, in a repository with no queue cap. The window marks a
+verdict so where the pull request shows it only for a fact of its own run that
+was not read: the head's admissions then read the verdict of the head's top
+subjects in its place, so it holds no admission of another pull request at the
+head, though the head's check still shows it. Under a queue cap such a verdict
+still stops the stand, since the cap gives its head no place. With no verdict
+that stops it, an
+unanswered result keeps
 the member as a fact not read, so a landing waits for the next step, and a
 `CONFLICTING` one makes the member leave with no window admission. The bot merges
 one head on one base once and keeps the answer. At a staging's end, a conflict

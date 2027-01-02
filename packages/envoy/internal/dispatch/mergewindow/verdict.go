@@ -83,6 +83,13 @@ type InformationConflict struct {
 // neither Line nor Named, which the merge bot keeps as the evidence of its groups.
 // Named is each other pull request that Line may name: empty where it names none, and nil where
 // that is not known, since Line copies text that others choose or the answer of a failed read.
+// OwnRun is whether the pull request shows its own verdict at a head it shares only because a
+// fact of its own run is not read (combineHead), while it is none of the head's top subjects and no
+// fact of its own subject or answer holds it: once another pull request at the head is ready, the
+// head's admissions read, in its place, the verdict of the head's top subjects (headJudgement.at),
+// so with no queue cap this verdict holds no admission of another pull request there, though the
+// head's check still shows it. Under a queue cap, a Held or Not judged verdict of it leaves the
+// head no place (takesPlaces).
 type PullRequestVerdict struct {
 	Number              int
 	Kind                VerdictKind
@@ -98,6 +105,7 @@ type PullRequestVerdict struct {
 	LowerLayer          int
 	Line                string
 	Named               []int
+	OwnRun              bool
 	confirmed           []Holder
 	pulls               map[string]int
 	information         string

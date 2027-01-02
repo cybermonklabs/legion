@@ -304,13 +304,17 @@ func (w *window) renderPass(judged []headJudgement, admissions []Admission) Eval
 // member keeps its own verdict because a fact of its own run is not read (ownRun, combineHead),
 // shared holds what every member would show of its top subjects, which the queue cap reads
 // (admit), so such a keep changes no other member's place or admission; shared and ownRun are
-// nil where no member keeps one.
+// nil where no member keeps one. ownRunOnly is whether each member shows its own verdict only for
+// such an unread fact, being no top subject and held by no fact of its own subject or answer, so
+// that once the head has a top subject its admissions read, in that member's place, the verdict of
+// the top subjects (PullRequestVerdict.OwnRun); it is nil where no member does.
 type headJudgement struct {
 	head        string
 	members     []int
 	judged      []judgement
 	shared      []judgement
 	ownRun      []bool
+	ownRunOnly  []bool
 	tops        []int
 	queued      int
 	kept        bool
@@ -428,7 +432,16 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 	for k, j := range own {
 		baseSettled[k] = j.baseSettled
 	}
-	return headJudgement{head: head, members: members, judged: judged, shared: shared, ownRun: ownRunKept, tops: tops, queued: queued, baseSettled: baseSettled}
+	var ownRunOnly []bool
+	for k, i := range members {
+		if own[k].runUnread && len(members) > 1 && !w.draft(i) && !own[k].subjectUnread && !own[k].unanswered && !slices.Contains(tops, k) {
+			if ownRunOnly == nil {
+				ownRunOnly = make([]bool, len(members))
+			}
+			ownRunOnly[k] = true
+		}
+	}
+	return headJudgement{head: head, members: members, judged: judged, shared: shared, ownRun: ownRunKept, ownRunOnly: ownRunOnly, tops: tops, queued: queued, baseSettled: baseSettled}
 }
 
 // render is the check run of a judged head: its conclusion, its title and each subject's line of
@@ -446,7 +459,8 @@ func (w *window) render(h headJudgement) HeadVerdict {
 			j = judgement{kind: ConflictsWithBase}
 		}
 		p := &verdict.PullRequests[k]
-		*p = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes(), pulls: j.unread.pulls(), Asked: listedAsked(j.asked, j.unread), Wait: j.wait, LowerLayer: j.lowerLayer}
+		*p = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes(), pulls: j.unread.pulls(), Asked: listedAsked(j.asked, j.unread), Wait: j.wait, LowerLayer: j.lowerLayer,
+			OwnRun: h.ownRunOnly != nil && h.ownRunOnly[k]}
 		if published {
 			p.judgedNotJudged = true
 			p.judgedUnread = h.judged[k].unread.names

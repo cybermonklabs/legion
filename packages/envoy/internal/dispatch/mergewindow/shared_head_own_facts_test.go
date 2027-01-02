@@ -528,7 +528,10 @@ func besideMembers(e mergewindow.Evaluation) []string {
 // check at hU cannot pass. Without a queue cap, every other head gets what it gets with that
 // member at a head of its own, where it shares its head with no one (build with apart): its facts
 // not read still reach the heads its run reaches, as a lower layer it may lend its rank to. Under
-// a cap, a nonpassing head takes no place, so the heads beside it may differ.
+// a cap, a nonpassing head takes no place, so the heads beside it may differ. A member's verdict
+// says it is its own run's (PullRequestVerdict.OwnRun) only where its own run holds a fact not
+// read, and always where that fact is its queue place under strict head checks: its head's ci-ok
+// still runs, so it is no top subject, and no fact of its own subject holds it.
 func sharedHeadFailures(c sharedHeadCase) []sharedHeadFailure {
 	w, _, a, realized := c.build(false)
 	var failures []sharedHeadFailure
@@ -558,6 +561,15 @@ func sharedHeadFailures(c sharedHeadCase) []sharedHeadFailure {
 			for _, p := range h.PullRequests {
 				verdicts[p.Number] = p
 			}
+		}
+	}
+	for _, r := range c.roles() {
+		v, ok := verdicts[r.number]
+		switch {
+		case ok && v.OwnRun && !r.member.ownRunUnread():
+			fail("own run said", "#%d says its verdict is its own run's, though no fact of its own run is unread: %s", r.number, sharedVerdictText(v))
+		case ok && r.member.own.strictQueue() && !v.OwnRun:
+			fail("own run not said", "#%d, its queue place unread under strict head checks, does not say its verdict is its own run's: %s", r.number, sharedVerdictText(v))
 		}
 	}
 	for _, r := range c.roles() {
