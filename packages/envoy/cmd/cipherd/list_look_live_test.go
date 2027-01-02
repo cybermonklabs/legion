@@ -12,12 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
 	otherListIsInWithin   = 20 * time.Second
-	secondQuestionIsOver  = 5*time.Second + lookEvery + 2*time.Second
+	secondQuestionIsOver  = 5*time.Second + natslogin.LookEvery + 2*time.Second
 	aRefusedProgramsPause = time.Second
 )
 
@@ -138,7 +139,7 @@ func (s *cutStand) requireNothingCut(t *testing.T) {
 		t.Errorf("%d ends are stored, want none for a look", rows)
 	}
 	for process, broker := range s.brokers {
-		if cuts := recordsWith(broker.Log(), cutOfOne, nil); len(cuts) != 0 {
+		if cuts := recordsWith(broker.Log(), natslogin.CutOfOne, nil); len(cuts) != 0 {
 			t.Errorf("auth process %d had connections ended: %v, want none for a look", process, cuts)
 		}
 	}

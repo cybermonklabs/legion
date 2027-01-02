@@ -6493,8 +6493,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Past the bound a write waits in its place, and for no longer than a question.
   A new question about either has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
 
-- What a program needs to decide the hub's sign-ins has one place, `internal/cipher/natslogin`, apart from the broker's own work: the login's database with its pools, the paths and lists of the sessions, and the auth services at the sets of servers.
+- What a program needs to decide the hub's sign-ins has one place, `internal/cipher/natslogin`, apart from the broker's own work: the login's database with its pools, the paths and lists of the sessions, the auth services at the sets of servers, and the cut of the connections whose right has ended.
   Who answers what a token stands for is the program's own matter, so the package imports neither the broker's token service nor its API directly, and `checks/subject-order` refuses such an import.
+  The ends that stand in the broker's own database reach the login's through the broker alone, which copies them in a loop of its own (`cmd/cipherd/ended_rights_copy.go`).
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   Six more tables stand with them.
@@ -6519,12 +6520,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A connection on servers where no look asks ([Two sets of servers](infra/docs/nats-hub.md#two-sets-of-servers)) stays until its login ends, 15 minutes at most.
   A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
-  A token and a credential get their row from the next look, since they stand in the broker's own database and the rows in the login's.
-  The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
-  The look forgets a name only after it has written the row.
-  It writes the revoked rights first, the newest before the older ones, in portions that each stay written, for a quarter of a second at most, and then the losses, so neither holds up the other.
-  A portion is locked until its rows stand, so two processes write different rights.
-  The broker's database ends that lock once it hears nothing from the process for two seconds, so a process that freezes holds its portion back from no other.
+  A token and a credential get their row from the broker, which copies their names every second, since they stand in its own database and the rows in the login's.
   A credential's one name stands for all its tokens, and it also finds the connection of a token that had ended before.
   A sign-in has no name of its own: each of its tokens carries the sign-in's credential, which ends in the same transaction.
   The access token that a login's renewal replaces leaves no name, since no connection was made with it and the login goes on.
@@ -6532,13 +6528,25 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It takes each connection of a session or a service without a label too, since nothing tells whose that is.
   A path's row also names the session: a path can have had several links, and a move has ended it only once the connections by each of them are gone.
   Its age counts from the first look that finds it, which is after the commit, and never from its write: a transaction can commit long after it wrote, and a sign-in can be let in between the two.
-  The row that a look writes for a token or a credential counts as found at once: that end was committed before the look read its name, so no later sign-in reads the right as good.
+  The row that the broker writes for a token or a credential counts as found at once: that end was committed before the broker read its name, so no later sign-in reads the right as good.
   So these rows never wait among the ends that no look has found, and a backlog of them holds up no end that an operator stores.
   It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
   Two sets of servers are asked at the same time in one look, so one that is away holds up no cut on the other, and a row is finished only where both have answered for it.
   While there are servers where no look asks, those answers finish nothing, and the row is finished 16 minutes after its find.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
+
+- Each broker that cuts connections copies the names of the ended tokens, credentials and bindings in a loop of its own.
+  The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
+  The broker forgets a name only after it has written the row.
+  It writes the revoked rights first, the newest before the older ones, in portions that each stay written, for half a second at most, and then the losses, so neither holds up the other.
+  A portion is locked until its rows stand, so two processes write different rights.
+  The broker's database ends that lock once it hears nothing from the process for two seconds, so a process that freezes holds its portion back from no other.
+  The copying has a connection of its own for the rows, since it holds one of the broker's pool for that time, which can be the login's pool too.
+  The copying asks the login's database before it takes a right, and waits a second after each failure, so a process that cannot reach that database leaves the rights to the others.
+  The copying and the look each leave a note of when they were last done, `copy` and `hub` in `nats_cut_looks`, and each look reads both.
+  So a copying that stands still shows also where another program goes on looking.
+  A copying leaves no note while a right that was there when it began still waits, whether another process holds it or a backlog takes longer, so a right that nobody gets to write shows as well.
 
 - An open call through the broker's airlock also ends within ten seconds of a loss of access: a stream, a WebSocket, a tunnel or a plain forward.
   The proxy (`internal/cipher/proxy`) looks at the grant of each open call every 4 seconds (`watchInterval`) and gives each look 3 seconds (`watchReadBound`).

@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -78,7 +79,7 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 					t.Errorf("the change says %s after it was asked for that the old path has ended, want %s", answered.Sub(moved), frozenLoginAndSpare)
 				}
 			}
-			for restartAt := moved.Add(rowOverdue + lookEvery); time.Now().Before(restartAt); testwait.Pause(pathAskEvery) {
+			for restartAt := moved.Add(natslogin.RowOverdue + natslogin.LookEvery); time.Now().Before(restartAt); testwait.Pause(pathAskEvery) {
 				watch()
 			}
 			s.requireNoneOverdue(t, "once today's servers have answered")
@@ -107,7 +108,7 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 			})
 			for kind, number := range rows {
 				open := time.Duration(valueOf[float64](t, s, `select extract(epoch from finished_at - found_at)::float8 from nats_cuts where number = $1`, number) * float64(time.Second))
-				if open < frozenLoginAndSpare || open > frozenLoginAndSpare+3*lookLate {
+				if open < frozenLoginAndSpare || open > frozenLoginAndSpare+3*natslogin.LookLate {
 					t.Errorf("the end of a %s is finished %s after its find, want %s", kind, open, frozenLoginAndSpare)
 				}
 			}
@@ -115,7 +116,7 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 				t.Error("the look for the other list is finished by the answers of today's servers")
 			}
 			s.requireNoneOverdue(t, "once each end is finished")
-			s.brokers[0].AwaitRecord(t, cutAsksTodaysAlone, map[string]any{"unset": config.NativeNATSServerNamesVariable})
+			s.brokers[0].AwaitRecord(t, natslogin.CutAsksTodaysAlone, map[string]any{"unset": config.NativeNATSServerNamesVariable})
 		})
 	}
 }
@@ -140,7 +141,7 @@ func TestTheNewServersAloneFinishAnEnd(t *testing.T) {
 	ended := time.Now()
 	before := s.endPath(t, p.name)
 	requireCutInTime(t, conn, ended, p.name)
-	testwait.WithinPolling(t, time.Until(ended.Add(rowOverdue+3*lookLate)), 100*time.Millisecond, "the end to count as overdue for today's servers", func() bool { return s.silentOverdue(t) == 1 })
+	testwait.WithinPolling(t, time.Until(ended.Add(natslogin.RowOverdue+3*natslogin.LookLate)), 100*time.Millisecond, "the end to count as overdue for today's servers", func() bool { return s.silentOverdue(t) == 1 })
 	if s.finished(t, before) {
 		t.Error("the end is finished, and today's servers were never asked")
 	}

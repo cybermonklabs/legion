@@ -1,0 +1,15 @@
+# nats-loss-copying-tries-again-at-once: a copying that failed late begins again at once, so a broker that cannot write takes the rights again before another one gets them.
+# package: ./cmd/cipherd/
+# must fail: TestACopyingThatHangsIsGivenUpAndSaysSoOnce
+--- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
++++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
+@@ -62,9 +62,6 @@
+ 			return
+ 		}
+ 		c.logEnded(err)
+-		if err != nil {
+-			next = c.clock.Now().Add(copyEvery)
+-		}
+ 		if c.clock.Sleep(ctx, next.Sub(c.clock.Now())) != nil {
+ 			return
+ 		}

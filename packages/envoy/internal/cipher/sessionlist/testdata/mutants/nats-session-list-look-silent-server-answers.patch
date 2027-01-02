@@ -1,9 +1,9 @@
 # nats-session-list-look-silent-server-answers: a server that gives no answer to a look counts as one that holds no connection.
 # package: ./cmd/cipherd/
 # must fail: TestFrozenListChangeUsesExpiryWithoutAFalseProof
---- a/packages/envoy/cmd/cipherd/connection_cut.go
-+++ b/packages/envoy/cmd/cipherd/connection_cut.go
-@@ -256,7 +256,7 @@
+--- a/packages/envoy/internal/cipher/natslogin/cut.go
++++ b/packages/envoy/internal/cipher/natslogin/cut.go
+@@ -206,7 +206,7 @@
  	if l.ends.OtherServers || len(report.Unnamed) > 0 || slices.ContainsFunc(l.sets, func(set cutSet) bool { return set.unasked(report) }) {
  		return nil
  	}

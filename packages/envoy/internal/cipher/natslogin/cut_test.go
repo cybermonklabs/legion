@@ -1,12 +1,12 @@
-package main
+package natslogin
 
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,14 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/closer"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
-	"github.com/sjawhar/envoy/internal/cipher/natslogin"
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -43,13 +38,13 @@ type looksRig struct {
 func newLooksRig(t *testing.T) *looksRig {
 	t.Helper()
 	st := storetest.Open(t)
-	schema, err := natslogin.MigratedSchema(t.Context(), st)
+	schema, err := MigratedSchema(t.Context(), st)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := &looksRig{registry: metrics.New(), states: map[string]closer.State{}}
 	r.cutLooks = &cutLooks{
-		rights: oauthstore.New(st.Pool), ends: ends.Store{Pool: st.Pool, Schema: schema}, lists: sessionlist.Store{Pool: st.Pool, Schema: schema, Looks: true},
+		ends: ends.Store{Pool: st.Pool, Schema: schema}, lists: sessionlist.Store{Pool: st.Pool, Schema: schema, Looks: true},
 		clock: clock.Real(), metrics: newCutMetrics(r.registry), overdue: map[int64]bool{},
 		label: func(kind, id string) string { return "label-of-" + kind + "-" + id },
 		sets: []cutSet{{servers: []string{"n1", "n2"}, ask: func(_ context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error) {
@@ -133,7 +128,7 @@ func cutSeries(more map[string]string) map[string]string {
 	series := map[string]string{
 		`overdue_total{reason="server_silent"}`: "0", `overdue_total{reason="server_unnamed"}`: "0", `overdue_total{reason="connection_stays"}`: "0",
 		`overdue_total{reason="kind_unknown"}`: "0",
-		`looks_late_total{part="hub"}`:         "0", "unlabelled_total": "0",
+		`looks_late_total{part="hub"}`:         "0", `looks_late_total{part="copy"}`: "0", "unlabelled_total": "0",
 	}
 	maps.Copy(series, more)
 	return series
@@ -307,157 +302,53 @@ func TestACutGoesOnWhileTheLooksForAnotherListFail(t *testing.T) {
 	if len(r.asked) != 1 {
 		t.Errorf("two looks asked the hub %d times about a row that the first one finished, want one time", len(r.asked))
 	}
-	if last, _, err := r.ends.LastLook(t.Context(), hubPart); err != nil || last.IsZero() {
-		t.Errorf("the last look is told as %s (%v), want its time", last, err)
+	if r.lastDone(t, "hub").IsZero() {
+		t.Error("two looks that cut are not told as done")
 	}
 }
 
-func (r *looksRig) lose(t *testing.T, tokens ...string) {
+func (r *looksRig) lastDone(t *testing.T, part string) time.Time {
 	t.Helper()
-	r.exec(t, `insert into access_losses (id, recorded_at, tokens) values (gen_random_uuid(), now(), $1)`, tokens)
-	for _, token := range tokens {
-		r.states["label-of-token-"+token] = closer.Finished
-	}
-}
-
-func (r *looksRig) revoke(t *testing.T, kind, record, cause string) {
-	t.Helper()
-	r.exec(t, `insert into ended_rights (kind, record, cause) values ($1, $2, $3)`, kind, record, cause)
-	r.states["label-of-"+kind+"-"+record] = closer.Finished
-}
-
-func (r *looksRig) unwritten(t *testing.T) (records []string) {
-	t.Helper()
-	losses, err := r.rights.UnwrittenEnds(t.Context())
+	at, _, err := r.ends.LastLook(t.Context(), part)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, loss := range losses {
-		records = append(records, loss.Tokens...)
-	}
-	for _, right := range storetest.EndedRights(t, r.ends.Pool) {
-		records = append(records, strings.Fields(right)[1])
-	}
-	slices.Sort(records)
-	return records
+	return at
 }
 
-func TestALookWritesTheRowsOfAnEndedToken(t *testing.T) {
-	t.Parallel()
-	r := newLooksRig(t)
-	names := []string{"five", "four", "one", "six", "three", "two"}
-	r.lose(t, "one", "two")
-	r.lose(t, "three")
-	r.revoke(t, "token", "four", "token_revoked")
-	r.revoke(t, "credential", "five", "credential_revoked")
-	r.revoke(t, "binding", "six", "binding_ended")
-	ended := []string{
-		"label-of-binding-six binding_ended", "label-of-credential-five credential_revoked", "label-of-token-four token_revoked",
-		"label-of-token-one access_lost", "label-of-token-three access_lost", "label-of-token-two access_lost",
-	}
-	r.exec(t, `create function refuse() returns trigger language plpgsql as 'begin raise exception ''no write now''; end'`)
-	for _, step := range []struct {
-		when, change string
-		asked        []string
-		left         []string
-	}{
-		{"while no row can be written", `create trigger refuse before insert on nats_cuts for each row execute function refuse()`, nil, names},
-		{"while the names cannot be forgotten", `drop trigger refuse on nats_cuts;
-			create trigger refuse before update on access_losses for each row execute function refuse();
-			create trigger refuse before delete on ended_rights for each row execute function refuse()`, ended, names},
-		{"once both can be done", `drop trigger refuse on access_losses; drop trigger refuse on ended_rights`, ended, nil},
-		{"after that", `select`, nil, nil},
-	} {
-		r.exec(t, step.change)
-		r.asked = nil
-		r.looks(t, 1)
-		var asked []string
-		for _, row := range slices.Concat(r.asked...) {
-			asked = append(asked, row.Label+" "+row.Cause)
-		}
-		slices.Sort(asked)
-		if !slices.Equal(asked, step.asked) {
-			t.Errorf("%s the hub was asked about %q, want %q", step.when, asked, step.asked)
-		}
-		if left := r.unwritten(t); !slices.Equal(left, step.left) {
-			t.Errorf("%s the names %q are left for the next look, want %q", step.when, left, step.left)
-		}
+func (r *looksRig) copied(t *testing.T, ago time.Duration) {
+	t.Helper()
+	r.exec(t, `insert into nats_cut_looks (part, done_at) values ('copy', clock_timestamp() - $1::interval) on conflict (part) do update set done_at = excluded.done_at`, ago)
+}
+
+func (r *looksRig) requireGauge(t *testing.T, when, part, begins string) {
+	t.Helper()
+	if gauge := string(r.registry.Text("broker_nats_cut_last_look_timestamp_seconds")); !strings.Contains(gauge, `{part="`+part+`"} `+begins) {
+		t.Errorf("%s the gauge of the last look is %q, want a sample of %s that begins with %s", when, gauge, part, begins)
 	}
 }
 
-func TestABacklogOfRevokedRightsHoldsUpNoEnd(t *testing.T) {
+// TestACopyingThatStandsStillIsSeen looks alone, as a second program does beside a broker that copies no more.
+func TestACopyingThatStandsStillIsSeen(t *testing.T) {
 	t.Parallel()
 	r := newLooksRig(t)
-	const backlog = 5 * rightsAtOnce / 2
-	r.exec(t, `insert into ended_rights (kind, record, cause) select 'token', 'waits-' || place, 'token_revoked' from generate_series(1, $1) as place`, backlog)
-	r.writeKind(t, "pod", "ended", 0, closer.Finished)
-	r.exec(t, `update nats_cuts set found_at = null`)
-	r.revoke(t, "token", "newest", "token_revoked")
-	r.looks(t, 1)
-	asked := map[string]bool{}
-	for _, row := range slices.Concat(r.asked...) {
-		asked[row.Label] = true
-	}
-	for _, end := range []string{"label-of-pod-ended", "label-of-token-newest"} {
-		if !asked[end] {
-			t.Errorf("behind %d revoked rights the first look asked about %d ends and not about %s", backlog, len(asked), end)
-		}
-	}
+	r.write(t, "before", 0, closer.Finished)
 	r.looks(t, 2)
-	var rows, rights int
-	if err := r.ends.Pool.QueryRow(t.Context(), `select count(*), count(distinct record) from nats_cuts where kind = 'token' and found_at is not null`).Scan(&rows, &rights); err != nil {
-		t.Fatal(err)
-	}
-	if left := storetest.EndedRights(t, r.ends.Pool); rows != backlog+1 || rights != rows || len(left) != 0 {
-		t.Errorf("three looks wrote %d rows of %d rights and left %d, want one row for each of %d", rows, rights, len(left), backlog+1)
-	}
-}
+	r.requireSeries(t, "before any copying", cutSeries(nil))
+	r.requireGauge(t, "before any copying", "copy", "0\n")
+	r.requireGauge(t, "before any copying", "hub", "1")
 
-//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
-func TestALookGoesOnWithoutTheNames(t *testing.T) {
-	for _, table := range []string{"access_losses", "ended_rights"} {
-		t.Run(table, func(t *testing.T) {
-			r := newLooksRig(t)
-			var logged logtest.Buffer
-			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-			r.lose(t, "one")
-			hanging, err := r.ends.Pool.Begin(testwait.Context(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = hanging.Rollback(context.WithoutCancel(t.Context())) }()
-			if _, err := hanging.Exec(t.Context(), `lock table `+table+` in access exclusive mode`); err != nil {
-				t.Fatal(err)
-			}
-			look := func() {
-				t.Helper()
-				ctx, cancel := r.clock.WithTimeout(t.Context(), lookLate)
-				defer cancel()
-				if err := r.look(ctx); err != nil {
-					t.Fatalf("a look without the names of the ended tokens: %v", err)
-				}
-			}
-			r.write(t, "gone", 0, closer.Finished)
-			look()
-			look()
-			if len(r.asked) != 1 || len(r.asked[0]) != 1 || r.asked[0][0].Label != "label-of-path-gone" {
-				t.Errorf("two looks asked the hub about %v, want one time about the row that stood", r.asked)
-			}
-			if last, _, err := r.ends.LastLook(t.Context(), hubPart); err != nil || !last.IsZero() {
-				t.Errorf("the last whole look is told as %s (%v), want none", last, err)
-			}
-			if err := hanging.Rollback(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			look()
-			look()
-			if last, _, err := r.ends.LastLook(t.Context(), hubPart); err != nil || last.IsZero() || len(r.asked) != 2 {
-				t.Errorf("once the names can be read the last look is told as %s (%v) and the hub was asked %d times, want its time and one more question", last, err, len(r.asked))
-			}
-			if failed, again := strings.Count(logged.String(), "could not be read or written down"), strings.Count(logged.String(), "are cut again"); failed != 1 || again != 1 {
-				t.Errorf("the log says %d times that the names cannot be read and %d times that they can again, want one time each:\n%s", failed, again, logged.String())
-			}
-		})
+	r.copied(t, 5*time.Second)
+	stopped := r.lastDone(t, "copy")
+	r.write(t, "after", 0, closer.Finished)
+	r.looks(t, 2)
+	r.requireSeries(t, "after two looks, 5 seconds after the last copying", cutSeries(map[string]string{`looks_late_total{part="copy"}`: "2"}))
+	r.requireGauge(t, "5 seconds after the last copying", "copy", strconv.FormatInt(stopped.Unix(), 10)+"\n")
+	if at := r.lastDone(t, "copy"); !at.Equal(stopped) {
+		t.Errorf("after two looks the last copying is told as %s, want %s, when it was", at, stopped)
+	}
+	if len(r.asked) != 2 {
+		t.Errorf("four looks without a copying asked the hub %d times about two rows that it finished at once, want one time each", len(r.asked))
 	}
 }
 
@@ -566,7 +457,7 @@ func TestTheSetsAreAskedAtTheSameTime(t *testing.T) {
 		}
 	}
 	r.sets = []cutSet{{servers: []string{"n1"}, ask: once(todays, others)}, {servers: []string{"m1"}, ask: once(others, todays)}}
-	ctx, cancel := r.clock.WithTimeout(t.Context(), lookLate)
+	ctx, cancel := r.clock.WithTimeout(t.Context(), LookLate)
 	defer cancel()
 	if err := r.look(ctx); err != nil {
 		t.Errorf("a look whose sets each answer once the other is asked ends with %v, want none", err)
@@ -625,35 +516,29 @@ func TestLoginExpiryCannotFinishACutWithASilentServer(t *testing.T) {
 func TestALookThatComesLateIsCountedAndOnlyAWholeLookIsDone(t *testing.T) {
 	t.Parallel()
 	r := newLooksRig(t)
-	ago := func(span time.Duration) {
-		r.exec(t, `update nats_cut_looks set done_at = clock_timestamp() - $1::interval`, span)
-	}
-	last := func() time.Time {
-		at, _, err := r.ends.LastLook(t.Context(), hubPart)
-		if err != nil {
-			t.Fatal(err)
+	r.looks(t, 1)
+	want := cutSeries(nil)
+	r.requireSeries(t, "after the very first look", want)
+	r.copied(t, 0)
+	for _, part := range []string{"hub", "copy"} {
+		for _, step := range []struct {
+			ago  time.Duration
+			late string
+		}{{3 * time.Second, "0"}, {5 * time.Second, "1"}, {0, "1"}} {
+			r.exec(t, `update nats_cut_looks set done_at = clock_timestamp() - case when part = $1 then $2::interval else interval '0' end`, part, step.ago)
+			r.looks(t, 1)
+			want[`looks_late_total{part="`+part+`"}`] = step.late
+			r.requireSeries(t, step.ago.String()+" after the last "+part, want)
 		}
-		return at
 	}
-	r.looks(t, 1)
-	r.requireSeries(t, "after the very first look", cutSeries(nil))
-	ago(3 * time.Second)
-	r.looks(t, 1)
-	r.requireSeries(t, "3 seconds after the last look", cutSeries(nil))
-	ago(5 * time.Second)
-	r.looks(t, 1)
-	late := cutSeries(map[string]string{`looks_late_total{part="hub"}`: "1"})
-	r.requireSeries(t, "5 seconds after the last look", late)
-	r.looks(t, 1)
-	r.requireSeries(t, "right after it", late)
 
-	done := last()
+	done := r.lastDone(t, "hub")
 	r.failed = errors.New("the look was given up")
 	r.write(t, "stays", time.Second, closer.ConnectionStays)
 	if err := r.look(t.Context()); !errors.Is(err, r.failed) {
 		t.Fatalf("a look that is given up ends with %v, want %v", err, r.failed)
 	}
-	if at := last(); !at.Equal(done) {
+	if at := r.lastDone(t, "hub"); !at.Equal(done) {
 		t.Errorf("a look that was given up counts as done at %s, and the last whole one was at %s", at, done)
 	}
 	r.failed = nil
@@ -661,14 +546,12 @@ func TestALookThatComesLateIsCountedAndOnlyAWholeLookIsDone(t *testing.T) {
 	if err := r.look(t.Context()); err == nil {
 		t.Error("a look that cannot read its rows ends without an error")
 	}
-	if at := last(); !at.Equal(done) {
+	if at := r.lastDone(t, "hub"); !at.Equal(done) {
 		t.Errorf("a look without its rows counts as done at %s, and the last whole one was at %s", at, done)
 	}
 	r.exec(t, `alter table away_nats_cuts rename to nats_cuts`)
 	r.looks(t, 2)
-	if gauge := string(r.registry.Text("broker_nats_cut_last_look_timestamp_seconds")); !strings.Contains(gauge, `{part="hub"} 1`) {
-		t.Errorf("the gauge of the last look is %q, want its time", gauge)
-	}
+	r.requireGauge(t, "after another look", "hub", "1")
 }
 
 func TestTheBrokersSweepDeletesThePathsThatWereCutADayAgo(t *testing.T) {
@@ -685,7 +568,7 @@ func TestTheBrokersSweepDeletesThePathsThatWereCutADayAgo(t *testing.T) {
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
-		natslogin.NewPaths(r.ends.Pool, r.ends.Schema, config.NATSSessionPaths{}, false, nil).Sweep(ctx, time.Hour)
+		NewPaths(r.ends.Pool, r.ends.Schema, config.NATSSessionPaths{}, false, nil).Sweep(ctx, time.Hour)
 	}()
 	testwait.Until(t, "the sweep to leave the newer row alone", func() ([]int64, bool) {
 		var left []int64
@@ -706,25 +589,4 @@ func TestEachConnectionWithoutALabelIsCounted(t *testing.T) {
 	r.tell(closer.Cut{Server: "n1", Connection: 2, User: "session/two", Unlabelled: true})
 	r.tell(closer.Cut{Server: "n1", Connection: 3, User: "session/three", Unlabelled: true, Err: errors.New("no such client")})
 	r.requireSeries(t, "after two without", cutSeries(map[string]string{"unlabelled_total": "2"}))
-}
-
-func TestTheOperatorEndsAnAWSRoleOnlyWhereTheHubTakesOne(t *testing.T) {
-	const role = "arn:aws:iam::111122223333:role/envoy/example-fanout"
-	settings, err := identityboot.Load(func(name string) string {
-		return map[string]string{
-			"BROKER_AWS_OIDC_ISSUER":   "https://0a1b2c3d-1111-4222-8333-444455556666.tokens.sts.global.api.aws",
-			"BROKER_NATS_AWS_AUDIENCE": "envoy-nats",
-		}[name]
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	login := &natslogin.Database{Database: &logindb.Database{}}
-	account, pods, err := endRoutes(config.NATSCallout{}, settings, login).Account(role)
-	if want := (identity.Account{Kind: "aws", Address: role}); err != nil || account != want || pods {
-		t.Errorf("Account(%s) = %v, %v, %v; want %v, whose tokens can end", role, account, pods, err, want)
-	}
-	if account, _, err := endRoutes(config.NATSCallout{}, identityboot.Settings{}, login).Account(role); err == nil {
-		t.Errorf("Account(%s) = %v at a broker that takes no role, want a refusal", role, account)
-	}
 }
