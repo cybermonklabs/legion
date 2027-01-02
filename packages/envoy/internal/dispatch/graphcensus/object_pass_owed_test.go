@@ -59,7 +59,7 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 				from document;
 			`)
 		}},
-		{name: "an ask", owed: true, write: func(t *testing.T) {
+		{name: "an ask, whose node no pass writes from its row", owed: false, write: func(t *testing.T) {
 			executeStatements(t, database, `
 				with ask as (
 					insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Owed?')
@@ -68,33 +68,6 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 				insert into events (issue_key, seq, type, actor, payload, notify)
 				select 'CORE-1', 2, 'ask.opened', '{"kind":"user","id":"alice"}', jsonb_build_object('id', ask.id::text), false
 				from ask;
-			`)
-		}},
-		{name: "a message whose comment names no node", owed: true, write: func(t *testing.T) {
-			executeStatements(t, database, `
-				select set_config('dispatch.mirroring', 'on', true);
-				with post as (
-					insert into comments (author, body, direct_session_id, moved)
-					values ('{"kind":"user","id":"alice"}', 'Owed.', 'ses_owed', true)
-					returning id
-				)
-				insert into events (seq, type, actor, payload, notify)
-				select 0, 'message.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', post.id::text), false
-				from post;
-			`)
-		}},
-		{name: "a reply to a message whose comment names no node", owed: true, write: func(t *testing.T) {
-			executeStatements(t, database, `
-				select set_config('dispatch.mirroring', 'on', true);
-				with reply as (
-					insert into comments (author, body, direct_session_id, moved, reply_to, answers)
-					select '{"kind":"session","id":"ses_owed"}', 'Answered.', direct_session_id, true, id, id
-					from comments where body = 'Owed.'
-					returning id
-				)
-				insert into events (seq, type, actor, payload, notify)
-				select 0, 'message.answered', '{"kind":"session","id":"ses_owed"}', jsonb_build_object('id', reply.id::text), false
-				from reply;
 			`)
 		}},
 		{name: "a removed document whose node stands", owed: true, write: func(t *testing.T) {

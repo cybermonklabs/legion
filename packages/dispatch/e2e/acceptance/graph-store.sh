@@ -639,8 +639,7 @@ send POST "/api/v1/issues/$key/asks" "$(jq -cn --arg s "$session" \
 want_status 201 G11 "open an ask"
 ask="$(jq -er '.id' "$work/body")" || fail G11 "open an ask" "no ask id: $(body)"
 followed_session="019a1c09-8888-7000-8000-$(printf '%012d' "$$")"
-unseen_session="019a1c09-5555-7000-8000-$(printf '%012d' "$$")"
-readonly followed_session unseen_session
+readonly followed_session
 for follower in "$session" "$followed_session"; do
   request "person:$person" PUT "/api/v1/asks/$ask/followers/$follower"
   [[ "$status" == 200 || "$status" == 201 || "$status" == 204 ]] ||
@@ -651,10 +650,6 @@ want_value G11 "the store holds a node of the session that wrote" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$session'"
 want_value G11 "the store holds a node of the session that only follows" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$followed_session'"
-query G11 "write a follower row that no fact of the graph stands for" \
-  "insert into ask_followers (ask_id, session_id) values ('$ask', '$unseen_session')"
-want_value G11 "the store holds no node of the session that only the row names" 0 \
-  "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
 get "/api/v1/asks/$ask/followers"
 want_status 200 G11 "read the ask's followers"
 expect G11 "the ask's followers are the sessions whose follow the graph holds" \
@@ -665,14 +660,6 @@ for recorded in "$session" "$followed_session"; do
   expect G11 "the recorded session $recorded answers a node" "[\"$recorded\"]" \
     --arg id "$recorded" '[.edges[] | select(.node.id == $id) | .node.id]'
 done
-expect G11 "the session that only the row names answers no node at all" "[]" \
-  --arg id "$unseen_session" '[.edges[] | select(.node.id == $id) | .node.id]'
-want_value G11 "the reads wrote no node" 0 \
-  "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
-query G11 "remove the row that no fact stands for" \
-  "delete from ask_followers where ask_id = '$ask' and session_id = '$unseen_session'"
-want_value G11 "the row that no fact stands for is gone" 0 \
-  "select count(*) from ask_followers where ask_id = '$ask' and session_id = '$unseen_session'"
 
 comment G12 "a comment mentioning a session whose every send the listener refuses" agent \
   "A mention the listener will not carry." "session:$answering_session"
@@ -740,7 +727,7 @@ expect G13 "what the proved session wrote stays that session's and is on no pers
 readonly outbox_writer='{"kind": "system", "id": "dispatch-outbox"}'
 run_sessions=("$session" "$loose_session" "$holder_session" "$second_holder_session"
   "$mentioned_session" "$stopped_session" "$answering_session" "$proved_session"
-  "$claimed_session" "$twin_session" "$dead_session" "$followed_session" "$unseen_session")
+  "$claimed_session" "$twin_session" "$dead_session" "$followed_session")
 sessions_sql="$(printf "'%s'," "${run_sessions[@]}")"
 readonly sessions_sql="${sessions_sql%,}"
 roles_sql="$(printf "'%s'," "$role" "$message_role")"

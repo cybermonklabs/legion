@@ -46,11 +46,6 @@ func nodeOpenOf(ask string) string { return NodeStateOf(ask) + ` = '` + StateOpe
 // holds it and the node costs a read of the graph for each ask.
 func OpenOf(ask string) string { return RowOpenOf(ask) + ` and ` + nodeOpenOf(ask) }
 
-// RowAnswererOf is the person whom the answer in an ask's row names, or an empty text.
-func RowAnswererOf(ask string) string {
-	return `coalesce(user_threads_login(` + ask + `.answer->>'user'), '')`
-}
-
 func nodeAnswerTuplesIn(table, id string) string {
 	return graphstore.CurrentTupleReadIn(table,
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
