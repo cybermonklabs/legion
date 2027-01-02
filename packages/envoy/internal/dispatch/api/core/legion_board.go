@@ -499,11 +499,7 @@ func FilterLegionAdmission(admission *legion.Admission, seen, p0 map[string]bool
 	}
 	hidden := func(key string) bool { return !seen[key] }
 	admission.Active = without(admission.Active, hidden)
-	switch {
-	case admission.P0Holders == nil:
-	case p0 == nil:
-		admission.P0Holders = nil
-	default:
+	if admission.P0Holders != nil {
 		held := 0
 		for _, key := range admission.Active {
 			if p0[key] {
