@@ -1,0 +1,15 @@
+Fault: the selection answers a named job such as lint from the runs of the suite job ci whenever ci has runs at the head
+Expect: lint stands \{Answer:yes .*Results:\[ci-run:11\].*CI run ci concluded success
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 0ccd148d72b..a18dfb4dc36 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -224,3 +224,7 @@ func (s *selection) choose(name string) choice {
+ 	var kept, others []Run
+-	for _, run := range s.runs[name] {
++	runs := s.runs[name]
++	if suite := s.runs["ci"]; len(suite) > 0 {
++		runs = suite
++	}
++	for _, run := range runs {
+ 		if run.AppID == app {
