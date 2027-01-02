@@ -1,16 +1,19 @@
 package checkkit
 
 import (
-	"context"
-
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison) {
-	seen := core.SeenResults(ctx, check.Results)
+// withholdUnseenResults leaves in check the results of the issues that sees holds of, with the evidence
+// that they give. It leaves every result where sees is nil.
+func withholdUnseenResults(sees func(issue string) bool, check *displaymodel.CheckBlock, compared comparison) {
+	if sees == nil {
+		return
+	}
+	seen := slices.DeleteFunc(slices.Clone(check.Results), func(result displaymodel.CheckResult) bool { return !sees(result.IssueKey) })
 	if len(seen) == len(check.Results) {
 		return
 	}

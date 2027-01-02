@@ -231,7 +231,7 @@ func (s *Server) readCloseChecksUnderSchema(
 	if projection == nil {
 		if approved := read.Inputs.ApprovedVersion; approved != 0 {
 			projection = &checkkit.IssueStateVerification{Artifact: read.Inputs.Artifact, Approved: approved}
-		} else if projection, err = liveVerification(ctx, s.Deps.Docs, read.Inputs.Artifact); err != nil {
+		} else if projection, err = checkkit.LiveVerification(ctx, s.Deps.Docs, read.Inputs.Artifact); err != nil {
 			read.Refusal = err
 			return read, nil
 		}
