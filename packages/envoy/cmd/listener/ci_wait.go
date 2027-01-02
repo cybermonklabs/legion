@@ -126,7 +126,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			writeJSONError(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
 		case errors.Is(context.Cause(ctx), errCheckWaitLost):
 			writeOutage(w, listenerwire.CodeListenerStopping, "check subscription unavailable")
-		case (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
+		case err != nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
 		case errors.Is(err, errCheckWaitRepository):
 			writeJSONError(w, http.StatusForbidden, err.Error())
@@ -189,17 +189,14 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 	defer stopSetup()
 	name := "ci-wait-" + id.New()
 	cleanup = func() {
+		beforeCheckWaitDelete(ctx)
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
 		defer cancel()
 		_ = client.DeleteNotificationConsumer(cleanup, name)
 	}
 	refused := false
 	defer func() {
-		switch {
-		case err == nil:
-			cleanup()
-			cleanup = nil
-		case !refused && !errors.Is(err, ctx.Err()):
+		if err != nil && !refused && !errors.Is(err, ctx.Err()) {
 			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
 		}
 	}()

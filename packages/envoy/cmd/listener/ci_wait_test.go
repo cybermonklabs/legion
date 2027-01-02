@@ -1426,6 +1426,97 @@ func (a *stalledCIWaitAccount) Read() (string, error) {
 	return "listener-account-token", nil
 }
 
+func TestCIWaitAnswersAValidatedSettlementWhileItsConsumerDeleteIsHeld(t *testing.T) {
+	t.Parallel()
+	deleting := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var released atomic.Bool
+	releaseDelete := func() {
+		if released.CompareAndSwap(false, true) {
+			close(release)
+		}
+	}
+	defer releaseDelete()
+	payload, waitUntil, answers, handled := startCIWaitWithHeldDelete(t, func() {
+		select {
+		case deleting <- struct{}{}:
+		default:
+		}
+		<-release
+	}, func(context.Context) (bool, error) { return true, nil })
+	testwait.Receive(t, "the listener to begin deleting the consumer of the validated wait", deleting)
+	deadline := time.NewTimer(time.Until(waitUntil))
+	defer deadline.Stop()
+	testwait.Receive(t, "the wait's deadline to pass while its consumer delete is held", deadline.C)
+	select {
+	case reply := <-answers:
+		if reply.err != nil || reply.code != http.StatusOK || reply.body != payload {
+			t.Fatalf("the validated settlement answered HTTP %d %q (%v) while its consumer delete was held, want HTTP 200 with the settlement %s", reply.code, reply.body, reply.err, payload)
+		}
+	default:
+		t.Fatalf("the wait's deadline passed with its consumer delete held and the validated settlement unanswered, want HTTP 200 with the settlement before the delete")
+	}
+	releaseDelete()
+	testwait.Receive(t, "the handler to end once its consumer delete is released", handled)
+}
+
+func TestCIWaitAnswersASettlementValidatedAsItsDeadlinePassed(t *testing.T) {
+	t.Parallel()
+	payload, _, answers, _ := startCIWaitWithHeldDelete(t, nil, func(ctx context.Context) (bool, error) {
+		<-ctx.Done()
+		return true, nil
+	})
+	reply := testwait.Receive(t, "the answer to the settlement validated as its wait's deadline passed", answers)
+	if reply.err != nil || reply.code != http.StatusOK || reply.body != payload {
+		t.Fatalf("a settlement validated as its wait's deadline passed answered HTTP %d %q (%v), want HTTP 200 with the settlement %s", reply.code, reply.body, reply.err, payload)
+	}
+}
+
+type ciWaitHeldReply struct {
+	code int
+	body string
+	err  error
+}
+
+func startCIWaitWithHeldDelete(t *testing.T, held func(), current func(context.Context) (bool, error)) (string, time.Time, <-chan ciWaitHeldReply, <-chan struct{}) {
+	t.Helper()
+	client := setupPublishTestClient(t)
+	const repo, pr, subject = "example/repo", 42, "notifications.github.example.repo.pr.42.checks"
+	payload := publishCIWaitFixture(t, client, subject, repo, pr, ciWaitGrantSHA)
+	handler := checkWaitHandler(&listenerDeps{client: client}, logging.New("ci-wait-held-delete"),
+		func(ctx context.Context, _ listenerwire.CheckWait, _ string, _ *checkWaitResult) (bool, error) {
+			return current(ctx)
+		})
+	handled := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handled)
+		if held != nil {
+			r = r.WithContext(context.WithValue(r.Context(), checkWaitDeleteHold{}, held))
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	waitUntil := time.Now().Add(5 * time.Second)
+	query := url.Values{"repo": {repo}, "pr": {fmt.Sprint(pr)}, "sha": {ciWaitGrantSHA}, "timeout": {"1m"}, "deadline": {waitUntil.Format(time.RFC3339Nano)}}
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+listenerwire.CheckWaitPath+"?"+query.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := make(chan ciWaitHeldReply, 1)
+	go func() {
+		response, err := server.Client().Do(request)
+		if err != nil {
+			answers <- ciWaitHeldReply{err: err}
+			return
+		}
+		defer response.Body.Close()
+		body := make([]byte, len(payload))
+		read, err := io.ReadFull(response.Body, body)
+		answers <- ciWaitHeldReply{code: response.StatusCode, body: string(body[:read]), err: err}
+	}()
+	return payload, waitUntil, answers, handled
+}
+
 const ciWaitGrantSHA = "1234567890abcdef1234567890abcdef12345678"
 
 func ciWaitGrantPath(repo string, pr int) string {

@@ -15,3 +15,11 @@ func withRunOrigin(ctx context.Context, record *relayRecord, run *relayRun) cont
 	}
 	return bus.WithPullOrigin(ctx, origin)
 }
+
+type checkWaitDeleteHold struct{}
+
+func beforeCheckWaitDelete(ctx context.Context) {
+	if hold, ok := ctx.Value(checkWaitDeleteHold{}).(func()); ok {
+		hold()
+	}
+}

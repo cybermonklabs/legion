@@ -19,6 +19,8 @@ _CI_WAIT_CLI = "TestCIWaitReportsDeliveryLossAndTimeoutToLegion"
 
 # keep
 _CI_WAIT = [
+    "TestCIWaitAnswersASettlementValidatedAsItsDeadlinePassed",
+    "TestCIWaitAnswersAValidatedSettlementWhileItsConsumerDeleteIsHeld",
     "TestCIWaitChecksTheCurrentAttemptBeforeReturningRetainedSettlement",
     "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
