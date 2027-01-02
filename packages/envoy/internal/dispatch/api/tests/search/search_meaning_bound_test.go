@@ -979,20 +979,16 @@ func statementTimeoutWithin(setting, wanted string) bool {
 }
 
 const (
-	searchKeywordField       = "keyword"
-	searchMeaningEveryField  = "meaningEvery"
-	searchMeaningScopedField = "meaningScoped"
-	searchMeaningJoinedField = "meaningJoined"
+	searchKeywordField = "keyword"
+	searchMeaningField = "meaning"
 )
 
 type searchStatementField struct{ name, text string }
 
-func fields(s *searchkit.SearchStatementsForTest) [4]searchStatementField {
+func fields(s *searchkit.SearchStatementsForTest) [2]searchStatementField {
 	return [...]searchStatementField{
 		{searchKeywordField, searchkit.SearchStatementsKeywordForTest(s)},
-		{searchMeaningEveryField, searchkit.SearchStatementsMeaningForTest(s)},
-		{searchMeaningScopedField, searchkit.SearchStatementsMeaningForTest(s)},
-		{searchMeaningJoinedField, searchkit.SearchStatementsMeaningForTest(s)},
+		{searchMeaningField, searchkit.SearchStatementsMeaningForTest(s)},
 	}
 }
 
@@ -1049,9 +1045,6 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 		keywordTexts[searchkit.SearchStatementsKeywordForTest(statements)] = true
 		fields := fields(statements)
 		want += len(fields)
-		if set != searchkit.SearchNoKind && set|searchkit.SearchKindsByWordsAloneForTest == searchkit.SearchNoKind {
-			want -= 2
-		}
 		for _, field := range fields {
 			if _, named := texts[field.text]; !named {
 				texts[field.text] = searchSetStatementName(set, field.name)
