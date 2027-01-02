@@ -4,10 +4,10 @@ import { referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, ArtifactBlock } from "../../api/types";
 import { blockPointers } from "../doc/block-pointers";
 import { estimateMinutes } from "../issue-page/plan-filter/gantt-rows";
+import { type PlanEntry, planOrder } from "../issue-page/plan-filter/plan-order";
 import { addAskedReference } from "../refs/asked-references";
 import { withBlock } from "../refs/block-reference";
 import { buildDispatchReference, documentRoute, type ItemReference } from "../refs/routes";
-import { type PlanEntry, planOrder } from "./plan-order";
 
 export interface PlanTask {
   readonly id: string;

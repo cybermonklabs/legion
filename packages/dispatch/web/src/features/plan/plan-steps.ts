@@ -4,8 +4,8 @@ import { useLocation } from "react-router-dom";
 
 import { artifactBlocksQuery, heldIssueQuery } from "../../api/queries";
 import type { Artifact, ReferenceTarget } from "../../api/types";
+import type { PlanEntry } from "../issue-page/plan-filter/plan-order";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import type { PlanEntry } from "./plan-order";
 import {
   orderedPlanTasks,
   type PlanTask,

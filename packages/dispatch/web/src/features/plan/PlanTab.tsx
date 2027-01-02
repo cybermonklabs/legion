@@ -10,6 +10,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { PLAN_WORDS } from "../issue-page/page-words";
 import { estimateWords } from "../issue-page/plan-filter/gantt-rows";
+import type { PlanEntry } from "../issue-page/plan-filter/plan-order";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -27,7 +28,6 @@ import {
   useStepRecords,
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
-import type { PlanEntry } from "./plan-order";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanSteps, usePlanSteps } from "./plan-steps";
 import { type PlanTask, planTaskKey } from "./plan-tasks";
