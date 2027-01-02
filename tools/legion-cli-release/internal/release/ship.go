@@ -3,8 +3,10 @@ package release
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -87,6 +89,53 @@ func (a *application) shipCheck(ctx context.Context, assets, version, wantedTarg
 		}
 		if _, err := fmt.Fprintf(a.stdout, "Verified %s %s in both %s archives\n", name, version, platform); err != nil {
 			return err
+		}
+	}
+	if !slices.Contains(names, "envoy") {
+		return nil
+	}
+	if err := checkEnvoySessions(ctx, work); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(a.stdout, "Verified that both envoy copies report UNKNOWN_IDENTITY under a stub omp host and NO_SESSION under a plain shell on %s\n", platform)
+	return err
+}
+
+var envoySessionVariables = []string{
+	"ENVOY_AGENT_SOCKET", "ENVOY_AGENT_SOCKET_KIND", "ENVOY_SESSION_ID", "OMP_SESSION_ID", "AGENT_SESSION_OMP_ID",
+	"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "DISPATCH_SESSION_ID", "OMPCODE", "CLAUDECODE",
+}
+
+func checkEnvoySessions(ctx context.Context, work string) error {
+	shell, err := exec.LookPath("bash")
+	if err != nil {
+		return err
+	}
+	host := filepath.Join(work, "omp")
+	if err := copyFile(shell, host, 0o755); err != nil {
+		return err
+	}
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(envoySessionVariables, name)
+	})
+	for _, label := range []string{"github/legion-cli/bin/envoy", "npm/package/bin/envoy"} {
+		for _, probe := range []struct{ shell, where, code string }{
+			{host, "under a stub host named omp", "UNKNOWN_IDENTITY"},
+			{shell, "under a plain shell", "NO_SESSION"},
+		} {
+			cmd := exec.CommandContext(ctx, probe.shell, "-c", `"$1" session view --self --json; exit $?`, filepath.Base(probe.shell), filepath.Join(work, label))
+			cmd.Env = env
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			err := cmd.Run()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !bytes.Contains(stderr.Bytes(), []byte(`"code":"`+probe.code+`"`)) {
+				return fmt.Errorf("%s session view --self --json %s should exit 1 with %s: %v; stderr %q", label, probe.where, probe.code, err, stderr.String())
+			}
+			if probe.code == "UNKNOWN_IDENTITY" && (stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte("ENVOY_AGENT_SOCKET"))) {
+				return fmt.Errorf("%s %s should leave stdout empty and name ENVOY_AGENT_SOCKET on stderr: stdout %q, stderr %q", label, probe.where, stdout.String(), stderr.String())
+			}
 		}
 	}
 	return nil
