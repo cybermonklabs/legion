@@ -7,7 +7,8 @@
 # whose paths and source lines may not go to a shared bucket (rulings 102 and 145).
 #
 # Usage: oracle-job.sh --repo <owner/name> --commit <40 hex> --receipts <new dir>
-#                      [--ref <ref that holds the commit>] [--image <image@sha256:...>] [--dry-run]
+#                      [--ref <ref that holds the commit>] [--image <image@sha256:...>]
+#                      [--fixture <fixture.json>] [--dry-run]
 # Prints the Job's name, UID and run, and writes job.json, dry-run.json, created.json and
 # receipt.env into --receipts for oracle-collect.sh.
 set -euo pipefail
@@ -19,7 +20,7 @@ context=${ORACLE_KUBE_CONTEXT:-theorem-multikueue}
 namespace=builds
 bucket=theorem-build-io
 session=${ORACLE_OMP_SESSION:-01a295ab-538d-715a-b4b0-1aa259d4aec6}
-repo='' commit='' ref='' receipts='' dry_run=false
+repo='' commit='' ref='' receipts='' dry_run=false fixture=$here/fixture.json
 
 while (($#)); do
   case $1 in
@@ -28,6 +29,7 @@ while (($#)); do
     --ref) ref=${2:?}; shift 2 ;;
     --image) image=${2:?}; shift 2 ;;
     --receipts) receipts=${2:?}; shift 2 ;;
+    --fixture) fixture=${2:?}; shift 2 ;;
     --dry-run) dry_run=true; shift ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
@@ -55,7 +57,7 @@ title='INFRA-6812 hs oracle'
 jq -n \
   --arg image "$image" --arg repo "$repo" --arg commit "$commit" --arg ref "$ref" --arg run "$run" \
   --arg bucket "$bucket" --arg session "$session" --arg title "$title" \
-  --rawfile script "$here/oracle-run.sh" --rawfile fixture "$here/fixture.json" --rawfile runner "$here/run-commands.mjs" '
+  --rawfile script "$here/oracle-run.sh" --rawfile fixture "$fixture" --rawfile runner "$here/run-commands.mjs" '
   {project: "infra", owner: "sami", "theorem.dev/kind": "codegraph-hs-oracle", "theorem.dev/omp-session": $session} as $labels |
   {"theorem.dev/omp-session-title": $title, "theorem.dev/head": $commit, "theorem.dev/hs-oracle-run": $run,
    "size.theorem.dev/source": "legion full build measured 25 min 18 s and 9.2 GB peak (dispatch://INFRA-6812/artifact/t0-legion-build-log); two builds per run"} as $annotations |

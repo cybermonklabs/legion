@@ -28,22 +28,35 @@ done <"$receipts/receipt.env"
 [[ -n $JOB && -n $UID_ && -n $RUN && $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "receipt.env is incomplete" >&2; exit 2; }
 mkdir -- "$dest"
 manager() { kubectl --context "$CONTEXT" -n "$NAMESPACE" "$@"; }
+worker_kube() { kubectl --context "$worker" -n "$NAMESPACE" "$@"; }
+
+# MultiKueue removes the worker's pods as soon as the manager's Job finishes, so each pod's log is
+# followed from the moment the pod starts; a read after the end finds no pod.
+declare -A following=()
+follow_pods() {
+  local pods pod phase
+  pods=$(worker_kube get pods -l "job-name=$JOB" -o json 2>/dev/null) || return 0
+  [[ $(jq '.items | length' <<<"$pods") -gt 0 ]] && printf '%s\n' "$pods" >"$dest/pods.json"
+  while read -r pod phase; do
+    [[ -n $pod && $phase != Pending && -z ${following[$pod]:-} ]] || continue
+    timeout 18000 kubectl --context "$worker" -n "$NAMESPACE" logs -f "$pod" >"$dest/$pod.log" 2>"$dest/$pod.log-error" &
+    following[$pod]=$!
+  done < <(jq -r '.items[] | "\(.metadata.name) \(.status.phase)"' <<<"$pods")
+}
 
 terminal=''
 while [[ -z $terminal ]]; do
   manager get job "$JOB" -o json >"$dest/job.json" || { printf 'UNKNOWN: cannot read Job %s\n' "$JOB" >&2; exit 2; }
   [[ $(jq -r .metadata.uid "$dest/job.json") == "$UID_" ]] || { printf 'UNKNOWN: Job %s is not UID %s\n' "$JOB" "$UID_" >&2; exit 2; }
   terminal=$(jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type][0] // empty' "$dest/job.json")
-  [[ -n $terminal ]] || sleep 60
+  [[ -n $terminal ]] || { follow_pods; sleep 20; }
 done
 printf '%s Job %s: %s\n' "$(date -u +%FT%TZ)" "$JOB" "$terminal"
-
-kubectl --context "$worker" -n "$NAMESPACE" get pods -l "job-name=$JOB" -o json >"$dest/pods.json" || echo '{"items":[]}' >"$dest/pods.json"
-mapfile -t pods < <(jq -r '.items[].metadata.name' "$dest/pods.json")
-for pod in "${pods[@]}"; do
-  kubectl --context "$worker" -n "$NAMESPACE" logs "$pod" >"$dest/$pod.log" 2>"$dest/$pod.log-error" ||
-    printf 'note: no log read for %s (%s)\n' "$pod" "$(head -c 200 "$dest/$pod.log-error")"
+for pod in "${!following[@]}"; do
+  wait "${following[$pod]}" || true
+  [[ -s $dest/$pod.log ]] || printf 'note: no log read for %s (%s)\n' "$pod" "$(head -c 200 "$dest/$pod.log-error")"
 done
+((${#following[@]} > 0)) || printf 'note: no pod of %s was seen running, so no pod log was saved\n' "$JOB"
 
 mapfile -t objects < <(gcloud storage ls "gs://$BUCKET/out/infra/$RUN/**" 2>/dev/null | grep '/results\.tgz$' || true)
 if ((${#objects[@]} == 0)); then
@@ -67,7 +80,13 @@ for object in "${objects[@]}"; do
   tar -xzf "$dest/pods/$pod/results.tgz" -C "$dest/pods/$pod"
   if grep -qx 'oracle-exit=0' "$dest/pods/$pod/job.log" && [[ -f $dest/pods/$pod/oracle/result.json ]] &&
     [[ $(cat "$dest/pods/$pod/oracle/commit") == "$COMMIT" ]]; then
-    good=$pod
+    # Each stdout must hash to what the pod wrote into result.json when it ran the command.
+    if jq -r '.commands[] | "\(.stdoutSha256)  \(.name).stdout"' "$dest/pods/$pod/oracle/result.json" |
+      (cd "$dest/pods/$pod/oracle" && sha256sum --quiet -c -); then
+      good=$pod
+    else
+      printf 'refused: an answer of %s does not match the SHA-256 in its result.json\n' "$pod" >&2
+    fi
   fi
 done
 [[ -n $good ]] || { printf 'FAILED: no pod of %s finished with oracle-exit=0 and a result for %s\n' "$JOB" "$COMMIT" >&2; exit 1; }
