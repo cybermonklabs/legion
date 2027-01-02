@@ -291,9 +291,9 @@ func (t *taskwayRuns) useCapacityTurnEnds(save func(context.Context, claim.Token
 	t.saveCapacity = save
 }
 
-func capacityStatus(code string) int {
-	status, err := strconv.Atoi(code)
-	if err != nil || len(code) != len("429") || !wakepace.RefusesCapacity(status) {
+func capacityStatus(statusText string) int {
+	status, err := strconv.Atoi(statusText)
+	if err != nil || strconv.Itoa(status) != statusText || !wakepace.RefusesCapacity(status) {
 		return 0
 	}
 	return status

@@ -28,6 +28,7 @@ func TestALauncherTurnEndTakesTheCapacityReceiptOnlyForTheStatus429Or529(t *test
 		{name: "a first 529 of generation 7 while 8 runs", ended: turnEnd(7, "ses-7", "turn-7", 3), code: "529", capacity: true},
 		{name: "a first 429 of a conversation that the launcher dropped", ended: turnEnd(8, "ses-dropped", "turn-d", 1), code: "429", capacity: true},
 		{name: "a 503", ended: turnEnd(8, "ses-8", "turn-2", 2), code: "503"},
+		{name: "a 500", ended: turnEnd(8, "ses-8", "turn-7", 7), code: "500"},
 		{name: "a capacity label", ended: turnEnd(8, "ses-8", "turn-3", 3), code: "rate_limit"},
 		{name: "a protocol code", ended: turnEnd(8, "ses-8", "turn-4", 4), code: "acp_429"},
 		{name: "a 429 with a leading zero", ended: turnEnd(8, "ses-8", "turn-5", 5), code: "0429"},
