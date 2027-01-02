@@ -1,0 +1,12 @@
+Fault: Envoy's session relay ignores the loss deadline of its pod's lease term, so the old holder still pulls and forwards a session's message after its term ended, and the next holder delivers it again
+Expect: the old pod forwarded seq .*, which reached its pull after its term ended
+diff --git a/packages/envoy/cmd/listener/session_relay_term.go b/packages/envoy/cmd/listener/session_relay_term.go
+--- a/packages/envoy/cmd/listener/session_relay_term.go
++++ b/packages/envoy/cmd/listener/session_relay_term.go
+@@ -191,5 +191,5 @@ func (m *sessionRelays) fencedTerm() (*relayTerm, context.Context, time.Duration
+ 		return term, follows, math.MaxInt64
+ 	}
+-	return term, follows, term.untilLoss()
++	return term, follows, math.MaxInt64
+ }
+ 
