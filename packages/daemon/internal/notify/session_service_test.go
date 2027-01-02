@@ -52,6 +52,7 @@ type readService struct {
 	server  *testnats.RefusingProxy
 	conn    *nats.Conn
 	service *notify.SessionService
+	passed  time.Duration
 
 	mu             sync.Mutex
 	reads, stops   []string
@@ -64,7 +65,7 @@ func newReadService(t *testing.T, reads, stops []string) *readService {
 	r := &readService{server: testnats.NewRefusingProxy(t, strings.TrimPrefix(url, "nats://")), reads: reads, stops: stops}
 	r.conn = testnats.Connect(t, "nats://"+r.server.Addr, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
 	var err error
-	if r.service, err = notify.NewSessionService("DEMO", func() *nats.Conn { return r.conn }, time.Now); err != nil {
+	if r.service, err = notify.NewSessionService("DEMO", func() *nats.Conn { return r.conn }, func() time.Time { return time.Now().Add(r.passed) }); err != nil {
 		t.Fatal(err)
 	}
 	if reads == nil {
@@ -164,7 +165,7 @@ func TestASessionIsGoneOnlyWhereTheReadServiceKnowsIt(t *testing.T) {
 	}
 }
 
-// The listener's routes serve a session where no read service answers for it, where the service does not hold it, and
+// The listener's routes serve a session where no read service listens, where the service does not hold it, and
 // where the daemon's login may not ask. Silence is none of these.
 func TestOnlyASessionThatTheReadServiceDoesNotServeGoesToTheListener(t *testing.T) {
 	t.Parallel()
@@ -200,31 +201,41 @@ func TestOnlyASessionThatTheReadServiceDoesNotServeGoesToTheListener(t *testing.
 	}
 }
 
-// A service that starts to listen is asked with the next call, and a login that gains the right with the next login. The
-// daemon does not ask again in a login that the server refused.
+// A service that starts to listen is asked with the next call. A login that the server refused is asked again with the next
+// login, and after GrantRefusalLasts where the login stands.
 func TestTheReadServiceIsAskedAnewOnceItCanAnswer(t *testing.T) {
 	t.Parallel()
-	r := newReadService(t, []string{here(true, process("inst-1", 7, false))}, []string{notHere})
-	r.server.Refuse(sessionReads)
-	for range 2 {
-		if _, err := r.service.ReadSessionRegistration(within(t, 10*time.Second), "ses_role"); !errors.Is(err, notify.ErrSessionNotServed) {
-			t.Fatalf("the read of a login without the right = %v, want the turn to the listener", err)
-		}
-	}
-	if refused := r.server.Refused(sessionReads); refused != 1 {
-		t.Fatalf("the server refused %d reads of one login, want 1", refused)
-	}
-	r.server.Allow(sessionReads)
-	back := make(chan struct{}, 1)
-	r.conn.SetReconnectHandler(func(*nats.Conn) { back <- struct{}{} })
-	r.server.Drop()
-	select {
-	case <-back:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the daemon's connection did not come back")
-	}
-	if got, err := r.service.ReadSessionRegistration(within(t, 10*time.Second), "ses_role"); err != nil || !got.Registered {
-		t.Fatalf("the read of the next login = %+v, %v; want the live session", got, err)
+	for name, renew := range map[string]func(*testing.T, *readService){
+		"with the next login": func(t *testing.T, r *readService) {
+			back := make(chan struct{}, 1)
+			r.conn.SetReconnectHandler(func(*nats.Conn) { back <- struct{}{} })
+			r.server.Drop()
+			select {
+			case <-back:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the daemon's connection did not come back")
+			}
+		},
+		"in the login that stands, after the bound": func(_ *testing.T, r *readService) { r.passed = notify.GrantRefusalLasts },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newReadService(t, []string{here(true, process("inst-1", 7, false))}, []string{notHere})
+			r.server.Refuse(sessionReads)
+			for range 2 {
+				if _, err := r.service.ReadSessionRegistration(within(t, 10*time.Second), "ses_role"); !errors.Is(err, notify.ErrSessionNotServed) {
+					t.Fatalf("the read of a login without the right = %v, want the turn to the listener", err)
+				}
+			}
+			if refused := r.server.Refused(sessionReads); refused != 1 {
+				t.Fatalf("the server refused %d reads of one login, want 1", refused)
+			}
+			r.server.Allow(sessionReads)
+			renew(t, r)
+			if got, err := r.service.ReadSessionRegistration(within(t, 10*time.Second), "ses_role"); err != nil || !got.Registered {
+				t.Fatalf("the read once the server allows it = %+v, %v; want the live session", got, err)
+			}
+		})
 	}
 
 	none := newReadService(t, nil, nil)

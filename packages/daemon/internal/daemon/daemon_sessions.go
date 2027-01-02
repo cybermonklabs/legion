@@ -144,7 +144,7 @@ func (s sessionStop) sendToService(ctx context.Context, session string, goneAt t
 		s.log.Info("Envoy's read service kept a registration of a dead role's session",
 			"session", session, "goneAt", goneAt.UnixMilli(), "stopped", stopped.Stopped, "reasons", stopped.Kept)
 	case stopped.Stopped == 0:
-		s.log.Info("Envoy's read service holds no live process of a dead role's session, so none was stopped", "session", session)
+		s.log.Info("Envoy's read service names no live process of a dead role's session", "session", session)
 	default:
 		s.log.Info("the Envoy session of a role whose process is gone was stopped", "session", session)
 	}
