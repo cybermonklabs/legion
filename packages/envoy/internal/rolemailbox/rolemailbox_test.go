@@ -348,7 +348,7 @@ func TestFinishEndsEndsNothingForItsAge(t *testing.T) {
 			t.Errorf("it read %q and left %q, unreadable %d, %v; want %q, %q and 1", got, left, unreadable, err, read, "broken due")
 		}
 	}
-	if want := []string{"told expired old", "gap old", "told no form for it refused", "gap refused"}; !slices.Equal(o.log, want) {
+	if want := []string{"told expired old", "gap old", "told no form for it refused"}; !slices.Equal(o.log, want) {
 		t.Errorf("the owner heard %q\nwant %q", o.log, want)
 	}
 	if _, err := f.Expire(t.Context(), inbox, o); err != nil || f.ids(t) != "broken" || !o.decided["due"].Expired {

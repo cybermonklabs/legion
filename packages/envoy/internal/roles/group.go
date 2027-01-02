@@ -53,11 +53,13 @@ type Group struct {
 	Place rolelease.Place
 }
 
+// GroupVoidMax is how many void copies a record takes in its Place, so that it fits into the store beside a list of roles.
+const GroupVoidMax = 500
+
 const (
 	groupVersion     = 1
 	groupMoveVersion = 2
 	groupNumberMax   = 1<<53 - 1
-	groupVoidMax     = 500
 	groupRolesMax    = 30 << 10
 )
 
@@ -168,8 +170,8 @@ func checkPlace(p rolelease.Place) error {
 		return errors.New("a place has a number without a time, or a time without a number")
 	case p.Number > groupNumberMax:
 		return fmt.Errorf("the place %d is above %d", p.Number, uint64(groupNumberMax))
-	case len(p.Void) > groupVoidMax:
-		return fmt.Errorf("%d copies are void, and a note takes %d", len(p.Void), groupVoidMax)
+	case len(p.Void) > GroupVoidMax:
+		return fmt.Errorf("%d copies are void, and a note takes %d", len(p.Void), GroupVoidMax)
 	}
 	for i, id := range p.Void {
 		if _, err := native.ParsePublicationDigest(id); err != nil {

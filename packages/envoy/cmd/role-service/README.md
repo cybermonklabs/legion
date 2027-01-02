@@ -277,6 +277,10 @@ envoy-role-service change-group --group rest --side listener
 - The list in `--roles` takes at most 30 KiB in the record, which is about 1,400 roles with names of 18 letters.
   The command refuses a longer one.
 
+- A record has room for 500 void copies of the last move, which are messages that were read before the move.
+  The command keeps the first 500 and prints the ids of the others.
+  After that, a holder on the listeners' side can get each of those messages a second time.
+
 - `--side` writes a record again where none counts: it is missing or spoiled in both buckets, or they hold two different ones under one `number`.
   Name the side that served the group last, since with the wrong one the roles get two holders.
   The small group needs its `--roles` too, and `--roles ""` if it has none.

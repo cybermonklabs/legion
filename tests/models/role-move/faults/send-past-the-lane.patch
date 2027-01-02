@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -168,7 +168,7 @@
+   def placeAt(side: str): str =
+     val h = now.holder.get(side).who
+     if (side == SERVICE) MAILBOX
+-    else if (h == NOBODY or places(now.box.get(side), e => own(e) and e.at != h) != Set()) LANE else h
++    else if (h == NOBODY) LANE else h
+ 
+   pure def after(older: Set[str], m: str): Set[(str, str)] = older.map(x => (x, m))
+ 

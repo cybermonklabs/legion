@@ -1,0 +1,55 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -50,7 +50,7 @@
+   type Act = { kind: str, of: str, side: str, cutoff: int, note: int, at: str }
+   /// carries is the holder that the mover has read on the leaving side and not written yet. phase is how far it is with a
+   /// cutoff of the holders, and over the value that its next write goes over.
+-  type Mover = { number: int, leaves: str, at: str, carries: Holder, phase: str, over: Value }
++  type Mover = { number: int, leaves: str, at: str, carries: Holder, was: str, phase: str, over: Value }
+ 
+   /// last has the number of the newest note that ever named each side as the one that serves, and quiet is the newest
+   /// note without a start time: the best that an old note can say. place is up to where the messages at the listener are
+@@ -460,7 +460,7 @@
+     all {
+       now.moves < now.setting.moves, now.note.side != MOVING,
+       become({ ...opened(now, { ...now.note, number: n, started: true }), moves: now.moves + 1, box: left }, acts,
+-        movers.union(Set({ number: n, leaves: now.note.side, at: "cut off the mail there", carries: NONE, phase: "reads", over: NO_VALUE }))),
++        movers.union(Set({ number: n, leaves: now.note.side, at: "cut off the mail there", carries: NONE, was: "", phase: "reads", over: NO_VALUE }))),
+     }
+ 
+   /// A start after two different records under one number. Its first number stands above each other one. A store tells it
+@@ -470,7 +470,7 @@
+     all {
+       now.moves < now.setting.moves, now.note.side == MOVING, now.note.leaves == NOBODY,
+       become({ ...now, moves: now.moves + 1 }, acts,
+-        movers.union(Set({ number: n, leaves: other(goal), at: "hold back the mail there", carries: NONE, phase: "reads", over: NO_VALUE }))),
++        movers.union(Set({ number: n, leaves: other(goal), at: "hold back the mail there", carries: NONE, was: "", phase: "reads", over: NO_VALUE }))),
+     }
+ 
+   /// Any replica of the service gives a stop up at any moment, but never after two different records.
+@@ -480,7 +480,7 @@
+   }
+ 
+   action goes(p: Mover, at: str, w: World, a: Set[Act]): bool =
+-    become(w, a, movers.exclude(Set(p)).union(Set({ ...p, at: at, carries: NONE, phase: "reads", over: NO_VALUE })))
++    become(w, a, movers.exclude(Set(p)).union(Set({ ...p, at: at, carries: NONE, was: "", phase: "reads", over: NO_VALUE })))
+ 
+   /// The cutoff goes over a lower number or over the mover's own. What the store would refuse from then on is left out at
+   /// once, unless the cutoff can be lost: then "none stands" can be true again.
+@@ -562,13 +562,13 @@
+     val there = now.holder.get(other(p.leaves))
+     here.who != there.who or (here.who != NOBODY and here.epoch != there.epoch)
+ 
+-  action carry(p: Mover, h: Holder): bool = become(now, acts, movers.exclude(Set(p)).union(Set({ ...p, carries: h })))
++  action carry(p: Mover, h: Holder): bool = become(now, acts, movers.exclude(Set(p)).union(Set({ ...p, carries: h, was: now.holder.get(other(p.leaves)).who })))
+   action readHolder(p: Mover): bool = all { differs(p), carry(p, now.holder.get(p.leaves)) }
+   /// The write carries the condition that the mover's own value still stands, and not only its number.
+   action writeHolder(p: Mover, side: str): bool =
+     val c = newest(now.roleCut.get(side))
+     all {
+-      c.number == p.number, c.by == signs(p),
++      if (p.at == "settle") c.number == p.number and c.by == signs(p) else now.holder.get(side).who == p.was,
+       goes(p, p.at, wrote(now, side, p.carries), afterWrite(acts, side, "copy", "a mover")),
+     }
+ 

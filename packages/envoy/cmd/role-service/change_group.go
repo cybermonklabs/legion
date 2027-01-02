@@ -125,6 +125,9 @@ func (c groupChange) apply(ctx context.Context, change func(ctx context.Context,
 		}
 		text, _ := roles.EncodeGroup(key, written.Record)
 		fmt.Fprintf(stdout, "%s: written: %s\n", key, text)
+		if left := written.LeftOut; len(left) > 0 {
+			fmt.Fprintf(stdout, "%s: the record has no room for %d void copies of the last move, so a holder can get these messages a second time: %s\n", key, len(left), strings.Join(left, " "))
+		}
 		switch written.Copy {
 		case rolestore.CopyMissing:
 			fmt.Fprintf(stdout, "%s: bucket %s does not exist\n", key, bus.RoleGroupsCopyBucket)

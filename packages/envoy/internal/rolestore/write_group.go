@@ -32,10 +32,14 @@ const (
 // GroupWrite is a record that counts from now on, since the first store took it. The next minute pass of a role
 // service brings a second store that does not hold it up to the first. CopyError says why CopyBehind did not take
 // the write.
+//
+// LeftOut are the void copies for which the place of the record has no room (roles.GroupVoidMax). On the side of the
+// listeners each of these messages counts as unread again, so its holder can get it a second time.
 type GroupWrite struct {
 	Record    roles.Group
 	Copy      GroupCopy
 	CopyError error
+	LeftOut   []string
 }
 
 // GroupChange is what ChangeGroup changes. Each field without a value stays as it is, so a list of roles that is
@@ -74,11 +78,11 @@ func CreateGroup(ctx context.Context, conn *nats.Conn, key string, record roles.
 //
 // It refuses a GroupChange.Number below the one that the record gets without it.
 //
-// Where no record counts (roles.JoinGroup), it writes a whole one if change names the side, and for the small group
-// the roles too. That one keeps the place (rolelease.Place) of the highest record that it read, and of two such records
-// what rolelease.Place.Lower gives: without it a holder would get each message again that a move has carried over. It
-// refuses to write one where the second store gives no answer, and where one of two records comes from a move: the next
-// start of the program that moves the group repairs that one.
+// Where no record counts (roles.JoinGroup), it writes a whole one if change names the side, and for the small group the
+// roles too. That one keeps the place (rolelease.Place) of the highest record that it read, and of two such records
+// what rolelease.Place.Lower gives, as far as a record has room (GroupWrite.LeftOut): without it a holder would get
+// each message again that a move has carried over. It refuses to write one where the second store gives no answer, and
+// where one of two records comes from a move: the next start of the program that moves the group repairs that one.
 func ChangeGroup(ctx context.Context, conn *nats.Conn, key string, change GroupChange) (GroupWrite, error) {
 	return groupWriter{conn, time.Now}.change(ctx, key, change)
 }
@@ -144,7 +148,15 @@ func (w groupWriter) change(ctx context.Context, key string, change GroupChange)
 			record.RestoredAt = rolelease.Latest(record.RestoredAt, had.RestoredAt)
 		}
 	}
-	return w.write(ctx, state, record, change.Number)
+	var leftOut []string
+	if void := record.Place.Void; len(void) > roles.GroupVoidMax {
+		record.Place.Void, leftOut = void[:roles.GroupVoidMax], void[roles.GroupVoidMax:]
+	}
+	written, err := w.write(ctx, state, record, change.Number)
+	if err == nil {
+		written.LeftOut = leftOut
+	}
+	return written, err
 }
 
 func (s groupState) changed(change GroupChange) (roles.Group, error) {

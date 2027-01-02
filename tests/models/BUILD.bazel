@@ -42,6 +42,16 @@ _ROLE_SERVICE_LEGS = [
     "role-service/tests",
 ]
 
+# Their targets are in //packages/envoy/modelreplay/rolemove.
+_ROLE_MOVE_LEGS = [
+    "role-move",
+    "role-move-lost",
+    "role-move-plain",
+    "role-move-records",
+    "role-move-runs",
+    "role-move-small",
+]
+
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//bazel/go:nats_server_stamp.bzl",

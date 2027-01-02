@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -276,7 +276,7 @@
+   action passOver(i: int): bool =
+     val e = now.box.get(LISTENER)[i]
+     all {
+-      own(e), isDone(now.place, e),
++      own(e), now.last.get(SERVICE) > 0,
+       become({ ...now, box: now.box.setBy(LISTENER, b => b.select(x => x != e)) }, acts, movers),
+     }
+ 
