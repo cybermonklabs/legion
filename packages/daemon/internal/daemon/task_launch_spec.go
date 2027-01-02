@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -68,6 +69,14 @@ func taskRuntimeRole(name string) claim.Role {
 	return claim.Role(name)
 }
 
+func taskDefinitionRuntimeRole(task dispatch.WorkflowTask, fallback string) claim.Role {
+	role := cmp.Or(task.Role, fallback)
+	if task.RolePrompt != nil || role == "joiner" && task.Type != "" && task.Type != "joining" {
+		return claim.Role(role)
+	}
+	return taskRuntimeRole(role)
+}
+
 func outsideTaskPodSlot(rt runtime.Runtime, role claim.Role) (runtime.TaskPodPlacement, claim.Agent) {
 	placement, _ := rt.(runtime.TaskPodPlacement)
 	return placement, claim.Agent(role)
@@ -89,6 +98,15 @@ type undefinedTaskRoleError struct {
 
 func (e undefinedTaskRoleError) Error() string {
 	return fmt.Sprintf("task role %q is undefined for %s", e.role, e.issue)
+}
+
+type unavailableTaskModelError struct {
+	role  claim.Role
+	model string
+}
+
+func (e unavailableTaskModelError) Error() string {
+	return fmt.Sprintf("task role %q uses unavailable model %q", e.role, e.model)
 }
 
 // serveByCommand gives a role of the plan or the repository the program of the built-in role that it serves
@@ -158,7 +176,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		resolved.def.Model = task.Definition.Model
 	}
 	if model := resolved.def.Model; model != "" && !slices.Contains(s.models, model) {
-		return claimRole{}, fmt.Errorf("task role %q uses unavailable model %q", c.Role, model)
+		return claimRole{}, unavailableTaskModelError{role: c.Role, model: model}
 	}
 	return resolved, nil
 }

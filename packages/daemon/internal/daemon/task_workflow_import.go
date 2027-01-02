@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -333,6 +334,128 @@ type legacyPullRequest struct {
 	HeadSHA       string     `json:"head_sha"`
 	HeadUpdatedAt *time.Time `json:"head_updated_at"`
 	State         string     `json:"state"`
+}
+
+func missesImportedRole(task dispatch.WorkflowTask) bool {
+	return task.Role != "" && task.RolePrompt == nil && !stepplan.IsLegionName(task.Role)
+}
+
+func ownsImportedRole(snapshot *dispatch.WorkflowSnapshot, plan *dispatch.WorkflowPlan, a dispatch.WorkflowAttempt) bool {
+	return a.Current && a.Report == nil && a.PlanID == plan.ID && a.PlanVersion > 0 && a.PlanVersion <= *plan.Version &&
+		a.TeamProject == snapshot.Project && cmp.Or(a.TeamIssue, snapshot.Issue) == snapshot.Issue && missesImportedRole(a.Definition)
+}
+
+func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapshot *dispatch.WorkflowSnapshot,
+	readDocument func(context.Context, string, int) (dispatch.DocumentVersion, error),
+) error {
+	plan := snapshot.NativePlan()
+	if plan == nil || plan.Source != "owner" || plan.ArtifactID == nil || plan.Version == nil ||
+		!slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return ownsImportedRole(snapshot, plan, a) }) {
+		return nil
+	}
+	var reads []int
+	if _, err := store.ReadOnly(ctx, pool, "restore role definitions of the committed task import", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
+		var source dispatch.TaskImportPlan
+		var attempts []dispatch.TaskImportAttempt
+		var generation int64
+		err := tx.QueryRow(ctx, `select i.payload->'plan', i.payload->'attempts', coalesce((
+			select max((t->>'generation')::bigint) from jsonb_array_elements(i.tasks) as t
+		), 0)
+			from task_workflow_imports i where i.issue = $1 and i.imported_at is not null
+			and i.receipt->>'import_id' = i.import_id::text and i.receipt->>'plan_id' = $2
+			and i.payload->'plan'->>'id' = $2`, snapshot.Issue, plan.ID).Scan(&source, &attempts, &generation)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return struct{}{}, nil
+		}
+		if err != nil {
+			return struct{}{}, err
+		}
+		if source.Source != plan.Source || source.Generation != plan.Generation ||
+			source.ArtifactID == nil || *source.ArtifactID != *plan.ArtifactID || source.Version == nil {
+			return struct{}{}, nil
+		}
+		for i := range snapshot.Attempts {
+			a := &snapshot.Attempts[i]
+			if !ownsImportedRole(snapshot, plan, *a) {
+				continue
+			}
+			version := a.PlanVersion
+			afterImport := version > *source.Version && (version < *plan.Version ||
+				plan.TextEditBaseVersion != nil && *plan.TextEditBaseVersion >= *source.Version)
+			held := findImportAttempt(attempts, a.ID)
+			switch {
+			case held != nil:
+				heldVersion := *source.Version
+				if held.PlanVersion != nil {
+					heldVersion = *held.PlanVersion
+				}
+				if !held.Current || held.TeamRun != a.TeamRun || held.Task != a.Task || version != heldVersion ||
+					(held.Role != "" && held.Role != a.Definition.Role) || (held.Type != "" && held.Type != a.Definition.Type) {
+					continue
+				}
+			case version == *source.Version || afterImport:
+				if !slices.ContainsFunc(source.Tasks, func(old dispatch.TaskImportPlanTask) bool {
+					return old.ID == a.Task && old.Role == a.Definition.Role && old.Type == a.Definition.Type
+				}) {
+					continue
+				}
+			default:
+				continue
+			}
+			var prompt, model *string
+			err := tx.QueryRow(ctx, `select r.prompt, r.model
+				from issue_plans p left join plan_roles r on (p.issue, p.generation, p.version) = (r.issue, r.generation, r.plan_version)
+					and r.role = $5 and r.type = $6
+				where p.issue = $1 and p.generation = $2 and p.version = $3 and p.source = 'owner' and p.artifact_id = $4`,
+				snapshot.Issue, generation, version, *source.ArtifactID, a.Definition.Role, a.Definition.Type).Scan(&prompt, &model)
+			if errors.Is(err, pgx.ErrNoRows) {
+				if afterImport {
+					reads = append(reads, i)
+				}
+				continue
+			}
+			if err != nil {
+				return struct{}{}, err
+			}
+			if prompt == nil {
+				reads = append(reads, i)
+				continue
+			}
+			a.Definition.RolePrompt = prompt
+			a.Definition.Model = cmp.Or(a.Definition.Model, *model)
+		}
+		return struct{}{}, nil
+	}); err != nil {
+		return err
+	}
+	if len(reads) == 0 {
+		return nil
+	}
+	documents := make(map[int]dispatch.DocumentVersion)
+	for _, i := range reads {
+		a := &snapshot.Attempts[i]
+		doc, ok := documents[a.PlanVersion]
+		if !ok {
+			var err error
+			doc, err = readDocument(ctx, *plan.ArtifactID, a.PlanVersion)
+			if err != nil && !dispatch.Missing(err) {
+				return err
+			}
+			documents[a.PlanVersion] = doc
+		}
+		if doc.IssueKey != snapshot.Issue || doc.ArtifactID != *plan.ArtifactID || doc.Version != a.PlanVersion {
+			continue
+		}
+		d := &a.Definition
+		if j := slices.IndexFunc(doc.Blocks, func(block dispatch.DocumentBlock) bool {
+			return block.Type == stepplan.RoleBlockType && block.ID == d.Role && block.Attributes["type"] == d.Type
+		}); j >= 0 {
+			block := doc.Blocks[j]
+			d.RolePrompt = new(block.Text)
+			d.Model = cmp.Or(d.Model, block.Attributes["model"])
+		}
+	}
+	return nil
 }
 
 type legacyTaskDefinition struct {
