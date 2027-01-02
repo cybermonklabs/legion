@@ -55,7 +55,11 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
   {
     box: "threads-comment-edit",
     covered: true,
-    files: ["packages/dispatch/web/src/features/issue-page/threads/CommentBox.tsx"],
+    files: [
+      "packages/dispatch/web/src/features/conversation/CommentEdit.tsx",
+      "packages/dispatch/web/src/features/inbox/turn-edit.tsx",
+      "packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx",
+    ],
     reach: "Edit comment",
     write: "comment-edit",
   },
@@ -106,7 +110,10 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
   {
     box: "margin-comment-edit",
     covered: true,
-    files: ["packages/dispatch/web/src/features/margin/ThreadCard.tsx"],
+    files: [
+      "packages/dispatch/web/src/features/conversation/CommentEdit.tsx",
+      "packages/dispatch/web/src/features/margin/ThreadCard.tsx",
+    ],
     reach: "Edit comment",
     write: "comment-edit",
   },

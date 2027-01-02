@@ -12,6 +12,7 @@ import {
 
 import { issueCommentsKey, whoAmIQuery } from "../../api/queries";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import { useCommentEditSave } from "../conversation/CommentEdit";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { useMarginHeldReplyIds } from "../margin/margin-context";
 import { ThreadCard } from "../margin/ThreadCard";
@@ -19,7 +20,6 @@ import {
   type MarginOwner,
   type ThreadComment,
   useMarginCommentActions,
-  useMarginCommentEdit,
 } from "../margin/useMarginItems";
 import { useMarginReply } from "../margin/useMarginReply";
 import { EVENT_FRESH } from "../refs/reference-queries";
@@ -114,7 +114,7 @@ export function TextMargin({
   ]);
   const viewerLogin = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login ?? "";
   const [editing, setEditing] = useState<string>();
-  const { onEdit, savingCommentEditId } = useMarginCommentEdit(actions.editComment);
+  const { onEdit, savingCommentEditId } = useCommentEditSave(actions.editComment);
   const keep = useContext(KeepTextMargin);
   const held = useMarginHeldReplyIds();
   const reply = useMarginReply(thread, { expanded: true, held, named });

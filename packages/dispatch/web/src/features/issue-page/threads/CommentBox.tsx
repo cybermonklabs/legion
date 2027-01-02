@@ -1,7 +1,6 @@
 import type { Actor } from "@legion/contracts";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-import { readAfterOwnEdit } from "../../../api/corrected-post";
 import { myRepliesKey } from "../../../api/queries";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
@@ -67,43 +66,6 @@ export function CommentBox({
       replyParent={parent}
       replyTo={replyTo}
       standing={onLeave === undefined}
-    />
-  );
-}
-
-export function CommentEditBox({
-  body,
-  id,
-  inAsk = false,
-  issueKey,
-  onLeave,
-}: {
-  readonly body: string;
-  readonly id: string;
-  readonly inAsk?: boolean;
-  readonly issueKey: string;
-  readonly onLeave: (byReader: boolean) => void;
-}): ReactNode {
-  const queryClient = useQueryClient();
-  const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
-  const edit = useMemo(() => ({ body, id }), [body, id]);
-  const mutationKey = useMemo(() => ["threads-comment-edit", id], [id]);
-  return (
-    <MentionComposer
-      box="threads-comment-edit"
-      edit={edit}
-      kind="comment"
-      mutationKey={mutationKey}
-      onClose={onLeave}
-      onSent={() => onLeave(false)}
-      owner={owner}
-      palette="page"
-      saveEdit={async (comment, save) => {
-        const saved = await save();
-        await readAfterOwnEdit(queryClient, ["comments", issueKey], comment);
-        if (inAsk) await queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
-        return saved;
-      }}
     />
   );
 }
