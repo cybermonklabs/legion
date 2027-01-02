@@ -1173,7 +1173,7 @@ func TestATakeIsJudgedByTheTeamIssueCreatedWhileItWaited(t *testing.T) {
 			if !answeredAtOnce {
 				if locks := apitest.CountRows(t, source.Database, `select count(*) from pg_locks where pid = $1 and locktype = 'advisory' and granted and objsubid = 2
 					and classid = ($2::bigint & 4294967295)::oid and objid = (hashtext($3)::bigint & 4294967295)::oid`,
-					pid, store.OwnerLockNamespace, store.IssueOwner(born.Key).LockKey()); locks != 1 {
+					pid(), store.OwnerLockNamespace, store.IssueOwner(born.Key).LockKey()); locks != 1 {
 					t.Errorf("the take queued behind %s without the owner lock of the team's issue", slots.Name)
 				}
 				slots.Release()
