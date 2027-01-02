@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,11 +16,12 @@ import (
 )
 
 const (
-	warmTexts  = 64
-	warmAtOnce = 4
-	settle     = 30 * time.Millisecond
-	quiet      = 150 * time.Millisecond
-	statsWait  = 11500 * time.Millisecond
+	warmTexts   = 64
+	warmAtOnce  = 4
+	warmUpsMost = 4
+	settle      = 30 * time.Millisecond
+	quiet       = 150 * time.Millisecond
+	statsWait   = 11500 * time.Millisecond
 )
 
 type taken struct {
@@ -120,6 +122,11 @@ type warmth struct {
 	mu     sync.Mutex
 	served map[string]map[int]bool
 	failed error
+	sent   int
+}
+
+func newWarmth() *warmth {
+	return &warmth{served: map[string]map[int]bool{"off": {}, "on": {}, "all": {}}}
 }
 
 func (w *warmth) watch(ctx context.Context, conn *pgx.Conn) {
@@ -173,26 +180,24 @@ func (db *database) pool(ctx context.Context) (map[int]bool, error) {
 	return open, err
 }
 
-func warmUp(ctx context.Context, s settings, db *database, server *server, searches []*search) (map[int]bool, error) {
+func warmUp(ctx context.Context, s settings, db *database, server *server, searches []*search, w *warmth, most time.Duration) (map[int]bool, error) {
 	conn, err := pgx.ConnectConfig(ctx, db.conn.Config().Copy())
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	w := &warmth{served: map[string]map[int]bool{"off": {}, "on": {}, "all": {}}}
 	watching, stop := context.WithCancel(ctx)
 	var watcher sync.WaitGroup
 	watcher.Go(func() { w.watch(watching, conn) })
 	defer func() { stop(); watcher.Wait() }()
 
 	began, sent, failed := time.Now(), map[string]int{}, 0
-	next := 0
 	burst := func(form string) {
 		var all sync.WaitGroup
 		answers := make([]answer, warmAtOnce)
 		for at := range answers {
-			one := &search{text: warmText(searches, next%warmTexts), Narrow: "none"}
-			next++
+			one := &search{text: warmText(searches, w.sent%warmTexts), Narrow: "none"}
+			w.sent++
 			all.Go(func() { answers[at] = server.search(ctx, one, form) })
 		}
 		all.Wait()
@@ -216,32 +221,28 @@ func warmUp(ctx context.Context, s settings, db *database, server *server, searc
 		}
 		w.mu.Lock()
 		served, every, broken := "", true, w.failed
-		warm := open
 		for _, form := range forms {
-			of := map[int]bool{}
+			of := 0
 			for pid := range open {
 				if w.served[form][pid] {
-					of[pid] = true
+					of++
 				}
 			}
-			served += fmt.Sprintf(", %s %d of %d", form, len(of), s.searchPool())
-			every = every && len(of) >= s.searchPool()
-			if len(of) < len(warm) {
-				warm = of
-			}
+			served += fmt.Sprintf(", %s %d of %d", form, of, s.searchPool())
+			every = every && of >= s.searchPool()
 		}
 		w.mu.Unlock()
 		if broken != nil {
 			return nil, broken
 		}
-		late := time.Since(began) > s.warmMost
+		late := time.Since(began) > most
 		if every && round >= 5 || late {
-			say("warm-up: %d uncounted searches over every project (off %d, on %d, all %d; %d without an answer) in %d rounds, %s", next, sent["off"], sent["on"], sent["all"], failed, round, time.Since(began).Round(time.Second))
+			say("warm-up: %d uncounted searches over every project (off %d, on %d, all %d; %d without an answer) in %d rounds, %s", sent["off"]+sent["on"]+sent["all"], sent["off"], sent["on"], sent["all"], failed, round, time.Since(began).Round(time.Second))
 			say("warm-up: connections of the pool that served each form%s", served)
 			if !every {
 				say("WARNING: the warm-up reached its longest time before every connection had served every form; the slowest answers may be first uses of a connection")
 			}
-			return warm, nil
+			return open, nil
 		}
 		if round%10 == 0 {
 			say("warm-up, round %d%s", round, served)
@@ -249,7 +250,7 @@ func warmUp(ctx context.Context, s settings, db *database, server *server, searc
 	}
 }
 
-func count(ctx context.Context, s settings, db *database, server *server, searches []*search, warm map[int]bool) error {
+func count(ctx context.Context, s settings, db *database, server *server, searches []*search, w *warmth, known map[int]bool) error {
 	file, err := os.Create(filepath.Join(s.out, "searches.tsv"))
 	if err != nil {
 		return err
@@ -259,16 +260,22 @@ func count(ctx context.Context, s settings, db *database, server *server, search
 		return err
 	}
 	defer func() { summarize(s, server) }()
-	began, silent, closed := time.Now(), 0, map[int]bool{}
+	began, silent, warmed, opened := time.Now(), 0, 1, 0
 	for at, one := range searches {
 		for slot, form := range formOrders[at%len(formOrders)] {
 			open, err := db.pool(ctx)
 			if err != nil {
 				return err
 			}
-			for pid := range warm {
-				if !open[pid] {
-					closed[pid] = true
+			if fresh := beyond(open, known); fresh > 0 {
+				opened += fresh
+				maps.Copy(known, open)
+				if warmed < warmUpsMost {
+					warmed++
+					say("%d connections opened since the warm-up, so it runs again before search %d", fresh, one.N)
+					if known, err = warmUp(ctx, s, db, server, searches, w, s.warmMost/5); err != nil {
+						return err
+					}
 				}
 			}
 			row := taken{search: one, form: form, slot: slot + 1}
@@ -309,8 +316,28 @@ func count(ctx context.Context, s settings, db *database, server *server, search
 			break
 		}
 	}
-	say("counted: %d searches in %s; %d of the %d warm connections closed since the warm-up", len(server.taken), time.Since(began).Round(time.Second), len(closed), len(warm))
+	gone, err := db.gone(ctx, known)
+	if err != nil {
+		return err
+	}
+	say("counted: %d searches in %s, after %d warm-ups; %d connections opened between the counted searches, and %d closed since the last warm-up", len(server.taken), time.Since(began).Round(time.Second), warmed, opened, gone)
 	return nil
+}
+
+func beyond(open, known map[int]bool) (n int) {
+	for pid := range open {
+		if !known[pid] {
+			n++
+		}
+	}
+	return n
+}
+
+func (db *database) gone(ctx context.Context, known map[int]bool) (int, error) {
+	pids := slices.Collect(maps.Keys(known))
+	var alive int
+	err := db.conn.QueryRow(ctx, `select count(*) from pg_stat_activity where pid = any($1)`, pids).Scan(&alive)
+	return len(pids) - alive, err
 }
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }

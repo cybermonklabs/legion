@@ -204,11 +204,12 @@ func measure(ctx context.Context, s settings, searches []*search) (failed error)
 	if err := proveForms(ctx, db, server, searches); err != nil {
 		return err
 	}
-	warm, err := warmUp(ctx, s, db, server, searches)
+	w := newWarmth()
+	open, err := warmUp(ctx, s, db, server, searches, w, s.warmMost)
 	if err != nil {
 		return err
 	}
-	return count(ctx, s, db, server, searches, warm)
+	return count(ctx, s, db, server, searches, w, open)
 }
 
 func finish(ctx context.Context, s settings, db *database, server *server, mark string, before map[string][3]int64) error {

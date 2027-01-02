@@ -212,7 +212,9 @@ func startServer(ctx context.Context, s settings, model modelName, e *embedder, 
 	for !one.ready(ctx) {
 		select {
 		case <-one.ended:
-			return nil, refuse(exitServer, "the server ended before it was ready; the end of its log:\n%s", one.lastLines(12))
+			last := one.lastLines(12)
+			_ = one.stop()
+			return nil, refuse(exitServer, "the server ended before it was ready; the end of its log:\n%s", last)
 		case <-ctx.Done():
 			_ = one.stop()
 			return nil, ctx.Err()

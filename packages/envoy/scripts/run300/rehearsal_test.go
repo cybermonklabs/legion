@@ -132,7 +132,7 @@ func TestRehearsal(t *testing.T) {
 		return where.String()
 	}
 	owner := address(config.User, config.Password)
-	run := func(name string, database string, interrupt time.Duration, args ...string) (int, string) {
+	run := func(name string, database string, after time.Duration, then func(*exec.Cmd), args ...string) (int, string) {
 		folder := filepath.Join(out, name)
 		command := exec.Command(filepath.Join(pack, "run300"), append([]string{"--searches", filepath.Join(pack, "searches.jsonl"), "--out", folder, "--work", t.TempDir()}, args...)...)
 		command.Env = []string{"PATH=" + os.Getenv("PATH"), "DATABASE_URL=" + database}
@@ -141,13 +141,17 @@ func TestRehearsal(t *testing.T) {
 		if err := command.Start(); err != nil {
 			t.Fatal(err)
 		}
-		if interrupt > 0 {
-			time.AfterFunc(interrupt, func() { _ = command.Process.Signal(syscall.SIGTERM) })
+		if then != nil {
+			time.AfterFunc(after, func() { then(command) })
 		}
 		_ = command.Wait()
 		step(fmt.Sprintf("%s exit %d", name, command.ProcessState.ExitCode()))
 		t.Logf("%s said:\n%s", name, said.String())
 		return command.ProcessState.ExitCode(), said.String()
+	}
+	stopIt := func(command *exec.Cmd) { _ = command.Process.Signal(syscall.SIGTERM) }
+	closeAll := func(*exec.Cmd) {
+		apitest.SeedExec(t, database, "every connection of the server closed", `select pg_terminate_backend(pid) from pg_stat_activity where application_name like 'run300%' and application_name not like 'run300-watch%'`)
 	}
 	left := func(name string) {
 		var n int
@@ -158,34 +162,34 @@ func TestRehearsal(t *testing.T) {
 	server := "--server-bin=" + filepath.Join(pack, "envoy-dispatch")
 
 	if os.Getenv("RUN300_MIGRATE") != "" {
-		if code, _ := run("not_migrated", owner, 0, server, "--limit=3"); code != exitServer {
+		if code, _ := run("not_migrated", owner, 0, nil, server, "--limit=3"); code != exitServer {
 			t.Errorf("a database without the release ended with %d", code)
 		}
 		migrate := exec.Command(filepath.Join(pack, "envoy-dispatch"), "migrate")
 		migrate.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "DATABASE_URL=" + owner, "DISPATCH_NATS_DISABLED=1", "DISPATCH_SERVER_URL=http://127.0.0.1:1", "DISPATCH_AGENT_TOKEN=made-up", "DISPATCH_SIGNING_KEY=" + strings.Repeat("ab", 32)}
 		said, err := migrate.CombinedOutput()
 		t.Logf("migrate: %v\n%s", err, said[max(0, len(said)-3000):])
-		if code, _ := run("migrated", owner, 0, server, "--limit=12"); code != 0 {
+		if code, _ := run("migrated", owner, 0, nil, server, "--limit=12"); code != 0 {
 			t.Errorf("a migrated database ended with %d", code)
 		}
 		left("migrated")
 		return
 	}
 
-	if code, said := run("full", owner, 0, server); code != 0 || !strings.Contains(said, "counted: 900 searches") {
+	if code, said := run("full", owner, 0, nil, server); code != 0 || !strings.Contains(said, "counted: 900 searches") {
 		t.Errorf("the full run ended with %d", code)
 	}
 	left("full")
-	if code, _ := run("stopped", owner, 100*time.Second, server); code == 0 {
+	if code, _ := run("stopped", owner, 100*time.Second, stopIt, server); code == 0 {
 		t.Errorf("a stopped run ended with 0")
 	}
 	left("stopped")
-	if code, said := run("short", owner, 0, server, "--most=20s"); code != 0 || !strings.Contains(said, "because --most allows") {
+	if code, said := run("short", owner, 110*time.Second, closeAll, server, "--most=75s"); code != 0 || !strings.Contains(said, "because --most allows") || !strings.Contains(said, "so it runs again") {
 		t.Errorf("a run with a short time ended with %d", code)
 	}
 	left("short")
 	if earlier := filepath.Join(pack, "envoy-dispatch-main"); exists(earlier) {
-		if code, _ := run("earlier_server", owner, 0, "--server-bin="+earlier, "--limit=3"); code != exitForms && code != exitServer {
+		if code, _ := run("earlier_server", owner, 0, nil, "--server-bin="+earlier, "--limit=3"); code != exitForms && code != exitServer {
 			t.Errorf("a server from before the forms ended with %d", code)
 		}
 		left("earlier_server")
@@ -206,7 +210,7 @@ func TestRehearsal(t *testing.T) {
 		return conn.QueryRow(ctx, `select pg_read_file($1)`, stampFile).Scan(new(string))
 	}
 	t.Logf("pg_read_file without a grant: %v", may())
-	if code, said := run("no_grant", address(plain, "plain"), 0, server, "--limit=6"); code != 0 || !strings.Contains(said, "WARNING: no processor time of the database") {
+	if code, said := run("no_grant", address(plain, "plain"), 0, nil, server, "--limit=6"); code != 0 || !strings.Contains(said, "WARNING: no processor time of the database") {
 		t.Errorf("the run without the grant ended with %d", code)
 	}
 	left("no_grant")
@@ -218,7 +222,7 @@ func TestRehearsal(t *testing.T) {
 	t.Logf("pg_read_file with pg_read_server_files alone: %v", may())
 
 	apitest.SeedExec(t, database, "the fill not done", `update meaning_vectors_fill set done = false`)
-	if code, _ := run("not_filled", owner, 0, server); code != exitDatabase {
+	if code, _ := run("not_filled", owner, 0, nil, server); code != exitDatabase {
 		t.Errorf("a database that is not filled ended with %d", code)
 	}
 }
