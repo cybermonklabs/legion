@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,8 +123,8 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	}
 	t.Logf("control: before the fix legion_reader reads %s", before)
 
-	if applied := store.Migrate(t); len(applied) == 0 || applied[0] != namedRepositoryVersion {
-		t.Fatalf("the fix's run applied %v, want %d first", applied, namedRepositoryVersion)
+	if applied := migrateThrough(t, store, namedRepositoryVersion); !slices.Equal(applied, []int{namedRepositoryVersion}) {
+		t.Fatalf("the fix's run applied %v, want %d alone", applied, namedRepositoryVersion)
 	}
 	insert(telemetrytest.Connect, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy-after", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker-after", true),
 		ciCopyOf(t, "check_suite", "acme/public", "public-copy-after", false), ciCopyOf(t, "check_run", "acme/public", "public-marker-after", true))
@@ -185,7 +186,7 @@ func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testin
 	if got := seen(); !strings.Contains(got, "'private-copy'") || !strings.Contains(got, "'private-marker'") {
 		t.Errorf("control: with the views open in their first form legion_reader reads %s, without the private repository's CI copies, so the check cannot fail", got)
 	}
-	store.Migrate(t)
+	migrateThrough(t, store, namedRepositoryVersion)
 	pass("on a store that holds a snapshot", false, 0)
 	if got := seen(); got != "['public-pr']" {
 		t.Errorf("after the migrations legion_reader reads %s, want the public repository's row alone", got)
