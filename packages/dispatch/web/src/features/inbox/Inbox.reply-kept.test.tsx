@@ -25,7 +25,7 @@ import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
-import { answersPage } from "./done-fixture";
+import { answersPage, answersV2Of, threadsV2Of } from "./done-fixture";
 import {
   installInboxApiMocks,
   issueAsk,
@@ -678,15 +678,16 @@ function doneThreads() {
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([]),
     mockIssueReads(),
-    spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
-      page(asked.state === "dismissed" ? state.dismissed : state.inbox)
+    spyOn(api, "listMyReplies").mockImplementation(async () => page(state.inbox)),
+    spyOn(api, "listMyThreadsV2").mockImplementation(async () =>
+      threadsV2Of(page(state.dismissed))
     ),
     mockCommentThreadReads([
       { comment: root("comment-1"), replies: [] },
       { comment: root("comment-9"), replies: [] },
     ]),
     spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([])),
+    spyOn(api, "listMyAnswersV2").mockResolvedValue(answersV2Of(answersPage([]))),
     spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 }),
   ];
   return {

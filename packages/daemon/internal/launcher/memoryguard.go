@@ -154,6 +154,8 @@ type runningRole struct {
 	role    string
 	agent   string
 	program bool
+	proc    string
+	report  *launchState
 }
 
 func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
@@ -164,7 +166,8 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	for _, m := range c.managers {
 		m.mu.Lock()
 		if m.child != nil {
-			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent, program: m.child.runEnded != nil})
+			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent, program: m.child.runEnded != nil,
+				proc: cmp.Or(m.cfg.peerProc, peerProc), report: m.child.reportState()})
 		}
 		m.mu.Unlock()
 	}
@@ -238,10 +241,28 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 				warmUps = append(warmUps, agent.PID)
 				continue
 			}
+			if ri.report != nil && ri.agent != "" && agent.Exe == ri.agent {
+				// A reporting start's agent is the slot's child, never the shim's: a direct child of the
+				// shim that runs the agent's executable is a look-alike, and the guard does not protect it.
+				continue
+			}
 			protectAgent(t, agent, protected)
 		}
-		if agent := roleAgent(t, shim, ri.agent); agent != nil && !codegraphWarmUp(agent) {
-			agents[agent.PID] = true
+		switch agent, slot, decided := reportedIdentity(t, shim, ri.report, ri.proc, ri.agent); {
+		case agent != nil:
+			// The held slot's prepared child is the agent: it alone has the agent's bits, and its slot
+			// keeps the shim's.
+			protected[slot.PID], session[slot.PID] = true, true
+			session[agent.PID], agents[agent.PID] = true, true
+			protectAgent(t, agent, protected)
+		case decided:
+			// A reporting generation whose report was refused, whose slot prepared no child, or whose
+			// prepared child is gone or runs another program names no agent: no other process takes
+			// its bits.
+		default:
+			if agent := roleAgent(t, shim, ri.agent); agent != nil && !codegraphWarmUp(agent) {
+				agents[agent.PID] = true
+			}
 		}
 	}
 	processes := t.Processes()
@@ -324,6 +345,31 @@ func protectServers(t *memoryguard.Table, servers []int, protected map[int]bool)
 }
 
 var serverPrograms = map[string]bool{"watchman": true, "jj": true}
+
+// reportedIdentity reads a reporting generation's agent afresh for one scan: the held slot's prepared
+// child, while it is live, the slot's child and runs the agent's executable, whether the report
+// committed, has not decided yet or fell back, and where the slot is the shim's child in the table.
+// decided is true for every reporting generation, so no other process takes the agent's bits there: a
+// refused report, a slot that prepared no child, and a prepared child that is gone or runs another
+// program name no agent. A launch without a report decides nothing here.
+func reportedIdentity(t *memoryguard.Table, shim *memoryguard.Process, report *launchState, proc, agentExe string) (agent, slot *memoryguard.Process, decided bool) {
+	if report == nil {
+		return nil, nil, false
+	}
+	agentPID, slotPID, live := report.Snapshot().liveIdentity(proc, agentExe)
+	if !live {
+		return nil, nil, true
+	}
+	slot, found := t.Get(slotPID)
+	if !found || slot.PPID != shim.PID {
+		return nil, nil, true
+	}
+	agent, found = t.Get(agentPID)
+	if !found || agent.PPID != slot.PID || agent.Exe != agentExe {
+		return nil, nil, true
+	}
+	return agent, slot, true
+}
 
 func flagValue(options []string, name string) string {
 	for i, option := range options {

@@ -278,14 +278,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	}
 	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
 	if r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable {
-		answered := *pr.GitHubReadiness
-		answered.Conflict = mergewindow.MergeableYes
-		if answered.MergeChecks == nil {
-			answered.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: "unanswered", Contexts: []mergewindow.GitHubCheckEvidence{}}
-		}
-		mergeable := pr
-		mergeable.GitHubReadiness = &answered
-		if take := v.WouldTake(ctx, s, mergeable, base); !take.Take && !take.Running && take.Unread == "" {
+		if take := v.WouldTake(ctx, s, answeredMergeable(pr), base); !take.Take && !take.Running && take.Unread == "" {
 			return take
 		}
 		return takeOf(r, pr)

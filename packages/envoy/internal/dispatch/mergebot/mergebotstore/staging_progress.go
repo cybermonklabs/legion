@@ -49,9 +49,10 @@ func sameTime(stored *time.Time, at time.Time) bool {
 // row, as a start of a Job does (AppendBuildEvent), so the stamp and a stalled end, which holds the
 // row while it compares the stamp (stagingProgressMatches), have one order: the end refuses a stamp
 // that committed first, and a stamp that waited for an end that ended the staging stamps nothing.
-// A stamp within mergebot.BuildReadStampEvery of the push's last one keeps it.
+// A stamp within mergebot.BuildReadStampEvery of the push's last one keeps it. Under a staging
+// step's lease it writes only while that lease's generation stands (duty.BeginFenced).
 func (s *Store) RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
 		took, err := lockInFlightStaging(ctx, tx, repo, id, rowLockKeyShare)
 		if err != nil || !took {
 			return err

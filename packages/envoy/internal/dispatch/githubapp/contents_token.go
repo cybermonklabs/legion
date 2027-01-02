@@ -144,6 +144,7 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 		return scopedToken{}, err
 	}
 	target := c.base + "/app/installations/" + strconv.FormatInt(id, 10) + "/access_tokens"
+	// arch: sends id=dispatch-github-app in="Dispatch server" to="GitHub" via="HTTP or HTTPS" crosses="App-signed JSON Web Token and requested permissions for an installation access token" direction="two-way" when="DISPATCH_APP_PEM_B64 or app.json"
 	body, status, _, _, err := c.readRESTResponse(ctx, http.MethodPost, target, jwt, restOptions{scope: c.appScope}, encoded)
 	if err != nil {
 		return scopedToken{}, err

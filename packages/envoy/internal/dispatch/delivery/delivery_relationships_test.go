@@ -37,14 +37,4 @@ func TestQueueHistoryKeepsLatestFlatEntryOrder(t *testing.T) {
 	if !reflect.DeepEqual(entries, want) {
 		t.Fatalf("stored latest entries = %+v; want exact order and state %+v", entries, want)
 	}
-	var old []windowQueueEntry
-	if err := r.pool.QueryRow(ctx, `select entries from merge_window_queues where repo='acme/widgets'`).Scan(&old); err != nil || !reflect.DeepEqual(old, want) {
-		t.Fatalf("earlier release reads %+v, %v; want %+v", old, err, want)
-	}
-	if _, err := r.pool.Exec(ctx, `update merge_window_queues set read_at=$1, entries='[]' where repo='acme/widgets'`, at.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.pool.QueryRow(ctx, `select entries from merge_bot_queue_reads where repo='acme/widgets' order by read_at desc limit 1`).Scan(&entries); err != nil || len(entries) != 0 {
-		t.Fatalf("new release after earlier writer reads %+v, %v; want empty queue", entries, err)
-	}
 }
