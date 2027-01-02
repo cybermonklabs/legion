@@ -90,7 +90,7 @@ func TestTopologyDeletesTheLeftoverStreamOnlyIfItWasNeverUsed(t *testing.T) {
 		stays  = stream + " is a leftover and stays: "
 	)
 	h, earlierSeedFile := startLeftoverHub(t)
-	addNotifications(t, h.admin)
+	addUnmade(t, h.admin)
 	require.Equal(t, setRun{stdout: appliedLines()}, h.run(t, "apply"))
 	h.settle(t)
 	watch := h.watchWrites(t)

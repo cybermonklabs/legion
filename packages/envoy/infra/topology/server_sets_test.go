@@ -123,7 +123,7 @@ func (h *commandHub) refusesOtherSets(t *testing.T, watch *writeWatch, cluster s
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 	h := startNamedHub(t, "envoy-test")
-	addNotifications(t, h.admin)
+	addUnmade(t, h.admin)
 	watch := h.watchWrites(t)
 	today, native := rowsOn(t, topology.LogServers), rowsOn(t, topology.NativeServers)
 	require.Contains(t, namesOf(native), nativeRecords)

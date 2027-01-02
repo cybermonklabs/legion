@@ -48,6 +48,18 @@ func madeLines() []string {
 		made = append(made, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
 	}
 	made = append(made, "made stream KV_envoy_fanout_liveness", "made stream ENVOY_MAILBOXES", "made consumer catchup-old-mail on stream ENVOY_MAILBOXES")
+	made = append(made,
+		"made stream KV_envoy_role_groups",
+		"made stream KV_envoy_role_groups_copy",
+		`stream KV_envoy_role_groups: set metadata.envoy_group_keys from "unwritten" to absent`,
+		"made stream KV_envoy_role_leases",
+		"made stream KV_envoy_role_succession",
+		"made stream KV_envoy_role_outcomes",
+		"made stream ENVOY_ROLE_MAILBOXES_0",
+		"made stream ENVOY_ROLE_MAILBOXES_1",
+		"made stream ENVOY_ROLE_MAILBOXES_2",
+		"made stream ENVOY_ROLE_MAILBOXES_3",
+	)
 	for slice := range 8 {
 		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
 			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
@@ -384,7 +396,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
-	require.ElementsMatch(t, append(names, bus.Stream), admin.streamNames(t), "the streams the hub holds after default apply")
+	require.ElementsMatch(t, slices.Concat(names, natsgrant.RoleServiceStores(), []string{bus.Stream}), admin.streamNames(t), "the streams the hub holds after default apply")
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader

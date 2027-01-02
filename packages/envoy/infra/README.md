@@ -108,6 +108,7 @@ Use the token option when both `authorization.callout` and `authorization.stream
 With `authorization.heldRender`, configure `authorization.callout` and use the token option because the static topology user loses its JetStream access.
 The task role needs the matching AWS role-token policy and the broker's `topology` grant.
 The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
+This job sets no `ENVOY_COPIED_BUCKET_REPAIR`, so on a hub that holds no store of the role service it makes neither `KV_envoy_role_groups` nor `KV_envoy_role_groups_copy`, and with these two in its list none of the other seven ([The stores of the role service](docs/nats-hub.md#the-stores-of-the-role-service)).
 Use the dedicated bucket operator for the copied listener buckets.
 
 Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
