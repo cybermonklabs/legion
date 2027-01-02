@@ -145,7 +145,7 @@ func e3Context(t *testing.T) context.Context {
 func e3ReadFixtures() map[e3ReadKey]any {
 	issue := model.Issue{
 		Key: "DSP-17", Number: 17, Project: "DSP", Title: "Original title", Status: "todo", Rank: "h",
-		LastSeq: 73, Labels: []string{"kept"}, Parent: new("DSP-4"), BlockedBy: []string{"DSP-5"},
+		LastSeq: 73, Labels: []string{"kept"}, Parent: new("DSP-4"), Needs: []string{"DSP-5"},
 		PriorityFrom: new("DSP-4"), ResolvedPriority: new(2), AdvancesRevision: 81,
 		Advances:      []model.IssueAdvance{{ID: "cleanup"}, {ID: "inherited", Inherited: true}},
 		ExternalLinks: []model.ExternalLink{{URL: "https://example.test/held", Kind: "pull_request"}},
