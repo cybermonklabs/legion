@@ -965,7 +965,7 @@ for (const [width, height] of [
             expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
           }
           await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
-          if (turn === "none") for (const fold of await folds.all()) await fold.tap();
+          if (turn === "none") for (const fold of (await folds.all()).reverse()) await fold.tap();
         }
       }
       await page.goto(`/issues/${unplanned.key}/plan`);
