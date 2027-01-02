@@ -152,17 +152,20 @@ async function agents(issues: string[]) {
   return { ...seen, reports: seen.reports.map(({ issue: _issue, ...one }) => one) };
 }
 
-type Work = { attempts: { launches: { agent_key?: string }[] }[] };
-function named(work: Work, issue: string, known: string[]): Work {
-  const [project] = known.flatMap((agent) => /^legion-[^-]+-/.exec(agent) ?? []);
-  const nameOf = (slot: string) => {
+type Launch = { agent_key?: string; session?: string };
+type Work = { attempts: { launches: Launch[] }[] };
+function named(work: Work, issue: string, known: Seen["agents"]): Work {
+  const [project] = known.flatMap(({ agent }) => /^legion-[^-]+-/.exec(agent) ?? []);
+  const nameOf = (slot: string, session?: string) => {
+    const holder = known.findLast((one) => session && one.conversation?.id === session);
+    if (holder) return holder.agent;
     if (!project) throw new Error("no agent was seen, so the agents of the launches have no name");
     return `${project}${issue.toLowerCase()}-${slot}`;
   };
   const attempts = work.attempts.map((attempt) => ({
     ...attempt,
     launches: attempt.launches.map((launch) =>
-      launch.agent_key ? { ...launch, agent_key: nameOf(launch.agent_key) } : launch
+      launch.agent_key ? { ...launch, agent_key: nameOf(launch.agent_key, launch.session) } : launch
     ),
   }));
   return { ...work, attempts };
@@ -298,8 +301,13 @@ function selfTest() {
   refused("an agent of another issue", () => issueOf("legion-x-x-3-implementer", issues));
 
   const work = { attempts: [{ launches: [{ agent_key: "task-1f" }, {}] }] };
-  same("the name of an agent in Dispatch's workflow", named(work, "X-1", ["legion-y-controller"]), {
-    attempts: [{ launches: [{ agent_key: "legion-y-x-1-task-1f" }, {}] }],
+  same("the name of an agent in Dispatch's workflow", named(work, "X-1", first.agents), {
+    attempts: [{ launches: [{ agent_key: "legion-x-x-1-task-1f" }, {}] }],
+  });
+  const inPlace = { ...first.agents[0], agent: "legion-x-x-1-place-2" };
+  const launched = { attempts: [{ launches: [{ agent_key: "first", session: talk.id }] }] };
+  same("an agent that has a place of the pod", named(launched, "X-1", [inPlace]), {
+    attempts: [{ launches: [{ agent_key: inPlace.agent, session: talk.id }] }],
   });
   refused("a name before an agent was seen", () => named(work, "X-1", []));
   if (faults > 0) process.exit(1);
@@ -344,11 +352,7 @@ async function call([verb, ...words]: string[]): Promise<unknown> {
       return staging(one, "read", one, "conversation", two);
     case "work": {
       const work = (await staging(one, "read", one, "work")) as Work;
-      return named(
-        work,
-        one,
-        seenSoFar().agents.map(({ agent }) => agent)
-      );
+      return named(work, one, seenSoFar().agents);
     }
     case "agents":
       return agents(words);
