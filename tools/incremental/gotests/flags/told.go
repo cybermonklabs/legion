@@ -100,6 +100,12 @@ func legionOwn(name string, attr *ProcAttr) bool {
 //go:linkname legionOwnDir runtime.legionOwnDir
 func legionOwnDir() string
 
+//go:linkname legionLook runtime.legionLook
+func legionLook(kind, name string) uintptr
+
+//go:linkname legionGot runtime.legionGot
+func legionGot(first uintptr, name string, absent, made bool)
+
 // legionNowhere is a name that fits into no line, for where nobody can say what a process asks for. A line's end in a name stands as this byte
 // in the file, and a name that holds the byte itself is written as one that fits into no line (legionSay).
 const legionNowhere = "\xff"
@@ -164,6 +170,9 @@ func legionRuns() {
 	// package testing hears of everything that it would hear of otherwise. Most of it comes from syscall as well, which has callers beside
 	// os. What an os.Root asks for comes from here alone, because it makes its system calls itself.
 	logGo = `
+//go:linkname legionQuiet runtime.legionQuiet
+func legionQuiet(kind, name string)
+
 type legionLog struct{}
 
 func (legionLog) Getenv(name string) {
@@ -173,14 +182,14 @@ func (legionLog) Getenv(name string) {
 }
 
 func (legionLog) Open(name string) {
-	legionHears("O", name)
+	legionQuiet("O", name)
 	if log := logger.Load(); log != nil {
 		(*log).Open(name)
 	}
 }
 
 func (legionLog) Stat(name string) {
-	legionHears("S", name)
+	legionQuiet("S", name)
 	if log := logger.Load(); log != nil {
 		(*log).Stat(name)
 	}
@@ -228,6 +237,7 @@ type Said struct {
 //   - hides is for a program that it started without the variable that says where to write, so that nobody hears that one even if it could
 //     say what it uses.
 //   - link is for a link that it made. Linked takes the name apart.
+//   - absent is for a name at whose first look it found nothing, and made for one that it made at its first look, where nothing was.
 //   - times is for a file whose time it asked for, and numbers for one of which it asked for all numbers. The name is the one by which package os
 //     knows the file, of which only the last part says anything, or AnyFile.
 //   - given is for a name that it gave itself to a file that was open.
@@ -248,7 +258,7 @@ const between = "\x01"
 // AnyFile goes with the verb numbers where nobody knows of which file they are. No file has this name, as it ends with a slash.
 const AnyFile = "any file/"
 
-var verbs = map[byte]string{'S': "stat", 'R': "readlink", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link"}
+var verbs = map[byte]string{'S': "stat", 'R': "readlink", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link", 'A': "absent", 'G': "made"}
 
 // hook is a statement for one function of a package of Go's own, made of the names of its receiver, its parameters and its results.
 type hook struct {
@@ -298,18 +308,18 @@ var allHooks = []hook{
 		return fmt.Sprintf("legionText(%s[:%s]); ", names[0], size.Name), nil
 	}},
 	{"syscall", "", "Getenv", false, hearsFirst("E", 1)},
-	{"syscall", "", "Open", false, hearsFirst("O", 3)},
-	{"syscall", "", "Openat", false, hearsFrom("O", 4)},
+	{"syscall", "", "Open", false, with(`if first := legionLook("O", %[1]s); first != 0 { defer func() { legionGot(first, %[1]s, %[5]s == ENOENT, %[5]s == nil && %[2]s&(O_CREAT|O_EXCL) == O_CREAT|O_EXCL) }() }; `, params(3), results(2))},
+	{"syscall", "", "Openat", false, with(`if len(%[2]s) > 0 && %[2]s[0] == '/' { if first := legionLook("O", %[2]s); first != 0 { defer func() { legionGot(first, %[2]s, %[6]s == ENOENT, %[6]s == nil && %[3]s&(O_CREAT|O_EXCL) == O_CREAT|O_EXCL) }() } } else { legionFrom("O", %[1]s, %[2]s) }; `, params(4), results(2))},
 	// These give all numbers of a file. Package os takes them too, and says apart who takes them from there.
-	{"syscall", "", "Stat", false, with(`legionHears("S", %[1]s); if legionSame() { legionHears("U", %[1]s) }; `, params(2))},
-	{"syscall", "", "Lstat", false, with(`legionHears("S", %[1]s); if legionSame() { legionHears("U", %[1]s) }; `, params(2))},
+	{"syscall", "", "Stat", false, with(`if first := legionLook("S", %[1]s); first != 0 { defer func() { legionGot(first, %[1]s, %[3]s == ENOENT, false) }() }; if legionSame() { legionHears("U", %[1]s) }; `, params(2), results(1))},
+	{"syscall", "", "Lstat", false, with(`if first := legionLook("S", %[1]s); first != 0 { defer func() { legionGot(first, %[1]s, %[3]s == ENOENT, false) }() }; if legionSame() { legionHears("U", %[1]s) }; `, params(2), results(1))},
 	{"syscall", "", "Fstat", false, with(`if legionSame() { legionHears("U", "` + AnyFile + `") }; `)},
 	{"syscall", "", "Statfs", false, hearsFirst("S", 2)},
-	{"syscall", "", "Readlink", false, hearsFirst("R", 2)},
+	{"syscall", "", "Readlink", false, with(`if first := legionLook("R", %[1]s); first != 0 { defer func() { legionGot(first, %[1]s, %[4]s == ENOENT, false) }() }; `, params(2), results(2))},
 	// What these do depends on what is there, and a program can see whether they could. Access, Chmod, Chown, Lchown, Mkdir, Mknod and Rename
 	// call one of those that take a directory.
 	{"syscall", "", "Faccessat", false, hearsFrom("S", 4)},
-	{"syscall", "", "Mkdirat", false, hearsFrom("S", 3)},
+	{"syscall", "", "Mkdirat", false, with(`if len(%[2]s) > 0 && %[2]s[0] == '/' { if first := legionLook("S", %[2]s); first != 0 { defer func() { legionGot(first, %[2]s, %[4]s == ENOENT, %[4]s == nil) }() } } else { legionFrom("S", %[1]s, %[2]s) }; `, params(3), results(1))},
 	{"syscall", "", "Fchmodat", false, hearsFrom("S", 4)},
 	{"syscall", "", "Truncate", false, hearsFirst("S", 2)},
 	{"syscall", "", "Utime", false, hearsFirst("S", 2)},
@@ -349,6 +359,9 @@ var allHooks = []hook{
 	// them. With it, each edit would run every test of the program. Where it does not learn the name of the program it always puts the same.
 	{"os", "", "Executable", false, with(`if legionHidden("google.golang.org/protobuf/internal/detrand.") { return "", ErrNotExist }; `)},
 	// An os.Root says what it opens and looks at, but not these.
+	// Package os tells of these looks of an os.Root before they come (legionQuiet), and no call of package syscall marks them.
+	{"os", "Root", "logOpen", false, with(`legionHears("O", joinPath(%[1]s.Name(), %[2]s)); `, receiver, params(1))},
+	{"os", "Root", "logStat", false, with(`legionHears("S", joinPath(%[1]s.Name(), %[2]s)); `, receiver, params(1))},
 	{"os", "Root", "Readlink", false, with("%[1]s.logStat(%[2]s); ", receiver, params(1))},
 	{"os", "Root", "Mkdir", false, with("%[1]s.logStat(%[2]s); ", receiver, params(2))},
 	{"os", "Root", "MkdirAll", false, with("%[1]s.logStat(%[2]s); ", receiver, params(2))},

@@ -34,6 +34,8 @@ type places struct {
 	lost   string
 	seen   map[question]bool
 	asked  []any
+	// absent are the names at whose first look a process found nothing, and made those that it made there.
+	absent, made map[string]bool
 }
 
 // ownProgram is another name for the program of a process.
@@ -168,7 +170,13 @@ func (t taken) from(name string) bool {
 
 // places reads where the processes went, what they asked for there, and what links they made.
 func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
-	s := &places{p: p, b: b, temp: temp, links: map[string][]string{}, seen: map[question]bool{}}
+	s := &places{p: p, b: b, temp: temp, links: map[string][]string{}, seen: map[question]bool{}, absent: map[string]bool{}, made: map[string]bool{}}
+	// Of each whole name: how many lines named it, and by which process and name the first of them.
+	type look struct {
+		by   int
+		name string
+	}
+	looks, first := map[string]int{}, map[string]look{}
 	times, numbers := takes(all, "times"), takes(all, "numbers")
 	now := map[int]string{0: b.dir}
 	type opened struct{ at, name string }
@@ -193,6 +201,23 @@ func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
 			if before := (opened{at, name}); one.Verb == "open" && !slices.Contains(open[one.By], before) {
 				open[one.By] = append(open[one.By], before)
 			}
+		}
+		if is, _, _ := straight(whole[0], nil); one.Verb == "absent" || one.Verb == "made" {
+			// What the first look of a process found counts where its line is the only one of the name before this one.
+			if looks[is] == 1 && first[is] == (look{one.By, name}) {
+				s.absent[is] = true
+				s.made[is] = s.made[is] || one.Verb == "made"
+			}
+			continue
+		}
+		for _, one := range whole {
+			one, _, _ = straight(one, nil)
+			if looks[one]++; looks[one] == 1 {
+				first[one] = look{by: -1}
+			}
+		}
+		if is, _, _ := straight(whole[0], nil); looks[is] == 1 {
+			first[is] = look{one.By, name}
 		}
 		switch one.Verb {
 		case "begins", "chdir":
@@ -297,6 +322,10 @@ func (s *places) place(one named, name string) {
 			return
 		}
 		at, by, others := straight(all[i], s.links)
+		if s.below(at) {
+			// What lies there is the process's own doing.
+			continue
+		}
 		for link := at; link != "/"; link = filepath.Dir(link) {
 			for _, to := range s.links[link] {
 				others = append(others, to+strings.TrimPrefix(at, link))
@@ -324,10 +353,19 @@ func (s *places) place(one named, name string) {
 		}
 		s.standing(at)
 		of := within(s.p.root, at)
+		q := question{kind: "file", of: of}
 		if info, err := os.Stat(at); verb == "open" && err == nil && info.IsDir() {
-			s.ask(question{kind: "dir", of: of})
-		} else {
-			s.ask(question{kind: "file", of: of})
+			q.kind = "dir"
+		}
+		_, there := os.Lstat(at)
+		switch {
+		case s.absent[at]:
+			// The first look of the process found nothing there, and that is the answer that the run got.
+			s.got(q, false)
+		case errors.Is(there, syscall.ENAMETOOLONG) && !filepath.IsAbs(of):
+			// No file has a name that long, and the system says so each time: what stands at the place says that (standing).
+		default:
+			s.ask(q)
 		}
 		if !filepath.IsAbs(of) && one.times {
 			s.know(own(kindTimes, of))
@@ -336,6 +374,24 @@ func (s *places) place(one named, name string) {
 			s.know(own(kindNumbers, of))
 		}
 	}
+}
+
+// got adds a question with the answer that the run got.
+func (s *places) got(q question, answer any) {
+	if !s.seen[q] {
+		s.seen[q] = true
+		s.asked = append(s.asked, fact{q, answer})
+	}
+}
+
+// below says whether a name lies below a directory that a process made where nothing was.
+func (s *places) below(name string) bool {
+	for dir := filepath.Dir(name); dir != "/" && dir != "."; dir = filepath.Dir(dir) {
+		if s.made[dir] {
+			return true
+		}
+	}
+	return false
 }
 
 // standing asks what stands at a place and at each one above it within the project, with its rights and with where it leads. For a place

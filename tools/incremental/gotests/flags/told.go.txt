@@ -20,7 +20,8 @@ import (
 // the place of the function's first code, O for a file or directory that was opened, S for one that was only looked at or changed, D for the
 // directory in which the process began, C for one that it went to, H for a program that it started in silence, M for a link that it made, with
 // where that leads, E for a variable, P for a program that it started, T for a file whose time it asked for, U for one of which it asked for all
-// numbers, and W for a name that it gave to a file that was open. Behind B, O, S, D,
+// numbers, W for a name that it gave to a file that was open, A for a name at whose first look it found nothing, and G for one that it made at its
+// first look, where nothing was. Behind B, O, S, D,
 // C, H and M stands the number of the process, because a process and its children can share the file, and a name can mean another file in
 // each. A question mark is a place that nobody here could read. A line's end in a name stands as the byte 0xFF, which no text of UTF-8 has, and X
 // for a name that holds that byte itself. F says that there is no file for what this process ran.
@@ -158,6 +159,25 @@ func legionLay(dir string) bool {
 //
 //go:linkname legionHears
 func legionHears(kind, name string) {
+	legionHeard(kind, name, true)
+}
+
+// legionLook is legionHears for a look whose answer the caller hands to legionGot.
+//
+//go:linkname legionLook
+func legionLook(kind, name string) uintptr {
+	return legionHeard(kind, name, true)
+}
+
+// legionQuiet is legionHears where package os tells of a look before package syscall makes it, which marks it (legionFirst).
+//
+//go:linkname legionQuiet
+func legionQuiet(kind, name string) {
+	legionHeard(kind, name, false)
+}
+
+// legionHeard writes what the process asked for, and where marks says so, marks the look (legionFirst).
+func legionHeard(kind, name string, marks bool) (first uintptr) {
 	if legionAt == 0 || name == "" {
 		return
 	}
@@ -176,6 +196,9 @@ func legionHears(kind, name string) {
 	case "O", "S", "R", "D", "C", "H", "M":
 	default:
 		of = -1
+	}
+	if marks {
+		first = legionFirst(kind, name)
 	}
 	// A name that does not begin at the root means another file once the process has gone to another directory.
 	if (of < 0 || name[0] == '/' && (kind == "O" || kind == "S" || kind == "R")) && legionKnown(legionKey(kind[0], name, 0), true) {
@@ -253,6 +276,57 @@ func legionKnown(key uintptr, keep bool) bool {
 				atomic.Casuintptr(slot, 0, key)
 			}
 			return false
+		}
+	}
+	return false
+}
+
+// legionFirst marks a look at a name that begins at the root. The first look of the process at it gets a number, which it hands to legionGot with
+// what it found. Each later one says that the first was not alone, as another goroutine can have looked at the same time.
+func legionFirst(kind, name string) uintptr {
+	if name[0] != '/' || kind != "O" && kind != "S" && kind != "R" && kind != "C" {
+		return 0
+	}
+	if first := legionKey('*', name, 0); legionClaim(first) {
+		return first
+	}
+	legionClaim(legionKey('!', name, 0))
+	return 0
+}
+
+// legionGot hears what the first look at a name found: nothing, or nothing until the process made it there. It says so only where no other look
+// came since, and after it none can.
+//
+//go:linkname legionGot
+func legionGot(first uintptr, name string, absent, made bool) {
+	if first == 0 || !legionClaim(legionKey('!', name, 0)) {
+		return
+	}
+	if made {
+		legionSay("G", name, legionPid)
+	} else if absent {
+		legionSay("A", name, legionPid)
+	}
+}
+
+// legionClaim keeps a key in the table, and says whether this call kept it. Where the key was there before, or there is no room, it did not.
+func legionClaim(key uintptr) bool {
+	if key == 0 {
+		key = 1
+	}
+	for i := uintptr(0); i < 16; i++ {
+		slot := &legionSeen[(key*0x9e3779b97f4a7c15>>40+i)%uintptr(len(legionSeen))]
+		for {
+			was := atomic.Loaduintptr(slot)
+			if was == key {
+				return false
+			}
+			if was != 0 {
+				break
+			}
+			if atomic.Casuintptr(slot, 0, key) {
+				return true
+			}
 		}
 	}
 	return false
