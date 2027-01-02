@@ -14,9 +14,10 @@ import (
 // launcher told, as a pod's launcher tells it, so that an ended task launch whose reports
 // Dispatch has not answered stays open. A launcher that is not connected in an actor that stands
 // is unknown; once the actor's record is closed, nobody sends what its volume held, so the count
-// is known as none. Before the runtime has read the owner records, an actor it does not know is
-// unknown, and after, known as none. The control is an actor runtime with no UnansweredReports:
-// the runtime is then no runtime.UnansweredReportReader, and the test fails there.
+// is known as none. Before the runtime has read the owner records, as it does at the daemon's
+// start, an actor it does not know is unknown, and after, known as none. The control is an actor
+// runtime with no UnansweredReports: the runtime is then no runtime.UnansweredReportReader, and the
+// test fails there.
 func TestUnansweredReportsReadTheRoleLaunchersToldCount(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -57,6 +58,9 @@ func TestUnansweredReportsReadTheRoleLaunchersToldCount(t *testing.T) {
 
 	owner := g.owner(testIssue)
 	g.rolesConnected(owner.UID)
+	if err := g.r.loadOwners(g.ctx); err != nil {
+		t.Fatal(err)
+	}
 	g.r.dropLinks(owner.UID)
 	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
 		_, connected := g.r.launchers.State(loc.Claim, owner.UID)
@@ -76,9 +80,6 @@ func TestUnansweredReportsReadTheRoleLaunchersToldCount(t *testing.T) {
 	}
 	if count, known := reader.UnansweredReports(loc); count != 0 || !known {
 		t.Errorf("the launcher of an actor whose record is closed = (%d, %t), want known as none", count, known)
-	}
-	if err := g.r.loadOwners(g.ctx); err != nil {
-		t.Fatal(err)
 	}
 	if count, known := reader.UnansweredReports(stranger); count != 0 || !known {
 		t.Errorf("an actor no record names, once the runtime read the records = (%d, %t), want known as none", count, known)
