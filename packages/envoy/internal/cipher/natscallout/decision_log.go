@@ -84,7 +84,7 @@ func (a *answerer) line(req Request, user *jwt.UserClaims, decision Decision, re
 	}
 	line.Answer, line.Unread = signinlog.Yes, unreadOf(decision)
 	line.Name, line.User, line.Account, line.Path = user.Name, req.User, user.Audience, string(decision.Path)
-	if keyed, _ := a.deps.labelsWhereRead(record{"rights", rightsHash(user)}); len(keyed) == 1 {
+	if keyed, _ := a.deps.labelsWhereRead(record{"rights", rightsHash(user)}); len(keyed) == 1 && decision.LabelsUnread == "" {
 		line.Rights = keyed[0]
 	}
 	line.Labels, line.Link, line.List = labelsHash(decision.Labels)
@@ -138,9 +138,9 @@ func labelsHash(labels []string) (hash, link, list string) {
 	var rest []string
 	for _, label := range labels {
 		switch {
-		case strings.HasPrefix(label, "envoy-path:"):
+		case strings.HasPrefix(label, labelPrefix("path")):
 			link = label
-		case strings.HasPrefix(label, "envoy-list:"):
+		case strings.HasPrefix(label, labelPrefix("list")):
 			list = label
 		default:
 			rest = append(rest, label)

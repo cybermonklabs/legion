@@ -26,9 +26,11 @@ func NewLabel(key []byte) (func(kind, id string) string, error) {
 	return func(kind, id string) string {
 		hash := hmac.New(sha256.New, key)
 		hash.Write([]byte(kind + "\x00" + id))
-		return "envoy-" + kind + ":" + hex.EncodeToString(hash.Sum(nil))[:32]
+		return labelPrefix(kind) + hex.EncodeToString(hash.Sum(nil))[:32]
 	}, nil
 }
+
+func labelPrefix(kind string) string { return "envoy-" + kind + ":" }
 
 type record struct{ kind, id string }
 

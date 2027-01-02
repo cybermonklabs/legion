@@ -443,6 +443,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 		return Decision{}, err
 	}
 	if !admitted {
+		if _, whileHeld, err := operatorDecision(entry, user, layout, natsgrant.OperatorPhaseHeld); !whileHeld && err == nil {
+			holdErr = nil
+		}
 		return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(holdErr)
 	}
 	if longest := received.Add(operatorLife); expiry.After(longest) {
