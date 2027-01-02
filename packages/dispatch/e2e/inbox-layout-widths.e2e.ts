@@ -622,7 +622,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       const card = page.locator(`[data-ask-card="${wide}"]`).filter({ visible: true }).first();
       for (const [what, block] of [
         ["the code block", card.locator("pre").first()],
-        ["the table", card.locator("table").first()],
+        ["the table", card.locator("[data-markdown-table-scroll]").first()],
       ] as const) {
         await block.scrollIntoViewIfNeeded();
         expect(
