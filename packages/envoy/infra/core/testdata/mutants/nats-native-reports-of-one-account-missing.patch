@@ -3,8 +3,8 @@
 # must fail: TestAReportNamesWhoMadeTheChange
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -157,6 +157,9 @@
- 	}
+@@ -164,6 +164,9 @@
+ 	n.service(MoveToolAccount, ClientsAccount, natsgrant.CatchupSessionMoveInbox+".>", Response{})
  	n.stream(RoleLeasesAccount, RoleAccount, natsgrant.RoleStorageInbox+".>")
  	for _, account := range nativeStoreAccounts {
 +		if account == RoleLeasesAccount {

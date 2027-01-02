@@ -222,7 +222,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 	}
 	if told != nil {
 		held.heard = r.clock.Now()
-		held.elsewhere = side != Old && (held.elsewhere || side == NotOld && read.noChange())
+		held.elsewhere = side != Old && (held.elsewhere || side == NotOld && (read.noChange() || read.cameBack()))
 	}
 	if held.record || held.elsewhere {
 		r.sessions[sessionID] = held

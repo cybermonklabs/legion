@@ -27,6 +27,7 @@ const (
 
 type nativeSide struct {
 	*world
+	sessionmove.NewSide
 
 	id, before string
 	through    uint64
@@ -47,6 +48,7 @@ type nativeSide struct {
 	noRecord    bool
 	mailbox     string
 	lostOf      uint64
+	setFor      uint64
 	replacer    bool
 	subagents   map[string]uint64
 
@@ -161,7 +163,7 @@ func (n *nativeSide) watch() {
 	record := n.record()
 	serves := n.raw != nil && record.State == native.TransferClosed && record.Change != nil && record.Change.Side == native.SideLegacy && n.Path != string(native.SideNative)
 	if !serves {
-		n.servesFrom, n.consumer = time.Time{}, n.consumer && record.To == native.SideNative
+		n.servesFrom, n.consumer = time.Time{}, n.consumer && record.To != native.SideLegacy
 		return
 	}
 	if !n.servesFrom.IsZero() {
@@ -170,7 +172,9 @@ func (n *nativeSide) watch() {
 		return
 	}
 	n.servesFrom = n.clock.Now()
-	n.servedFrom = append(n.servedFrom, record.Change.Start.Seq)
+	if start := record.Change.Start; start != nil {
+		n.servedFrom = append(n.servedFrom, start.Seq)
+	}
 	if since := n.clock.Now().Sub(record.Change.At); since < n.OldLogins {
 		n.t.Errorf("the old side serves %s after the change, while logins of the native side can live", since)
 	}
@@ -244,7 +248,7 @@ func (n *nativeSide) Session(context.Context, string) (record *sessionmove.Sessi
 		if n.noRecord {
 			return
 		}
-		record = &sessionmove.SessionRecord{MailboxID: n.mailbox, Place: uint64(n.finished), LostOf: n.lostOf, ReplacedNone: !n.replacer}
+		record = &sessionmove.SessionRecord{MailboxID: n.mailbox, Place: uint64(n.finished), LostOf: n.lostOf, SetFor: n.setFor, ReplacedNone: !n.replacer}
 		if n.finished > 0 {
 			record.LogID, record.LogSeq = n.id, n.copies[n.finished-1]
 		}

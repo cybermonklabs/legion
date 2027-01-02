@@ -8,6 +8,7 @@ _WHOLE_MOVES = [
     "TestAMoveTakesThePlaceAndTheTopics",
     "TestAKilledMoveGoesOn",
     "TestASessionGoesOverAndBack",
+    "TestADamagedRecordIsRepaired",
 ]
 
 _OTHER_MOVES = [
@@ -70,6 +71,7 @@ go_test(
         "newside_test.go",
         "old_end_test.go",
         "passed_over_test.go",
+        "repair_test.go",
         "signin_test.go",
         "stand_test.go",
     ],
@@ -101,6 +103,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/mailrules",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

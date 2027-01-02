@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `envoy-admin session repair <session>` makes a session serve again whose record of moves is damaged, missing,
+  says `unknown`, or is behind the sign-in service. The path that the sign-in service names serves the session
+  afterwards, and its agent keeps its conversation. With `--check` it writes nothing.
+
+  `envoy-admin session repair --all` gives each moved session its path and its number back after the sign-in
+  service has lost its database, and repairs every record that needs it once sessions may sign in again.
+
+  - `--operator-token-file` holds the token of the operator's entry at the sign-in service, which alone gives a
+    path a new link.
+  - `--without <session>` sets one session aside, and can stand more than once.
+  - `--old-path-ended` says that the stack has ended the old path.
+
+  The flag `--rewrite-record` of `envoy-admin session move` goes: the repair takes its place.
+  `packages/envoy/deploy/session-move.md` has the steps.
+time: 2027-01-02T06:30:00Z
+custom:
+    Issue: INFRA-8537

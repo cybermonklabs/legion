@@ -3,11 +3,11 @@
 # must fail: TestTheNativeLayoutPasses
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -131,6 +131,7 @@
+@@ -136,6 +136,7 @@
  	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
  	n.right(TopologyAccount, natsgrant.Topology().Publish)
  	n.right(StepDownAccount, natsgrant.StepDown().Publish)
 +	n.service(MailboxesAccount, RoleAccount, native.RoleMailboxPrefix+"*.*.*", Response{})
  	n.right(FanoutAccount, natsgrant.Fanout().Publish)
+ 	n.right(MoveToolAccount, natsgrant.SessionMove().Publish)
  	for _, account := range nativeStoreAccounts {
- 		for _, read := range natsgrant.JSRead().Publish {

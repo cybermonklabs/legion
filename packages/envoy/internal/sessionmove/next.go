@@ -231,6 +231,9 @@ func permitDelete(record native.Transfer, old OldState, topics []string, now tim
 		}
 	}
 	start.Lost = untold(from, old.Told)
+	if len(old.Regained) > 0 {
+		start.Lost = joined(append(start.Lost, native.TransferLoss{Since: from.At})...)
+	}
 	change := *record.Change
 	change.Start = start
 	record.Change, record.Before, record.Request, record.Delete, record.Kept = &change, nil, nil, true, false

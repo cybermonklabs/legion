@@ -27,6 +27,12 @@ func (n *nativeSide) namesAnother() {
 	}
 }
 
+func (n *nativeSide) cannotCount() {
+	n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
+		return native.MoveEndResult{Status: native.MoveEndStatusCounted, Left: &native.MoveEndLeft{}}, nil
+	}
+}
+
 // TestAWayBackThatCannotStartWritesNothing holds each refusal to its text, with and without the dry run, and to no
 // write and no request.
 func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
@@ -44,6 +50,7 @@ func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
 		{name: "the stores cannot be read", set: func(n *nativeSide) { n.storesErr = errStores }, text: onIt + "  stores_unread: the stores of the native side cannot be read: fan-out's store does not answer. To go back all the same, use --without-stores\n"},
 		{name: "the login may not read the stores", set: func(n *nativeSide) { n.storesErr = sessionmove.ErrDenied }, text: onIt + "  no_right: the stores of the native side cannot be read: the hub refused the call. To go back all the same, use --without-stores\n"},
 		{name: "nobody counts what stays behind", set: (*nativeSide).countIsDown, text: onIt + "  count_unread: the read service does not say what stays behind: the read service refused the request: unavailable. To go back all the same, use --without-stores\n"},
+		{name: "the read service answers that it cannot count", set: (*nativeSide).cannotCount, text: onIt + "  count_unread: the read service does not say what stays behind: it cannot count it now. To go back all the same, use --without-stores\n"},
 		{name: "the count is of another last entry", set: (*nativeSide).namesAnother, text: onIt + "  count_unread: the read service does not say what stays behind: it names another last entry than the log does. To go back all the same, use --without-stores\n"},
 		{name: "the session's record is missing", set: func(n *nativeSide) { n.noRecord = true }, text: onIt + "  stores_unread: the stores of the native side cannot be read: the session's record is missing, and copies for it stand. To go back all the same, use --without-stores\n"},
 		{name: "the mailboxes were replaced", set: func(n *nativeSide) { n.mailbox = "box.c1" }, text: onIt + "  stores_unread: the stores of the native side cannot be read: its stores name another state of the log or of the mailboxes than the present one. To go back all the same, use --without-stores\n"},
@@ -53,17 +60,17 @@ func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
 			for i, side := range []native.Side{native.SideLegacy, native.SideNative, native.SideLegacy} {
 				n.Move(strings.Repeat(string("cde"[i]), 32), side)
 			}
-		}, text: "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names change 4 to legacy, and the record change 1 to native\n"},
+		}, text: "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names change 4 to legacy, and the record change 1 to native. envoy-admin session repair gives it a new one\n"},
 		{name: "it has never moved and is on legacy", begun: true, set: func(n *nativeSide) { n.Path = "legacy" }, text: "refused: legacy serves ses_moved. Nothing was written.\n  no_recorded_move: it is on legacy, and no recorded move brought it there\n"},
 		{name: "it has moved back, and has begun anew on native", set: func(n *nativeSide) {
 			n.raw, n.revision, n.Changes = nil, 0, nil
 			n.movedBefore(morning.Add(-oldLogins))
 			n.world.onNative(0)
 		}, text: "refused: the sign-in service says native, the record of ses_moved says legacy. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
-		{name: "it has moved to native, and its record is missing", set: func(n *nativeSide) { n.raw, n.revision = nil, 0 }, text: "refused: the sign-in service says native, the record of ses_moved is missing. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to native, and the record no change\n"},
-		{name: "its record says that nobody can tell the side", set: func(n *nativeSide) { n.store(unknown()) }, text: "refused: the sign-in service says native, the record of ses_moved does not say who serves it. Nothing was written.\n  unknown_record: a recovery wrote that nobody can tell the side. The record waits for the command after a restore\n"},
+		{name: "it has moved to native, and its record is missing", set: func(n *nativeSide) { n.raw, n.revision = nil, 0 }, text: "refused: the sign-in service says native, the record of ses_moved is missing. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to native, and the record no change. envoy-admin session repair gives it a new one\n"},
+		{name: "its record says that nobody can tell the side", set: func(n *nativeSide) { n.store(unknown()) }, text: "refused: the sign-in service says native, the record of ses_moved does not say who serves it. Nothing was written.\n  unknown_record: a recovery wrote that nobody can tell the side. envoy-admin session repair gives it a new one\n"},
 		{name: "a later version wrote its record", set: func(n *nativeSide) { n.damage(fmt.Sprintf(`{"v": %d}`, native.TransferBackVersion+1)) }, text: "refused: the sign-in service says native, the record of ses_moved cannot be read. Nothing was written.\n  " + laterVersion + "\n"},
-		{name: "its record is damaged", set: func(n *nativeSide) { n.damage(fmt.Sprintf(`{"v": %d}`, native.TransferBackVersion)) }, text: "refused: the sign-in service says native, the record of ses_moved cannot be read. Nothing was written.\n  damaged_record: ses_moved has moved: the sign-in service names change 1 to native. The record waits for the command after a restore\n"},
+		{name: "its record is damaged", set: func(n *nativeSide) { n.damage(fmt.Sprintf(`{"v": %d}`, native.TransferBackVersion)) }, text: "refused: the sign-in service says native, the record of ses_moved cannot be read. Nothing was written.\n  damaged_record: the stored record does not decode. envoy-admin session repair gives it a new one\n"},
 	} {
 		for _, check := range []bool{false, true} {
 			n := onNative(t)
@@ -94,7 +101,7 @@ func TestASessionWhoseIDTheOldPathCannotCarryStays(t *testing.T) {
 			n.store(record)
 			var progress strings.Builder
 			mover := n.mover(&progress)
-			mover.Records = recordsOf{records{n.world}, id}
+			mover.Records = recordsOf{records{world: n.world}, id}
 			result := mover.Run(context.Background(), sessionmove.Command{Session: id, To: native.SideLegacy, WithoutStores: without})
 			requireText(t, "the result", result.Text, "refused: native serves "+id+". Nothing was written.\n  "+why+"\n")
 		}
@@ -155,18 +162,21 @@ func TestTheCommandSaysWhatStaysBehindBeforeItWrites(t *testing.T) {
 
 func TestATopicThatLegacyDoesNotBringIsNamed(t *testing.T) {
 	t.Parallel()
-	const says = "topics: legacy does not bring notifications.>, and the agent is told\n"
+	const (
+		says  = "topics: legacy does not bring notifications.>, and the agent is told\n"
+		since = "stays behind: its own unread mail since 2026-03-02T09:17:02Z, as far as it is on topics that it no longer follows\n"
+	)
 	n := onNative(t)
 	n.finished = 4
 	n.states(710, 1, taken, everything)
 	check := n.run(context.Background(), sessionmove.Command{To: native.SideLegacy, Check: true})
-	requireText(t, "the dry run", check.Text, "could go back: native serves ses_moved. Nothing was written.\n  "+says)
+	requireText(t, "the dry run", check.Text, "could go back: native serves ses_moved. Nothing was written.\n  "+says+"  "+since)
 	var progress strings.Builder
 	var said string
 	n.world.before("write the record at "+string(native.TransferStepAsk), func() { said = progress.String() })
 	result := n.mover(&progress).Run(context.Background(), sessionmove.Command{Session: session, To: native.SideLegacy})
-	requireText(t, "the progress at the first write", said, "10:02:11Z          "+says)
-	requireText(t, "the result", result.Text, "handed back: legacy serves ses_moved after 890, change 2\n  "+says)
+	requireText(t, "the progress at the first write", said, "10:02:11Z          "+says+"10:02:11Z          "+since)
+	requireText(t, "the result", result.Text, "handed back: legacy serves ses_moved after 890, change 2\n  "+says+"  "+since)
 	if !strings.Contains(progress.String(), "topics   1 taken along\n") {
 		t.Errorf("the progress is\n%s", progress.String())
 	}
@@ -289,7 +299,7 @@ func TestAnotherRequestForLegacyIsTakenOver(t *testing.T) {
 		raw := ""
 		n.on(n.asks(native.SideLegacy), func() { tc.moves(n); raw = string(n.raw) })
 		out := n.goBack()
-		says := "  record_disagrees: the sign-in service refused the change to legacy and names " + tc.text + ", and the record change 1 to native\n"
+		says := "  record_disagrees: the sign-in service refused the change to legacy and names " + tc.text + ", and the record change 1 to native. envoy-admin session repair gives it a new one\n"
 		if out.Code != sessionmove.ExitOpen || !strings.Contains(out.Text, says) || string(n.raw) != raw {
 			t.Errorf("%s: it ended with %d and\n%sThe record is\n%s", tc.name, out.Code, out.Text, n.raw)
 		}

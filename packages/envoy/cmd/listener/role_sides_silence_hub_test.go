@@ -212,6 +212,10 @@ func (h *leaderlessHub) loseTheMetaLeader(t *testing.T) {
 	for _, member := range h.others {
 		h.Servers[member].Stop(t)
 	}
+	testwait.Until(t, "the last server to lead the hub no longer", func() (int, bool) {
+		leader := h.MetaLeader()
+		return leader, leader < 0
+	})
 }
 
 func TestARealHubWithoutAMetaLeaderStopsNoRole(t *testing.T) {

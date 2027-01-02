@@ -99,12 +99,29 @@ func (s *Hub) Fanout(t testing.TB) {
 	})
 }
 
-// SessionRecords serves the read service's bucket, which takes the three servers of StartThree.
+// SessionRecords serves the read service's bucket, with as many copies as the log has.
 func (s *Hub) SessionRecords(t testing.TB) {
 	t.Helper()
+	log, err := s.JS.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
 	config := *topology.SessionRecords().Stream
-	config.MaxBytes = -1
+	config.MaxBytes, config.Replicas = -1, log.Config.Replicas
 	s.newStore(t, config)
+}
+
+// KeepsLists has the log take the lists of sessions, as it does once the new path is offered.
+func (s *Hub) KeepsLists(t testing.TB) {
+	t.Helper()
+	log, err := s.JS.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Config.Subjects = append(log.Config.Subjects, native.SessionListPrefix+"*")
+	if _, err := s.JS.UpdateStream(&log.Config); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (s *Hub) newStore(t testing.TB, config nats.StreamConfig) {

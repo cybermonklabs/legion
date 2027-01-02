@@ -3,8 +3,8 @@
 # must fail: TestAnUnknownStoreStopsTheNativeLayout/a-publish
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -281,7 +281,7 @@
- var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), natsgrant.LoginSubject)
+@@ -304,7 +304,7 @@
+ var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), natsgrant.LoginSubject, natsgrant.CatchupMoveEnds)
  
  func todaysSubjects(stores []nativeStore) []string {
 -	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects()}

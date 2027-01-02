@@ -447,9 +447,9 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 // the address, the query or the body of the request is judged, so its caller learns nothing of them.
 // A token whose check reached no verdict because its issuer could not be read is no refusal: 503
 // issuer_unavailable with Retry-After. A token of a pod or an account that the operator has ended is
-// 403 service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the class spends its source address's
-// DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
-// the change it makes is recorded under, and whether it is the operator.
+// 403 service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the
+// class spends its source address's DefaultSessionPathLimit bucket first (authenticate). The handler is
+// given the caller's account, which the change it makes is recorded under, and whether it is the operator.
 func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
 	return routeHandler{auth: authSessionMove, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.path)

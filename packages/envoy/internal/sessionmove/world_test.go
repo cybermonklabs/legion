@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,7 @@ type world struct {
 	topics            []string
 	lanes             map[string]sessionmove.Lane
 	placeErr, listErr error
+	lookErr           error
 	changing          bool
 	misses            int
 	permitted         time.Time
@@ -125,6 +127,10 @@ func (w *world) newID() string {
 	w.idsHanded++
 	return fmt.Sprintf("%032x", w.idsHanded)
 }
+
+var timeOfDay = regexp.MustCompile(`\d\d:\d\d:\d\dZ`)
+
+func withoutTimes(progress string) string { return timeOfDay.ReplaceAllString(progress, "TIME") }
 
 func (w *world) before(name string, do func()) {
 	if w.befores == nil {
@@ -244,7 +250,27 @@ func (w *world) Change(_ context.Context, _ string, request sessionmove.Request)
 	return answer, err
 }
 
-type records struct{ *world }
+type operator struct {
+	*world
+	sessionmove.Operator
+}
+
+func (o operator) Read(ctx context.Context, id string) (sessionmove.Path, error) {
+	return o.world.Read(ctx, id)
+}
+
+func (o operator) NewLink(_ context.Context, _ string, path native.Side, after string) (link string, err error) {
+	lost := o.call("ask for a new link", func() { link, err = o.Fence(path, after) })
+	if lost != nil {
+		return "", lost
+	}
+	return link, err
+}
+
+type records struct {
+	*world
+	sessionmove.Records
+}
 
 func (r records) Read(_ context.Context, _ string) (entry sessionmove.Entry, err error) {
 	lost := r.call("read the record", func() {
@@ -313,8 +339,8 @@ func (o oldSide) Look(_ context.Context, _ string) (state sessionmove.OldState, 
 			state.Lost = native.FloorUnknownConsumerMissing
 		}
 	})
-	if lost != nil {
-		return sessionmove.OldState{}, lost
+	if err = cmp.Or(lost, o.lookErr); err != nil {
+		return sessionmove.OldState{}, err
 	}
 	return state, nil
 }
@@ -338,10 +364,20 @@ type output struct {
 }
 
 func (w *world) mover(progress *strings.Builder) sessionmove.Mover {
-	return sessionmove.Mover{Records: records{w}, OldSide: oldSide{w}, NewSide: w.newSide, SignIn: w, Clock: w.clock, NewID: w.newID, Progress: progress}
+	return sessionmove.Mover{Records: records{world: w}, OldSide: oldSide{w}, NewSide: w.newSide, SignIn: w, Operator: operator{world: w}, Clock: w.clock, NewID: w.newID, Progress: progress}
 }
 
-func (w *world) run(ctx context.Context, command sessionmove.Command) (out output) {
+func (w *world) run(ctx context.Context, command sessionmove.Command) output {
+	command.Session = session
+	return w.runs(func(m sessionmove.Mover) sessionmove.Result { return m.Run(ctx, command) })
+}
+
+func (w *world) repairs(ctx context.Context, command sessionmove.Repair) output {
+	command.Session = session
+	return w.runs(func(m sessionmove.Mover) sessionmove.Result { return m.Repair(ctx, command) })
+}
+
+func (w *world) runs(do func(sessionmove.Mover) sessionmove.Result) (out output) {
 	var progress strings.Builder
 	defer func() {
 		out.progress = progress.String()
@@ -352,7 +388,6 @@ func (w *world) run(ctx context.Context, command sessionmove.Command) (out outpu
 			out.died = true
 		}
 	}()
-	command.Session = session
-	out.Result = w.mover(&progress).Run(ctx, command)
+	out.Result = do(w.mover(&progress))
 	return out
 }

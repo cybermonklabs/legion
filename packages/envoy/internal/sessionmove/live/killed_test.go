@@ -20,9 +20,17 @@ import (
 
 func (m *mover) killedAtWrite(t *testing.T, at func(number int, record native.Transfer) bool, after bool, args ...string) {
 	t.Helper()
+	m.actionKilledAtWrite(t, "move", at, after, append([]string{"--to", "native"}, args...)...)
+}
+
+func (m *mover) actionKilledAtWrite(t *testing.T, action string, at func(number int, record native.Transfer) bool, after bool, args ...string) {
+	t.Helper()
 	number, killed := 0, make(chan struct{})
 	server, _, _ := strings.Cut(m.servers, ",")
 	relay := testnats.StartPublishRewriteRelayOn(t, server, recordSubject+m.ID, func(data []byte) ([]byte, error) {
+		if len(data) == 0 {
+			return data, nil
+		}
 		number++
 		record, err := native.DecodeTransfer(data)
 		if err != nil || !at(number, record) {
@@ -38,7 +46,7 @@ func (m *mover) killedAtWrite(t *testing.T, at func(number int, record native.Tr
 	})
 	straight := m.servers
 	m.servers = relay.URL()
-	run := m.start(t, args...)
+	run := m.starts(t, action, args...)
 	testwait.Receive(t, "the command to be killed at its write", killed)
 	if result, _ := run.end(t); result != "" {
 		t.Errorf("the killed command said\n%s", result)

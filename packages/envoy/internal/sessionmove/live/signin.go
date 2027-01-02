@@ -24,16 +24,30 @@ import (
 const (
 	signInWait    = 30 * time.Second
 	longestAnswer = 1 << 20
+
+	connectionsKept = 64
 )
 
 // NewSignIn is the sign-in service at base, which takes the token that reader gives. Each request
 // reads the token anew, since a move lasts longer than one.
 func NewSignIn(base string, reader natscred.TokenReader) (sessionmove.SignIn, error) {
+	return newSignIn(base, reader)
+}
+
+// NewOperator is the sign-in service at base for the operator, whose token reader gives.
+func NewOperator(base string, reader natscred.TokenReader) (sessionmove.Operator, error) {
+	return newSignIn(base, reader)
+}
+
+func newSignIn(base string, reader natscred.TokenReader) (*signIn, error) {
 	parsed, err := url.Parse(base)
 	if err != nil || !cipherclient.TrustedBrokerURL(base) || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, errors.New("the sign-in service's URL must be https, or http on a loopback host, with no credential and no query")
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = connectionsKept
 	return &signIn{base: strings.TrimRight(base, "/"), token: reader, client: &http.Client{
+		Transport:     transport,
 		Timeout:       signInWait,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
@@ -81,7 +95,7 @@ func (s *signIn) Read(ctx context.Context, sessionID string) (sessionmove.Path, 
 		Offered  *bool            `json:"offered"`
 		Changes  []recordedChange `json:"changes"`
 	}
-	if err := s.ask(ctx, http.MethodGet, sessionID, nil, &answer); err != nil {
+	if err := s.ask(ctx, http.MethodGet, pathOf(sessionID), nil, &answer); err != nil {
 		return sessionmove.Path{}, err
 	}
 	if !isPath(answer.Path) || answer.Link != "" && !native.ValidLink(answer.Link) || answer.Offered == nil || answer.Changes == nil {
@@ -114,7 +128,7 @@ func (s *signIn) Change(ctx context.Context, sessionID string, request sessionmo
 		Change *changeAnswer `json:"change"`
 		Ended  *bool         `json:"from_path_ended"`
 	}
-	if err := s.ask(ctx, http.MethodPut, sessionID, map[string]string{
+	if err := s.ask(ctx, http.MethodPut, pathOf(sessionID), map[string]string{
 		"transfer": request.TransferID, "from": string(from), "to": string(request.To), "after": request.After,
 	}, &answer); err != nil {
 		return sessionmove.Answer{}, err
@@ -129,7 +143,68 @@ func (s *signIn) Change(ctx context.Context, sessionID string, request sessionmo
 	return sessionmove.Answer{Path: answer.Path, Change: change}, nil
 }
 
-func (s *signIn) ask(ctx context.Context, method, sessionID string, body map[string]string, answer any) error {
+func (s *signIn) NewLink(ctx context.Context, sessionID string, path native.Side, after string) (string, error) {
+	var answer struct {
+		Path string `json:"path"`
+		Link string `json:"link"`
+	}
+	if err := s.ask(ctx, http.MethodPut, pathOf(sessionID), map[string]string{"from": "any", "to": string(path), "after": after}, &answer); err != nil {
+		return "", err
+	}
+	if answer.Path != string(path) || !native.ValidLink(answer.Link) || answer.Link == after {
+		return "", &sessionmove.Unanswered{Err: errors.New("its answer names no new link")}
+	}
+	return answer.Link, nil
+}
+
+func (s *signIn) Restore(ctx context.Context, sessionID string, request sessionmove.Restore) error {
+	body := struct {
+		From     string      `json:"from"`
+		To       native.Side `json:"to"`
+		Transfer string      `json:"transfer,omitempty"`
+		Place    uint64      `json:"place,omitempty"`
+	}{"any", request.To, request.TransferID, request.Place}
+	return s.ask(ctx, http.MethodPut, pathOf(sessionID), body, &struct{}{})
+}
+
+func (s *signIn) Changed(ctx context.Context, after string) (page []sessionmove.ChangedPath, next string, err error) {
+	query := url.Values{"changed_since": {time.Unix(0, 0).UTC().Format(time.RFC3339)}}
+	if after != "" {
+		query.Set("after", after)
+	}
+	var answer struct {
+		Changes []struct {
+			Session string        `json:"session"`
+			Path    string        `json:"path"`
+			Change  *changeAnswer `json:"change"`
+			Ended   *bool         `json:"from_path_ended"`
+		} `json:"changes"`
+		Next string `json:"next"`
+	}
+	if err := s.ask(ctx, http.MethodGet, "/v1/nats/sessions?"+query.Encode(), nil, &answer); err != nil {
+		return nil, "", err
+	}
+	if answer.Changes == nil || after != "" && answer.Next == after {
+		return nil, "", &sessionmove.Unanswered{Err: errors.New("its answer is no page of changed paths")}
+	}
+	for _, row := range answer.Changes {
+		if !isPath(row.Path) || row.Change == nil || row.Session == "" {
+			return nil, "", &sessionmove.Unanswered{Err: errors.New("its answer names a session without its change")}
+		}
+		change, err := recordedChange{*row.Change, row.Ended}.read()
+		if err != nil {
+			return nil, "", &sessionmove.Unanswered{Err: err}
+		}
+		page = append(page, sessionmove.ChangedPath{Session: row.Session, Path: sessionmove.Path{Path: row.Path, Changes: []sessionmove.Change{change}}})
+	}
+	return page, answer.Next, nil
+}
+
+func pathOf(sessionID string) string {
+	return "/v1/nats/sessions/" + url.PathEscape(sessionID) + "/path"
+}
+
+func (s *signIn) ask(ctx context.Context, method, path string, body, answer any) error {
 	unanswered := func(err error) error { return &sessionmove.Unanswered{Err: err} }
 	token, err := s.token.Read()
 	if err != nil {
@@ -143,7 +218,7 @@ func (s *signIn) ask(ctx context.Context, method, sessionID string, body map[str
 		}
 		sent = bytes.NewReader(raw)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, s.base+"/v1/nats/sessions/"+url.PathEscape(sessionID)+"/path", sent)
+	request, err := http.NewRequestWithContext(ctx, method, s.base+path, sent)
 	if err != nil {
 		return unanswered(errors.New("the request could not be made"))
 	}
@@ -192,6 +267,7 @@ func refusal(response *http.Response, raw []byte) error {
 	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError {
 		again, _ := serverwait.Read(response.Header, time.Now())
 		return &sessionmove.Unanswered{
+			Code:   code,
 			Closed: response.StatusCode == http.StatusServiceUnavailable,
 			Again:  again,
 			Err:    fmt.Errorf("it answered %s", code),

@@ -167,13 +167,13 @@ func TestAnEndSpeaksFromTheStoredRecord(t *testing.T) {
 			})
 		}, "taken over: run " + hex("3") + " has ended move " + hex("4") + ". The record says that native serves ses_moved.\n"},
 		{"the record is gone", whileOpen(func(w *world) { w.raw, w.revision = nil, 0 }),
-			"not known: the record of ses_moved is missing, so a move can be open.\n  record_gone: the record was there and is gone. That is damage in the store: recover the store first\n  The sign-in service says native." + again},
+			"not known: the record of ses_moved is missing, so a move can be open.\n  record_gone: the record was there and is gone. That is damage in the store. envoy-admin session repair gives it a new one\n  The sign-in service says native." + again},
 		{"the record is damaged", whileOpen(func(w *world) { w.damage("{") }),
-			"not known: the record of ses_moved cannot be read, so a move can be open.\n  damaged_record: the stored record does not decode\n  The sign-in service says native." + again},
+			"not known: the record of ses_moved cannot be read, so a move can be open.\n  damaged_record: the stored record does not decode. envoy-admin session repair gives it a new one\n  The sign-in service says native." + again},
 		{"a later version of the command has taken the record over", whileOpen(func(w *world) { w.damage(fmt.Sprintf(`{"v": %d}`, native.TransferBackVersion+1)) }),
 			"not known: the record of ses_moved cannot be read, so a move can be open.\n  " + laterVersion + "\n  The sign-in service says native.\n"},
 		{"the record says unknown", whileOpen(func(w *world) { w.store(unknown()) }),
-			"not known: the record of ses_moved does not say who serves it, so a move can be open.\n  unknown_record: a recovery wrote that nobody can tell the side. The record waits for the command after a restore\n  The sign-in service says native." + again},
+			"not known: the record of ses_moved does not say who serves it, so a move can be open.\n  unknown_record: a recovery wrote that nobody can tell the side. envoy-admin session repair gives it a new one\n  The sign-in service says native." + again},
 		{"the login loses its right while the record cannot be read", func(w *world, _ func()) {
 			w.refusesFrom(w.step(native.TransferStepLogins), "not_operator")
 			w.on(w.step(native.TransferStepLogins), func() { w.unreadable = errDown })
@@ -188,17 +188,6 @@ func TestAnEndSpeaksFromTheStoredRecord(t *testing.T) {
 			t.Errorf("%s: the exit code is %d", tc.name, out.Code)
 		}
 	}
-}
-
-func TestAWriteOfADamagedRecordThatHasNoAnswerIsNotKnown(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t)
-	w.Offered, w.unwritten = false, errDown
-	w.damage("{")
-	ctx, stop := context.WithCancel(context.Background())
-	w.on(func() bool { return w.clock.Now().After(morning.Add(time.Minute)) }, stop)
-	out := w.run(ctx, sessionmove.Command{Rewrite: true})
-	requireText(t, "the rewrite", out.Text, "not known: the record of ses_moved cannot be read, so a move can be open.\n  damaged_record: the stored record does not decode\n  The sign-in service says legacy. Run the same command again: it says whether a move is open.\n")
 }
 
 func TestARunWaitsUntilTheEndOfTheLogIsKnown(t *testing.T) {
