@@ -8,9 +8,9 @@ import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymap } from "../features/shell/keymap";
+import { useKeymap } from "../hooks/keymap";
 import { causedByReader } from "./focus-place";
+import { KeymapProvider } from "./KeymapProvider";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 afterEach(cleanup);
@@ -926,7 +926,6 @@ test("a single pick's trigger is named for its list and then for what it shows",
         Issue: CORE-1
       </MultiSelect>
       <MultiSelect
-        chevron={false}
         emptyMessage="Nothing here."
         label="Repository"
         mode="single"
@@ -935,7 +934,7 @@ test("a single pick's trigger is named for its list and then for what it shows",
         open={false}
         options={["acme/widgets"]}
         searchLabel="Search repositories"
-        triggerClassName="flex"
+        triggerLook="bare"
         value="acme/widgets"
       >
         <span aria-hidden="true">acme/widgets</span>
@@ -1489,16 +1488,18 @@ test.each([
 });
 
 test.each(["Alt", "Control", "Meta"])(
-  "an arrow with %s walks the rows of the open list as the arrow alone does",
+  "an arrow or Enter with %s is left to the text box of the open list",
   async (modifier) => {
     const user = userEvent.setup();
     const view = render(<SingleHost initial="docs" options={["api", "docs", "frontend"]} />);
     try {
       await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
-      await user.keyboard(`{${modifier}>}{ArrowDown}{/${modifier}}`);
+      for (const key of ["ArrowDown", "ArrowUp", "Enter"]) {
+        await user.keyboard(`{${modifier}>}{${key}}{/${modifier}}`);
+        openedAsClicked("docs");
+      }
+      await user.keyboard("{ArrowDown}");
       openedAsClicked("frontend");
-      await user.keyboard(`{${modifier}>}{ArrowUp}{/${modifier}}`);
-      openedAsClicked("docs");
     } finally {
       view.unmount();
     }

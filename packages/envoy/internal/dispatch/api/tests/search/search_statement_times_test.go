@@ -143,7 +143,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	t.Run("each on its own", func(t *testing.T) {
 		var walks, exacts, candidates int
 		w.served.Hooks.MeaningArmsInline = true
-		w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+		w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 			switch core.MeaningItemSeenKindForTest(&seen) {
 			case searchkit.MeaningWalkItemForTest:
 				walks++
@@ -183,7 +183,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 
 	t.Run("the arms off", func(t *testing.T) {
 		parts.armed.Store(false)
-		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
+		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = core.MeaningVectorArmsOff
 		wantNames = []string{"bm25_read", "statement_page", "statement_count", "statement"}
 		search(t)
 
@@ -247,7 +247,7 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 			request, leave := context.WithCancel(t.Context())
 			defer leave()
 			var once sync.Once
-			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 				if core.MeaningItemSeenRoleForTest(&seen) != searchkit.MeaningConn0ForTest {
 					once.Do(func() {
 						ahead.move(held)

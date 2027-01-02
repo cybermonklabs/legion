@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,10 +59,6 @@ type fixedMessageCase struct {
 	variant string
 	want    string
 	name    string
-}
-
-func fixedMessageRoutes() []core.ApiRouteForTest {
-	return core.RoutesAndEntries(api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{})))
 }
 
 func fixedMessageCodeName(code apicode.Code) string { return cmp.Or(code.Name(), code.V1Name()) }
@@ -204,7 +200,7 @@ func TestEachFixedMessageHasARefusalRow(t *testing.T) {
 	if err := json.Unmarshal(data, &rows); err != nil {
 		t.Fatal(err)
 	}
-	routes := fixedMessageRoutes()
+	routes := core.RoutesAndEntries(apptest.Table(false))
 	mismatches, unanswered := fixedMessageCensus(rows, routes, fixedMessageTables())
 	for _, line := range unanswered {
 		t.Log(line)
@@ -321,6 +317,7 @@ var brokerFixedWords = map[apicode.Code]string{
 	apicode.ScopeNotConsentable:       `the scope "settings" is not consentable; a Dispatch sign-in may approve only person, p0, issue-create`,
 	apicode.ScopesOnDenial:            "a denial takes no scopes",
 	apicode.ScopesRequired:            "a Dispatch sign-in approval requires scopes",
+	apicode.ServiceEnded:              "the operator has ended the pod or the account of this caller's token",
 	apicode.ServiceLogsInWithToken:    "a service logs in with its own projected Kubernetes ServiceAccount token at POST /v1/launcher-credentials/token, never through a code a person approves",
 	apicode.SigninIDInput:             "sign-in ids are UUIDs",
 	apicode.StateInput:                `state is "pending" or "expired", and is repeated to list both`,
@@ -379,7 +376,7 @@ func calledRoute(patterns []string, called string) bool {
 
 func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	routes := fixedMessageRoutes()
+	routes := core.RoutesAndEntries(apptest.Table(false))
 	for _, route := range routes {
 		if relaysTheBroker(route) && !slices.ContainsFunc(brokerRelayRequests, func(request brokerRelayRequest) bool { return request.route == route.Method+" "+route.Pattern }) {
 			t.Errorf("brokerRelayRequests holds no request of %s %s, which relays the secrets broker", route.Method, route.Pattern)
@@ -388,6 +385,7 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *stor
 	broker := apitest.NewRefusingBroker(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		IdentityTestOptions: testserver.IdentityTestOptions{AgentSecretsURL: broker.Server.URL}, Clock: clocktest.New(refusalFixtureTime), Store: database,
+		Register: apptest.RegisterModules,
 	})
 	table := fixedMessageTables()[0]
 	cases, _ := fixedMessageCases(routes, table)
@@ -444,8 +442,8 @@ var keptUpstreamWords = map[apicode.Code]string{
 
 func apiKeptUpstreamRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(refusalFixtureTime), Store: database})
-	cases, _ := fixedMessageCases(fixedMessageRoutes(), fixedMessageTables()[1])
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(refusalFixtureTime), Store: database, Register: apptest.RegisterModules})
+	cases, _ := fixedMessageCases(core.RoutesAndEntries(apptest.Table(false)), fixedMessageTables()[1])
 	for _, c := range cases {
 		words, request := keptUpstreamWords[c.code], keptUpstreamRequests[c.version]
 		if words == "" {

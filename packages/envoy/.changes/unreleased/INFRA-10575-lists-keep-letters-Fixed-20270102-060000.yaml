@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a document, a page goes on taking letters after a numbered item comes first in a bullet list. Enter or a deleted paragraph above a numbered list no longer moves what another person types in another paragraph at the same moment. Where another person deletes or moves the block, the picture or the text that you have selected, your next letter no longer replaces another one.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10575

@@ -9,12 +9,14 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import * as loader from "../../components/panel-parts-loader";
 import { resetPanelParts } from "../../components/panel-parts-store";
 import * as rum from "../../lib/rum";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { issue } from "../margin/margin-fixture";
+import { AppDialog } from "../shell/AppDialog";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover } from "./DefinePopover";
 
@@ -202,6 +204,24 @@ test("a scroll of the page moves the popover with the words while they are in vi
   act(() => {
     window.dispatchEvent(new Event("scroll"));
   });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("a dialog that opens by a key closes the popover", async () => {
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  const onClose = mock(() => {});
+  renderPopover({ onClose });
+  expect(await screen.findByText("A timed claim on a shard.")).toBeVisible();
+  expect(onClose).not.toHaveBeenCalled();
+  render(
+    <KeymapProvider>
+      <AppDialog label="New message" onClose={() => {}}>
+        <button type="button">Send</button>
+      </AppDialog>
+    </KeymapProvider>
+  );
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 

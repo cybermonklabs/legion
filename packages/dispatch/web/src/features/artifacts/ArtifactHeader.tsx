@@ -1,10 +1,9 @@
-import { Button, COMPACT_SECONDARY } from "@legion/design/ui";
+import type { Artifact, Version } from "@legion/contracts";
+import { Button, ButtonLink } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { versionsNewestFirst } from "../../api/artifact-version";
-import type { Artifact, Version } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { CopyButton } from "../../components/CopyButton";
 import { CONTROL, controlIn } from "../../components/control-names";
@@ -12,6 +11,7 @@ import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MoreMenu } from "../../components/MoreMenu";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -31,7 +31,6 @@ import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   CLOSED_ISSUE_DELETE_REFUSAL,
   CLOSED_ISSUE_NAME_VERSION_REFUSAL,
@@ -192,7 +191,6 @@ export function ArtifactHeader({
         onClick={heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion).onClick}
         pending={toolbar.isNamingVersion}
         {...refusedFor(isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined)}
-        variant="secondary-compact"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name version"}
       </Button>
@@ -200,7 +198,7 @@ export function ArtifactHeader({
 
   const diffToggle =
     comparison !== undefined || version === undefined ? null : (
-      <Button onClick={() => onShowDiffChange?.(!showDiff)} variant="secondary-compact">
+      <Button onClick={() => onShowDiffChange?.(!showDiff)}>
         {showDiff ? "Show version" : "Diff vs current"}
       </Button>
     );
@@ -414,19 +412,16 @@ export function ArtifactHeader({
             {inMenu || comparison === undefined ? null : (
               <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
                 {downloadUrl === undefined ? null : (
-                  <a
-                    className={COMPACT_SECONDARY}
+                  <ButtonLink
                     download=""
                     href={downloadUrl}
                     title={`Download version ${shownVersion?.number}`}
                   >
                     Download
-                  </a>
+                  </ButtonLink>
                 )}
                 {comparisonAction === undefined ? null : (
-                  <Button onClick={comparisonAction.onPress} variant="secondary-compact">
-                    {comparisonAction.label}
-                  </Button>
+                  <Button onClick={comparisonAction.onPress}>{comparisonAction.label}</Button>
                 )}
               </div>
             )}

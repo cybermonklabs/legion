@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The key fill rests for at least a third of a batch's time, where it rested for at least the whole of it. So a `duty` in
+  `key_fill_control` takes effect up to 0.75, where 0.5 was the most before. At 0.75 a migration beside the fill can wait
+  a few seconds for its key, because it gets the key only while the fill rests.
+time: 2027-01-02T03:10:00Z
+custom:
+  Issue: INFRA-10019

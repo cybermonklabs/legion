@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-
+import type { IssueAskRow, IssueSummary } from "@legion/contracts";
 import type { Result } from "../../web/src/api/paths";
-import type { IssueAskRow, IssueSummary } from "../../web/src/api/types";
 import type { Endpoint } from "./endpoint";
 import { issueEndpoints } from "./endpoints/issues";
 import { changeIssueState, isIssueClosed, issueState } from "./issue-state";
@@ -76,6 +75,148 @@ function mark(running: Fake, key: string, body: unknown) {
 function patchIssue(running: Fake, key: string, body: unknown) {
   return call(running, "PATCH", `/api/v1/issues/${key}`, { body });
 }
+
+function documentPanelFake(): Fake {
+  const scenario = shellScenario();
+  return fake(scenario.endpoints, {
+    ...scenario.world,
+    issues: [
+      ...scenario.world.issues,
+      {
+        key: "CORE-40",
+        project: "CORE",
+        spec: {
+          id: "019a2c02-0000-7000-8000-0000000000aa",
+          text: "# Readable sync log",
+        },
+        title: "Readable sync log",
+      },
+      { key: "CORE-41", project: "CORE", title: "Issue without a document" },
+    ],
+  });
+}
+
+const CHECK_IN_QUERY = "?include=check_in&exclude=artifacts";
+
+test.each([
+  ["CORE-12", "Lease handover", "019a2c01-0000-7000-8000-00000000d012"],
+  ["CORE-40", "Readable sync log", "019a2c02-0000-7000-8000-0000000000aa"],
+])("the issue check-in read for %s returns null", async (key, title, spec) => {
+  const running = documentPanelFake();
+  const read = await call(running, "GET", `/api/v2/issues/${key}${CHECK_IN_QUERY}`);
+
+  expect(read.status).toBe(200);
+  expect(read.body).toMatchObject({ check_in: null, key, primary_artifact_id: spec, title });
+  expect(read.body).not.toHaveProperty("artifacts");
+  expect(read.body).not.toHaveProperty("check_in_reminders");
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+});
+
+test("the issue check-in read leaves unsupported forms in the fake report", async () => {
+  const { running } = shell();
+  const path = `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&unsupported_check_in_probe=1`;
+  const unsupported = await call(running, "GET", path);
+  expect(unsupported.status).toBe(501);
+  expect(unsupported.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  const diagnostic = `GET ${path}: unmodelled query: unsupported_check_in_probe`;
+  expect(unsupported.body).toHaveProperty("error", diagnostic);
+
+  const unsupportedPaths = [
+    "/api/v2/issues/CORE-12?include=check_in",
+    "/api/v2/issues/CORE-12?include=check_in_reminders&exclude=artifacts",
+    `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&include=check_in`,
+    `/api/v2/issues/CORE-40${CHECK_IN_QUERY}`,
+  ];
+  for (const unsupportedPath of unsupportedPaths) {
+    const read = await call(running, "GET", unsupportedPath);
+    expect(read.status).toBe(501);
+    expect(read.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  }
+  const measured = await report(running);
+  expect(measured.checked).toBe(0);
+  expect(measured.offContract).toEqual([]);
+  expect(measured.unanswered).toHaveLength(5);
+  expect(measured.unanswered).toContain(diagnostic);
+  for (const unsupportedPath of unsupportedPaths) {
+    expect(measured.unanswered.some((entry) => entry.startsWith(`GET ${unsupportedPath}: `))).toBe(
+      true
+    );
+  }
+});
+
+test("the issue document panel lists the visible Spec of each known issue", async () => {
+  const running = documentPanelFake();
+  for (const key of ["CORE-12", "CORE-40"]) {
+    const path = `/api/v1/issues/${key}/artifacts`;
+    const detail = await readIssue(running, key);
+    const artifacts = detail.artifacts ?? [];
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]).toMatchObject({
+      id: detail.primary_artifact_id,
+      name: "spec.md",
+      ref_key: `${key}/spec`,
+      version_count: 1,
+    });
+    expect(await call(running, "GET", `${path}?versions=latest`)).toEqual({
+      body: artifacts,
+      status: 200,
+    });
+    const allVersions = artifacts.map(({ version_count: _count, ...spec }) => spec);
+    expect(await call(running, "GET", `${path}?include_deleted=false`)).toEqual({
+      body: allVersions,
+      status: 200,
+    });
+  }
+  expect(await call(running, "GET", "/api/v1/issues/CORE-41/artifacts")).toEqual({
+    body: [],
+    status: 200,
+  });
+  expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
+});
+
+test("the issue document panel reads reference counts and reports deliberately unserved reads", async () => {
+  const running = documentPanelFake();
+  for (const key of ["CORE-12", "CORE-40"]) {
+    const path = `/api/v1/issues/${key}/references`;
+    for (const query of ["counts=only&versions=latest", "counts=only"]) {
+      expect(await call(running, "GET", `${path}?${query}`)).toEqual({
+        body: { referenced_by_count: 0, references_count: 0, truncated: false },
+        status: 200,
+      });
+    }
+  }
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+
+  const unserved = [
+    "/api/v1/issues/CORE-999999/artifacts?versions=latest",
+    "/api/v1/issues/CORE-999999/references?counts=only&versions=latest",
+    "/api/v1/issues/CORE-12/references?direction=in&versions=latest",
+  ];
+  for (const path of unserved) {
+    const response = await call(running, "GET", path);
+    expect(response.status).toBe(501);
+    expect(response.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  }
+  const { unanswered } = await report(running);
+  expect(unanswered.map((entry) => entry.split(": ", 1)[0])).toEqual(
+    unserved.map((path) => `GET ${path}`)
+  );
+});
+
+test("the issue document panel refuses invalid list and count query values", async () => {
+  const running = documentPanelFake();
+  for (const path of [
+    "/api/v1/issues/CORE-12/artifacts?versions=all",
+    "/api/v1/issues/CORE-12/artifacts?include_deleted=maybe",
+    "/api/v1/issues/CORE-12/references?counts=only&versions=all&versions=latest",
+    "/api/v1/issues/CORE-12/references?counts=only&direction=in",
+  ]) {
+    const response = await call(running, "GET", path);
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({ code: "INVALID_QUERY" });
+  }
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+});
 
 test("a known issue without a thread has empty comment lists and an empty activity page", async () => {
   const scenario = shellScenario();
@@ -233,6 +374,55 @@ test("the issue read answers the page's query from the world's state, and Close 
   expect(await report(running)).toEqual({ checked: 6, offContract: [], unanswered: [] });
 });
 
+test("the stock issue read serves the count-free query without the document and version projections", async () => {
+  const { running } = shell();
+  const path = "/api/v1/issues/CORE-12";
+  const read = await call(running, "GET", `${path}?referenced_by_count=none`);
+
+  expect(read.status).toBe(200);
+  expect(read.body).toMatchObject({
+    key: "CORE-12",
+    primary_artifact_id: "019a2c01-0000-7000-8000-00000000d012",
+    referenced_by_count: null,
+    artifacts: [
+      {
+        id: "019a2c01-0000-7000-8000-00000000d012",
+        versions: [{ number: 1 }],
+      },
+    ],
+  });
+  expect(read.body).not.toHaveProperty("artifact_count");
+  const issue = read.body as Result<"/api/v1/issues/{key}", "get">;
+  expect(issue.artifacts?.[0]).not.toHaveProperty("version_count");
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+});
+
+test("the count-free issue read reports missing fixtures and unsupported queries", async () => {
+  const { running } = shell();
+  const requests = [
+    ["/api/v1/issues/CORE-999999?referenced_by_count=none", "issue absent from the fixture"],
+    [
+      "/api/v1/issues/CORE-12?referenced_by_count=none&artifacts=documents",
+      "expected referenced_by_count=none alone or with artifacts=documents and versions=latest",
+    ],
+    [
+      "/api/v1/issues/CORE-12?referenced_by_count=none&unsupported=1",
+      "unmodelled query: unsupported",
+    ],
+  ] as const;
+  for (const [path, reason] of requests) {
+    expect(await call(running, "GET", path)).toEqual({
+      body: { code: "FAKE_UNANSWERED", error: `GET ${path}: ${reason}` },
+      status: 501,
+    });
+  }
+  expect(await report(running)).toEqual({
+    checked: 0,
+    offContract: [],
+    unanswered: requests.map(([path, reason]) => `GET ${path}: ${reason}`),
+  });
+});
+
 test("the status write is refused as Dispatch refuses a blank status and one outside the lifecycle, and leaves other fields unmodelled", async () => {
   const { running } = shell();
 
@@ -260,7 +450,7 @@ test("the status write is refused as Dispatch refuses a blank status and one out
     unanswered: [
       "PATCH /api/v1/issues/CORE-12: unmodelled issue field: title",
       "PATCH /api/v1/issues/CORE-12: expected status as a string",
-      "GET /api/v1/issues/CORE-12: expected artifacts=documents, versions=latest and referenced_by_count=none",
+      "GET /api/v1/issues/CORE-12: expected referenced_by_count=none alone or with artifacts=documents and versions=latest",
     ],
   });
 });
@@ -615,6 +805,118 @@ test("the asks read lists an issue's questions oldest first, each last reply as 
   expect(await report(running)).toEqual({ checked: 9, offContract: [], unanswered: [] });
 });
 
+const LEASE_ASK = "019a2c01-0000-7000-8000-000000000101";
+const LEASE_DETAIL = `/api/v1/asks/${LEASE_ASK}`;
+const LEASE_REPLIES = "/api/v1/issues/CORE-12/comments";
+
+async function leaseReplies(running: Fake, login: string) {
+  const response = await call(running, "GET", LEASE_DETAIL, { login });
+  expect(response.status).toBe(200);
+  const detail = response.body as Result<"/api/v1/asks/{id}", "get">;
+  expect(detail.ask).toMatchObject({ id: LEASE_ASK, issue_key: "CORE-12", state: "answered" });
+  if (!Array.isArray(detail.replies)) throw new Error("the fixture ask returned no reply list");
+  return detail.replies;
+}
+
+async function postLeaseReply(running: Fake, login: string, body: string) {
+  const write = await call(running, "POST", LEASE_REPLIES, {
+    login,
+    body: { ask_id: LEASE_ASK, body },
+  });
+  expect(write.status).toBe(201);
+  const saved = write.body as Result<"/api/v1/issues/{key}/comments", "post">;
+  expect(saved).toMatchObject({ author: { id: login, kind: "user" }, body });
+  return saved;
+}
+
+test("the installed reply refuses an ask block without storing it and accepts a fenced example", async () => {
+  const { running } = shell();
+  const before = await leaseReplies(running, "alice");
+  const block = ":::ask\nShip now?\n:::";
+  const refused = await call(running, "POST", LEASE_REPLIES, {
+    body: { ask_id: LEASE_ASK, body: `This must stay unsaved.\n\n${block}` },
+    key: "native-ask-block",
+  });
+  expect(refused.status).toBe(400);
+  expect(refused.body).toMatchObject({ code: "DECISION_BLOCK_IN_BODY" });
+  expect(await leaseReplies(running, "alice")).toEqual(before);
+
+  const example = `Example only.\n\n~~~markdown\n${block}\n~~~`;
+  const saved = await postLeaseReply(running, "alice", example);
+  expect((await leaseReplies(running, "alice")).at(-1)).toMatchObject({
+    id: saved.id,
+    body: example,
+  });
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test.each([
+  ["an ask followed by a setext underline", ":::ask\nShip now?\n:::\n---"],
+  ["an ask with a quoted brace", ':::ask{title="x}y"}\nShip now?\n:::'],
+  ["an ask with a nested label", ":::ask[a [b] c]\nShip now?\n:::"],
+  ["an ask with an escaped label", ":::ask[a \\] b]\nShip now?\n:::"],
+])("the installed reply refuses %s without storing it", async (_description, body) => {
+  const { running } = shell();
+  const before = await leaseReplies(running, "alice");
+  const refused = await call(running, "POST", LEASE_REPLIES, {
+    body: { ask_id: LEASE_ASK, body },
+  });
+  expect(refused.status).toBe(400);
+  expect(refused.body).toMatchObject({ code: "DECISION_BLOCK_IN_BODY" });
+  expect(await leaseReplies(running, "alice")).toEqual(before);
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test.each([
+  ["an indented continuation", "Example:\n    :::ask\n    Ship now?\n    :::"],
+  ["a malformed attribute", ":::ask{a=}\nShip now?\n:::"],
+])("the installed reply saves %s as text", async (_description, body) => {
+  const { running } = shell();
+  const saved = await postLeaseReply(running, "alice", body);
+  expect((await leaseReplies(running, "alice")).at(-1)).toMatchObject({ id: saved.id, body });
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test("the installed reply is visible to another reader of the same ask", async () => {
+  const { running } = shell();
+  const before = await leaseReplies(running, "bob");
+  const saved = await postLeaseReply(running, "alice", "A reply for the next reader.");
+  const after = await leaseReplies(running, "bob");
+  expect(after.slice(0, -1)).toEqual(before);
+  expect(after.at(-1)).toMatchObject({ id: saved.id, body: saved.body, author: saved.author });
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test("the installed reply does not reach a separate fake started with the same world", async () => {
+  const scenario = shellScenario();
+  const first = fake(scenario.endpoints, scenario.world);
+  const second = fake(scenario.endpoints, scenario.world);
+  const before = await leaseReplies(second, "alice");
+  const saved = await postLeaseReply(first, "alice", "A reply for the first fake only.");
+  expect((await leaseReplies(first, "alice")).at(-1)).toMatchObject({ id: saved.id });
+  expect(await leaseReplies(second, "alice")).toEqual(before);
+  expect(await leaseReplies(second, "bob")).toEqual(before);
+});
+
+test("the installed reply gives each reader the saved author and time in last_reply", async () => {
+  const { running } = shell();
+  const saved = await postLeaseReply(running, "alice", "The newest reply.");
+  for (const login of ["alice", "bob"]) {
+    for (const suffix of ["", "?state=answered"]) {
+      const response = await call(running, "GET", `/api/v1/issues/CORE-12/asks${suffix}`, {
+        login,
+      });
+      expect(response.status).toBe(200);
+      const rows = response.body as IssueAskRow[];
+      expect(rows.find((ask) => ask.id === LEASE_ASK)?.last_reply).toEqual({
+        author: saved.author,
+        created_at: saved.created_at,
+      });
+    }
+  }
+  expect((await report(running)).offContract).toEqual([]);
+});
+
 test("the asks read refuses a state, a document and include_issue_open as Dispatch refuses them, in its order", async () => {
   const running = twoQuestions();
   const path = "/api/v1/issues/CORE-21/asks?";
@@ -686,7 +988,7 @@ test("Close issue withdraws the open questions in every read of them, and Reopen
   expect((await report(running)).offContract).toEqual([]);
 });
 
-test("the Threads tab's reads answer an issue with no events, messages or handoffs, and refuse as Dispatch refuses", async () => {
+test("the Threads tab's reads answer an issue with no events or handoffs, and refuse as Dispatch refuses", async () => {
   const { running } = shell();
   const ask = "019a2c01-0000-7000-8000-000000000101";
   const get = (path: string) => call(running, "GET", path);
@@ -695,7 +997,7 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
     status: 400,
   });
   const events = "/api/v1/issues/CORE-12/events";
-  const messages = "/api/v1/issues/CORE-12/messages";
+  const comments = "/api/v1/issues/CORE-12/comments";
 
   for (const query of [
     "?after=0&limit=1",
@@ -723,35 +1025,40 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
   expect(await get(`${events}?after=1&order=desc`)).toEqual(
     invalid("after cannot be combined with before or order=desc")
   );
-  expect(await get(`${messages}?person=in&limit=20&order=activity`)).toEqual({
+  expect(await get(`${comments}?person=in&limit=20&order=activity`)).toEqual({
     body: { before: null, remaining: 0, threads: [] },
     status: 200,
   });
-  expect(await get(messages)).toEqual({ body: [], status: 200 });
-  expect(await get(`${messages}?limit=20`)).toEqual(
+  expect(await get(`${comments}?limit=20`)).toEqual(
     invalid("limit must be absent without order=activity; with it, one integer from 1 to 100")
   );
-  expect(await get(`${messages}?person=in`)).toEqual(
+  expect(await get(`${comments}?person=in`)).toEqual(
     invalid("person must be absent without order=activity; with it, one value: in or none")
   );
-  expect(await get(`${messages}?order=newest`)).toEqual(invalid("order must be activity"));
-  expect(await get(`${messages}?order=activity&order=activity`)).toEqual(
+  expect(await get(`${comments}?before=x`)).toEqual(
+    invalid(
+      "before must be absent without order=activity; with it, one position: a UTC timestamp with " +
+        "six fractional digits and Z, a comma, and a lower-case UUID"
+    )
+  );
+  expect(await get(`${comments}?order=newest`)).toEqual(invalid("order must be activity"));
+  expect(await get(`${comments}?order=activity&order=activity`)).toEqual(
     invalid("order must be activity")
   );
-  expect(await get(`${messages}?order=activity&limit=101`)).toEqual(
+  expect(await get(`${comments}?order=activity&limit=101`)).toEqual(
     invalid("limit must be one integer from 1 to 100")
   );
-  expect(await get(`${messages}?order=activity&person=out`)).toEqual(
+  expect(await get(`${comments}?order=activity&person=out`)).toEqual(
     invalid("person must be one value: in or none")
   );
-  expect(await get(`${messages}/${ask}`)).toEqual({
+  expect(await get(`/api/v1/comments/${ask}`)).toEqual({
     body: { code: "NOT_FOUND", error: "not found" },
     status: 404,
   });
-  expect(await get(`${messages}/7430fab`)).toEqual(
+  expect(await get("/api/v1/comments/7430fab")).toEqual(
     invalid(
-      "message id must be a whole uuid or a unique prefix of 8 characters or more",
-      "MESSAGE_ID_INPUT"
+      "comment id must be a whole uuid or a unique prefix of 8 characters or more",
+      "COMMENT_ID_INPUT"
     )
   );
   for (const spelled of [
@@ -773,16 +1080,15 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
   }
   for (const path of [
     `${events}?ids=1`,
-    `${messages}?before=x`,
-    `${messages}/019a2c01`,
+    "/api/v1/comments/019a2c01",
     "/api/v1/issues/CORE-404/events?limit=1&order=desc",
-    "/api/v1/issues/CORE-404/messages",
+    "/api/v1/issues/CORE-404/comments",
   ]) {
     expect((await get(path)).status).toBe(501);
   }
   const seen = await report(running);
   expect(seen.offContract).toEqual([]);
-  expect(seen.unanswered).toHaveLength(5);
+  expect(seen.unanswered).toHaveLength(4);
 });
 
 test("Close issue and Reopen append their events, with each withdrawn or restored question first, and the events read pages them as Dispatch does", async () => {
@@ -979,6 +1285,78 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
     });
   }
   expect(await report(running)).toEqual({ checked: 24, offContract: [], unanswered: [] });
+});
+
+test("the Decisions tab reads the stock lease question and its saved selection", async () => {
+  const { running, world: held } = shell();
+  const question = "The lease handover passed its checks. Ship it to the merge queue now?";
+  const ref = `dispatch://CORE-12/ask/${LEASE_ASK}`;
+  const path = "/api/v1/issues/CORE-12/decisions";
+  const read = await call(running, "GET", path);
+  expect(read.status).toBe(200);
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+
+  changeIssueState(held, "CORE-12", { conversationNodes: true });
+  const switched = await call(running, "GET", path);
+  expect(switched.status).toBe(501);
+  expect(switched.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  expect((await report(running)).unanswered).toHaveLength(1);
+
+  expect(read).toMatchObject({
+    body: {
+      decisions: [{ asks: [LEASE_ASK], kind: "person", ref, text: question }],
+      document: null,
+      entries: [
+        {
+          answer_state: "answered",
+          answered_by: "alice",
+          document: null,
+          node: { id: LEASE_ASK, kind: "ask" },
+          question,
+          ref,
+          selected: ["Ship"],
+          state: "live",
+        },
+      ],
+      open_questions: [],
+    },
+    status: 200,
+  });
+});
+
+test("full Decisions keeps issue questions separate from Spec marks and refuses unsupported reads", async () => {
+  const running = twoQuestions();
+  const path = "/api/v1/issues/CORE-21/decisions";
+  expect(await call(running, "GET", path)).toMatchObject({
+    body: {
+      decisions: [{ asks: ["q-answered"], kind: "person" }],
+      document: null,
+      entries: [
+        { answer_state: "open", node: { id: "q-open", kind: "ask" }, question: "Open?" },
+        {
+          answer_state: "answered",
+          node: { id: "q-answered", kind: "ask" },
+          question: "Answered?",
+          selected: ["Yes"],
+        },
+      ],
+      open_questions: [],
+    },
+    status: 200,
+  });
+  expect(await call(running, "GET", `${path}?view=spec-marks`)).toEqual({
+    body: { decisions: [], document: null, entries: [], open_questions: [] },
+    status: 200,
+  });
+  for (const unsupported of [`${path}?limit=1`, "/api/v1/issues/CORE-404/decisions"]) {
+    expect(await call(running, "GET", unsupported)).toMatchObject({
+      body: { code: "FAKE_UNANSWERED" },
+      status: 501,
+    });
+  }
+  const seen = await report(running);
+  expect(seen.offContract).toEqual([]);
+  expect(seen.unanswered).toHaveLength(2);
 });
 
 test("the Dashboard and Spec tab reads leave unanswered what the world does not hold", async () => {

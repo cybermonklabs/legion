@@ -1,6 +1,8 @@
 package agentrun_test
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -266,7 +268,7 @@ func TestAWorkerHearsOfItsRefusedWaitBeforeItIsAsked(t *testing.T) {
 	}
 }
 
-func TestAWaitThatDispatchRefusesAfterTheQuestionBringsNoSecondOne(t *testing.T) {
+func TestAWaitThatTheNextTurnEndedBringsNoPromptAfterTheQuestion(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var r *rig
@@ -279,7 +281,7 @@ func TestAWaitThatDispatchRefusesAfterTheQuestionBringsNoSecondOne(t *testing.T)
 		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport)
 		r.daemon.dispatchAway(false)
 		pass(time.Hour)
-		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport, "Dispatch refused a wait that you declared")
+		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport)
 	})
 }
 
@@ -587,10 +589,11 @@ func TestATaskThatAWorkerHearsOfInAProgramThatDiesIsNotForgotten(t *testing.T) {
 func TestATaskThatAWorkerHearsOfDuringAnotherOneIsNotForgotten(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
+		const notice = "A task waits for you."
 		next := journal.Launch{Issue: "LEG-7", Attempt: "a2", Number: 1}
 		var r *rig
-		heard := make(chan struct{})
-		r = worker(t, does(func() { r.startTask(firstLaunch); <-heard; r.save(report()) }),
+		finish := make(chan struct{})
+		r = worker(t, does(func() { r.startTask(firstLaunch); <-finish; r.save(report()) }),
 			does(func() {
 				r.startTask(journal.Launch{Issue: "LEG-7", Task: "check", Attempt: "a2", Number: 1, BindingID: "b2"})
 			}))
@@ -599,23 +602,31 @@ func TestATaskThatAWorkerHearsOfDuringAnotherOneIsNotForgotten(t *testing.T) {
 		r.launch()
 		many := r.view("write")
 		r.turn("m1", "Do m1.").next()
-		pass(time.Second)
-		var got legionacp.SteeringResult
-		many.call(&got, legionacp.MethodSteering, written(many, "d-1", "A task waits for you.", waiting(next)))
-		if got.Outcome != legionacp.OutcomeInjected {
-			t.Fatalf("the message got %+v, want it in the turn", got)
+		synctest.Wait()
+		many.asked++
+		many.send(map[string]any{"id": many.asked, "method": legionacp.MethodSteering, "params": written(many, "d-1", notice, waiting(next))})
+		synctest.Wait()
+
+		var steered []string
+		for _, request := range r.agent.Requests() {
+			if request.Method == legionacp.MethodSteering {
+				steered = append(steered, request.Text())
+			}
 		}
-		close(heard)
+		wantPrompts(t, r, "Do m1.")
+		if !slices.Equal(steered, []string{notice}) {
+			t.Errorf("the adapter got %q while its turn was running, want the task notice once", steered)
+		}
+		many.ended(fmt.Sprint(many.asked), `{"outcome":"injected"}`)
+		close(finish)
+
 		pass(time.Minute)
 		wantPrompts(t, r, "Do m1.", asksStart)
 		next.Task, next.BindingID = "check", "b2"
 		wantSilent(t, r, next)
-		var worked []string
-		for _, launch := range r.daemon.ends()[1].Launches {
-			worked = append(worked, launch.BindingID)
-		}
-		if !slices.Equal(worked, []string{"b2"}) {
-			t.Errorf("the turn that started the second task worked on %q", worked)
+		ends := r.daemon.ends()
+		if len(ends) != 2 || len(ends[1].Launches) != 1 || ends[1].Launches[0].BindingID != "b2" {
+			t.Fatalf("the daemon recorded %+v, want the second turn to start only the launch with binding b2", ends)
 		}
 	})
 }
@@ -698,6 +709,78 @@ func TestATaskThatAWorkerHearsOfAtTheVeryEndOfItsTurnIsNotForgotten(t *testing.T
 		wantPrompts(t, r, "Do m1.", asksStart)
 		wantSilent(t, r, told)
 	})
+}
+
+// The daemon says that a launch waits for the worker once Envoy took its notice, which the worker's own Envoy plugin can
+// give it past the runner. The runner asks about that launch as it asks about one whose notice it gave the worker itself:
+// once, after a turn that the worker ends by itself without its start, and the next such turn names it as silent.
+func TestAWorkerIsAskedOnceAboutATaskThatTheDaemonSaysWaits(t *testing.T) {
+	t.Parallel()
+	next := journal.Launch{Issue: "LEG-7", Task: "check", Attempt: "a2", Number: 1, BindingID: "b2"}
+	startsNext := func(r *rig) {
+		r.startTask(next)
+		done := report()
+		done.Attempt, done.BindingID = next.Attempt, next.BindingID
+		r.save(done)
+	}
+	for name, tc := range map[string]struct {
+		idle    bool
+		session string
+		turn    func(r *rig)
+		asked   bool
+	}{
+		"it ends its turn without a start": {turn: func(r *rig) { r.save(report()) }, asked: true},
+		"it starts it in that turn":        {turn: func(r *rig) { r.save(report()); startsNext(r) }},
+		"a wait of its own task is open": {turn: func(r *rig) {
+			r.save(waitUntil(firstLaunch, time.Now().Add(time.Hour)))
+		}},
+		"it hears of it between turns and starts it": {idle: true, turn: startsNext},
+		"the word names another session":             {session: "another", turn: func(r *rig) { r.save(report()) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var r *rig
+				told := make(chan struct{})
+				steps := []step{does(func() { r.startTask(firstLaunch); <-told; tc.turn(r) })}
+				if tc.idle {
+					steps = []step{does(func() { r.startTask(firstLaunch); r.save(report()) }), does(func() { tc.turn(r) })}
+				}
+				r = worker(t, steps...)
+				r.daemon.receipt = accepted
+				r.launch()
+				r.turn("m1", "Do m1.").next()
+				if tc.idle {
+					pass(time.Minute)
+				} else {
+					synctest.Wait()
+				}
+				err := r.daemon.orders().TaskWaits(cmp.Or(tc.session, r.opened), next)
+				if wantErr := tc.session != ""; (err != nil) != wantErr || wantErr && !errors.Is(err, agentrun.ErrStale) {
+					t.Errorf("the word that the task waits got %v, want ErrStale only for another session", err)
+				}
+				close(told)
+				if tc.idle {
+					r.says("m2")
+					wantPrompts(t, r, "Do m1.", "Do m2.")
+					wantSilent(t, r)
+					return
+				}
+				pass(time.Minute)
+				if !tc.asked {
+					wantPrompts(t, r, "Do m1.")
+					wantSilent(t, r)
+					return
+				}
+				wantPrompts(t, r, "Do m1.", asksStart)
+				wantSilent(t, r, next)
+				r.says("m2")
+				r.says("m3")
+				wantPrompts(t, r, "Do m1.", asksStart, "Do m2.", "Do m3.")
+				wantSilent(t, r, next)
+			})
+		})
+	}
 }
 
 func TestAWorkerThatWasStartedAnewIsAskedOnceToStartItsTask(t *testing.T) {

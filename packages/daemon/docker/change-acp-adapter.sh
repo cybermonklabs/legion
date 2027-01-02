@@ -24,6 +24,8 @@ if [ -f "$claude" ]; then
     change "$claude" 'const promptUuid = randomUUID()' "const promptUuid = $id ?? randomUUID()"
     change "$claude" 'const steeredUuid = randomUUID()' "const steeredUuid = $id ?? randomUUID()"
     change "$claude" 'sessionRead: subagentForm(' "$key: true, sessionRead: subagentForm("
+    # Each client can take a message back, not only JetBrains' AIR.
+    change "$claude" '    supportsAirRewind() {' '    supportsAirRewind() { return true;'
     # A stop drops the steered messages of the active turn. Before the first word of the model the turn is not active yet,
     # and Claude Code would carry them out after the stop.
     change "$claude" 'abandoned.push(turn.promptUuid);' 'abandoned.push(turn.promptUuid); for (const uuid of turn.steeredEchoes ?? []) { this.trackOrphanCommand(session, uuid, "pending"); abandoned.push(uuid); }'
@@ -34,6 +36,7 @@ elif [ -f "$codex" ]; then
     # The adapter builds the parameters of a steering request anew, and drops each other key of _meta.
     change "$codex" '_meta: { steering: { idleBehavior } }' '_meta: { ...meta3, steering: { idleBehavior } }'
     change "$codex" '[SESSION_READ_META_KEY]: sessionReadCapability(),' "$key: true, [SESSION_READ_META_KEY]: sessionReadCapability(),"
+    change "$codex" 'this.peer.supportsRewind = clientSupportsAirCapability(params.clientCapabilities, AIR_SESSION_REWIND_KEY);' 'this.peer.supportsRewind = true;'
     notice "$codex"
 else
     echo "change-acp-adapter: no adapter in $1" >&2

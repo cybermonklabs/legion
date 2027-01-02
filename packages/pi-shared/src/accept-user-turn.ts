@@ -119,7 +119,6 @@ const refusalGivesNoTurn: Readonly<Record<string, true>> = {
   ACCEPT_STALE: true,
   ACCEPT_SUPERSEDED: true,
   ACCEPT_WRITTEN_BY_AGENT: true,
-  COMMENT_HAS_NO_OWNER: true,
 };
 
 function givesNoTurn(error: unknown, requestIsNew: boolean): boolean {

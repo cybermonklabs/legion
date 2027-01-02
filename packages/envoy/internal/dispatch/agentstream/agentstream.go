@@ -27,14 +27,17 @@ type Source interface {
 	Subscribe(sessionID string, deliver func(Frame)) (stop func(), err error)
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	History(ctx context.Context, sessionID, before string) (Frame, error)
-	Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error)
+	Interrupt(send, reply context.Context, sessionID, turnID, writer string) (Frame, error)
 	Watch(sessionID string) error
 	Disconnected(sessionID string) <-chan struct{}
 }
 
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
 
-var ErrNoAnswer = errors.New("agent stream: no interrupt answer before the deadline")
+// ErrConnecting: the request ended while the session was still being connected to.
+var ErrConnecting = errors.New("agent stream: still connecting to the session")
+
+var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
 
 func ValidTurnID(turnID string) bool {
 	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
@@ -192,7 +195,7 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 	}
 }
 
-func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error) {
+func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID, _ string) (Frame, error) {
 	body, err := interruptOrder(turnID)
 	if err != nil {
 		return nil, err

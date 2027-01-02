@@ -54,32 +54,23 @@ func (p WorkflowPeople) ForRecipient(person, session, issueRoleRoute string, arc
 	return p
 }
 
-const workflowNotices = `
+var workflowNotices = `
 	select id, kind, recipient, session, attempt, source_id, event_id, event_seq, owed_at, state, thread_version, addressee, kept_for_role
 	from (
-		select m.id::text id, 'message' kind, m.target recipient, d.session_id session, d.attempt,
-		       m.id::text source_id, i.event_id, i.event_seq, d.created_at owed_at, d.state, null::bigint thread_version,
+		select c.id::text id, 'comment' kind, d.target recipient, coalesce(d.session_id, '') session, d.attempt,
+		       c.id::text source_id, i.event_id, i.event_seq, d.created_at owed_at, d.state, null::bigint thread_version,
 		       coalesce(i.addressee, '') addressee, i.state is not distinct from '` + model.IntentKept + `' kept_for_role
-		from messages m
-		cross join lateral (
-			select * from message_deliveries d where d.message_id = m.id order by attempt desc limit 1
-		) d
-		left join delivery_intents i on i.post_kind = (case when m.broadcast_id is null then 'message' else 'broadcast' end)
-		  and i.post_id = m.id and i.target = m.target and i.attempt = d.attempt
-		where m.issue_key = $1 and m.target is not null and m.deleted_at is null
-		  and d.withdrawn_at is null and d.accepted_at is null and d.reply_id is null
-		  and (d.state in ('pending', 'queued') or (d.state = 'sent' and d.delivery = 'btw'))
-		union all
-		select c.id::text, 'comment', d.target, coalesce(d.session_id, ''), d.attempt,
-		       c.id::text, i.event_id, i.event_seq, d.created_at, d.state, null::bigint, coalesce(i.addressee, ''),
-		       i.state is not distinct from '` + model.IntentKept + `'
 		from comments c
 		cross join lateral (
 			select distinct on (target) * from comment_deliveries d where d.comment_id = c.id order by target, attempt desc
 		) d
-		left join delivery_intents i on i.post_kind = 'comment' and i.post_id = c.id and i.target = d.target and i.attempt = d.attempt
+		left join lateral (
+			select intent.event_id, intent.event_seq, intent.addressee, intent.state
+			from delivery_intents intent where ` + model.IntentAttemptSQL("intent", "d") + `
+			order by intent.created_at, intent.id limit 1
+		) i on true
 		where c.issue_key = $1 and c.deleted_at is null
-		  and d.reply_id is null
+		  and d.withdrawn_at is null and d.accepted_at is null and d.reply_id is null
 		  and (d.state in ('pending', 'queued') or (d.state = 'sent' and d.delivery = 'btw'))
 		union all
 		select u.thread_id::text, 'thread', 'user:' || u.login, '', 0, coalesce(u.last_reply_id, u.thread_id)::text,

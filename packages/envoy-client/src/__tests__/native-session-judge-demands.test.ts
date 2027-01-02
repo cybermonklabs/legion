@@ -6,7 +6,7 @@ const signin = "follows: an owed sign-in waits for an unrelated save";
 const mailbox = "calls: disagreeing first-page and live mailboxes have no fresh unnumbered read";
 const reach = "calls: a new reading omits the highest dropped copy from reach";
 
-test("a changed sign-in with no restored topic owes another list without a host save", () => {
+test("a changed sign-in with a saved list and no restored topic owes another list without a host save", () => {
   const b = new Bench();
   b.host = { ...b.host, at: atOf({ ...list, list_seq: 0n }) };
   b.judge.connects();

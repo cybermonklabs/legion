@@ -70,7 +70,7 @@ func itemOf(i *boxItem) *SessionItem {
 		return &SessionItem{Gap: &SessionGap{Gap: *i.gap, FollowsSlept: i.slept}}
 	case i.fault != nil:
 		return &SessionItem{Unreadable: &UnreadableSessionMessage{
-			MessageID: i.key, NewerFormat: i.fault.reason.Kind == native.RefuseKindNewerFormat, Format: i.fault.format,
+			MessageID: i.key, NewerFormat: i.fault.reason.Kind == native.RefuseKindNewerFormat, Format: i.fault.format, Mail: *i.copy,
 		}}
 	}
 	envelope, _ := listenerwire.DecodeEnvelope([]byte(i.copy.Body))

@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -34,7 +34,7 @@ func ciResultRoleRefused(result *displaymodel.CheckResult) bool {
 	return result.CIAbsent && (result.Role == "" || result.Role == workflowstore.RoleAcceptance)
 }
 
-func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string][]displaymodel.CheckResult) error {
+func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[string][]displaymodel.CheckResult) error {
 	_, atCut := asof.CutFrom(ctx)
 	var plans map[string]ciAttesterPlan
 	for _, block := range slices.Sorted(maps.Keys(results)) {
@@ -138,7 +138,7 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 	return nil
 }
 
-func ciPlanRoleTypes(ctx context.Context, q core.Queryer, doc workflowstore.PlanDocument) (map[string]string, error) {
+func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.PlanDocument) (map[string]string, error) {
 	stored, err := versions.Text(ctx, q, doc.ArtifactID, doc.Version)
 	if err != nil {
 		return nil, fmt.Errorf("read the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)

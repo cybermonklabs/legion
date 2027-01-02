@@ -5,7 +5,6 @@ import { api } from "../../api/client";
 export interface PinReads {
   readonly asks: Mock<typeof api.listIssueAsks>;
   readonly comments: Mock<typeof api.listComments>;
-  readonly messages: Mock<typeof api.listIssueMessages>;
 }
 
 export interface DetailsReads {
@@ -29,7 +28,6 @@ export function emptyDetailsReads(): DetailsReads {
   const pinReads: PinReads = {
     asks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
     comments: spyOn(api, "listComments").mockResolvedValue([]),
-    messages: spyOn(api, "listIssueMessages").mockResolvedValue([]),
   };
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // A request for new work on a closed root starts one next change of that root, at each door that
@@ -43,6 +44,7 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 		under      string
 		reads      []string
 		pending    bool
+		replay     bool
 		historical *record.CheckOutcome
 	}{
 		{name: "a person's todo", merged: true, reads: []string{live}},
@@ -54,11 +56,11 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 		{name: "the startup snapshot with a production check that found a defect", merged: true, reads: []string{boot, live}, historical: new(record.CheckDefect)},
 		{name: "the startup snapshot of the controller's todo", controller: true, merged: true, reads: []string{boot}},
 		{name: "admission carries a pending request", merged: true, pending: true, reads: []string{live, boot}},
-		{name: "a person's todo read by its event and then at the daemon's start", merged: true, reads: []string{live, boot}},
+		{name: "a person's todo read by its event and then at the daemon's start", merged: true, reads: []string{live, boot}, replay: true},
 		{name: "the controller's todo read at the daemon's start and then by its event", controller: true, merged: true, reads: []string{boot, live}},
 		{name: "a person's todo on a merged child of a running parent", under: "running", merged: true, reads: []string{live}},
 		{name: "the controller's rerun of a merged child of a running parent replayed by its echo and on boot",
-			under: "running", controller: true, merged: true, reads: []string{live, live, boot}},
+			under: "running", controller: true, merged: true, reads: []string{live, live, boot}, replay: true},
 		{name: "a person's todo on a merged child whose open parent is in backlog", under: "backlog", merged: true, reads: []string{live}},
 		{name: "the controller's todo on a merged child whose open parent is in backlog", under: "backlog", controller: true, merged: true, reads: []string{live}},
 		{name: "a person's todo on a legacy child already handed over as a root", under: "legacy root", merged: true, reads: []string{boot, live}},
@@ -199,13 +201,45 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 			}
 
 			firstRead := time.Now().Truncate(time.Microsecond)
-			for _, read := range tc.reads {
+			var original record.Defect
+			for n, read := range tc.reads {
 				hint := intake.IssueHint{Issue: key, Revision: todo.Seq, Reload: true}
 				if read == live {
 					hint = intake.IssueHint{Issue: key, Revision: todo.Seq, Event: todo.ID, Kind: todo.Type, Lifecycle: true}
 				}
 				if err := r.queue.reconcile(t.Context(), hint); err != nil {
 					t.Fatalf("the issue worker could not take %s of the todo on %s: %v", read, key, err)
+				}
+				if !tc.replay {
+					continue
+				}
+				got := r.issue(key)
+				requests, _ := r.requestsAndGate(key)
+				if got.NextChanges != 1 || got.Generation != 4 || len(requests) != 1 {
+					t.Fatalf("after read %d (%s), %s has generation %d, %d changes and %d requests; want one change and one request at generation 4",
+						n+1, read, key, got.Generation, got.NextChanges, len(requests))
+				}
+				if n == 0 {
+					original = requests[0]
+				} else if requests[0].ID != original.ID {
+					t.Fatalf("read %d (%s) replaced request %d with %d", n+1, read, original.ID, requests[0].ID)
+				}
+			}
+			if tc.replay {
+				// Retry the same transition after the delivery guard, as a caller recovering an already applied request might.
+				if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := r.engine.StartRequestedChange(ctx, tx, key, workflow.Request{
+						Requester: original.Role, Text: original.Text, Person: original.Person,
+					}, workflow.ChangePlace{})
+					return err
+				}); err != nil {
+					t.Fatalf("reapply the recorded request: %v", err)
+				}
+				got := r.issue(key)
+				requests, _ := r.requestsAndGate(key)
+				if got.NextChanges != 1 || got.Generation != 4 || len(requests) != 1 || requests[0].ID != original.ID {
+					t.Fatalf("after retrying request %d, %s has generation %d, %d changes and requests %+v; want the same change and request",
+						original.ID, key, got.Generation, got.NextChanges, requests)
 				}
 			}
 
