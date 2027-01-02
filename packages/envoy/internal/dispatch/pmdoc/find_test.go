@@ -125,6 +125,54 @@ func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
 			quote:    "See <https://example.com>",
 			want:     Range{From: 1, To: 24},
 		},
+		{
+			name:     "escaped underscore",
+			markdown: "The foo\\_bar flag.\n",
+			quote:    `foo\_bar`,
+			want:     Range{From: 5, To: 12},
+		},
+		{
+			name:     "escaped bracket",
+			markdown: "\\[x] marks a done item.\n",
+			quote:    `\[x] marks`,
+			want:     Range{From: 1, To: 10},
+		},
+		{
+			name:     "escaped list marker",
+			markdown: "1\\. July is first.\n",
+			quote:    `1\. July`,
+			want:     Range{From: 1, To: 8},
+		},
+		{
+			name:     "escaped backslash",
+			markdown: "Open C:\\\\dir now.\n",
+			quote:    `C:\\dir`,
+			want:     Range{From: 6, To: 12},
+		},
+		{
+			name:     "hard line break",
+			markdown: "First line\\\nsecond line.\n",
+			quote:    "First line\\\nsecond",
+			want:     Range{From: 1, To: 18},
+		},
+		{
+			name:     "hard line break sent with a carriage return",
+			markdown: "First line\\\nsecond line.\n",
+			quote:    "First line\\\r\nsecond",
+			want:     Range{From: 1, To: 18},
+		},
+		{
+			name:     "escaped underscore inside bold text",
+			markdown: "The **foo\\_bar** flag.\n",
+			quote:    `foo\_bar`,
+			want:     Range{From: 5, To: 12},
+		},
+		{
+			name:     "escaped underscore in a heading quoted with its marker",
+			markdown: "# foo\\_bar flag\n\nThe foo\\_bar flag.\n",
+			quote:    `# foo\_bar flag`,
+			want:     Range{From: 1, To: 13},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -153,6 +201,7 @@ func TestFindQuoteDoesNotStripLiteralMarkdownCharacters(t *testing.T) {
 		{name: "intraword underscore", markdown: "snakecase\n", quote: "snake_case"},
 		{name: "URL underscore", markdown: "https://x/ab\n", quote: "https://x/a_b"},
 		{name: "code block", markdown: "```text\ncode\n```\n", quote: "`code`"},
+		{name: "backslash before a letter", markdown: "C:temp\n", quote: `C:\temp`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc, err := Parse(test.markdown)
@@ -163,6 +212,47 @@ func TestFindQuoteDoesNotStripLiteralMarkdownCharacters(t *testing.T) {
 				t.Fatalf("FindQuote(%q) = %v, want ErrTargetNotFound", test.quote, err)
 			}
 		})
+	}
+}
+
+func TestFindQuoteTakesTheBackslashesOfTheTextBeforeThoseOfMarkdown(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("Write `foo\\_bar` for foo\\_bar.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := FindQuote(doc, `foo\_bar`, nil); err != nil || got != (Range{From: 7, To: 15}) {
+		t.Fatalf("FindQuote = %v, %v; want the code, which holds the backslash", got, err)
+	}
+}
+
+func TestFindQuoteWithBackslashesCountsEachPlace(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("Set foo\\_bar or foo\\_bar.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ambiguous *ErrTargetAmbiguous
+	if _, err := FindQuote(doc, `foo\_bar`, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+		t.Fatalf("FindQuote = %v, want two candidates", err)
+	}
+	if got, err := FindQuote(doc, `foo\_bar`, new(1)); err != nil || got != (Range{From: 16, To: 23}) {
+		t.Fatalf("FindQuote at occurrence 1 = %v, %v; want the second place", got, err)
+	}
+}
+
+func TestFindQuoteMissWithBackslashesRanksBlocksByTheTextItReads(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("foo is a word.\n\nfoo\\_bar stays.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missing *ErrQuoteNotFound
+	if _, err := FindQuote(doc, `foo\_bar is gone`, nil); !errors.As(err, &missing) {
+		t.Fatalf("FindQuote = %v, want *ErrQuoteNotFound", err)
+	}
+	if want := []string{"foo_bar stays.", "foo is a word."}; !reflect.DeepEqual(missing.Nearest, want) {
+		t.Fatalf("nearest = %q, want %q", missing.Nearest, want)
 	}
 }
 
