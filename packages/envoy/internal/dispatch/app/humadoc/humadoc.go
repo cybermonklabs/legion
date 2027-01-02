@@ -42,10 +42,12 @@ type Inputs struct {
 }
 
 // Part is the Huma part of one document: each operation by its path and its lower-case
-// method, and each component schema by its name.
+// method, and each component schema by its name. RefusalCodes are the codes with their statuses that
+// its operations add to a document that lists the codes of its own operations alone.
 type Part struct {
-	Paths   map[string]map[string]json.RawMessage
-	Schemas map[string]json.RawMessage
+	Paths        map[string]map[string]json.RawMessage
+	Schemas      map[string]json.RawMessage
+	RefusalCodes map[string]any
 }
 
 type silent struct{}
@@ -277,7 +279,11 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 			content["multipart/form-data"] = map[string]any{"schema": routing.MultipartSchema(body.WritesContent)}
 		}
 	}
+	stated := map[string]any{"content": content}
 	if facts.Huma.RequestBody != nil {
+		if text := facts.Huma.RequestBody.Description; text != "" {
+			stated["description"] = text
+		}
 		for media, stated := range facts.Huma.RequestBody.Content {
 			if stated == nil || stated.Schema == nil {
 				continue
@@ -289,7 +295,6 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 			content[media] = map[string]any{"schema": schema}
 		}
 	}
-	stated := map[string]any{"content": content}
 	if !body.Optional {
 		stated["required"] = true
 	}

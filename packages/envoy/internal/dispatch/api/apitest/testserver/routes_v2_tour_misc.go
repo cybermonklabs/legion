@@ -236,12 +236,18 @@ func miscTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/legion/admission-blocks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				project := tour.Project(t)
-				apitest.NameLegionDaemon(t, tour.Handler, project, "http://legion-tour.example:13370")
-				apitest.SeedLegionObservation(t, tour.Database, project, legion.AdmissionKey, legion.FieldAdmission, `{"cap":2}`,
-					time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC))
+				tour.admissionBlock(t, `{"cap":2}`)
 				return TourRequest{As: alice}
 			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/admission-block", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project := tour.admissionBlock(t, `{"cap":2,"p0Holders":1,"active":["A-1"],"trees":["A-1"],"waiting":["A-2"],"blocked":[{"issue":"A-3","blockedBy":["A-2"]}],
+					"rank":{"order":["A-2"],"readAt":"2026-11-20T09:00:00Z","setting":"board_rank_alone","unread":{"reason":"a refused read","since":"2026-11-20T09:01:00Z"}}}`)
+				return TourRequest{Path: map[string]string{"key": project}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/delivery-rank", Status: http.StatusOK,
@@ -521,4 +527,14 @@ func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	}
 	AwaitBackgroundWrites(t, tour.Served)
 	return answer.SearchID, answer.Items[0]
+}
+
+// admissionBlock is a project whose daemon reported the admission block.
+func (tour *RouteTour) admissionBlock(t *testing.T, block string) (project string) {
+	t.Helper()
+	project = tour.Project(t)
+	apitest.NameLegionDaemon(t, tour.Handler, project, "http://legion-tour.example:13370")
+	apitest.SeedLegionObservation(t, tour.Database, project, legion.AdmissionKey, legion.FieldAdmission, block,
+		time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC))
+	return project
 }

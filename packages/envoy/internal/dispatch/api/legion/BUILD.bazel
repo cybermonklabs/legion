@@ -29,6 +29,7 @@ go_library(
         "outside_task_grants.go",
         "plan_trees.go",
         "plans.go",
+        "project_calls.go",
         "project_controller.go",
         "project_refusals.go",
         "qualified_need_fleet.go",
@@ -77,6 +78,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchops/projectcalls",
         "//packages/envoy/dispatchsettings",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",

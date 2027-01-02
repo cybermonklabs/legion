@@ -26,17 +26,19 @@ func taskWorkflowTourSteps() []TourStep {
 		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 			return TourRequest{Path: map[string]string{"key": tour.Issue(t).Key}, As: TourPerson("alice")}
 		}}}
-	steps = append(steps, TourStep{Method: http.MethodGet, Pattern: "/projects/{key}/outside-task-grants", Status: http.StatusOK,
-		Missing: []TourMissing{{
-			Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound,
-			As: func(t *testing.T, tour *RouteTour, project string) TourCaller {
-				return OutageByItsDaemon(t, tour, project, nil).As
-			},
-		}},
-		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-			project := tour.Project(t)
-			return TourRequest{Path: map[string]string{"key": project}, As: OutageByItsDaemon(t, tour, project, nil).As}
-		}})
+	for _, pattern := range []string{"/projects/{key}/outside-task-grants", "/projects/{key}/held-tasks"} {
+		steps = append(steps, TourStep{Method: http.MethodGet, Pattern: pattern, Internal: pattern == "/projects/{key}/held-tasks", Status: http.StatusOK,
+			Missing: []TourMissing{{
+				Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound,
+				As: func(t *testing.T, tour *RouteTour, project string) TourCaller {
+					return OutageByItsDaemon(t, tour, project, nil).As
+				},
+			}},
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project := tour.Project(t)
+				return TourRequest{Path: map[string]string{"key": project}, As: OutageByItsDaemon(t, tour, project, nil).As}
+			}})
+	}
 	steps = append(steps, TourStep{Method: http.MethodGet, Pattern: "/agents/{session_id}/task", Internal: true, Status: http.StatusOK,
 		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 			issue, session := tour.Issue(t), "session-"+uuid.NewString()

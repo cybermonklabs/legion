@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -361,6 +362,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	daemon := httptest.NewServer(http.NotFoundHandler())
 	testcleanup.Add(t, daemon.Close)
 	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
+	apitest.SeedLegionObservation(t, w.Rig.Database, project, legion.AdmissionKey, legion.FieldAdmission, `{"cap":1}`, time.Now())
 
 	issue := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "The drive reads every row", "spec": strings.Replace(apitest.DriveSpec, "#r1}", "#r1"+suffix+"}", 1),

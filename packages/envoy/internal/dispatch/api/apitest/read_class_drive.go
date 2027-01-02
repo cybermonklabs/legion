@@ -74,6 +74,7 @@ const (
 	RunReportReadRow         = LatestReportReadRow
 	ReceiptReadRow           = ReceiptReportReadRow
 	OutsideTaskGrantsReadRow = "GET /api/v2/projects/{key}/outside-task-grants"
+	HeldTasksReadRow         = "GET /api/internal/projects/{key}/held-tasks"
 )
 
 var TaskSlotReadStatement = StatementOf(`\bfrom\s+workflow_task_slots\s+s\s+left\s+join\s+carried\s+on\s+carried\.task_key\s*=\s*s\.task_key\s+where\s+s\.issue_key\s*=\s*\$1\b`)

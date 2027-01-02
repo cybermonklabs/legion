@@ -67,7 +67,7 @@ func delegationInventoryProbeAt(t *testing.T, caller *testserver.BrokerCaller, t
 	path := testserver.ReadOnlyProbePath(route.Pattern)
 	body := testserver.RouteProbePayload(route)
 	name := route.Method + " " + route.Pattern
-	if name == apitest.OutsideTaskGrantsReadRow {
+	if name == apitest.OutsideTaskGrantsReadRow || name == apitest.HeldTasksReadRow {
 		path = strings.Replace(path, "/projects/TEST", "/projects/"+scene.Key, 1)
 	}
 	if delegationOperationRows[name] || delegationComputationRows[name] {
@@ -143,7 +143,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 	for index, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
-			outsideRoster := name == apitest.OutsideTaskGrantsReadRow
+			outsideRoster := name == apitest.OutsideTaskGrantsReadRow || name == apitest.HeldTasksReadRow
 			admitted := route.CallerIntrospection || delegationInventoryRead(route) || delegationComputationRows[name] || delegationOperationRows[name]
 			var callerRefusal apicode.Code
 			key := fmt.Sprintf("delegation-inventory-%d", index)

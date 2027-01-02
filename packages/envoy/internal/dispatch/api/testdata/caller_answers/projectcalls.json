@@ -1,0 +1,43 @@
+{
+  "mounts": [
+    {
+      "method": "GET",
+      "pattern": "/api/internal/projects/{key}/work",
+      "hooks": "off",
+      "answers": {}
+    },
+    {
+      "method": "GET",
+      "pattern": "/api/internal/projects/{key}/held-tasks",
+      "hooks": "off",
+      "answers": {}
+    },
+    {
+      "method": "GET",
+      "pattern": "/api/internal/projects/{key}/admission-block",
+      "hooks": "off",
+      "answers": {}
+    },
+    {
+      "method": "GET",
+      "pattern": "/api/internal/projects/{key}/work",
+      "hooks": "off",
+      "projects": "public",
+      "answers": {}
+    },
+    {
+      "method": "GET",
+      "pattern": "/api/internal/projects/{key}/held-tasks",
+      "hooks": "off",
+      "projects": "public",
+      "answers": {}
+    },
+    {
+      "method": "GET",
+      "pattern": "/api/internal/projects/{key}/admission-block",
+      "hooks": "off",
+      "projects": "public",
+      "answers": {}
+    }
+  ]
+}

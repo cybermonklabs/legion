@@ -12,10 +12,10 @@ import (
 )
 
 // Join is the document of the two parts: rendered, which the route table's emitter writes for its
-// rows, with the operations and schemas of part in it. A document that part adds no operation to
-// keeps its bytes. It refuses an operation that both parts state, and a schema that both hold with
-// a difference a client reads, but for one at a place that places lists (a schema's name and the
-// JSON pointer in it); a schema that both hold is written once, from part.
+// rows, with the operations, schemas and refusal codes of part in it. A document that part adds no
+// operation to keeps its bytes. It refuses an operation that both parts state, and a schema that both
+// hold with a difference a client reads, but for one at a place that places lists (a schema's name
+// and the JSON pointer in it); a schema that both hold is written once, from part.
 //
 // The server adds write_recipients to what a write answers, so a type that a write of one part and a
 // read of the other answer has that member in one part alone. The document states it for both, as
@@ -83,6 +83,21 @@ func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 		return nil, fmt.Errorf("the two parts of the document cannot be joined:\n\t%s", strings.Join(refused, "\n\t"))
 	}
 
+	if len(part.RefusalCodes) > 0 {
+		codes, err := components.object(refusalCodesMember)
+		if err != nil {
+			return nil, err
+		}
+		for name, status := range part.RefusalCodes {
+			encoded, err := json.Marshal(status)
+			if err != nil {
+				return nil, fmt.Errorf("write the status of %s: %w", name, err)
+			}
+			codes.set(name, encoded)
+		}
+		codes.sort()
+		components.set(refusalCodesMember, codes.encode())
+	}
 	paths.sort()
 	schemas.sort()
 	components.set("schemas", schemas.encode())
@@ -95,6 +110,8 @@ func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 	joined.WriteByte('\n')
 	return joined.Bytes(), nil
 }
+
+const refusalCodesMember = "x-refusal-codes"
 
 var methodOrder = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
