@@ -74,12 +74,12 @@ func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (I
 	if err != nil {
 		return IssueWriter{}, "", err
 	}
-	writer, err := s.IssueWriterAs(r, caller, actor)
+	writer, err := IssueWriterAs(r.Context(), caller, actor)
 	return writer, noted, err
 }
 
-func (s *Server) IssueWriterAs(r *http.Request, caller, actor model.Actor) (IssueWriter, error) {
-	callerProject, err := s.CallerProject(r)
+func IssueWriterAs(ctx context.Context, caller, actor model.Actor) (IssueWriter, error) {
+	callerProject, err := CallerProjectIn(ctx)
 	if err != nil {
 		return IssueWriter{}, err
 	}

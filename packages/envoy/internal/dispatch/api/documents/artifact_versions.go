@@ -259,7 +259,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		if artifact.Kind != "doc" {
 			return core.Errorf(apicode.NotDocument, "artifact is not a document")
 		}
-		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor)
+		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r.Context(), tx, artifact, actor)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

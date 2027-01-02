@@ -59,7 +59,7 @@ func callerWorldReadsTarget(w *callerfixture.CallerWorld, t *testing.T, mount ca
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
-	reads, err := core.ServerCallerReadsRowForTest(w.Served.Server, asked, call.actor, routing.ProjectPathResult)
+	reads, err := core.ServerCallerReadsRowForTest(w.Served.Server, asked.Context(), asked, call.actor, routing.ProjectPathResult)
 	if err != nil {
 		t.Fatalf("read whether %s's caller reads what its path names: %v", mount.Name(), err)
 	}
