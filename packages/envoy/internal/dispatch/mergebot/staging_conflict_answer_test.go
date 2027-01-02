@@ -23,7 +23,8 @@ func (w editedStageAnswer) Stage(ctx context.Context, req conflicts.StageRequest
 	return answer, err
 }
 
-// A worker answer that names conflicts but does not match the staging's members is refused: the
+// A worker answer that names conflicts but does not match the staging's members, or whose staging
+// commit is not its last commit, or that gives a staging commit where no member merged, is refused: the
 // bot records no departure and no end from it, and logs the refusal. The staging stays unbuilt, so
 // the next step asks the worker again and refuses again, and the stall limit ends a staging whose
 // answers stay wrong, with no departure. Here the third member is a stack layer on the second, so
@@ -42,6 +43,11 @@ func TestMergeBotStagingRecordsNothingFromAConflictAnswerThatDoesNotMatchItsMemb
 			a.Conflicts = append(a.Conflicts, conflicts.StageConflict{Number: 9, Files: []string{"a.txt"}, FileCount: 1})
 		}},
 		{"no commit ID", func(a *conflicts.StageAnswer) { a.SHA = "" }},
+		{"a staging commit that is not its last commit", func(a *conflicts.StageAnswer) { a.SHA = strings.Repeat("f", 40) }},
+		{"a staging commit where no member merged", func(a *conflicts.StageAnswer) {
+			a.Conflicts = append([]conflicts.StageConflict{{Number: 1, Files: []string{"a.txt"}, FileCount: 1}}, a.Conflicts...)
+			a.Commits = nil
+		}},
 		{"a layer above a conflict named as a conflict", func(a *conflicts.StageAnswer) {
 			a.Conflicts = append(a.Conflicts, conflicts.StageConflict{Number: 3, Files: []string{"a.txt"}, FileCount: 1})
 		}},

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,6 +86,16 @@ func tellMarker(left mergebot.StagingLeft) string {
 }
 
 func newIssuelessTellerCase(t *testing.T, leave func(*mergebot.StagingLeft)) (*delivery.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
+	t.Helper()
+	teller, database, left := newPrivatelyStagedTellerCase(t, leave)
+	if _, err := database.Pool.Exec(t.Context(), `update merge_bot_stagings set members=jsonb_set(members,'{0,rank}','{"known":true,"has_issue":false}'::jsonb)
+		where repo=$1 and id=$2`, left.Repo, left.Staging); err != nil {
+		t.Fatal(err)
+	}
+	return teller, database, left
+}
+
+func newPrivatelyStagedTellerCase(t *testing.T, leave func(*mergebot.StagingLeft)) (*delivery.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
 	t.Helper()
 	teller, database, _ := newTellerCaseLeaving(t, mergebot.ModeStage, 0, 0, func(l *mergebot.StagingLeft) {
 		l.IssueKey, l.Reason, l.Test, l.Run = "", mergebot.LeftOwnFailure, "//pkg:x_test", 402
@@ -296,5 +307,89 @@ func TestMergeBotStagingRouteLinksThePullRequestCommentOfADepartureWithNoIssue(t
 				t.Fatalf("departures = %+v; want #7's comment %q and #8's %q", left, tc.seven, eight)
 			}
 		})
+	}
+}
+
+// The staging route shows a departure's evidence only to the readers of the project that its
+// pull request's staged rank names. The pull request's comment goes to everyone who reads the
+// repository, so where the staging staged the pull request with the rank of a Dispatch issue, the
+// comment gives the reason and the run and leaves the evidence out.
+func TestMergeBotTellWithholdsTheEvidenceOfAPullRequestStagedWithAnIssuesRank(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newPrivatelyStagedTellerCase(t, nil)
+	comments := newPullRequestComments()
+	teller.WithPullRequestComments(comments)
+	if told, err := teller.Tell(t.Context(), left); !told || err != nil {
+		t.Fatalf("Tell = %t %v; want it told", told, err)
+	}
+	posted := comments.on(left.Repo, left.Number)
+	if len(posted) != 1 {
+		t.Fatalf("comments on #%d = %+v; want one", left.Number, posted)
+	}
+	body := posted[0].Body
+	for _, text := range []string{"Reason: the failed test reads a file that this pull request changes.\n", "Run: https://github.com/acme/widgets/actions/runs/402\n",
+		"Evidence: not shown here.\n", "\n" + tellMarker(left)} {
+		if !strings.Contains(body, text) {
+			t.Errorf("the comment does not hold %q:\n%s", text, body)
+		}
+	}
+	for _, private := range []string{"//pkg:x_test", "Failed test:", "HIDDEN", "secret-rank"} {
+		if strings.Contains(body, private) {
+			t.Errorf("the comment holds %q:\n%s", private, body)
+		}
+	}
+	if comment, recorded := recordedTell(t, database, left); !recorded || comment != posted[0].HTMLURL {
+		t.Fatalf("the tell recorded %t with the comment %q; want %q", recorded, comment, posted[0].HTMLURL)
+	}
+}
+
+type racingPullRequestComments struct {
+	*pullRequestComments
+	lists atomic.Int32
+	both  chan struct{}
+}
+
+func (f *racingPullRequestComments) ListPullRequestComments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error) {
+	if f.lists.Add(1) == 2 {
+		close(f.both)
+	}
+	select {
+	case <-f.both:
+	case <-time.After(5 * time.Second):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return f.pullRequestComments.ListPullRequestComments(ctx, repo, number)
+}
+
+// Two tellers, as on two replicas, that tell the same departure at once post one comment: each
+// holds the departure's row from its read of whether the departure is told to its record, so the
+// second reads the first's record and posts nothing. The list waits up to five seconds for the
+// other teller's list, so tellers that did not wait for each other would both read no comment and
+// both post.
+func TestMergeBotTellPostsOneCommentWhenTwoTellersTellAtOnce(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newIssuelessTellerCase(t, nil)
+	comments := &racingPullRequestComments{pullRequestComments: newPullRequestComments(), both: make(chan struct{})}
+	teller.WithPullRequestComments(comments)
+	var wg sync.WaitGroup
+	results := make([]error, 2)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, results[i] = teller.Tell(t.Context(), left)
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(results...); err != nil {
+		t.Fatalf("the two tells answered %v; want no error", err)
+	}
+	posted := comments.on(left.Repo, left.Number)
+	if len(posted) != 1 {
+		t.Fatalf("comments on #%d = %+v; want one from the two tells", left.Number, posted)
+	}
+	if comment, recorded := recordedTell(t, database, left); !recorded || comment != posted[0].HTMLURL {
+		t.Fatalf("the tells recorded %t with the comment %q; want %q", recorded, comment, posted[0].HTMLURL)
 	}
 }

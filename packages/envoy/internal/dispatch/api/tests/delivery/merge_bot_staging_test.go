@@ -613,7 +613,8 @@ func TestMergeBotStagingByBuiltReadsTheStagingsBuiltOnTheDay(t *testing.T) {
 	overnight := stagingDayRow(t, db, "acme/widgets", day.Add(-time.Minute), members)
 	unbuilt := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
 	nextDay := stagingDayRow(t, db, "acme/widgets", day.Add(23*time.Hour+59*time.Minute), members)
-	apitest.SeedExec(t, db, "the builds", `update merge_bot_stagings set ended_at=null,verdict=null,
+	apitest.SeedExec(t, db, "the builds", `update merge_bot_stagings set ended_at=case id when $1 then null else ended_at end,
+		verdict=case id when $1 then null else verdict end,
 		built_at=case id when $1 then $4::timestamptz + interval '30 seconds' when $3 then $4::timestamptz + interval '1 day 30 seconds' end
 		where id in ($1,$2,$3)`, overnight, unbuilt, nextDay, day)
 	apitest.SeedExec(t, db, "the build's departures", `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,named_pull_requests,files)

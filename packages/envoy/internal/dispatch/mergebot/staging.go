@@ -504,7 +504,9 @@ func (b *Bot) leaveStagingConflicts(ctx context.Context, s Staging, answer confl
 	if legacy {
 		kept = slices.IndexFunc(s.Members, func(m Member) bool { return m.Number == answer.Conflict.Number })
 	}
-	if !valid || len(answer.Commits) != kept || legacy && answer.SHA != "" || !legacy && kept > 0 && (answer.SHA == "" || answer.Tree == "") {
+	built := kept > 0 && len(answer.Commits) == kept && answer.SHA == answer.Commits[kept-1] && answer.Tree != ""
+	unbuilt := kept == 0 && answer.SHA == "" && answer.Tree == ""
+	if !valid || len(answer.Commits) != kept || legacy && answer.SHA != "" || !legacy && !built && !unbuilt {
 		b.log().ErrorContext(ctx, "dispatch: merge bot: the staging worker's answer does not match the staging members; the staging records nothing from it",
 			"repo", s.Repo, "staging", s.ID, "commits", len(answer.Commits), "members", kept, "conflicts_valid", valid, "legacy", legacy)
 		return false, nil

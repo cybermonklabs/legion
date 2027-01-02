@@ -213,6 +213,11 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	if g.memberCommits && len(commits) > 0 {
 		out.SHA = commits[len(commits)-1]
 	}
+	if g.conflict != nil {
+		if at := slices.IndexFunc(req.Members, func(m conflicts.StageMember) bool { return m.Number == g.conflict.Number }); at >= 0 {
+			out.Commits, out.SHA, out.Tree = commits[:at], "", ""
+		}
+	}
 	if req.Push {
 		g.sent = append(g.sent, req)
 		if req.ExpectSHA != out.SHA {

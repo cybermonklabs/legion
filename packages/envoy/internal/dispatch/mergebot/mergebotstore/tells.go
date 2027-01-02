@@ -2,11 +2,38 @@ package mergebotstore
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// LockDepartureTx locks the row of the departure left in tx until tx ends, so that one tell of it
+// at a time reads whether it is told, posts and records it.
+func LockDepartureTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) error {
+	return store.ExecLockWait(ctx, tx, `select from merge_bot_staging_left where repo=$1 and staging=$2 and number=$3 and head=$4 for update`,
+		left.Repo, left.Staging, left.Number, left.Head)
+}
+
+// StagedRankTx answers the rank that the staging of left recorded for its pull request at its
+// head, from the members the staging started with, and false where the staging holds no such
+// member.
+func StagedRankTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (mergewindow.DeliveryRank, bool, error) {
+	var staged *rankRow
+	err := tx.QueryRow(ctx, `select (select m->'rank' from jsonb_array_elements(coalesce(s.started_members,s.members)) m
+		where (m->>'number')::int=$3 and m->>'head'=$4 limit 1)
+		from merge_bot_stagings s where s.repo=$1 and s.id=$2`, left.Repo, left.Staging, left.Number, left.Head).Scan(&staged)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && staged == nil {
+		return mergewindow.DeliveryRank{}, false, nil
+	}
+	if err != nil {
+		return mergewindow.DeliveryRank{}, false, err
+	}
+	return staged.rank(), true, nil
+}
 
 func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, commentID string) (bool, error) {
 	tag, err := tx.Exec(ctx, `

@@ -462,7 +462,8 @@ keeps its test, which the route shows only to readers of that issue's project.
 The staging ends `conflict` only where no member merges. An answer that does not match the
 staging's members (a count of commits that is not the count of the members that stay, a departure
 of a number that is no member or is named twice, a stack layer named as a conflict where its lower
-layer also left, or no staging commit or tree while a member stays) is refused: the bot logs it,
+layer also left, no staging commit or tree while a member stays, a staging commit that is not the
+last of its commits, or a staging commit where no member merged) is refused: the bot logs it,
 records nothing from it, and asks the worker again at its next step, so a staging whose answers
 stay wrong ends `stalled` at the 30-minute stall limit. A worker of the release before stops at
 the first member that does not merge and answers the commits of the members before it and no
@@ -964,10 +965,16 @@ request, which ends with the hidden line `<!-- merge-bot-tell <staging> #<number
 The bot first reads the pull request's comments, and posts only when none that its App's bot user
 (`legion-implementer[bot]`) wrote holds that line: anyone who can read a public repository can
 comment on its pull requests, so a comment of anyone else that holds the line does not stop the
-tell. It
-records the departure as told, with the comment's URL, only after GitHub answers with the comment,
-so a failed post is tried again at the next step, and a post whose answer was lost is found by
-its line and not posted twice. An
+tell. It records the departure as told, with the comment's URL, only after GitHub answers with
+the comment, so a failed post is tried again at the next step, and a post whose answer was lost is
+found by its line and not posted twice. One tell of a departure runs at a time: it holds the
+departure's row from its read of whether the departure is told until it records it, so a tell on
+another replica waits, then finds the record and posts nothing. The comment goes to every reader
+of the repository, so where the staging staged the pull request with the rank of a Dispatch issue
+or project, whose evidence the staging route shows only to that project's readers, the comment
+gives the reason and the run and the line `Evidence: not shown here.` in place of the evidence.
+While replicas of the release before still run, one of them that tells such a departure records
+it as told and posts nothing, as that release does, and no replica tells it again. An
 `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 

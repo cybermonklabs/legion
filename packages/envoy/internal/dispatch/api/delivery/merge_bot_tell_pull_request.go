@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -42,6 +43,8 @@ func MergeBotTellMarker(left mergebot.StagingLeft) string {
 	return fmt.Sprintf("<!-- merge-bot-tell %s #%d %s -->", left.Staging, left.Number, left.Head)
 }
 
+const mergeBotTellPullRequestLimit = time.Minute
+
 func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	pool, err := t.s.ReadyPool()
 	if err != nil {
@@ -49,11 +52,16 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 	}
 	subject := fmt.Sprintf("%s#%d", left.Repo, left.Number)
 	var told bool
-	var body string
 	err = pool.InBackground(ctx, store.BackgroundStep{
-		Name: "merge-bot-tell", Subject: subject,
-		Opening: func(context.Context, pgx.Tx, int) error { return nil },
+		Name: "merge-bot-tell", Subject: subject, Hold: mergeBotTellPullRequestLimit + 10*time.Second,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			return mergebotstore.LockDepartureTx(ctx, tx, left)
+		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {
+			told = false
+			if err := store.AllowIdle(ctx, tx, mergeBotTellPullRequestLimit); err != nil {
+				return err
+			}
 			var recorded bool
 			if err := tx.QueryRow(ctx, `select exists(select from merge_bot_tells where repo=$1 and number=$2 and head=$3 and staging=$4)`,
 				left.Repo, left.Number, left.Head, left.Staging).Scan(&recorded); err != nil || recorded {
@@ -76,25 +84,22 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 					return err
 				}
 			}
-			text, err := mergeBotTellBody(left, mode)
+			rank, staged, err := mergebotstore.StagedRankTx(ctx, tx, left)
 			if err != nil {
 				return err
 			}
-			body = text + "\n\n" + MergeBotTellMarker(left)
-			return nil
-		},
-	})
-	if err != nil || body == "" {
-		return told, err
-	}
-	url, err := t.postPullRequestTell(ctx, left, body)
-	if err != nil {
-		return false, fmt.Errorf("tell %s of its departure from merge bot staging %s: %w", subject, left.Staging, err)
-	}
-	err = pool.InBackground(ctx, store.BackgroundStep{
-		Name: "merge-bot-tell", Subject: subject,
-		Opening: func(context.Context, pgx.Tx, int) error { return nil },
-		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			text, err := mergeBotTellBody(left, mode, staged && rank.IssueKey == "" && rank.Project == "")
+			if err != nil {
+				return err
+			}
+			var url string
+			if err := store.Within(ctx, t.s.Log(), mergeBotTellPullRequestLimit, "the comment that tells a pull request of its departure", func(ctx context.Context) error {
+				var err error
+				url, err = t.postPullRequestTell(ctx, left, text+"\n\n"+MergeBotTellMarker(left))
+				return err
+			}); err != nil {
+				return fmt.Errorf("tell %s of its departure from merge bot staging %s: %w", subject, left.Staging, err)
+			}
 			told, err = mergebotstore.InsertTellTx(ctx, tx, left, url)
 			return err
 		},

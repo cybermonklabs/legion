@@ -83,7 +83,7 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 					return err
 				}
 			}
-			body, err := mergeBotTellBody(left, mode)
+			body, err := mergeBotTellBody(left, mode, true)
 			if err != nil {
 				return err
 			}
@@ -120,7 +120,7 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
-func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
+func mergeBotTellBody(left mergebot.StagingLeft, mode string, withEvidence bool) (string, error) {
 	if left.Reason == mergebot.LeftFromFork {
 		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
 			"Reason: its head branch is in a fork, and the merge bot takes only pull requests from branches of %s.\n"+
@@ -154,6 +154,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
 	evidence := left.Evidence()
 	var items []string
+	var section string
 	switch left.Reason {
 	case mergebot.LeftConflict:
 		body += "Run: none (no staging commit holds it)\n"
@@ -163,7 +164,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 				body += fmt.Sprintf("The worker named %d of the %d files that conflict.\n", len(left.Files), left.FileCount)
 			}
 		}
-		body += "Files:\n"
+		section = "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -172,31 +173,35 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		if left.Reason == mergebot.LeftStalled {
 			body += mergeBotTellRetryLine(left)
 		}
-		body += "Cause details:\n"
+		section = "Cause details:\n"
 		evidence = left.Detail
 	case mergebot.LeftStaleStack:
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
 	case mergebot.LeftCancelledThrice:
-		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
+		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left)
+		section = "Cancelled work:\n"
 	case mergebot.LeftNotReady:
 		if left.Run > 0 || left.BuildPush > 0 {
 			body += mergeBotTellRunLine(left)
 		}
-		body += "Not ready:\n"
+		section = "Not ready:\n"
 	case mergebot.LeftFailedAlone:
-		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
+		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\n"
+		section = "Failed tests:\n"
 	case mergebot.LeftLayerBelow:
-		body += mergeBotTellRunLine(left) + "Layer below:\n"
+		body += mergeBotTellRunLine(left)
+		section = "Layer below:\n"
 	case mergebot.LeftCheckNotProven:
 		if left.Run > 0 || left.BuildPush > 0 {
 			body += mergeBotTellRunLine(left)
 		}
-		body += "The merge bot holds this head until it changes.\nCheck:\n"
+		body += "The merge bot holds this head until it changes.\n"
+		section = "Check:\n"
 	case mergebot.LeftOwnFailure:
 		if left.Run > 0 || left.BuildPush > 0 {
 			body += mergeBotTellRunLine(left)
 		}
-		body += "Failed test:\n"
+		section = "Failed test:\n"
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {
@@ -208,6 +213,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil
 	}
+	if !withEvidence {
+		return body + "Evidence: not shown here.\n" + suffix, nil
+	}
+	body += section
 	room := contracts.DispatchBlockUnits - text.Units16(body) - text.Units16(suffix)
 	logLine := ""
 	if left.Reason == mergebot.LeftOwnFailure && left.Log != "" {
