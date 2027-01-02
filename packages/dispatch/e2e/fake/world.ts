@@ -1,4 +1,11 @@
-import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "@legion/contracts";
+import type {
+  Actor,
+  Agent,
+  AgentPodRow,
+  AgentStateRow,
+  InboxRow,
+  MessageWithTrees,
+} from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import type { Result } from "../../web/src/api/paths";
 
@@ -23,6 +30,7 @@ export interface Issue {
   readonly status?: IssueStatus;
   readonly spec?: IssueDocument;
   readonly conversationNodes?: boolean;
+  readonly labels?: readonly string[];
 }
 
 export interface ThreadReply {
@@ -44,6 +52,15 @@ export interface AskThread {
   readonly readThrough: string | null;
 }
 
+export interface AgentConversation {
+  readonly message: MessageWithTrees;
+  readonly replies: readonly MessageWithTrees[];
+}
+
+export function conversationSession(conversation: AgentConversation): string {
+  return (conversation.message.target ?? "").replace(/^session:/u, "");
+}
+
 type SessionAskCount = NonNullable<Result<"/api/v1/me/asks/by-session", "get">["sessions"]>[number];
 type CredentialRequest = NonNullable<
   NonNullable<Result<"/api/v1/credential-requests", "get">>["pending"]
@@ -54,6 +71,7 @@ export type AgentSession = Agent & { state: AgentStateRow["state"] };
 export interface World {
   readonly agentSessions: readonly AgentSession[];
   readonly asksBySession: readonly SessionAskCount[];
+  readonly conversations: readonly AgentConversation[];
   readonly pods: readonly AgentPodRow[];
   readonly signedInAs: Person;
   readonly projects: readonly Project[];
@@ -102,6 +120,7 @@ export function world(given: WorldInput = {}): World {
     asksBySession: [],
     asksWaiting: 0,
     at: "2026-01-01T00:00:10.000Z",
+    conversations: [],
     credentialRequests: [],
     inbox: [],
     issues: [],

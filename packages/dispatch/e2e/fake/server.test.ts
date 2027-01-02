@@ -655,6 +655,46 @@ test("the shell scenario keeps a thread's read mark, and the Inbox counts it rea
   });
 });
 
+test("the shell scenario's Inbox gives each item its issue's labels and the conversation with an agent none, answers Everyone as it answers the reader's own, and leaves one person unanswered", async () => {
+  const scenario = shellScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+  const [release, review] = scenario.world.agentSessions;
+  type Items = { items: { labels: string[]; thread: { kind: string; subject: string } }[] };
+  const inbox = async (query: string) =>
+    (await (await fetch(`${running.url}/api/v2/me/inbox${query}`)).json()) as Items;
+  const messages = async (session: string | undefined) =>
+    (await (await fetch(`${running.url}/api/v1/agents/${session}/messages`)).json()) as {
+      message: { body: string };
+    }[];
+
+  const own = await inbox("");
+  const everyone = await inbox("?waiting_on=anyone");
+  const me = await inbox("?waiting_on=me");
+  const one = await fetch(`${running.url}/api/v2/me/inbox?waiting_on=bob%40example.com`);
+
+  expect(own.items.map(({ labels, thread }) => [thread.kind, thread.subject, labels])).toEqual([
+    ["ask", "The lease handover passed its checks. Ship it to the merge queue now?", ["release"]],
+    ["agent", "Post the release notes draft here when it is ready.", []],
+    ["ask", "Wait for the mirror restart, or restart it now?", ["ops"]],
+    ["ask", "Which wording should the search timeout notice use?", ["Frontend"]],
+  ]);
+  expect(everyone).toEqual(own);
+  expect(me).toEqual(own);
+  expect(one.status).toBe(501);
+  expect((await messages(release?.session_id)).map(({ message }) => message.body)).toEqual([
+    "Post the release notes draft here when it is ready.",
+  ]);
+  expect(await messages(review?.session_id)).toEqual([]);
+  expect(await (await fetch(`${running.url}/__fake/report`)).json()).toEqual({
+    checked: 5,
+    hidden: [],
+    offContract: [],
+    unanswered: [
+      "GET /api/v2/me/inbox?waiting_on=bob%40example.com: waiting_on=bob@example.com names one person, whom no world holds",
+    ],
+  });
+});
+
 test("the shell scenario answers a search from the texts it holds, with or without keywords_only, and nothing when no text holds a typed word", async () => {
   const scenario = shellScenario();
   const running = fake(scenario.endpoints, scenario.world);
