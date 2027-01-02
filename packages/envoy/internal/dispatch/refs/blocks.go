@@ -1522,8 +1522,8 @@ func documentBlockTexts(markdown string, nodes versionNodes) []itemblocks.Window
 // (DocumentWindows). The query numbers its parameters from $5 and passes their values in
 // args, since writeWindows holds $1 to $4.
 type blockState struct {
-	query string
-	args  []any
+	before, query string
+	args          []any
 }
 
 // writeWindows writes windows as the windows of owner ownerKey, of kind kind, in the caller's
@@ -1667,7 +1667,7 @@ func windowsStatement(kind, ownerKey string, rows []windowToWrite, ids []string,
 		return "", nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return `
-		with state as (
+		with ` + state.before + ` state as (
 			` + state.query + `
 		),
 		stamped as (

@@ -18,8 +18,8 @@ import (
 )
 
 // IndexItemIfOwed indexes comment, message or ask itemID in the caller's transaction when its
-// blocks are owed: its state row is missing (an older build wrote it before the state existed),
-// owed (owed_at set by an older build's write, or by rebuild-refs), or indexed from another text
+// blocks are owed: its state row is missing (no index has read it),
+// owed (marked by a write without an index, or by rebuild-refs), or indexed from another text
 // than the stored one. It indexes as ReindexOwed does: the blocks and the mentions each
 // holds, and for a comment or an issue message its own refs, at the time its text was written,
 // after the blocks, so their settle of the forms queue comes after both deletes
@@ -72,8 +72,8 @@ func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID 
 	case ItemComment:
 		query = `
 			select c.body, coalesce(c.edited_at, c.created_at), true,
-			       s.comment_id is not null, s.owed_at is not null, s.body_sha256, c.author
-			from comments c left join comment_block_state s on s.comment_id = c.id
+			       e.comment_id is not null, exists (select from refs_forms_owed o where o.kind = 'comment' and o.id = c.id), e.text_sha256, c.author
+			from comments c left join text_editions e on e.comment_id = c.id and e.words_in = 'item'
 			where c.id = $1::uuid`
 	case ItemMessage:
 		query = `

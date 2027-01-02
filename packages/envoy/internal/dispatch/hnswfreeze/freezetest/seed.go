@@ -99,9 +99,8 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			not exists(`+refs.OwedBlockIndexDebts+`),
 			not exists(select from block_grammar_owed),
 			not exists(select from refs_grammar_owed),
-			not exists(select from comment_block_state where owed_at is not null)
-			and not exists(select from message_block_state where owed_at is not null)
-			and not exists(select from ask_block_state where owed_at is not null),
+			not exists(select from refs_forms_owed where kind in ('comment', 'ask'))
+			and not exists(select from message_block_state where owed_at is not null),
 			not exists(select from doc_settlements_pending)`, refs.BlockIndexMarkingRule).Scan(
 			&documentsEmpty, &blockGrammarEmpty, &refsGrammarEmpty, &itemBlocksEmpty, &settlementsEmpty); err != nil {
 			return err

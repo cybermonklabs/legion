@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,7 @@ var longWord = strings.Repeat("é", 9000)
 var editionsBegan = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 
 type editionsWorld struct {
+	spent    string
 	t        testing.TB
 	database *store.Store
 	steps    *tablecopytest.Steps
@@ -33,6 +35,9 @@ type editionsWorld struct {
 	owner    store.Owner
 	saves    int
 	events   int
+	// writes is whether the next save writes text_editions itself, as this release does. The saves of the
+	// release before write the old tables.
+	writes bool
 }
 
 func newEditionsWorld(t testing.TB) *editionsWorld {
@@ -78,7 +83,7 @@ const timeToFollowEachText = "-100000"
 func (w *editionsWorld) save(write func(s *editionsSave)) {
 	w.t.Helper()
 	w.commit(func(s *editionsSave) {
-		s.spend(timeToFollowEachText)
+		s.spend(cmp.Or(w.spent, timeToFollowEachText))
 		write(s)
 	})
 }
@@ -189,12 +194,61 @@ func (s *editionsSave) document() *string {
 
 func (s *editionsSave) index(id string) {
 	s.w.t.Helper()
-	var body string
-	if err := s.tx.QueryRow(s.w.t.Context(), `select body from comments where id = $1`, id).Scan(&body); err != nil {
+	s.indexAfter(id, nil)
+}
+
+func (s *editionsSave) readIndex(kind ItemKind, id string) ItemIndex {
+	s.w.t.Helper()
+	read := ReadItemIndex
+	if !s.w.writes {
+		read = readIndexBefore
+	}
+	index, err := read(s.w.t.Context(), s.tx, kind, id)
+	if err != nil {
 		s.w.t.Fatal(err)
 	}
-	if _, err := IndexItem(s.w.t.Context(), s.tx, ItemComment, id, body, testOrigins, s.at, nil, nil); err != nil {
+	return index
+}
+
+func (s *editionsSave) write(indexing ItemIndexing) {
+	s.w.t.Helper()
+	if err := store.RunWrite(s.w.t.Context(), s.tx, func(b *store.WriteBatch) error {
+		if s.w.writes {
+			indexing.SettlingForms().Queue(b)
+		} else {
+			indexing.queueBefore(b)
+		}
+		return nil
+	}); err != nil {
+		s.w.t.Fatal(err)
+	}
+}
+
+func (s *editionsSave) indexAfter(id string, change func()) {
+	s.w.t.Helper()
+	index := s.readIndex(ItemComment, id)
+	var previous, body string
+	read := func(body *string) {
+		if err := s.tx.QueryRow(s.w.t.Context(), `select body, edited_at is not null from comments where id = $1`, id).Scan(body, &index.state.edited); err != nil {
+			s.w.t.Fatal(err)
+		}
+	}
+	read(&previous)
+	if change != nil {
+		change()
+	}
+	read(&body)
+	indexing, err := PlanItemIndex(index, ItemComment, id, body, testOrigins, s.at, nil, nil)
+	if err == nil && s.w.writes && change != nil {
+		indexing, err = indexing.Replacing(previous, model.Actor{Kind: "user", ID: "bob"})
+	}
+	if err != nil {
 		s.w.t.Fatalf("index %q: %v", body, err)
+	}
+	s.write(indexing)
+	if s.w.writes && change != nil {
+		s.exec(`update post_body_history h set edited_at = $2 from (select max(correction_id) as id from text_editions where comment_id = $1) last where h.id = last.id`, id, s.at.Add(readClockLater))
+		s.exec(`update text_editions set replaced_at = $2 where comment_id = $1 and correction_id = (select max(correction_id) from text_editions where comment_id = $1)`, id, s.at.Add(readClockLater))
 	}
 }
 
@@ -216,35 +270,48 @@ func (s *editionsSave) correct(id string) {
 
 func (s *editionsSave) reword(id, body string) {
 	s.w.t.Helper()
-	s.correct(id)
-	s.exec(`update comments set body = $2, edited_at = $3 where id = $1`, id, body, s.at)
+	change := func() { s.exec(`update comments set body = $2, edited_at = $3 where id = $1`, id, body, s.at) }
+	if s.w.writes {
+		s.indexAfter(id, change)
+	} else {
+		s.correct(id)
+		change()
+	}
 	s.event("comment.edited", map[string]any{"id": id, "body": body, "edited_at": s.at})
 }
 
 func (s *editionsSave) remove(id string) {
 	s.w.t.Helper()
-	s.correct(id)
-	s.exec(`update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"bob"}' where id = $1`, id, s.at)
-	s.index(id)
-	if err := store.RunWrite(s.w.t.Context(), s.tx, func(b *store.WriteBatch) error { return TombstoneItem(b, ItemComment, id) }); err != nil {
+	change := func() {
+		s.exec(`update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"bob"}' where id = $1`, id, s.at)
+	}
+	if s.w.writes {
+		s.indexAfter(id, change)
+	} else {
+		s.correct(id)
+		change()
+		s.index(id)
+	}
+	if err := store.RunWrite(s.w.t.Context(), s.tx, func(b *store.WriteBatch) error {
+		if !s.w.writes {
+			tables, _ := ItemComment.tables()
+			tombstoneBefore(b, tables, id)
+		}
+		return TombstoneItem(b, ItemComment, id)
+	}); err != nil {
 		s.w.t.Fatal(err)
 	}
 }
 
-func (s *editionsSave) indexAsk(ask *model.Ask) {
+// indexAsk indexes the question against index, which this release reads before it changes the question.
+func (s *editionsSave) indexAsk(ask *model.Ask, index ItemIndex) {
 	s.w.t.Helper()
 	ctx := context.Background()
-	stored, err := ReadItemIndex(ctx, s.tx, ItemAsk, ask.ID)
+	indexing, err := PlanAskParts(index, NewReader(ctx, s.tx, ask.Author, "ask", ask.ID, testOrigins), *ask, AskIndexedText(*ask, false), s.at)
 	if err != nil {
 		s.w.t.Fatal(err)
 	}
-	indexing, err := PlanAskParts(stored, NewReader(ctx, s.tx, ask.Author, "ask", ask.ID, testOrigins), *ask, AskIndexedText(*ask, false), s.at)
-	if err != nil {
-		s.w.t.Fatal(err)
-	}
-	if err := store.RunWrite(ctx, s.tx, func(b *store.WriteBatch) error { indexing.Queue(b); return nil }); err != nil {
-		s.w.t.Fatal(err)
-	}
+	s.write(indexing)
 }
 
 func askLabels(labels ...string) []model.AskOption {
@@ -266,13 +333,14 @@ func (s *editionsSave) open(question string, labels ...string) *model.Ask {
 		ask.IssueKey, ask.ArtifactID, question, encoded, s.at).Scan(&ask.ID); err != nil {
 		s.w.t.Fatal(err)
 	}
-	s.indexAsk(ask)
+	s.indexAsk(ask, s.readIndex(ItemAsk, ask.ID))
 	s.event("ask.opened", model.NewAskEventPayload(*ask, model.ReferenceChanges{}, ""))
 	return ask
 }
 
 func (s *editionsSave) rewordAsk(ask *model.Ask, question string, labels ...string) {
 	s.w.t.Helper()
+	index := s.readIndex(ItemAsk, ask.ID)
 	edited := s.at.Format(time.RFC3339Nano)
 	ask.Question, ask.Options, ask.EditedAt = question, askLabels(labels...), &edited
 	encoded, err := json.Marshal(ask.Options)
@@ -280,19 +348,20 @@ func (s *editionsSave) rewordAsk(ask *model.Ask, question string, labels ...stri
 		s.w.t.Fatal(err)
 	}
 	s.exec(`update asks set question = $2, options = $3, edited_at = $4 where id = $1`, ask.ID, question, encoded, s.at)
-	s.indexAsk(ask)
+	s.indexAsk(ask, index)
 	s.event("ask.edited", model.NewAskEditEventPayload(*ask, model.AskEditPrevious{}, model.Actor{Kind: "user", ID: "alice"}, model.ReferenceChanges{}, ""))
 }
 
 func (s *editionsSave) answer(ask *model.Ask, user, text string, selected ...string) {
 	s.w.t.Helper()
+	index := s.readIndex(ItemAsk, ask.ID)
 	ask.Answer, ask.State = &model.AskAnswer{User: user, Selected: selected, Text: &text, At: s.at}, "answered"
 	encoded, err := json.Marshal(ask.Answer)
 	if err != nil {
 		s.w.t.Fatal(err)
 	}
 	s.exec(`select by_hand.settle($1::uuid, 'answered', $2)`, ask.ID, encoded)
-	s.indexAsk(ask)
+	s.indexAsk(ask, index)
 	s.event("ask.answered", model.NewAskEventPayload(*ask, model.ReferenceChanges{}, ""))
 }
 
