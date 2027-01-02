@@ -904,8 +904,8 @@ var sessionPersonDirectThreads = []sessionPersonKeptThread{
 	{
 		name:  "kept as messages by an earlier build",
 		write: sessionPersonRig.writeDirectMessages,
-		delivery: `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-			values ($1, 1, 'btw', $2::text, 'sent')`,
+		delivery: `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+			values ($1, 'session:' || (select direct_session_id from comments where id = $1), 1, 'btw', $2::text, 'sent', true)`,
 	},
 }
 
@@ -926,12 +926,12 @@ func (p sessionPersonRig) writeDirectMessages(t *testing.T) sessionPersonDirectT
 	} {
 		apitest.SeedExec(t, p.rig.Database, "an earlier build's direct message", `
 			with written as (
-				insert into messages (id, author, body, target, in_reply_to)
-				values ($1, $2::jsonb, $3, 'session:' || $4::text, $5) returning *
+				insert into comments (id, author, body, direct_session_id, reply_to, answers, moved)
+				values ($1, $2::jsonb, $3, $4, $5, $5, true) returning *
 			)
 			insert into events (seq, type, actor, payload, notify)
 			select 0, $6, author, jsonb_build_object('id', id, 'issue_key', null, 'author', author, 'body', body,
-				'in_reply_to', in_reply_to, 'created_at', created_at, $7::text, target), true
+				'in_reply_to', answers, 'created_at', created_at, $7::text, 'session:' || direct_session_id), true
 			from written
 		`, post.id, apitest.IdPrefixAuthor, post.body, apitest.BrokerTestSession, post.replyTo, post.event, post.named)
 	}

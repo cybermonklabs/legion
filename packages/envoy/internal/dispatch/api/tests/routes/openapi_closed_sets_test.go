@@ -40,6 +40,8 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"BuildTestCase.status":            "a Bazel test case's status",
 	"CommentDelivery.state":           "a delivery attempt's state",
 	"CommentStateInput.state":         "the change that a write asks for, which its operation's oneOf lists",
+	"CommentTakeInput.state":          "the state that a write asks for a post's delivery",
+	"CommentWriteReceiptInput.state":  "the state that a write asks for a post's delivery",
 	"DeclineAskStateInput.state":      "the change that a write asks for, which its operation's oneOf lists",
 	"DefinitionAgent.state":           "how a definition's agent stands",
 	"DefinitionAnswerRead.state":      "how a definition's agent stands",
