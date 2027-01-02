@@ -4,7 +4,9 @@ import { ApiError, api, type WriteBounds } from "../../api/client";
 import { holdBackReads, replaceQueryData } from "../../api/query-client";
 import type { UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
-import { defineWriteKind, isLive, ofKind, type Writes, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { isLive } from "../writes/write-rows";
+import { defineWriteKind, ofKind, type Writes } from "../writes/write-store";
 import { pinnedItemMarker, stateForIssue } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };

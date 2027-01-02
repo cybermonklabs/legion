@@ -251,6 +251,7 @@ export function issueStatusWord(token: string): string {
 }
 
 export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
+  no_match: "Nothing here holds these words.",
   plan: "This issue has no plan tasks yet.",
   spec_no_decision_many: "No decision shaped these statements.",
   spec_no_decision_one: "No decision shaped this statement.",
@@ -455,6 +456,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   save_route: "Save route",
   send_change: "Send change",
   send: "Send",
+  see_check_in: "See check-in",
   set_parent: "Set parent issue",
   show_fields: "Show fields",
   hide_fields: "Hide fields",

@@ -95,7 +95,7 @@ function shellAt(at: string): void {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),

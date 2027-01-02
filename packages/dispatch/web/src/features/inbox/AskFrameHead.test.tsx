@@ -1,8 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, AskAnswer } from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { disarm } from "../../__tests__/armed-press";
 import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -10,7 +10,6 @@ import { details, pickIn, signedInHolding } from "../../__tests__/issue-picks";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, type MyInboxRead } from "../../api/client";
 import { inboxQuery, issueQuery } from "../../api/queries";
-import type { Ask, AskAnswer } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { AskCard, type AskCardProps } from "./AskCard";

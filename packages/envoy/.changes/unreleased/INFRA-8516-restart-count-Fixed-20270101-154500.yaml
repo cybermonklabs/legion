@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A relay restart counts the messages that have not come back by what the session's present consumer
+  has sent. Where NATS made that consumer late, after the restart that asked for it had given up, the
+  next restart counted by the consumer before it. It could then take a message that was still missing
+  for one that had come, and the session received that message after newer ones.
+time: 2027-01-01T15:45:00Z
+custom:
+    Issue: INFRA-8516

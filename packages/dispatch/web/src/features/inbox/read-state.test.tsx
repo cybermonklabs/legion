@@ -1,4 +1,13 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  Comment,
+  IssueDetails,
+  Message,
+  MessageRead,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -28,15 +37,6 @@ import {
   userAgentStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type {
-  Agent,
-  Comment,
-  IssueDetails,
-  Message,
-  MessageRead,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery, messageQuery } from "../refs/reference-target";
@@ -546,7 +546,7 @@ test.each(["comment", "message", "ask"] as const)(
     const viewport = installIntersectionObserver();
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
     spy("getCredentialPending", { pending: [] });
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     const reads = threadReads(kind);
     restores.push(reads.read);
     reads.read.mockResolvedValue(reads.first as never);
@@ -633,7 +633,7 @@ test("a question's thread is not read while its newest reply is below the fold, 
   const viewport = installIntersectionObserver();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getCredentialPending", { pending: [] });
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const reads = threadReads("ask");
   restores.push(reads.read);
   reads.read.mockResolvedValue(reads.both as never);
@@ -680,7 +680,7 @@ test("a question's thread with neither a reply nor an answer is read once the qu
   const viewport = installIntersectionObserver();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getCredentialPending", { pending: [] });
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const read = spyOn(api, "getAsk").mockResolvedValue({
     ...askRead(openAsk({ created_at: LATER, id: "thread-1", issue_key: "CORE-1" })),
     replies: [],

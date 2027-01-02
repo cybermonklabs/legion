@@ -1,22 +1,22 @@
 -- Merge records take their repository's owner; a single-pull-request record also takes its target.
-alter table public.merge_bot_groups add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_bot_merges add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_bot_queue_reads add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_bot_run_causes add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_bot_staging_cancels add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_bot_staging_pushes add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_bot_stagings add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_bot_outcomes add column project_key text, add column owner text, add column parties text[], add column target_project_key text;
-alter table public.merge_bot_pull_request_claims add column project_key text, add column owner text, add column parties text[], add column target_project_key text;
-alter table public.merge_bot_staging_left add column project_key text, add column owner text, add column parties text[], add column target_project_key text;
-alter table public.merge_bot_tells add column project_key text, add column owner text, add column parties text[], add column target_project_key text;
-alter table public.merge_bot_tree_checks add column project_key text, add column owner text, add column parties text[], add column target_project_keys text[];
-alter table public.merge_window_code_owners add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_window_merge_groups add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_window_repositories add column project_key text, add column owner text, add column parties text[];
-alter table public.merge_window_events add column project_key text, add column owner text, add column parties text[], add column target_project_key text;
-alter table public.merge_window_label_writes add column project_key text, add column owner text, add column parties text[], add column target_project_key text;
-alter table public.merge_window_stack_lending add column project_key text, add column owner text, add column parties text[], add column target_project_keys text[];
+alter table public.merge_bot_groups add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_bot_merges add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_bot_queue_reads add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_bot_run_causes add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_bot_staging_cancels add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_bot_staging_pushes add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_bot_stagings add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_bot_outcomes add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[], add column if not exists target_project_key text;
+alter table public.merge_bot_pull_request_claims add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[], add column if not exists target_project_key text;
+alter table public.merge_bot_staging_left add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[], add column if not exists target_project_key text;
+alter table public.merge_bot_tells add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[], add column if not exists target_project_key text;
+alter table public.merge_bot_tree_checks add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[], add column if not exists target_project_keys text[];
+alter table public.merge_window_code_owners add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_window_merge_groups add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_window_repositories add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[];
+alter table public.merge_window_events add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[], add column if not exists target_project_key text;
+alter table public.merge_window_label_writes add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[], add column if not exists target_project_key text;
+alter table public.merge_window_stack_lending add column if not exists project_key text, add column if not exists owner text, add column if not exists parties text[], add column if not exists target_project_keys text[];
 
 alter view public.merge_window_current_file_lists set (security_invoker = true);
 

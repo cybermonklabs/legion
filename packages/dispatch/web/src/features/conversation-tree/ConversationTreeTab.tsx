@@ -22,9 +22,10 @@ import { QueryError } from "../../components/QueryError";
 import { copyText } from "../../lib/clipboard";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { whatScrolls } from "../doc/readers-place";
+import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { KEY_REPORTS } from "../issue-page/page-structure";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
@@ -67,6 +68,7 @@ import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
 import {
   drawnItems,
   editedRow,
@@ -99,10 +101,12 @@ import { useTreePoint } from "./tree-point";
 import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
+import { treeThreadMarks } from "./tree-thread-read";
+import { type TreeTurn, useTurnLanding } from "./tree-turn";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useClosedIssueLines } from "./useClosedIssueLines";
-import { treeReadError, useConversationTree } from "./useConversationTree";
+import { treeReadError } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
@@ -111,7 +115,7 @@ const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
-  const box = whatScrolls(element);
+  const box = whatScrollsAt(element);
   if (box !== null) return box;
   const page = document.scrollingElement;
   return page instanceof HTMLElement && page.scrollHeight > page.clientHeight ? page : null;
@@ -122,6 +126,7 @@ interface TreeTabProps {
   readonly isClosed: boolean;
   readonly visible?: boolean;
   readonly target?: string | null;
+  readonly turn?: TreeTurn;
   /** The page offers the list of the rows as a sheet where the window is under 1024 px. */
   readonly contentsInSheet?: boolean;
 }
@@ -148,10 +153,12 @@ function ReadersTree({
   isClosed,
   visible = true,
   target = null,
+  turn,
   contentsInSheet = false,
   reader,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
-  const read = useConversationTree(issueKey, visible);
+  const read = useTreeAfterAsks(issueKey, visible);
+  const first = useReaderFirst(read.first !== undefined, scrollerOf);
   const titles = useTreeTitles(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
   const mayWrite = !isClosed && read.first?.may_write === true;
@@ -227,7 +234,10 @@ function ReadersTree({
   standing.current = nodes;
   const tree = useMemo(() => assembleTree(nodes), [nodes]);
   treeNow.current = tree;
+  const threadMarks = useMemo(() => treeThreadMarks(tree), [tree]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [told, setTold] = useState<string | null>(null);
+  if (told !== null && told !== selected) setTold(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
@@ -285,6 +295,10 @@ function ReadersTree({
     [askedBack, maySettle, reader, tree]
   );
   const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader, maySettle);
+  const turned = useTurnLanding(issueKey, turn, tree);
+  const turnWaits = turned?.kind === "waits";
+  const turnRow =
+    turned?.kind === "row" ? (turned.row ?? hereOf(tree, reader, maySettle)) : undefined;
 
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
@@ -358,13 +372,13 @@ function ReadersTree({
     if (element === null) return;
     setShowing(null);
     if (!showing.into) {
-      focusRow(showing.id, true);
+      focusRow(showing.id, !first.scrolled(element));
       return;
     }
     element.focus({ preventScroll: true });
     (tab?.querySelector("[data-tree-crumbs]") ?? element).scrollIntoView({ block: "start" });
     afterOwnScroll.current();
-  }, [focusRow, itemOf, showing, tab]);
+  }, [first, focusRow, itemOf, showing, tab]);
 
   useLayoutEffect(() => {
     if (cameBack === null || !itemOf.has(cameBack)) return;
@@ -433,7 +447,15 @@ function ReadersTree({
 
   const opened = useRef(false);
   useEffect(() => {
-    if (opened.current || read.loading || read.error !== null || read.first === undefined) return;
+    if (
+      opened.current ||
+      read.loading ||
+      read.error !== null ||
+      read.first === undefined ||
+      turnWaits
+    ) {
+      return;
+    }
     opened.current = true;
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
@@ -441,14 +463,17 @@ function ReadersTree({
     }
     if (lines.live === null) {
       const id =
-        target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
+        target !== null && tree.rows.has(target)
+          ? target
+          : (turnRow ?? hereOf(tree, reader, maySettle));
       if (id !== undefined) {
         setSelected(id);
-        focusRowSoon(id, !theReaderCameBack());
+        first.focusSoon(rowDomId(id), (scroll) => focusRow(id, scroll && !theReaderCameBack()));
       }
     }
   }, [
-    focusRowSoon,
+    first,
+    focusRow,
     lines,
     maySettle,
     mayWrite,
@@ -458,6 +483,8 @@ function ReadersTree({
     reader,
     target,
     tree,
+    turnRow,
+    turnWaits,
   ]);
 
   const shownTarget = useRef<string | null>(null);
@@ -468,8 +495,23 @@ function ReadersTree({
     }
     if (!visible || target === shownTarget.current || !tree.rows.has(target)) return;
     shownTarget.current = target;
-    if (!theReaderCameBack()) showRow(target);
-  }, [showRow, target, tree.rows, visible]);
+    if (!theReaderCameBack() && !first.chose()) showRow(target);
+  }, [first, showRow, target, tree.rows, visible]);
+
+  const shownTurn = useRef<string | undefined>(undefined);
+  const turnId = turn?.id;
+  const turnNote = turned?.kind === "row" && turned.note;
+  useEffect(() => {
+    if (turnId === undefined) {
+      shownTurn.current = undefined;
+      return;
+    }
+    if (!visible || turnRow === undefined || turnId === shownTurn.current) return;
+    shownTurn.current = turnId;
+    if (theReaderCameBack()) return;
+    showRow(turnRow);
+    if (turnNote) setTold(turnRow);
+  }, [showRow, turnId, turnNote, turnRow, visible]);
 
   const changesAnswer = useCallback(
     (row: TreeRow): boolean => {
@@ -1519,6 +1561,8 @@ function ReadersTree({
                             serves={serves.get(row.id) ?? NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
+                            threadRead={threadMarks.get(row.id)}
+                            told={told === item.id ? KEY_REPORTS.agents_thread : undefined}
                             unsaved={unsavedRows.has(row.id)}
                           />
                         );

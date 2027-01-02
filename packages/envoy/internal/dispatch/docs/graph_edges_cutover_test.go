@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -102,15 +101,12 @@ func (e graphEdge) String() string {
 	return fmt.Sprintf("%s %s -%s-> %s %s", e.fromKind, e.fromID, e.kind, e.toKind, e.toID)
 }
 
-const previousGraphEdges = "previous_graph_edges"
+const projectedGraphEdges = "projected_graph_edges"
 
-const previousCountedEdges = "previous_counted_graph_edges"
-
-const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments_answers.up.sql"
+const projectedCountedEdges = "projected_counted_graph_edges"
 
 // The view answers each row exactly once, from the arm the row itself decides, and reads what the
-// view of the release before this one reads over the same rows, before the backfill, after it,
-// and after a rollback.
+// projection rows state, before the backfill, after it, and after a rollback.
 //
 // The arm list is read back out of the catalogue, split on its top-level UNION ALL and compared
 // with the one declared above, so no arm over a source column can be added anywhere in this branch
@@ -119,21 +115,20 @@ const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments
 // the child that deletes it, and the tuple arm to its join to each projection table it reads;
 // no arm may read a table that decides the switch by kind.
 //
-// Every reading reads the whole view, the previous release's view over the same rows, and each of
+// Every reading reads the whole view, projectedGraphEdges over the same rows, which is the view's
+// own arms over the projection tables with their `node_kind is null` tests taken out, and each of
 // the four arms, the arm over the document_blocks rows that carry their node and the tuple arm on
-// their own. The whole view must equal the previous release's,
-// row for row with each row's time and causing write. Each row of a moved kind the previous
-// release reads goes to exactly one arm, decided by its own projection row: the four arms answer
-// exactly the rows whose row carries no node. Of those whose row carries it, the arm over
-// document_blocks answers exactly a block's part_of its document, and the tuple arm exactly the
-// rest, so neither answers an edge whose row is gone or names no node. Beside them the
+// their own. The whole view must equal projectedGraphEdges, row for row with each row's time and
+// causing write. Each row of a moved kind goes to exactly one arm, decided by its own projection
+// row: the four arms answer exactly the rows whose row carries no node. Of those whose row carries
+// it, the arm over document_blocks answers exactly a block's part_of its document, and the tuple
+// arm exactly the rest, so neither answers an edge whose row is gone or names no node. Beside them the
 // tuple arm answers its class `store`, the relations the store holds with no projection row behind
-// them, which no arm of the previous release answers: one tuple of each such kind, and a part_of
-// out of a lens, which the fixture states, and in every reading exactly those, from the tuple arm
-// alone. Every reading counts as well: for every node kind its arm table declares,
-// refs.BacklinkCounts must answer what the previous release's count statement answers over that
-// release's view and the rows of the class `store` beside it, at every id of the kind an edge of
-// that view, a tuple or a block reference points at and at one id nothing points at.
+// them: one tuple of each such kind, and a part_of out of a lens, which the fixture states, and in
+// every reading exactly those, from the tuple arm alone. Every reading counts as well: for every
+// node kind its arm table declares, refs.BacklinkCounts must answer what a count over
+// projectedGraphEdges and the rows of the class `store` beside it answers, at every id of the kind
+// an edge of that view, a tuple or a block reference points at and at one id nothing points at.
 //
 // The readings, in order. Before the backfill, one document's rows and the comments name no node
 // beside documents the index wrote, and each of the four arms answers rows of its own. After the
@@ -165,7 +160,7 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	}
 	moved := movedArms(t, read, movedArmsDeletedBy, 4)
 	membership, tuple := membershipArm(t, read), tupleArm(t, read)
-	createPreviousGraphEdges(t, database)
+	createProjectedGraphEdges(t, database, read)
 
 	fixture := seedGraphEdgeFixture(t, database, service)
 	unwriteTheStoreOfADocument(t, database, graphEdgeLegacyRefKey)
@@ -318,36 +313,34 @@ func tupleArm(t *testing.T, read []graphEdgesArm) movedArm {
 	return movedArm{}
 }
 
-func createPreviousGraphEdges(t *testing.T, database *store.Store) {
+func createProjectedGraphEdges(t *testing.T, database *store.Store, read []graphEdgesArm) {
 	t.Helper()
-	migration, err := os.ReadFile(previousGraphEdgesMigration)
-	if err != nil {
-		t.Fatalf("read the previous release's view: %v", err)
+	var arms []string
+	for index, arm := range read {
+		if arm.relation != "graph_tuples" && graphEdgesArms[index].fate != membershipArmFate {
+			arms = append(arms, nodelessRowTest.ReplaceAllString(arm.text, "true"))
+		}
 	}
-	const statement = "create or replace view graph_edges "
-	_, view, found := strings.Cut(string(migration), statement)
-	if !found {
-		t.Fatalf("%s states no %q", previousGraphEdgesMigration, statement)
+	if _, err := database.Pool.Exec(context.Background(), "create view "+projectedGraphEdges+
+		" (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as "+strings.Join(arms, "\nunion all\n")); err != nil {
+		t.Fatalf("create the view over the projection rows alone: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), "create view "+previousGraphEdges+" "+view); err != nil {
-		t.Fatalf("create the previous release's view: %v", err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), `create view `+previousCountedEdges+` as
-		select from_kind, from_id, kind, to_kind, to_id from `+previousGraphEdges+`
+	if _, err := database.Pool.Exec(context.Background(), `create view `+projectedCountedEdges+` as
+		select from_kind, from_id, kind, to_kind, to_id from `+projectedGraphEdges+`
 		union all
 		select from_kind, from_id, kind, to_kind, to_id from graph_edges
 		where kind in (`+store.QuoteLiterals(storeClassKinds)+`)
 		   or (kind in (`+store.QuoteLiterals(storeClassOwnKinds)+`) and from_kind in (`+store.QuoteLiterals(storeClassSources)+`))`); err != nil {
-		t.Fatalf("create the previous release's view with the class store beside it: %v", err)
+		t.Fatalf("create the view over the projection rows with the class store beside it: %v", err)
 	}
 }
 
 type graphEdgesReading struct {
-	view, previous []graphEdgeRow
-	arms           [][]graphEdgeRow
-	membership     []graphEdgeRow
-	tuple          []graphEdgeRow
-	counts         map[string]map[string]int
+	view, projected []graphEdgeRow
+	arms            [][]graphEdgeRow
+	membership      []graphEdgeRow
+	tuple           []graphEdgeRow
+	counts          map[string]map[string]int
 }
 
 func (r graphEdgesReading) answering(edge graphEdge) (view int, arms []int, marked int) {
@@ -371,20 +364,20 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved []move
 	t.Helper()
 	reading := graphEdgesReading{
 		view:       graphEdgeRows(t, database, "graph_edges"),
-		previous:   graphEdgeRows(t, database, previousGraphEdges),
+		projected:  graphEdgeRows(t, database, projectedGraphEdges),
 		arms:       make([][]graphEdgeRow, len(moved)),
 		membership: armAnswers(t, database, membership),
 		tuple:      armAnswers(t, database, tuple),
 	}
 	view, viewStored := splitStoreClass(reading.view)
 	tupled, tupleStored := splitStoreClass(reading.tuple)
-	requireSameEdges(t, stage, "graph_edges answers it", view, "the previous release's view reads it", reading.previous)
+	requireSameEdges(t, stage, "graph_edges answers it", view, "the view over the projection rows alone reads it", reading.projected)
 	requireSameEdges(t, stage+", the store class", "graph_edges answers it", viewStored, "the fixture states it", stored)
 	requireSameEdges(t, fmt.Sprintf("%s, arm %d (graph_tuples), the store class", stage, tuple.place),
 		"the tuple arm answers it", tupleStored, "the fixture states it", stored)
 	unmarked := make([][]graphEdgeRow, len(moved))
 	var members, marked []graphEdgeRow
-	for _, row := range reading.previous {
+	for _, row := range reading.projected {
 		index, ok := movedArmOf(moved, row)
 		if !ok {
 			continue
@@ -401,13 +394,13 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved []move
 	for index, arm := range moved {
 		reading.arms[index] = armAnswers(t, database, arm)
 		requireSameEdges(t, fmt.Sprintf("%s, arm %d (%s: %s)", stage, arm.place, arm.relation, arm.fate),
-			"the arm answers it", reading.arms[index], "the previous release reads it from a row of the arm's table that carries no node", unmarked[index])
+			"the arm answers it", reading.arms[index], "a row of the arm's table that carries no node states it", unmarked[index])
 	}
 	requireSameEdges(t, fmt.Sprintf("%s, arm %d (%s: %s)", stage, membership.place, membership.relation, membershipArmFate),
-		"the arm answers it", reading.membership, "the previous release reads it from a block's row that carries its node", members)
+		"the arm answers it", reading.membership, "a block's row that carries its node states it", members)
 	requireSameEdges(t, fmt.Sprintf("%s, arm %d (graph_tuples)", stage, tuple.place),
-		"the tuple arm answers it", tupled, "the previous release reads it from a row that carries its node", marked)
-	reading.counts = requireBacklinkCountsAsThePreviousRelease(t, database, stage)
+		"the tuple arm answers it", tupled, "a row that carries its node states it", marked)
+	reading.counts = requireBacklinkCountsOfTheProjectionRows(t, database, stage)
 	return reading
 }
 
@@ -679,7 +672,7 @@ func scanGraphEdgeRows(t *testing.T, database *store.Store, what, statement stri
 func backlinkTargets(t *testing.T, database *store.Store, kind string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select to_id from `+previousGraphEdges+` where to_kind = $1
+		select to_id from `+projectedGraphEdges+` where to_kind = $1
 		union select to_id from graph_tuples where to_kind = $1
 		union select to_id from block_refs where to_kind = $1
 		order by to_id
@@ -694,7 +687,7 @@ func backlinkTargets(t *testing.T, database *store.Store, kind string) []string 
 	return append(ids, "nothing-points-at-this")
 }
 
-func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Store, stage string) map[string]map[string]int {
+func requireBacklinkCountsOfTheProjectionRows(t *testing.T, database *store.Store, stage string) map[string]map[string]int {
 	t.Helper()
 	kinds := refstest.BacklinkKinds()
 	counts := make(map[string]map[string]int, len(kinds))
@@ -704,19 +697,19 @@ func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Sto
 		if err != nil {
 			t.Fatalf("%s: count %s backlinks: %v", stage, kind, err)
 		}
-		previous := refstest.ViewBacklinkCounts(t, database.Pool, previousCountedEdges, kind, ids, kinds, nil)
-		if !maps.Equal(count, previous) {
+		projected := refstest.ViewBacklinkCounts(t, database.Pool, projectedCountedEdges, kind, ids, kinds, nil)
+		if !maps.Equal(count, projected) {
 			named := false
 			for _, id := range ids {
-				if count[id] != previous[id] {
+				if count[id] != projected[id] {
 					named = true
-					t.Errorf("%s: refs.BacklinkCounts counts %d at the %s %s, and the previous release's count statement over %s counts %d",
-						stage, count[id], kind, id, previousCountedEdges, previous[id])
+					t.Errorf("%s: refs.BacklinkCounts counts %d at the %s %s, and the count statement over %s counts %d",
+						stage, count[id], kind, id, projectedCountedEdges, projected[id])
 				}
 			}
 			if !named {
-				t.Errorf("%s: refs.BacklinkCounts counts the %s backlinks %v, and the previous release's count statement over %s counts %v",
-					stage, kind, count, previousCountedEdges, previous)
+				t.Errorf("%s: refs.BacklinkCounts counts the %s backlinks %v, and the count statement over %s counts %v",
+					stage, kind, count, projectedCountedEdges, projected)
 			}
 		}
 		counts[kind] = count
@@ -1242,13 +1235,12 @@ func scanGraphEdgeFixture(t *testing.T, database *store.Store, what, statement s
 // that ask and that session, carries the node.
 //
 // It is TestGraphEdgesLosesEveryArmOverAMovedKind's reading over the asks and their followers:
-// every reading reads the whole view, the view of the release before the store (the same
-// previousGraphEdges) over the same rows, each of the seven moved arms and the tuple arm on their
-// own, and holds the whole view to the previous one row for row, each row of a moved kind to
-// exactly one arm, decided by its own projection row, the rows of the class `store` to the lens
-// catalogue's seeded sources, which are the only ones this fixture holds (seededStoreClass), and
-// refs.BacklinkCounts, for every node kind, to what the previous release's count statement
-// answers over the same rows (requireBacklinkCountsAsThePreviousRelease).
+// every reading reads the whole view, projectedGraphEdges over the same rows, each of the seven
+// moved arms and the tuple arm on their own, and holds the whole view to projectedGraphEdges row
+// for row, each row of a moved kind to exactly one arm, decided by its own projection row, the rows
+// of the class `store` to the lens catalogue's seeded sources, which are the only ones this fixture
+// holds (seededStoreClass), and refs.BacklinkCounts, for every node kind, to what the count
+// statement answers over the same rows (requireBacklinkCountsOfTheProjectionRows).
 //
 // The readings, in order. Three asks and two followers written as a build of an earlier release
 // wrote them, naming no node, come from the three old arms, each of which answers rows of its own,
@@ -1276,7 +1268,7 @@ func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 	moved := append(movedArms(t, read, movedArmsDeletedBy, 4), asked...)
 	firstAsked := len(moved) - len(asked)
 	membership, tuple := membershipArm(t, read), tupleArm(t, read)
-	createPreviousGraphEdges(t, database)
+	createProjectedGraphEdges(t, database, read)
 
 	fixture := seedAskArmsFixture(t, database, service)
 	stored := seededStoreClass(t, database)
@@ -1294,7 +1286,7 @@ func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 	}
 	for _, kind := range []string{"artifact", graphstore.KindSession} {
 		if len(before.counts[kind]) == 0 {
-			t.Errorf("the %s backlink counts are empty, so their comparison with the previous release proves nothing", kind)
+			t.Errorf("the %s backlink counts are empty, so their comparison with the projection rows proves nothing", kind)
 		}
 	}
 

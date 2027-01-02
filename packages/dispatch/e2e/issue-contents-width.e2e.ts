@@ -4,10 +4,13 @@
 import type { Locator, Page } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
+import { pressFaults } from "./design-audits";
 import { nextFrames } from "./frames";
 import { closeDetails, detailsControl, marginShell, phase } from "./issue-page";
 import { expect, test } from "./test";
 import { comment } from "./tree-arrivals";
+import { assertNoSidewaysScroll } from "./unclipped";
+import { asUser } from "./users";
 
 const POSTS = 48;
 
@@ -125,4 +128,53 @@ test("with Details open beside the conversation Contents takes a quarter of what
     await expect(pane).toBeVisible();
     await expect(foldOut).toBeHidden();
   });
+});
+
+// SLOW(>=2s): one seeded issue, then the sheet opened at four sizes by touch.
+// If this test fails because it is brittle, delete it.
+test("by touch a press above the Outline sheet closes it, and its Close is whole and has a press area of its own", async ({
+  browser,
+}) => {
+  const { key } = await seedPosts();
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    const { outline, sheet } = partsOf(page);
+    const close = sheet.getByRole("button", { exact: true, name: "Close" });
+    for (const { font, height, width } of [
+      { font: 16, height: 768, width: 1023 },
+      { font: 16, height: 1180, width: 820 },
+      { font: 16, height: 844, width: 390 },
+      { font: 32, height: 844, width: 280 },
+    ]) {
+      await test.step(`${width} px, ${font} px font`, async () => {
+        await page.setViewportSize({ height, width });
+        await openPosts(page, key, "shut");
+        await page.addStyleTag({ content: `html { font-size: ${font}px !important; }` });
+        await outline.tap();
+        await expect(close).toBeFocused();
+        await expect(sheet.getByRole("link").first()).toBeVisible();
+        await expect(close, "Close is cut").toBeInViewport({ ratio: 1 });
+        await assertNoSidewaysScroll(sheet, "the sheet");
+        if (font === 16) {
+          expect
+            .soft(
+              await pressFaults(close, '[data-testid="issue-outline-sheet"] :is(button, a)'),
+              "the press area of Close"
+            )
+            .toEqual([]);
+        } else {
+          const face = await close.boundingBox();
+          expect.soft(face?.height, "the height of Close").toBeGreaterThanOrEqual(44);
+          expect.soft(face?.width, "the width of Close").toBeGreaterThanOrEqual(44);
+        }
+        const top = (await sheet.boundingBox())?.y ?? 0;
+        await page.touchscreen.tap(width / 2, top / 2);
+        await expect(sheet, "a press above the sheet left it open").toHaveCount(0);
+        await expect(outline, "the closed sheet left the focus off Outline").toBeFocused();
+      });
+    }
+  } finally {
+    await context.close();
+  }
 });

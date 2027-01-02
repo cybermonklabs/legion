@@ -6,6 +6,8 @@ import { NODE_REFERENCES_WORDS, PRESET_NAMES } from "./page-words";
 
 export const CHIP_LIMIT = 32;
 
+const LEAST_KEPT = 0.25;
+
 const TRAILING_MARKS = /[\s,;:.!?·–—-]+$/u;
 
 export function chipWords(name: string, limit: number = CHIP_LIMIT): string {
@@ -14,7 +16,7 @@ export function chipWords(name: string, limit: number = CHIP_LIMIT): string {
   const room = limit - 1;
   const window = whole.slice(0, room + 1);
   const space = window.lastIndexOf(" ");
-  const kept = space <= 0 ? cutText(whole, room) : whole.slice(0, space);
+  const kept = space < room * LEAST_KEPT ? cutText(whole, room) : whole.slice(0, space);
   const words = kept.replace(TRAILING_MARKS, "");
   return `${words === "" ? kept : words}…`;
 }

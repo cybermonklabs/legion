@@ -126,8 +126,8 @@ test("a link to a comment of another branch, followed while the reader is zoomed
 
   await page.goto(`/issues/${key}/conversation?${NEW_PAGE}`);
   const branch = treeRow(page, second);
-  await branch.click();
-  await branch.press(".");
+  await branch.locator("[data-tree-bullet]").click();
+  await page.getByRole("menuitem", { name: /^Zoom in/ }).click();
   const crumbs = page.locator("[data-tree-crumbs] button");
   await expect(crumbs.first(), "the zoom into the second branch drew no way back").toBeVisible();
   await expect(treeRow(page, first), "the zoom drew the first branch").toHaveCount(0);

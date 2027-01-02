@@ -85,7 +85,7 @@ const agent = {
 const button = (surface: Page | Locator, name: string | RegExp) =>
   surface.getByRole("button", { exact: true, name });
 const issueURL = (key: string, suffix = "") => new RegExp(`/api/v1/issues/${key}${suffix}$`);
-const versions = /\/api\/v1\/artifacts\/[^/]+\/versions$/;
+const versions = /\/api\/v2\/artifacts\/[^/]+\/versions$/;
 
 interface PressOptions {
   key?: string;
@@ -350,7 +350,7 @@ test("Rebuild this document keeps keyboard focus while rebuilding", async ({ pag
     "Rebuild",
     /Rebuilding/,
     "POST",
-    /\/api\/v1\/artifacts\/[^/]+\/rebuild$/
+    /\/api\/v2\/artifacts\/[^/]+\/rebuilds$/
   );
 });
 
@@ -1177,8 +1177,12 @@ test("Issue-page Kept Retry hands focus to its decision's Change", async ({ page
         )
         .toHaveLength(1);
       await expect(keptRetry).toHaveCount(0);
-      await expectFocus(change, {
-        message: "the confirmed Retry leaves focus on its decision's Change",
+      const moved = page
+        .getByRole("region", { name: "Your decisions" })
+        .getByRole("link", { exact: true, name: "Store notices in a table" });
+      await runClockUntil(page, expect(moved).toHaveCount(1), 1_000);
+      await expectFocus(moved, {
+        message: "the confirmed Retry leaves focus on its decision where it now stands",
         timeout: 15_000,
       });
       expect(posts, "the never-sent Change is not posted twice").toHaveLength(1);
