@@ -82,9 +82,11 @@ func changed(plan *newidentity.Plan) []string {
 	return streams
 }
 
-func (r *rig) startAgain(run *running) {
+func (r *rig) goesOnByItself(run *running) {
 	r.t.Helper()
-	run.kill()
+	if err := testwait.Receive(r.t, "the slice to end at the new identity", run.ended); !errors.Is(err, ErrStoreChanged) {
+		r.t.Fatalf("the slice ended with %v, want %v", err, ErrStoreChanged)
+	}
 	start := r.take("after the new identity")
 	r.goOnUnder(start)
 	r.runner(start, nil).begin()
@@ -115,7 +117,7 @@ func TestANewIdentityLetsFanoutGoOnAfterTheLogLostItsEnd(t *testing.T) {
 			run.begin()
 			lost := rig.mail(session, "the lost one")
 			rig.passed(lost)
-			rig.loseSince(snap)
+			rig.loseSince(bus.Stream, snap)
 			rig.reader(bus.Stream, topology.FanoutLogReaderName(rig.slice))
 			var taken uint64
 			for taken < lost+1 {
@@ -146,7 +148,7 @@ func TestANewIdentityLetsFanoutGoOnAfterTheLogLostItsEnd(t *testing.T) {
 			if want := changed(plan); !slices.Equal(renewed, want) {
 				t.Fatalf("the run tells of %v, want %v", renewed, want)
 			}
-			rig.startAgain(run)
+			rig.goesOnByItself(run)
 			rig.awaitCopyOf(session, next)
 			if made := rig.madeOf(session, next); made != 1 {
 				t.Fatalf("the next message stands %d times in the mailbox, want once", made)
@@ -155,5 +157,45 @@ func TestANewIdentityLetsFanoutGoOnAfterTheLogLostItsEnd(t *testing.T) {
 				t.Fatalf("a second run changes %v, want nothing", changed(left))
 			}
 		})
+	}
+}
+
+func TestANewIdentityOfTheMailboxesMakesTheirLostCopiesAgain(t *testing.T) {
+	rig := newRig(t)
+	session, other := rig.name(0), rig.name(1)
+	rig.servedOnce(2)
+	snap, err := testnats.SnapshotStream(rig.ctx, rig.conn, native.MailboxStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := rig.runner(rig.take("running"), nil)
+	run.begin()
+	lost := rig.mail(session, "whose copy gets lost")
+	rig.passed(lost)
+	rig.passedCopies(session)
+	own := rig.copies(session)
+	rig.loseSince(native.MailboxStream, snap)
+	rig.storedCopy(other, 0, lost, messageID)
+	next := rig.mail(session, "the next one")
+	note, _ := rig.notedBefore(func() bool { return rig.madeOf(session, next) != 0 })
+	if note.Store != rig.mailboxID || note.Seq != own[len(own)-1].seq {
+		t.Fatalf("the slice noted %+v, want the lost copy %d of %s", note, own[len(own)-1].seq, rig.mailboxID)
+	}
+
+	logID := rig.identity(bus.Stream)
+	plan := rig.plan()
+	if got, want := changed(plan), []string{native.MailboxStream}; !slices.Equal(got, want) {
+		t.Fatalf("after a loss of the mailboxes alone the plan changes %v, want %v", got, want)
+	}
+	if err := plan.Write(rig.ctx, func(newidentity.Renewal) {}); err != nil {
+		t.Fatal(err)
+	}
+	if now := rig.identity(bus.Stream); now != logID {
+		t.Fatalf("the log has the identity %s, want %s as before", now, logID)
+	}
+	rig.goesOnByItself(run)
+	rig.awaitCopyOf(session, next)
+	if rig.madeOf(session, lost) == 0 {
+		t.Fatalf("the session has copies of %v, want the lost one of %d made again", sourcesOf(rig.copies(session)), lost)
 	}
 }

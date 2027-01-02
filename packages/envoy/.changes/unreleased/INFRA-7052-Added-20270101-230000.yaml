@@ -3,8 +3,8 @@ body: |-
   `envoy-infra fanout recover` ends the stop of fan-out where no NATS server holds the lost messages
   any more. It gives the mailboxes, and the log too where the log lost messages, a new identity in
   place, and writes beside it up to which number the one before still counts. It changes nothing
-  without `--write`, copies nothing back and removes no note. Restart fan-out after it, and after a
-  loss of the log the listener too. After a loss of the log every agent hears that
+  without `--write`, copies nothing back and removes no note. Fan-out then goes on by itself.
+  After a loss of the log, restart the listener. After a loss of the log every agent hears that
   messages are gone, and an agent that gets its mail from the listener and is stopped at that moment
   can get up to 72 hours of mail again, or miss mail.
 time: 2027-01-01T23:00:00Z

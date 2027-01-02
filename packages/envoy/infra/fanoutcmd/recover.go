@@ -21,7 +21,7 @@ import (
 
 const recoverProgram = "envoy-infra fanout recover"
 
-const restart = "restart fan-out, and where the log has a new identity the listener too: a running listener does not see it"
+const goOn = "wait until fan-out is ready, and where the log has a new identity restart the listener: a running listener does not see it"
 
 const recoverUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting + `=<urls>] ` + recoverProgram + ` --token-file <path> --topology-token-file <path> [--write]
        [` + logURLsSetting + `=<urls>] [` + nativeURLsSetting + `=<urls>] ` + recoverProgram + ` --closed ` + secretFileFlag + ` <path> [--token-file <path> --topology-token-file <path>] [--write]
@@ -133,7 +133,7 @@ func recoverWith(ctx context.Context, o recoverOptions, stdout io.Writer) error 
 		return fmt.Errorf("nothing is changed: %w", err)
 	}
 	return carryOut(ctx, plan, o.write, "nothing is left to do: each noted store has a new identity since its note, so the notes count for nothing",
-		"done: now "+restart, stdout)
+		"done: now "+goOn, stdout)
 }
 
 func carryOut(ctx context.Context, plan *newidentity.Plan, isWrite bool, nothingLeft, done string, stdout io.Writer) error {

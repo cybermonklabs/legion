@@ -56,7 +56,7 @@ func recoverClosed(ctx context.Context, o recoverOptions, stdout io.Writer) erro
 		return fmt.Errorf("nothing is changed: %w", err)
 	}
 	return carryOut(ctx, plan, o.write, "nothing is left to do: each store that may change now has its new identity",
-		"done: the closed servers may open. Then "+restart, stdout)
+		"done: the closed servers may open. Then "+goOn, stdout)
 }
 
 func noNotes(context.Context) ([]newidentity.Note, error) { return nil, nil }

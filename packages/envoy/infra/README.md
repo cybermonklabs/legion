@@ -516,6 +516,8 @@ What agents notice:
   When it comes back, it can get up to 72 hours of mail again, or miss what came on its topics while it was away.
   So let such agents come back before you run the command, where you can.
 
+- After a loss of the mailboxes alone, fan-out makes the lost copies again from the messages that the log still holds.
+
 - After a loss of the log, an agent on today's path hears again that mail may be missing each time that it registers after a new message, which it does at least every 90 seconds.
   That ends when the listener has been restarted.
 
@@ -561,15 +563,16 @@ A run after the last one ends with `nothing is left to do`.
 
 After the command, go through these in order:
 
-1. Restart fan-out, and wait until `/readyz` of each replica answers 200.
-   Each replica then reads the identities of the stores anew.
+1. Wait until `/readyz` of each replica of fan-out answers 200.
+   Fan-out sees the new identities by itself, and needs no restart.
+2. Where the log got a new identity, restart the listener:
 
    ```sh
-   kubectl -n <namespace of fan-out> rollout restart deployment/<fan-out>
+   kubectl -n <namespace of the listener> rollout restart deployment/<listener>
    ```
 
-2. Where the log got a new identity, restart the listener in the same way.
-3. After a loss of the log, wait until the read service has compared the lists of all sessions with the log.
+3. Wait until the read service has compared the lists of all sessions with the log.
+   It does so after a loss of the mailboxes alone too.
    Until then an agent whose list went with the log gets no new message, and only hears that some may be missing.
    The one replica that does this work then writes `catch-up has compared the lists`, with the number of sessions.
    Ask both replicas, and count only a line from after the command's end:

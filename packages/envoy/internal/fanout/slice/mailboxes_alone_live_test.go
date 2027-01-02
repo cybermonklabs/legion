@@ -60,7 +60,7 @@ func TestNewMailboxesAloneCompareEachNumberByItself(t *testing.T) {
 				place = rig.placeAt(n.lost)
 			}
 			rig.putPlace(place)
-			rig.loseSince(snap)
+			rig.loseSince(bus.Stream, snap)
 			testwait.Until(t, "another message to take the lost one's number in a later millisecond", func() (uint64, bool) {
 				return 0, time.Since(n.at) > 2*time.Millisecond
 			})
