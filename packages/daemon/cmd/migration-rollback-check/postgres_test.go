@@ -1313,16 +1313,72 @@ func TestAReplayThatCannotReadThePreviousTemplateDoesNotAcceptTheRecord(t *testi
 	}
 }
 
-// TestAGroupedRollbackRunsTheCandidatesWayBackOnlyOnADatabaseThatRecordsItsMigration builds
-// internal/testrollback as this tree has it, with the replay's overlay, beside a fixture test that
-// writes testrollback.Grouped's text for two projects, and runs that text on PostgreSQL. The
-// candidate's way back sets a local setting, writes a row in a DO block whose dollar quote is the one
-// the overlay's own text uses, and deletes its schema_version row. On a database that records the
-// candidate's migration, the one transaction runs that way back for each project and then the previous
-// release's chain. On a database that does not, as one that a test migrated with the previous
-// release's migrations itself, it runs the previous release's chain alone and commits.
+// TestAGroupedRollbackRunsTheCandidatesWayBackOnlyOnADatabaseThatRecordsItsMigration writes
+// testrollback.Grouped's text for two projects and runs that text on PostgreSQL. The candidate's way
+// back sets a local setting, writes a row in a DO block whose dollar quote is the one the overlay's own
+// text uses, and deletes its schema_version row. On a database that records the candidate's migration,
+// the one transaction runs that way back for each project and then the previous release's chain. On a
+// database that does not, as one that a test migrated with the previous release's migrations itself, it
+// runs the previous release's chain alone and commits.
 func TestAGroupedRollbackRunsTheCandidatesWayBackOnlyOnADatabaseThatRecordsItsMigration(t *testing.T) {
 	t.Parallel()
+	source := "-- " + groupedCandidate + ": a column of outbox the previous release does not know.\n--\n-- begin;\n" +
+		"-- set local lock_timeout = '5s';\n" +
+		"-- insert into ran (way_back) values ('<PROJECT> ' || current_setting('lock_timeout'));\n" +
+		"-- do $rollback_replay$ begin insert into ran (way_back) values ('<PROJECT> in a DO block'); end $rollback_replay$;\n" +
+		"-- delete from schema_version where version = 20270101045242;\n-- commit;\n" +
+		"alter table outbox add column first_reading bigint;\n"
+	grouped := groupedRollbackTexts(t, source, 1)[0]
+	for _, tc := range []struct {
+		name     string
+		recorded []string
+		wantRan  string
+	}{
+		{"a database that records the candidate's migration", []string{"20261224031636", "20261224031758", "20270101045242"},
+			"ACME 5s, ACME in a DO block, LEGION 5s, LEGION in a DO block, " + groupedPreviousChain},
+		{"a database the candidate never migrated", []string{"20261224031636", "20261224031758"}, groupedPreviousChain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dsn := runGroupedRollback(t, tc.recorded, grouped, tc.wantRan)
+			if got := queryText(t, dsn, "select count(*)::text from schema_version where version = 20270101045242"); got != "0" {
+				t.Errorf("schema_version rows of the candidate's migration after the grouped rollback = %s, want 0", got)
+			}
+		})
+	}
+}
+
+// TestEachGroupedRollbackOfATestHoldsTheCandidatesWayBackThatKeepsItsRow writes testrollback.Grouped's
+// text twice in one test, for a candidate way back that keeps its schema_version row, and runs each text
+// on a database of its own that records the candidate's migration. Grouped collects text and runs none
+// of it, so each text must hold that way back: a later group of the test must not take it as run.
+func TestEachGroupedRollbackOfATestHoldsTheCandidatesWayBackThatKeepsItsRow(t *testing.T) {
+	t.Parallel()
+	source := "-- " + groupedCandidate + ": a column of outbox the previous release does not know.\n--\n-- begin;\n" +
+		"-- insert into ran (way_back) values ('<PROJECT> way back');\n-- commit;\n" +
+		"alter table outbox add column first_reading bigint;\n"
+	for i, grouped := range groupedRollbackTexts(t, source, 2) {
+		t.Run(fmt.Sprintf("group %d of the test", i+1), func(t *testing.T) {
+			t.Parallel()
+			dsn := runGroupedRollback(t, []string{"20261224031636", "20261224031758", "20270101045242"}, grouped,
+				"ACME way back, LEGION way back, "+groupedPreviousChain)
+			if got := queryText(t, dsn, "select count(*)::text from schema_version where version = 20270101045242"); got != "1" {
+				t.Errorf("schema_version rows of the candidate's migration after the grouped rollback = %s, want 1: its way back keeps the row", got)
+			}
+		})
+	}
+}
+
+const (
+	groupedCandidate     = "20270101045242_outbox_first_reading.up.sql"
+	groupedPreviousChain = "previous 20261224031758, previous 20261224031636"
+)
+
+// groupedRollbackTexts builds internal/testrollback as this tree has it, with the replay's overlay,
+// beside groupedChainFixture and the candidate migration groupedCandidate with source, and returns the
+// texts of n calls of testrollback.Grouped in one test, for the projects ACME and LEGION.
+func groupedRollbackTexts(t *testing.T, source string, n int) [][]byte {
+	t.Helper()
 	base, previous := t.TempDir(), t.TempDir()
 	tree := filepath.Join(previous, daemon)
 	files := replayOverlayFixture(t)
@@ -1337,14 +1393,7 @@ func TestAGroupedRollbackRunsTheCandidatesWayBackOnlyOnADatabaseThatRecordsItsMi
 		t.Fatal(err)
 	}
 	candidate := t.TempDir()
-	const name = "20270101045242_outbox_first_reading.up.sql"
-	source := "-- " + name + ": a column of outbox the previous release does not know.\n--\n-- begin;\n" +
-		"-- set local lock_timeout = '5s';\n" +
-		"-- insert into ran (way_back) values ('<PROJECT> ' || current_setting('lock_timeout'));\n" +
-		"-- do $rollback_replay$ begin insert into ran (way_back) values ('<PROJECT> in a DO block'); end $rollback_replay$;\n" +
-		"-- delete from schema_version where version = 20270101045242;\n-- commit;\n" +
-		"alter table outbox add column first_reading bigint;\n"
-	if err := os.WriteFile(filepath.Join(candidate, name), []byte(source), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(candidate, groupedCandidate), []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeReplayWaysBack(candidate, filepath.Join(tree, "internal/store/migrations")); err != nil {
@@ -1356,49 +1405,47 @@ func TestAGroupedRollbackRunsTheCandidatesWayBackOnlyOnADatabaseThatRecordsItsMi
 			environment = append(environment, variable)
 		}
 	}
-	text := filepath.Join(t.TempDir(), "grouped.sql")
+	dir := t.TempDir()
+	paths := make([]string, n)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("grouped-%d.sql", i+1))
+	}
 	test := exec.Command("go", "test", "-overlay", overlay, "-vet=off", "-count=1", "-run", "^TestGrouped$", "./internal/testrollback")
 	test.Dir, test.Env = tree, append(environment, "GOWORK=off", "CGO_ENABLED=0", "LEGION_ROLLBACK_MIGRATIONS="+candidate,
-		"FIXTURE_BELOW=20261224031635", "FIXTURE_PROJECTS=ACME,LEGION", "FIXTURE_GROUPED="+text)
+		"FIXTURE_BELOW=20261224031635", "FIXTURE_PROJECTS=ACME,LEGION", "FIXTURE_GROUPED="+strings.Join(paths, ","))
 	if output, err := testgo.Output(test); err != nil {
 		t.Fatalf("the fixture that writes the grouped text: %v\n%s", err, output)
 	}
-	grouped, err := os.ReadFile(text)
+	texts := make([][]byte, n)
+	for i, path := range paths {
+		if texts[i], err = os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return texts
+}
+
+// runGroupedRollback runs grouped in one transaction on a new database whose schema_version records
+// recorded, requires it to commit with the ways back in ran, in order, equal to wantRan, and returns the
+// database's DSN.
+func runGroupedRollback(t *testing.T, recorded []string, grouped []byte, wantRan string) string {
+	t.Helper()
+	dsn := testdb.PlainDatabase(t, "rollback_check_grouped")
+	execAll(t, dsn, "create table schema_version (version bigint primary key)", "create table ran (id serial primary key, way_back text not null)",
+		"insert into schema_version values ("+strings.Join(recorded, "), (")+")")
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const previousChain = "previous 20261224031758, previous 20261224031636"
-	for _, tc := range []struct {
-		name     string
-		recorded []string
-		wantRan  string
-	}{
-		{"a database that records the candidate's migration", []string{"20261224031636", "20261224031758", "20270101045242"},
-			"ACME 5s, ACME in a DO block, LEGION 5s, LEGION in a DO block, " + previousChain},
-		{"a database the candidate never migrated", []string{"20261224031636", "20261224031758"}, previousChain},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dsn := testdb.PlainDatabase(t, "rollback_check_grouped")
-			execAll(t, dsn, "create table schema_version (version bigint primary key)", "create table ran (id serial primary key, way_back text not null)",
-				"insert into schema_version values ("+strings.Join(tc.recorded, "), (")+")")
-			ctx := context.Background()
-			conn, err := pgx.Connect(ctx, dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close(ctx)
-			if _, err := conn.Exec(ctx, string(grouped)); err != nil {
-				t.Fatalf("the grouped rollback = %v, want it to commit:\n%s", err, grouped)
-			}
-			if got := queryText(t, dsn, "select coalesce(string_agg(way_back, ', ' order by id), '') from ran"); got != tc.wantRan {
-				t.Errorf("the grouped rollback ran %q, want %q:\n%s", got, tc.wantRan, grouped)
-			}
-			if got := queryText(t, dsn, "select count(*)::text from schema_version where version = 20270101045242"); got != "0" {
-				t.Errorf("schema_version rows of the candidate's migration after the grouped rollback = %s, want 0", got)
-			}
-		})
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, string(grouped)); err != nil {
+		t.Fatalf("the grouped rollback = %v, want it to commit:\n%s", err, grouped)
 	}
+	if got := queryText(t, dsn, "select coalesce(string_agg(way_back, ', ' order by id), '') from ran"); got != wantRan {
+		t.Errorf("the grouped rollback ran %q, want %q:\n%s", got, wantRan, grouped)
+	}
+	return dsn
 }
 
 const groupedChainFixture = `package testrollback
@@ -1412,9 +1459,11 @@ import (
 
 func TestGrouped(t *testing.T) {
 	below, _ := strconv.Atoi(os.Getenv("FIXTURE_BELOW"))
-	text := Grouped(t, below, 0, strings.Split(os.Getenv("FIXTURE_PROJECTS"), ","))
-	if err := os.WriteFile(os.Getenv("FIXTURE_GROUPED"), []byte(text), 0o600); err != nil {
-		t.Fatal(err)
+	for _, path := range strings.Split(os.Getenv("FIXTURE_GROUPED"), ",") {
+		text := Grouped(t, below, 0, strings.Split(os.Getenv("FIXTURE_PROJECTS"), ","))
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 `
