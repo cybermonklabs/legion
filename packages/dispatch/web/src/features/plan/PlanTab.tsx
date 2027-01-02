@@ -20,13 +20,9 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { STEP_LINES } from "../issue-page/step-lines";
-import { plainHeadlineText } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
-import { parseNodeReference } from "../refs/routes";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
   StepHistory,
@@ -36,6 +32,7 @@ import {
   useStepRecords,
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
+import { useBlockWords } from "./block-words";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanSteps, usePlanSteps } from "./plan-steps";
 import { type PlanTask, planTaskKey } from "./plan-tasks";
@@ -48,27 +45,7 @@ function BlockLink({
   reference: string;
   target: ReferenceTarget | undefined;
 }): ReactNode {
-  const route = parseNodeReference(reference);
-  const pinned = route !== undefined && "block" in route && route.block?.pin !== undefined;
-  const present = target?.gone ? undefined : target;
-  const headline = useReferenceHeadline(
-    route,
-    pinned ? target?.pin?.text_tree : present?.text_tree,
-    pinned ? target?.pin?.text : present?.name
-  );
-  const { text } = useReferenceLabel(
-    route,
-    {
-      cited: undefined,
-      deleted: postDeletion(target),
-      edited: target?.edited_at ?? null,
-      missing: target?.gone ?? false,
-      refused: false,
-      title: plainHeadlineText(headline),
-    },
-    true
-  );
-  return <ReferenceLink label={text} reference={reference} />;
+  return <ReferenceLink label={useBlockWords(reference, target)} reference={reference} />;
 }
 
 function Pointers({
@@ -97,6 +74,8 @@ function Pointers({
 }
 
 type RunAddress = { arrival: string; readerMoved: boolean };
+
+const NO_TASKS: readonly PlanTask[] = [];
 
 function RunDisclosure({
   addressPosition,
@@ -316,7 +295,8 @@ function Tasks({
     active && (runsRequested || legacy || addressed !== undefined)
   );
   const receiveRuns = useCallback(() => setRunsRequested(true), []);
-  const { all, entries, kept, own: tasks, targets } = steps;
+  const { all, entries, kept, targets } = steps;
+  const tasks = steps.failed ? NO_TASKS : steps.own;
 
   const [legacyTarget, setLegacyTarget] = useState<{
     arrival: string;

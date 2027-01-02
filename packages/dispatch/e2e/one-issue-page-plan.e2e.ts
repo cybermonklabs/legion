@@ -132,15 +132,21 @@ function runTaskRow(page: Page, task: string): Locator {
 }
 
 function runsOf(row: Locator): Locator {
-  return row.locator("details[data-plan-runs]");
+  return row.locator("[data-plan-runs]").getByRole("button", { exact: true, name: RUNS }).first();
 }
 
 async function openRuns(row: Locator, what: string): Promise<void> {
   const runs = runsOf(row);
-  await expect(runs, `${what} holds no "${RUNS}"`).toHaveCount(1);
-  await expect(runs, `${what}'s "${RUNS}" is open before a press`).not.toHaveAttribute("open", "");
-  await runs.locator(":scope > summary").click();
-  await expect(runs, `a press on ${what}'s "${RUNS}" does not open it`).toHaveAttribute("open", "");
+  await expect(row.locator("[data-plan-runs]"), `${what} holds no "${RUNS}"`).toHaveCount(1);
+  await expect(runs, `${what}'s "${RUNS}" is open before a press`).toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
+  await runs.click();
+  await expect(runs, `a press on ${what}'s "${RUNS}" does not open it`).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
 }
 
 function runsTable(page: Page, task: string): Locator {
@@ -1858,7 +1864,7 @@ async function seedSavedLinks(): Promise<{ key: string; slug: string }> {
 
 async function openedRuns(page: Page): Promise<string[]> {
   return stepsList(page)
-    .locator(":scope > li:has(> details[data-plan-runs][open])")
+    .locator(':scope > li:has(> [data-plan-runs] [aria-expanded="true"])')
     .evaluateAll((rows) =>
       rows.map(
         (row) => row.getAttribute("data-plan-task") ?? row.getAttribute("data-plan-run-task") ?? ""
@@ -1942,11 +1948,11 @@ test("?task=, /steps and a saved Steps link open the addressed task's runs in it
       .toEqual(["t1"]);
 
     await gotoIssue(page, planPath(seeded.key, "?task=t1"));
-    await runsOf(taskRow(page, "t1")).locator(":scope > summary").click();
+    await runsOf(taskRow(page, "t1")).click();
     await expect(
       runsOf(taskRow(page, "t1")),
       "a press does not close an addressed task's runs"
-    ).not.toHaveAttribute("open", "");
+    ).toHaveAttribute("aria-expanded", "false");
     await openRuns(taskRow(page, "t2"), "the row of t2");
     await assertPageFits(page);
   });

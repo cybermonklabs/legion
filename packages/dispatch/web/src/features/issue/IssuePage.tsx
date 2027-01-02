@@ -100,6 +100,7 @@ const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
+const PlanPanel = React.lazy(() => import("../plan/PlanPanel"));
 
 function hasNothingToShow(
   read: Pick<UseQueryResult, "data" | "error" | "errorUpdateCount" | "isError">
@@ -386,6 +387,7 @@ function IssueDetail({
   detailsHoldHistory = false,
   inset,
   moreWords,
+  planChart = false,
   root,
   route: address,
   threadsInset = "",
@@ -876,34 +878,49 @@ function IssueDetail({
         >
           {documentsDrawn.verificationWithoutTree ? null : treeView("verification")}
         </RoleDocumentPanel>
-        <RoleDocumentPanel
-          Tab={PlanTab}
-          activated={activatedTabs.plan}
-          active={activeTab === "plan"}
-          artifact={drawn.plan}
-          isClosed={isClosed}
-          issueKey={issueKey}
-          onEditorHandle={(editor) => {
-            planEditor.current = editor;
-          }}
-          onVersionChange={selectDocumentVersion}
-          tab="plan"
-          waits={treeViews !== "today" && drawn.plan !== undefined && knownPlan !== drawn.plan.id}
-        >
-          {drawn.plan === undefined || !activatedTabs.plan ? null : (
-            <ServingSteps
-              artifact={drawn.plan}
-              inTree={treeViews !== "today"}
-              issueKey={issueKey}
-              key={drawn.plan.id}
-              onKnown={setKnownPlan}
-            >
-              {(steps, onDrawn) =>
-                treeView("plan", { hrefOf: planStepHref, onOpen: openPlanStep, steps }, onDrawn)
-              }
-            </ServingSteps>
-          )}
-        </RoleDocumentPanel>
+        {planChart ? (
+          <KeptPanel
+            aria-labelledby="issue-plan-tab"
+            className={DOCUMENT_PANEL}
+            id="issue-plan-panel"
+            shown={activeTab === "plan"}
+          >
+            {activatedTabs.plan ? (
+              <React.Suspense fallback={null}>
+                <PlanPanel active={activeTab === "plan"} issue={issue.data} />
+              </React.Suspense>
+            ) : null}
+          </KeptPanel>
+        ) : (
+          <RoleDocumentPanel
+            Tab={PlanTab}
+            activated={activatedTabs.plan}
+            active={activeTab === "plan"}
+            artifact={drawn.plan}
+            isClosed={isClosed}
+            issueKey={issueKey}
+            onEditorHandle={(editor) => {
+              planEditor.current = editor;
+            }}
+            onVersionChange={selectDocumentVersion}
+            tab="plan"
+            waits={treeViews !== "today" && drawn.plan !== undefined && knownPlan !== drawn.plan.id}
+          >
+            {drawn.plan === undefined || !activatedTabs.plan ? null : (
+              <ServingSteps
+                artifact={drawn.plan}
+                inTree={treeViews !== "today"}
+                issueKey={issueKey}
+                key={drawn.plan.id}
+                onKnown={setKnownPlan}
+              >
+                {(steps, onDrawn) =>
+                  treeView("plan", { hrefOf: planStepHref, onOpen: openPlanStep, steps }, onDrawn)
+                }
+              </ServingSteps>
+            )}
+          </RoleDocumentPanel>
+        )}
         <KeptPanel
           aria-labelledby="issue-decisions-tab"
           className={DOCUMENT_PANEL}

@@ -64,6 +64,7 @@ export const NEW_FRAME: PageFrame = {
   inset: PAGE_INSET,
   moreWords: LIST_MORE_WORDS,
   opened: openedOnNewPage,
+  planChart: true,
   root: { "data-issue-page": "" },
   threadsInset: "max-[761px]:px-2",
 };

@@ -78,6 +78,7 @@ export interface PageFrame {
     route: IssueRoute,
     address: { readonly hash: string; readonly search: string }
   ) => IssueRoute;
+  readonly planChart?: boolean;
   readonly root?: Readonly<Record<string, string>>;
   readonly threadsInset?: string;
 }

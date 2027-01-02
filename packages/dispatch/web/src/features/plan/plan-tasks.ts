@@ -26,10 +26,20 @@ function unpinned(reference: string): string {
   return reference.replace(/@[^/#]*(?=#)/, "");
 }
 
+export function taskNeeds(tasks: readonly PlanTask[]): ReadonlyMap<string, readonly PlanTask[]> {
+  const byReference = new Map(tasks.map((task) => [unpinned(task.reference), task]));
+  return new Map(
+    tasks.map((task) => [
+      planTaskKey(task),
+      task.needs.flatMap((reference) => byReference.get(unpinned(reference)) ?? []),
+    ])
+  );
+}
+
 export function orderedPlanTasks(tasks: readonly PlanTask[]): readonly PlanEntry<PlanTask>[] {
-  const keys = new Map(tasks.map((task) => [unpinned(task.reference), planTaskKey(task)]));
+  const needs = taskNeeds(tasks);
   const rows = tasks.map((task) => ({
-    dependsOn: task.needs.flatMap((reference) => keys.get(unpinned(reference)) ?? []),
+    dependsOn: (needs.get(planTaskKey(task)) ?? []).map(planTaskKey),
     key: planTaskKey(task),
     task,
   }));
