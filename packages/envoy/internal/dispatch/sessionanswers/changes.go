@@ -187,10 +187,31 @@ var unpublishedExists = `` + positionQueue + `
 		select from unsent where person_words`
 
 var uncaughtExists = `
-		select ` + strings.TrimSpace(positionUncaughtFilter) + ` `
+		select
+		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
+		cross join lateral (
+			select d.id from event_delivery_published d
+			where (d.published_at, d.id) > (k.published_at, k.event_id)
+			  and d.published_at is not null and d.published_at >= f.event_from
+			order by d.published_at, d.id offset 0
+		) d
+		cross join lateral (
+			select e.* from event_delivery e where e.id = d.id offset 0
+		) e
+		where ` + personWords + ` and e.id <= $1 and e.created_at >= f.event_from`
 
 var uncursoredExists = `
-		select ` + strings.TrimSpace(positionUncursoredFilter) + ` `
+		select
+		from (
+			select d.id from event_delivery_published d
+			where d.published_at is not null and d.created_at >= f.event_from
+			order by d.created_at offset 0
+		) d
+		cross join lateral (
+			select e.* from event_delivery e where e.id = d.id offset 0
+		) e
+		where not exists (select from event_recipients_catch_up)
+		  and ` + personWords + ` and e.id <= $1`
 
 type positionBranch struct {
 	value, join, exists string
