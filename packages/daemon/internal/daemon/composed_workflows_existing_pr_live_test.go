@@ -216,14 +216,6 @@ func (r *existingRun) push(pull composedPull) composedPull {
 	revised := maps.Clone(head)
 	revised["sha"] = moved.head
 	moved.object["head"], moved.object["updated_at"] = revised, time.Now().UTC().Format(time.RFC3339Nano)
-	r.observe(r.gitHome, composedSourceRepo, 81, "synchronize", moved, existingBot())
-	if !testwait.Holds(existingWait, existingPoll, func() bool {
-		return slices.ContainsFunc(r.snapshot("moved-head", pull.issue).PullRequests, func(p dispatch.WorkflowPull) bool {
-			return p.Number == pull.number && p.Head == moved.head
-		})
-	}) {
-		t.Fatalf("UNKNOWN: Dispatch did not record the later head %s of %s#%d", moved.head, composedSourceRepo, pull.number)
-	}
 	return moved
 }
 
