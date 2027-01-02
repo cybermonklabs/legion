@@ -28,6 +28,7 @@ type pgLog struct {
 	// that write, so a test can move the lease, or close the executor, between a call's admission
 	// and its fenced start.
 	beforeStarted func(ctx context.Context, sid uuid.UUID)
+	expiryHold    uuid.UUID
 }
 
 func newTestLog(t *testing.T) *pgLog {
@@ -207,4 +208,14 @@ func (p *pgLog) chunks(t *testing.T, sid uuid.UUID, call string) []chunk {
 		}
 		out = append(out, c)
 	}
+}
+
+func (p *pgLog) Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error) {
+	h, err := p.PG.Head(ctx, sid)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil && sid == p.expiryHold && sid != uuid.Nil {
+		h.QuarantineReason = "five unclean expiries"
+	}
+	return h, err
 }

@@ -393,7 +393,7 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 			select head_seq, pending_inputs, pending_wake, open_turn, open_calls, checkpoint_seq,
 				compact_pending, stop_pending, stop_cut, stop_last, stop_awaiting, held_by,
 				active_children, evidence_round, compact_seq, stopped_seq, kept_inputs, owner, ancestors, root_id,
-				lease_epoch, lease_owner, lease_expires_at, quarantined, fault_reason
+				lease_epoch, lease_owner, lease_expires_at, `+effectiveQuarantine+` as quarantined, fault_reason
 			from sessions where id = $1 for no key update
 		)
 		select head_seq, pending_inputs, pending_wake, open_turn, open_calls, checkpoint_seq,

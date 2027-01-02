@@ -218,6 +218,7 @@ type Head struct {
 	// A taker reads it to retire work its holder will not finish.
 	AutomaticCompaction *AutomaticReservation
 	QuarantineReason    string
+	ConfirmedQuarantine bool // Only a recorded fault authorizes cleanup. An expired lease can be retracted.
 	UnreadableAt        int64
 	FaultCount          int
 	CreatedAt           time.Time

@@ -261,13 +261,13 @@ func (l *PG) ToolExecutors(ctx context.Context, sid uuid.UUID) ([]string, error)
 }
 
 // CanStopToolSession authorizes a session-wide stop by the current holder.
-// Quarantine itself authorizes cleanup at the epoch that set it, even though
+// A confirmed fault authorizes cleanup at the epoch that set it, even though
 // that transaction clears the lease. Use the database clock, as fencing does.
 func (l *PG) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error) {
 	var ok bool
 	err := l.pool.QueryRowText(ctx, `select exists (
 		select 1 from sessions where id = $1 and lease_epoch = $2
-		and (quarantined or (lease_owner is not null and lease_expires_at > clock_timestamp()))
+		and ((quarantined and fault_epoch = lease_epoch) or (lease_owner is not null and lease_expires_at > clock_timestamp()))
 	)`, sid, epoch).Scan(&ok)
 	return ok, err
 }

@@ -40,6 +40,27 @@ func (l dyingLog) gone() error {
 	return nil
 }
 
+func (l dyingLog) ReserveAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, w sessionlog.AutomaticWindow) (sessionlog.AutomaticReservation, error) {
+	if err := l.gone(); err != nil {
+		return sessionlog.AutomaticReservation{}, err
+	}
+	return l.Log.ReserveAutomaticCompaction(ctx, sid, epoch, w)
+}
+
+func (l dyingLog) CommitAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, id uuid.UUID, ev event.Event) (int64, error) {
+	if err := l.gone(); err != nil {
+		return 0, err
+	}
+	return l.Log.CommitAutomaticCompaction(ctx, sid, epoch, id, ev)
+}
+
+func (l dyingLog) AbandonAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, id uuid.UUID) (int64, error) {
+	if err := l.gone(); err != nil {
+		return 0, err
+	}
+	return l.Log.AbandonAutomaticCompaction(ctx, sid, epoch, id)
+}
+
 func (l dyingLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
 	if err := l.gone(); err != nil {
 		return nil, err
@@ -513,11 +534,13 @@ func TestSixProcessDeathsDuringASummaryDoNotCount(t *testing.T) {
 		if got := db.crashes(sid); got != 0 {
 			t.Fatalf("driver %d took the session with %d deaths charged, want 0", i, got)
 		}
-		testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+		if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
 			var marked bool
 			err := db.pool.QueryRow(testwait.Context(t), `select lease_resumed and lease_owner is not null from sessions where id = $1`, sid).Scan(&marked)
 			return err == nil && marked
-		})
+		}) {
+			t.Fatal("summary call never marked its lease resumed")
+		}
 		log.dead.Store(true)
 		stop()
 	}

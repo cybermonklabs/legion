@@ -301,7 +301,7 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
 			stop_pending, held_by, reapers, awaiting_evidence, stop_cut, open_turn, pending_inputs, open_calls,
 			compact_pending, compact_seq, created_at, owner, ancestors, tool_user, definition_origin, definition_digest,
-			case when quarantined then fault_reason else '' end, fault_count,
+			case when `+effectiveQuarantine+` then fault_reason else '' end, quarantined and fault_epoch is not distinct from lease_epoch, fault_count,
 			case when quarantined then coalesce(unreadable_at, 0) else 0 end,
 			auto_compact_id, auto_compact_epoch, auto_compact_head, auto_compact_covers,
 			auto_compact_methods, auto_compact_digest
@@ -310,7 +310,7 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&h.StopPending, &h.HeldBy, &reapers, &h.AwaitingEvidence, &h.StopCut, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls,
 		&h.CompactPending, &h.CompactSeq, &h.CreatedAt, &owner, &h.Ancestors, &h.ToolUser, &h.DefinitionOrigin,
-		&h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt,
+		&h.DefinitionDigest, &h.QuarantineReason, &h.ConfirmedQuarantine, &h.FaultCount, &h.UnreadableAt,
 		&autoID, &auto.Epoch, &auto.Window.HeadSeq, &auto.Window.CoversToSeq, &autoMethods, &auto.Window.Digest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession

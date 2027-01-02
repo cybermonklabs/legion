@@ -398,3 +398,96 @@ func TestABuildThatCannotReadStaysOutUntilTheHistoryChanges(t *testing.T) {
 		t.Fatalf("a fixture's lease was kept out: %v", err)
 	}
 }
+
+func TestLiveLossRetractsFifthExpiryWithoutStoppingTools(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	const execID = "executor"
+	sid, start := registeredToolWorkspace(t, l, execID)
+	start.CallID = "running"
+	acquire := func() int64 {
+		t.Helper()
+		epoch, err := l.Acquire(ctx, sid, "driver")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return epoch
+	}
+	setup := acquire()
+	if _, err := l.Write(ctx, sid, setup,
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "running", Turn: 1, Placement: event.PlacementExecutor}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Release(ctx, sid, setup); err != nil {
+		t.Fatal(err)
+	}
+	var last int64
+	for range sessionCrashLimit {
+		last = acquire()
+		expire(t, l, sid, last)
+	}
+	if _, err := l.Acquire(ctx, sid, "driver"); !errors.Is(err, ErrHeld) {
+		t.Fatalf("fifth expiry: %v", err)
+	}
+	if h, err := l.Head(ctx, sid); err != nil || h.QuarantineReason == "" {
+		t.Fatalf("missing hold: %q, %v", h.QuarantineReason, err)
+	}
+	_, _, promptErr := l.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "held", Wake: true}), AppendOpts{RequireRunnable: true})
+	var held *Quarantined
+	if !errors.As(promptErr, &held) {
+		t.Fatalf("prompt during expiry hold: %v", promptErr)
+	}
+	if ok, err := l.CanStopToolSession(ctx, sid, last+1); err != nil || ok {
+		t.Fatalf("expiry authorized cleanup: %v, %v", ok, err)
+	}
+	if stops, err := l.ExecutorStops(ctx, execID, uuid.MustParse(start.ExecutorIncarnation)); err != nil || len(stops) != 0 {
+		t.Fatalf("unconfirmed expiry stopped tools: %v, %v", stops, err)
+	}
+	if err := l.ForgetLostLease(ctx, sid, last); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := l.Head(ctx, sid); err != nil || h.QuarantineReason != "" || h.FaultCount != sessionCrashLimit-1 {
+		t.Fatalf("retracted hold: %q, count %d, %v", h.QuarantineReason, h.FaultCount, err)
+	}
+	if err := l.Release(ctx, sid, acquire()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOldDriverChargeCanBeRetracted(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	for _, stale := range []bool{false, true} {
+		sid := newSession(t, l)
+		var epoch int64
+		for range sessionCrashLimit {
+			var err error
+			epoch, err = l.Acquire(ctx, sid, "driver")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expire(t, l, sid, epoch)
+		}
+		if _, err := l.Acquire(ctx, sid, "driver"); !errors.Is(err, ErrHeld) {
+			t.Fatalf("expiry: %v", err)
+		}
+		// A prior writer updated crashes and carried forward any earlier marker unchanged.
+		if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(`update sessions set quarantined=true, quarantined_at=clock_timestamp(),
+ fault_builds=case when $3::boolean then jsonb_set(fault_builds,array[$2::text,'charged_epoch'], '1'::jsonb)
+ else fault_builds #- array[$2::text,'charged_epoch'] end where id=$1`, sid, l.revision, stale))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.ForgetLostLease(ctx, sid, epoch); err != nil {
+			t.Fatal(err)
+		}
+		if h, err := l.Head(ctx, sid); err != nil || h.QuarantineReason != "" || h.FaultCount != sessionCrashLimit-1 {
+			t.Fatalf("stale marker %v: %q, count %d, %v", stale, h.QuarantineReason, h.FaultCount, err)
+		}
+	}
+}

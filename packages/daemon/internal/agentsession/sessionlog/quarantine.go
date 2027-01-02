@@ -19,9 +19,17 @@ import (
 const sessionFaultLimit = 3
 const sessionCrashLimit = 5
 
+// A fifth expiry holds admission until retraction or takeover. Keep the legacy
+// cleanup flag clear because older executors use it to stop live tools.
+var effectiveQuarantine = fmt.Sprintf(`(quarantined or coalesce((lease_owner is null
+ and fault_charged_epoch = lease_epoch - 1 and fault_count = fault_charged_count
+ and fault_charged_count >= %d), false))`, sessionCrashLimit)
+
 const driverDecisionRows = `from events where session_id = sessions.id and author = 'driver'
 	and kind not in ('input','close_requested','cancel_requested','compact_requested','workspace_set')
-	and not (kind = 'model_reply' and body ? 'fault')`
+	and not (kind = 'model_reply' and body ? 'fault')
+	and not (kind = 'compaction_failed' and body ->> 'reason' in ('interrupted', 'stopping')
+		and body -> 'order' = 'null'::jsonb and not (body ? 'request_seq'))`
 const driverHead = `coalesce((select seq ` + driverDecisionRows + ` order by seq desc limit 1), 0)`
 
 const uncleanLease = `(lease_owner is not null and not lease_resumed and lease_build is not null
@@ -144,12 +152,18 @@ func (l *PG) recordUncleanLease(ctx context.Context, tx pg.Tx, sid uuid.UUID, ep
 	update sessions set fault_head = $2, fault_count = counted.crashes, fault_reason = $4,
 		fault_charged_epoch = $5, fault_charged_count = counted.crashes,
 		fault_builds = counted.builds || jsonb_build_object($3::text,
-			coalesce(counted.builds -> $3::text, '{}') || jsonb_build_object('crashes', counted.crashes))
+			coalesce(counted.builds -> $3::text, '{}') || jsonb_build_object('crashes', counted.crashes, 'charged_epoch', $5::bigint))
 	from counted where id = $1 returning counted.crashes`, sid, driverSeq, build, reason, previousEpoch)).Scan(&crashes)
 	if err != nil || crashes < sessionCrashLimit || build != l.revision {
 		return false, err
 	}
-	return true, l.setAside(ctx, tx, sid, epoch, 0, false, reason)
+	// Expiry fences the build but cannot prove the holder died. A live holder can still
+	// retract this charge. Only confirmed session faults stop tools and notify parents.
+	if _, err := tx.Exec(ctx, pg.Write(`update sessions set
+ lease_owner = null, lease_build = null, lease_expires_at = clock_timestamp() where id = $1 and lease_epoch = $2`, sid, epoch)); err != nil {
+		return false, err
+	}
+	return true, notifySessionState(ctx, tx, sid)
 }
 
 // ForgetLostLease, before another driver took the session, clears the lease's build so its
@@ -157,14 +171,22 @@ func (l *PG) recordUncleanLease(ctx context.Context, tx pg.Tx, sid uuid.UUID, ep
 // still stands where the charge left it.
 func (l *PG) ForgetLostLease(ctx context.Context, sid uuid.UUID, epoch int64) error {
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`update sessions set
+		tag, err := tx.Exec(ctx, pg.Write(`update sessions set
+			quarantined = case when lease_epoch = $2::bigint + 1 and fault_epoch is distinct from lease_epoch and fault_charged_count = $4 then false else quarantined end,
+			quarantined_at = case when lease_epoch = $2::bigint + 1 and fault_epoch is distinct from lease_epoch and fault_charged_count = $4 then null else quarantined_at end,
 			lease_build = case when lease_epoch = $2 then null else lease_build end,
 			fault_builds = case when lease_epoch = $2 then fault_builds
 				else jsonb_set(fault_builds, array[$3::text, 'crashes'], to_jsonb(fault_charged_count - 1)) end,
-			fault_count = case when lease_epoch <> $2 and fault_count = fault_charged_count then fault_count - 1 else fault_count end,
+			fault_count = case when lease_epoch <> $2 and fault_epoch is distinct from lease_epoch and fault_count = fault_charged_count then fault_count - 1 else fault_count end,
 			fault_charged_epoch = case when lease_epoch = $2 then fault_charged_epoch end
 			where id = $1 and (lease_epoch = $2 or (fault_charged_epoch = $2
-				and (fault_builds -> $3::text ->> 'crashes')::int = fault_charged_count))`, sid, epoch, l.revision))
+				and ((fault_builds -> $3::text ->> 'charged_epoch')::bigint = $2
+                    or not exists (select 1 from jsonb_each(fault_builds) as b
+                        where (b.value ->> 'charged_epoch')::bigint = $2))
+				and (fault_builds -> $3::text ->> 'crashes')::int = fault_charged_count))`, sid, epoch, l.revision, sessionCrashLimit))
+		if err == nil && tag.RowsAffected() > 0 {
+			return notifySessionState(ctx, tx, sid)
+		}
 		return err
 	})
 	if err != nil {
