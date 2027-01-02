@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -335,7 +336,10 @@ func TestTheItemVectorMigrationLosesNoSaveAndNoRepeat(t *testing.T) {
 	if got := copies(); got != "9 of 9" {
 		t.Errorf("after the fill %s vectors have their copy, want 9 of 9", got)
 	}
-	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || len(built) != len(MeaningGraphKinds) {
+	finishGraphWatch := watchItemGraphOpening(t, ctx, db)
+	built, graphErr := db.BuildMeaningVectorIndexes(context.WithValue(ctx, itemGraphOpeningProbe{}, true), GraphBuildBudget{})
+	finishGraphWatch()
+	if err := graphErr; err != nil || len(built) != len(MeaningGraphKinds) {
 		t.Fatalf("the first graph pass built %q (%v), want LABL's graphs", built, err)
 	}
 	if got := repeats(t, ctx, db); len(got) != 3 {
@@ -569,5 +573,48 @@ func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *
 	}
 	if byCopies, _ := answers(search, &p.key); slices.Equal(byCopies, want) {
 		t.Errorf("the control, which counts the copies of every partition, answers %q too, so the old copy shows nothing", byCopies)
+	}
+}
+
+func watchItemGraphOpening(t *testing.T, ctx context.Context, db *Store) func() {
+	t.Helper()
+	conn := connectForTest(t, ctx, db)
+	watching, stop := context.WithCancel(ctx)
+	done := make(chan []string, 1)
+	go func() {
+		const snapshot = `select
+			coalesce((select array_agg(l.pid order by l.pid) from pg_locks l
+				where l.locktype = 'advisory' and l.granted and l.objsubid = 2
+				and l.database = (select oid from pg_database where datname = current_database())
+				and l.classid = $1::int4::oid and l.objid = hashtext($2::text)::oid), '{}'::int[]),
+			coalesce(jsonb_agg(jsonb_build_object('pid', a.pid, 'state', a.state, 'wait', concat_ws(':', a.wait_event_type, a.wait_event),
+				'blockers', case when a.wait_event_type = 'Lock' then pg_blocking_pids(a.pid) else '{}'::int[] end,
+				'query', left(a.query, 180)) order by a.pid), '[]'::jsonb)::text
+			from pg_stat_activity a where a.datname = current_database() and a.pid <> pg_backend_pid() and a.state <> 'idle'`
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		var samples []string
+		for watching.Err() == nil {
+			started := time.Now()
+			var holders []int32
+			var activity string
+			err := conn.QueryRow(watching, snapshot, OwnerLockNamespace, ProjectOwner("LABL").LockKey()).Scan(&holders, &activity)
+			if err == nil || watching.Err() == nil {
+				samples = append(samples, fmt.Sprintf("at=%s took=%s holders=%v activity=%s error=%v", started.UTC().Format(time.RFC3339Nano), time.Since(started), holders, activity, err))
+			}
+			select {
+			case <-watching.Done():
+			case <-ticker.C:
+			}
+		}
+		done <- samples
+	}()
+	return func() {
+		stop()
+		samples := testwait.Receive(t, "the item graph lock observer", done)
+		t.Logf("ITEM_GRAPH_SAMPLE_COUNT count=%d", len(samples))
+		for _, sample := range samples {
+			t.Logf("ITEM_GRAPH_SAMPLE %s", sample)
+		}
 	}
 }

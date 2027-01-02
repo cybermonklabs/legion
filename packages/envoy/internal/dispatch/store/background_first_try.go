@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -165,11 +166,22 @@ func (s *Store) settleMeaningGraphFirstTries(ctx context.Context) error {
 	return nil
 }
 
+type itemGraphOpeningProbe struct{}
+
+type itemGraphOpeningSubject struct{}
+
 const meaningGraphFirstTryWait = time.Second
 
 var errFirstTryNoConnection = errors.New("no connection of the shared pool came for the first try of a meaning graph")
 
 func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
+	if ctx.Value(itemGraphOpeningProbe{}) != nil {
+		ctx = context.WithValue(ctx, itemGraphOpeningSubject{}, graph)
+		started := time.Now()
+		defer func() {
+			slog.Info("ITEM_GRAPH_OPENING", "graph", graph, "project", project, "at", started.UTC().Format(time.RFC3339Nano), "took", time.Since(started), "recorded", recorded, "error", err)
+		}()
+	}
 	var opened bool
 	err = s.Pool.InBackground(ctx, BackgroundStep{
 		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
