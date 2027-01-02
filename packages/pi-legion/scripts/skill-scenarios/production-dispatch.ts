@@ -1,14 +1,7 @@
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
-import type {
-  Artifact,
-  ArtifactText,
-  Ask,
-  Comment,
-  IssueDetails,
-  IssueSummary,
-  MessageRead,
-} from "@legion/contracts";
+import type { Ask, Comment, IssueDetails, IssueSummary, MessageRead } from "@legion/contracts";
+import type { ArtifactV2, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { outage } from "@legion/contracts/http-status";
 import { credentialDeadline, type RequestCredential } from "@legion/envoy-client/bearer";
 import { type DispatchEnvironment, dispatchSettings } from "@legion/envoy-client/dispatch-config";
@@ -134,16 +127,23 @@ export class ProductionDispatch {
     return this.#list(["api", "v1", "issues", key, "asks"]);
   }
 
-  artifactText(id: string): Promise<ArtifactText> {
-    return this.#get(["api", "v1", "artifacts", id, "text"]);
+  artifactText(id: string): Promise<{ readonly markdown: string }> {
+    return this.#get(["api", "v2", "artifacts", id], { include: "text" });
   }
 
-  projectArtifact(project: string, slug: string): Promise<Artifact> {
-    return this.#get(["api", "v1", "projects", project, "artifacts", slug]);
-  }
-
-  projectArtifactText(project: string, slug: string): Promise<ArtifactText> {
-    return this.#get(["api", "v1", "projects", project, "artifacts", slug, "text"]);
+  async projectDocument(
+    project: string,
+    slug: string
+  ): Promise<ArtifactV2 & { readonly markdown: string }> {
+    const { items } = await this.#get<PageOfArtifactV2>(
+      ["api", "v2", "projects", project, "artifacts"],
+      { issue: "none", slug, include: "text" }
+    );
+    const document = items.find((item) => item.slug === slug);
+    if (typeof document?.markdown !== "string") {
+      throw new Error(`${project} has no project document with the slug ${slug}`);
+    }
+    return { ...document, markdown: document.markdown };
   }
 
   async #list<T>(segments: readonly string[], query?: Record<string, string>): Promise<T[]> {

@@ -224,17 +224,13 @@ async function fetchDocument(
   project: string,
   slug: string
 ): Promise<string> {
-  const [artifact, text] = await Promise.all([
-    dispatch.projectArtifact(project, slug),
-    dispatch.projectArtifactText(project, slug),
-  ]);
-  const latest = (artifact.versions ?? []).toSorted((a, b) => b.number - a.number)[0];
-  const at = latest?.created_at ?? artifact.created_at;
+  const document = await dispatch.projectDocument(project, slug);
+  const at = document.latest_version_at ?? document.created_at;
   const source = `dispatch://${project}/artifact/${slug}`;
   const target = writeSource(out, `${project.toLowerCase()}-${slug}`, {
-    "title.txt": `${artifact.name}\n`,
+    "title.txt": `${document.name}\n`,
     "messages.md": messagesMarkdown(source, [
-      { kind: "message", created_at: at, text: text.markdown.trimEnd() },
+      { kind: "message", created_at: at, text: document.markdown.trimEnd() },
     ]),
     "asks.json": "[]\n",
   });
