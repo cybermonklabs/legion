@@ -508,6 +508,97 @@ test.each(["before", "after"] as const)(
   }
 );
 
+test("a held control taken away inside a marked place hands the focus to the control at its place, to the place's own stop when the next control stands in another part, and walks back when no control follows", async () => {
+  const landed: Record<string, string | null> = {};
+  for (const way of [
+    "a control put at its place",
+    "the next control in the same part",
+    "the next control in another part",
+    "no next control",
+  ] as const) {
+    landed[way] = await inMain([], async (main) => {
+      const place = document.createElement("div");
+      place.setAttribute("aria-label", "Turn");
+      place.setAttribute("data-focus-place", "");
+      main.append(place);
+      buttonIn(place, "Pin");
+      const pressed = buttonIn(place, "Reject");
+      if (way === "the next control in the same part") buttonIn(place, "Reply");
+      if (way !== "no next control") buttonIn(main, "Line");
+      pressed.focus();
+      armHeldControl(pressed);
+      const release = holdHandOff();
+      try {
+        if (way === "a control put at its place") {
+          const reopen = document.createElement("button");
+          reopen.type = "button";
+          reopen.textContent = "Reopen";
+          pressed.replaceWith(reopen);
+        } else {
+          pressed.remove();
+        }
+        await frameAndTasks();
+        return landing();
+      } finally {
+        release();
+      }
+    });
+  }
+  expect(landed).toEqual({
+    "a control put at its place": "Reopen",
+    "no next control": "Pin",
+    "the next control in another part": "Turn",
+    "the next control in the same part": "Reply",
+  });
+});
+
+test("a held control taken away with the part that follows a marked place hands the focus to the place's own stop when the next control stands in another part, and walks back into the place when no control follows", async () => {
+  const landed: Record<string, string | null> = {};
+  for (const way of [
+    "the next control in another part",
+    "the next control in a part between",
+    "a part taken away inside a later part",
+    "no next control",
+  ] as const) {
+    landed[way] = await inMain([], async (main) => {
+      const place = document.createElement("div");
+      place.setAttribute("aria-label", "Turn");
+      place.setAttribute("data-focus-place", "");
+      const turn = document.createElement("div");
+      turn.append(place);
+      main.append(turn);
+      buttonIn(place, "Pin");
+      if (way === "the next control in a part between") buttonIn(main, "Between");
+      const note = document.createElement("div");
+      if (way === "a part taken away inside a later part") {
+        const later = document.createElement("div");
+        main.append(later);
+        later.append(note);
+      } else {
+        main.append(note);
+      }
+      const pressed = buttonIn(note, "Retry");
+      if (way !== "no next control") buttonIn(main, "Line");
+      pressed.focus();
+      armHeldControl(pressed);
+      const release = holdHandOff();
+      try {
+        note.remove();
+        await frameAndTasks();
+        return landing();
+      } finally {
+        release();
+      }
+    });
+  }
+  expect(landed).toEqual({
+    "a part taken away inside a later part": "Line",
+    "no next control": "Pin",
+    "the next control in a part between": "Line",
+    "the next control in another part": "Turn",
+  });
+});
+
 test("a press on a control a portal drew into a place stays made in that place once React takes the place down", () => {
   function Place() {
     const [slot, setSlot] = useState<HTMLElement | null>(null);

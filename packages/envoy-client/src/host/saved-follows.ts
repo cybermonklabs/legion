@@ -11,6 +11,7 @@ import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
+import { expandSubscriptionTopics } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 
 const UNBOUND_STREAM = "legacy-unbound";
@@ -26,6 +27,7 @@ export interface SavedFollows {
   readonly asked: readonly string[];
   readonly position: ConsumerDeliverySnapshot | undefined;
   readonly addedAt: ReadonlyMap<string, number>;
+  readonly lastAskAt: ReadonlyMap<string, number>;
   readonly leftAt: ReadonlyMap<string, number | undefined>;
 }
 
@@ -57,6 +59,15 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
     if (!next.topics.has(topic)) next.asked.delete(normalizeSubscriptionTopic(topic));
   }
   return next;
+}
+
+function topicsNamedBy(name: string): readonly string[] {
+  try {
+    return expandSubscriptionTopics([name]).flatMap(formsOf);
+  } catch (error) {
+    if (error instanceof TypeError) return [];
+    throw error;
+  }
 }
 
 const namesAlone = (change: FollowPayload): boolean =>
@@ -104,6 +115,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   let position: ConsumerDeliverySnapshot | undefined;
   const timesAtEnd = new Map<string, number>();
   const addedAt = new Map<string, number>();
+  const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
   const takenFrom = new Set<string>();
   for (const { record } of records) {
@@ -116,13 +128,23 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       const before = sets;
       sets = changed(before, change);
       isListed ||= !namesAlone(change);
-      for (const topic of sets.topics) {
+      if (change.operation === "change" && change.rowTaken !== true) {
+        for (const topic of (change.added.asked ?? []).flatMap(topicsNamedBy)) {
+          lastAskAt.set(topic, Math.max(lastAskAt.get(topic) ?? 0, record.recordedAt));
+        }
+      }
+      const { topics } = sets;
+      for (const topic of topics) {
         if (before?.topics.has(topic) !== true) addedAt.set(topic, record.recordedAt);
       }
       for (const topic of before?.topics ?? []) {
-        if (!sets.topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
+        if (!topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
+        const forms = formsOf(topic);
+        if (!forms.some((form) => topics.has(form))) {
+          for (const form of forms) lastAskAt.delete(form);
+        }
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
-        if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
+        if (since !== undefined && !topics.has(topic)) timesAtEnd.set(topic, since);
       }
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
@@ -161,6 +183,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     asked: [...(sets?.asked ?? [])],
     position,
     addedAt,
+    lastAskAt,
     leftAt,
   };
 }

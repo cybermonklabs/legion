@@ -121,7 +121,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	}
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
-		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
+		Placement: placement, ReadinessRevision: slot.ReadinessRevision, DefaultHead: write.launchDefaultHead(placement),
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
 	if workflow.LaunchNeedsAssignedChecker(a, task, launch) {
 		// Check the exact binding, but commit only the notice when the launch is refused.
@@ -141,6 +141,11 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
+	}
+	if input.Session != "" && !legionkit.HasBoundTaskSession(a, number) && workflow.StandaloneTestingBasis(a, placement) {
+		if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
+			return nil, err
+		}
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, legionkit.TaskWriteError(err)

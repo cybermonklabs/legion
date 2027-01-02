@@ -74,8 +74,7 @@ func resultsRowOf(entry func(pattern string) core.RouteRowForTest) core.RouteRow
 		Body: routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{
 			"check": reflect.TypeFor[switchedCheckResult](), "carry": reflect.TypeFor[switchedCarry](), "spec_check": reflect.TypeFor[switchedSpecResult](),
 		}},
-		Shape:       core.RouteShape{Status: http.StatusCreated, Response: model.SpecCheckResult{}},
-		RefusalForm: routing.RefusalProblem,
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.SpecCheckResult{}},
 	}
 	for _, result := range switchedResults {
 		stated := core.Case{Entry: entry(result.entry), Path: map[string]string{"key": result.owner}}

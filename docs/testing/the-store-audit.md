@@ -9,11 +9,11 @@ The audit reads what the servers recorded and what each process printed, and non
 
 | Process | Its target at a merge | Its release check |
 | --- | --- | --- |
-| The webhook listener | `storeaudit_test_webhook_listener` | `TestReleaseCheckOfTheWebhookListener` |
+| The webhook listener | `storeaudit_test_webhook_listener`, `storeaudit_test_webhook_listener_start` | `TestReleaseCheckOfTheWebhookListener` |
 | The listener beside Dispatch, with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` | `storeaudit_test_dispatch_listener` | `TestReleaseCheckOfTheListenerBesideDispatch` |
 | The same listener without that setting | the same target | `TestReleaseCheckOfTheListenerBesideDispatchWithConsumerCalls` |
-| Dispatch with the role `worker` | `storeaudit_test_dispatch_worker` | `TestReleaseCheckOfDispatchsWorker` |
-| Dispatch with the roles `api,rooms` | `storeaudit_test_dispatch_api` | `TestReleaseCheckOfDispatchsAPI` |
+| Dispatch with the role `worker` | `storeaudit_test_dispatch_worker`, `storeaudit_test_dispatch_worker_start` | `TestReleaseCheckOfDispatchsWorker` |
+| Dispatch with the roles `api,rooms` | `storeaudit_test_dispatch_api`, `storeaudit_test_dispatch_api_start` | `TestReleaseCheckOfDispatchsAPI` |
 
 Each process signs in under an entry of its own kind, `dispatch-listener` for the listener beside Dispatch, and holds the grant that the auth service makes for that entry (`natsgrant.ListenerEntry`).
 
@@ -22,8 +22,10 @@ Once every deployment sets it, delete the process `dispatch-listener-consumer-ca
 
 ## At a merge
 
-`ci` runs all four targets when a change reaches the audit or any program that it starts, since the targets share the programs.
-Each target starts two hubs.
+`ci` runs all seven targets when a change reaches the audit or any program that it starts, since the targets share the programs.
+A target whose name ends in `_start` runs its process on the start hub, and the one without that ending on the full hub.
+The target of the listener beside Dispatch does both.
+Runs that share a hub go one after the other, since a hub answers the logins of one run at a time, so each run of the other targets has a hub of its own.
 
 - **The full hub** holds what the three makers made: `envoy-infra buckets create`, the topology table and a start of the hub's session listener.
   There the process must ask for at least its floor of stores and name none as missing.
