@@ -2734,14 +2734,12 @@ func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {
 	}
 }
 
-// A result and a ci_check written against one block at once can both commit, and the block then
-// holds a recorded result, so it is no check CI proves. Crafted here as a browser's write that
-// gives a ci_check to a check already holding a result, before any settlement: the results read
-// shows it as an ordinary check carrying its ci_check and its recorded result, and it takes a
-// further result. Its sibling, given the same ci_check and holding no result, needs proof that its named CI job is absent. The next
-// settlement takes the inert ci_check off the block holding results, with one block.invalid
-// naming the fourth rule, and keeps its sibling's.
-func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
+// A browser's write gives a ci_check to a check already holding a result recorded by hand, and the
+// same ci_check to its sibling, which holds none. The settlement that stores the browser's words
+// keeps both ci_checks and appends no block.invalid. Both checks then read as CI's from that
+// version: c1 lists its earlier result, recorded against its words from before the ci_check, as
+// moved, and a further result against either check needs proof that the named CI job is absent.
+func TestACICheckABrowserGivesACheckHoldingAResultMakesItCIs(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
 	handler, _, _ := testserver.NewDaemonInteractionServer(t, func(database *store.Store) docs.API {
@@ -2755,37 +2753,29 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	if first.Code != http.StatusCreated {
 		t.Fatalf("record a result against c1: status=%d body=%s", first.Code, first.Body.String())
 	}
+	result := apitest.DecodeBody[apitest.RecordedResult](t, first).Result.ID
 	apitest.WriteBrowserDocument(t, documents, verification.Artifact.ID, apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+apitest.CiCheckBlock("c2", apitest.CiCheckKept))
-
-	held := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
-	if held.CICheck != apitest.CiCheckRun || len(held.Results) != 1 || held.Results[0].ID != apitest.DecodeBody[apitest.RecordedResult](t, first).Result.ID {
-		t.Fatalf("c1 reads %+v, want its ci_check and the result recorded against it", held)
-	}
-	if again := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("c1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); again.Code != http.StatusCreated {
-		t.Fatalf("a further result against c1: status=%d body=%s, want 201", again.Code, again.Body.String())
-	}
-	if results := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1").Results; len(results) != 2 {
-		t.Fatalf("c1 holds %+v, want both results", results)
-	}
-
-	refused := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c2", "pass", apitest.HeadCommit, nil))
-	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
-		t.Fatalf("a result against c2: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", refused.Code, refused.Body.String())
-	}
 
 	if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the issue's documents: %v", err)
 	}
+	if got := ciCheckRefusalEvents(t, handler, issue.Key); len(got) != 0 {
+		t.Fatalf("block.invalid events = %+v, want none", got)
+	}
 	settled := apitest.ReadResults(t, handler, issue.Key)
-	if c1 := apitest.CheckOf(t, settled, "c1"); c1.CICheck != "" || len(c1.Results) != 2 {
-		t.Fatalf("c1 once settled reads %+v, want it without its ci_check and holding both results", c1)
+	held := apitest.CheckOf(t, settled, "c1")
+	if held.CICheck != apitest.CiCheckRun || len(held.Results) != 1 || held.Results[0].ID != result ||
+		held.Results[0].CheckWordsMoved == nil || !*held.Results[0].CheckWordsMoved {
+		t.Fatalf("c1 once settled reads %+v, want its ci_check %q kept and the result recorded against its earlier words listed, moved", held, apitest.CiCheckRun)
 	}
 	if c2 := apitest.CheckOf(t, settled, "c2"); c2.CICheck != apitest.CiCheckRun {
 		t.Fatalf("c2 once settled reads %+v, want its ci_check %q kept", c2, apitest.CiCheckRun)
 	}
-	want := []ciCheckRefusalEvent{{BlockID: "c1", Reason: ciCheckRecordedRule, BlockType: "check"}}
-	if got := ciCheckRefusalEvents(t, handler, issue.Key); !slices.Equal(got, want) {
-		t.Fatalf("block.invalid events = %+v, want %+v", got, want)
+	for _, id := range []string{"c1", "c2"} {
+		refused := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody(id, "fail", apitest.NewHeadCommit, map[string]any{"failed": 1}))
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+			t.Fatalf("a result against %s: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", id, refused.Code, refused.Body.String())
+		}
 	}
 }
 
