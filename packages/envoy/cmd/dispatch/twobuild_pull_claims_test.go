@@ -66,6 +66,10 @@ func TestTwoBuildsKeepTheClaimsOfAPullRequest(t *testing.T) {
 		}
 		requireLaneMigrate(t, r.database, page, step)
 		t.Logf("the older build took %d rounds of writes before and beside the migrations", len(r.named))
+		for at, issue := range r.named {
+			r.push(t, at+1, "synchronize", issue)
+		}
+		r.require(t, "the older build had written each pull request again after the migrations")
 
 		current := r.serve(r.startCurrent(t, r.env))
 		for _, process := range []*dispatchProcess{old, current, old, current} {
@@ -93,6 +97,9 @@ func TestTwoBuildsKeepTheClaimsOfAPullRequest(t *testing.T) {
 				return line.Level == "ERROR" && strings.Contains(line.Raw, "SQLSTATE") && line.Message != indexBuildFailedLine
 			}}); len(lines) != 0 {
 				t.Errorf("a build logged %d SQL errors:\n%s", len(lines), rawLines(lines))
+			}
+			if lines := missingObjectLines(process.Output.String()); len(lines) != 0 {
+				t.Errorf("a build used an object that the schema lacks:\n%s", strings.Join(lines, "\n"))
 			}
 		}
 		if ended := rollDeadlocks(t, r.database); ended != deadlocks {
