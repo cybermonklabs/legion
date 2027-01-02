@@ -325,7 +325,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -383,7 +383,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -430,7 +430,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1334,7 +1334,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1448,7 +1448,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2072,7 +2072,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1?exclude=artifacts",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2447,7 +2447,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1?exclude=artifacts",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2457,7 +2457,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2765,7 +2765,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1?include=open_asks&include=progress&include=reach",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3005,7 +3005,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1?include=conversation_nodes",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3565,7 +3565,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3674,7 +3674,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3778,7 +3778,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
