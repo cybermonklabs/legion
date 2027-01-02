@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  A change of a priority's title and place no longer fails with a database deadlock beside a move of
-  the same priority.
+  A change of a priority's title and place no longer meets a move of the same priority in a database
+  deadlock.
 time: 2027-01-02T04:45:01Z
 custom:
   Issue: INFRA-10579

@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  A new issue with a long text no longer makes the other new issues of its project wait: Dispatch
-  parses, renders and checks the text before it takes a lock, and reads again under the lock what the
-  store decides. A refused text gives the same error as before.
+  The other new issues of a project no longer wait while Dispatch parses, renders and checks a new
+  issue's text: it does that before it takes a lock, and reads again under the lock what the store
+  decides. They still wait while the text is stored. A refused text gives the same error as before.
 time: 2027-01-02T04:45:00Z
 custom:
   Issue: INFRA-10579
