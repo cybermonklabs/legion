@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -50,7 +51,7 @@ type directPostOfHidden struct {
 }
 
 type directPostSight struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	caller *testserver.BrokerCaller
 	posts  []directPostOfHidden
 	own    directPostOfHidden
@@ -78,7 +79,7 @@ func newDirectPostSight(t *testing.T) *directPostSight {
 		return destinations, err
 	}
 	fixture := &directPostSight{caller: testserver.NewBrokerCaller(t)}
-	fixture.SightFixture = testserver.SightFixtureOn(t, rig, func(sight *testserver.SightFixture) {
+	fixture.SightFixture = routedrives.SightFixtureOn(t, rig, func(sight *routedrives.SightFixture) {
 		fixture.SightFixture = sight
 		fixture.plant(t)
 	})

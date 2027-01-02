@@ -245,7 +245,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   deleteComment: (client) => client.deleteComment("comment-1", actor),
   commentHistory: (client) => client.commentHistory("comment-1", AT),
   getComments: (client) => client.getComments("DSP-1", AT),
-  getIssueReferences: (client) => client.getIssueReferences("DSP-1"),
   getIssueReferenceSummary: (client) => client.getIssueReferenceSummary("DSP-1"),
   getIssueMentions: (client) =>
     client.getIssueMentions("DSP-1", { relation: "mentions_in", limit: 200, offset: 0 }),

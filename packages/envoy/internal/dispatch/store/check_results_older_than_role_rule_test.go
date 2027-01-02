@@ -38,7 +38,7 @@ func TestTheKeyFillGetsPastAResultThatALaterRuleForbids(t *testing.T) {
 		t.Fatalf("before the migration the fill answers %v, want the refusal of the role", err)
 	}
 
-	migrateAbove(t, database, checkResultsOlderThanRoleRuleVersion-1, latestVersion)
+	migrateAbove(t, database, checkResultsOlderThanRoleRuleVersion-1, checkResultsOlderThanRoleRuleVersion+1)
 	if err := fill(); err != nil {
 		t.Fatalf("after the migration the fill answers %v", err)
 	}

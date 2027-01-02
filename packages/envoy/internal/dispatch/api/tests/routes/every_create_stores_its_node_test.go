@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -56,7 +57,7 @@ func createsStoreTheirNodes(t *testing.T, calls map[string]createCall, inClass f
 	t.Helper()
 	storetest.SkipWithoutDatabase(t)
 	visits := apptest.VisitsOf(t, false, inClass)
-	rig := testserver.NewStoreWriterRigServing(t, apptest.RegisterModules)
+	rig := locksteps.NewStoreWriterRigServing(t, apptest.RegisterModules)
 	fixture := seedEveryKind(t, rig)
 	var blocks []string
 	for _, name := range slices.Sorted(maps.Keys(calls)) {
@@ -97,7 +98,7 @@ const acceptedAskBlock = "every-create-accepted"
 
 const rebuiltAskBlock = "every-create-rebuilt"
 
-func seedEveryKind(t *testing.T, rig *testserver.StoreWriterRig) everyKindFixture {
+func seedEveryKind(t *testing.T, rig *locksteps.StoreWriterRig) everyKindFixture {
 	t.Helper()
 	fixture := everyKindFixture{issue: rig.Issue, project: "LOCK", document: rig.Document}
 	if err := rig.Database.Pool.QueryRow(context.Background(),
@@ -234,7 +235,7 @@ func askBlockEdit(block, question string) postCall {
 	}}
 }
 
-func settledAskBlocks(t *testing.T, rig *testserver.StoreWriterRig, blocks []string) map[string]string {
+func settledAskBlocks(t *testing.T, rig *locksteps.StoreWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
 	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Direct).Docs)

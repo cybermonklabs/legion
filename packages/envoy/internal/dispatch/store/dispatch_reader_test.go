@@ -78,7 +78,29 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld, readerPendingCIWithheld)
+	"workflow_task_waits.worker_reply",
+	"workflow_task_waits.worker_request_digest",
+}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld, readerPendingCIWithheld, readerWorkerReportWithheld)
+
+var readerWorkerReportWithheld = []string{
+	"workflow_run_launches.worker_key_thumbprint",
+	"workflow_run_report_acceptances.submission_digest",
+	"workflow_run_report_notices.after_receipt",
+	"workflow_run_report_notices.code",
+	"workflow_run_report_notices.due_at",
+	"workflow_run_report_notices.issue_key",
+	"workflow_run_report_notices.key_owner",
+	"workflow_run_report_notices.launch",
+	"workflow_run_report_notices.pending",
+	"workflow_run_report_notices.reason",
+	"workflow_run_report_notices.recipient_issue_key",
+	"workflow_run_report_notices.request_key",
+	"workflow_run_report_notices.run_id",
+	"workflow_run_report_notices.settled_at",
+	"workflow_run_report_notices.submission_digest",
+	"workflow_run_report_notices.submitter_session",
+	"workflow_run_report_refusals.submission_digest",
+}
 
 var readerFormerInvocationGrants = []string{
 	"request_invocation_steps.physical_key",
@@ -97,6 +119,8 @@ var readerTaskWorkflowWithheld = slices.Concat([]string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
+	"workflow_task_waits.worker_reply",
+	"workflow_task_waits.worker_request_digest",
 }, readerTaskTakeReplayWithheld, readerPendingCIWithheld)
 
 const readerColumnCensus = `
@@ -259,7 +283,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
-	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, []string{"search_records.acting_session"})
+	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, readerWorkerReportWithheld, []string{"search_records.acting_session"})
 	tx := readerTx(t, openTestStore(t))
 	columns := readColumnCensus(t, tx)
 	if unread := unreadColumns(columns); len(unread) > 0 {
@@ -286,6 +310,38 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	const binding = "select binding_id from public.workflow_run_launches limit 1"
 	if err := readAs(t, tx, role, binding); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", binding, err)
+	}
+	const architectureRead = "select * from public.architecture_sources limit 1"
+	if err := readAs(t, tx, role, architectureRead); err != nil {
+		t.Errorf("%s as a member of dispatch_reader: %v", architectureRead, err)
+	}
+	var architectureColumns []string
+	for name := range columns {
+		if column, ok := strings.CutPrefix(name, "architecture_sources."); ok {
+			architectureColumns = append(architectureColumns, column)
+		}
+	}
+	if len(architectureColumns) == 0 {
+		t.Fatal("the reader census found no architecture_sources columns")
+	}
+	slices.Sort(architectureColumns)
+	for _, column := range architectureColumns {
+		t.Run("missing architecture_sources."+column+" grant", func(t *testing.T) {
+			child, err := tx.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
+			readerSQL(t, child, "revoke select ("+pgx.Identifier{column}.Sanitize()+") on public.architecture_sources from dispatch_reader")
+			wantUnread := []string{"architecture_sources." + column}
+			if unread := unreadColumns(readColumnCensus(t, child)); !slices.Equal(unread, wantUnread) {
+				t.Errorf("control: with %s ungranted the census finds %v, want %v", column, unread, wantUnread)
+			}
+			if err := readAs(t, child, role, architectureRead); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Errorf("control: %s as a member of dispatch_reader with %s ungranted: %v, want permission denied", architectureRead, column, err)
+			}
+			readerSQL(t, child, architectureRead)
+		})
 	}
 	if got := grantsBeyondTheReadRole(t, tx); len(got) > 0 {
 		t.Errorf("the newest schema grants %v, want nothing to PUBLIC and nothing but SELECT to dispatch_reader", got)
@@ -506,6 +562,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select issue_key, verdict, created_at from public.check_results order by created_at desc limit 5",
 		"select pg_total_relation_size('public.events'), pg_relation_size('public.issues')",
 		"select relid, last_autovacuum from pg_catalog.pg_stat_user_tables limit 1",
+		"select * from public.agreements limit 1",
 		"select * from public.answer_agreements limit 1",
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
 		"select status from public.request_keys limit 1",

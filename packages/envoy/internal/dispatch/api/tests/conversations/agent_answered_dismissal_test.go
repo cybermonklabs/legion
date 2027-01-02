@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -34,7 +35,7 @@ type dismissalReader struct {
 }
 
 type answeredDismissals struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	replies                  testserver.RoleRouteReplies
 	outsider, member, narrow dismissalReader
 	answered                 map[string]int
@@ -43,7 +44,7 @@ type answeredDismissals struct {
 func newAnsweredDismissals(t *testing.T) *answeredDismissals {
 	t.Helper()
 	listener := apitest.NewRoleRouteListener(t)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register: apptest.RegisterModules, EnvoyURL: listener.Server.URL, Relay: true,
 	}), nil)
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN",
@@ -239,6 +240,19 @@ func (d *answeredDismissals) restore(by dismissalReader, form string, root model
 	return by.send(method, path, body)
 }
 
+func (d *answeredDismissals) awaitInMemory(t *testing.T, writers int, what string, answered <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	testwait.Until(t, what+" (the writers in memory last read)", func() (int, bool) {
+		select {
+		case response := <-answered:
+			t.Fatalf("a request answered %d %s, want %s first", response.Code, response.Body.String(), what)
+		default:
+		}
+		waiting := d.Rig.Database.Pool.WritersInMemoryForTest()
+		return waiting, waiting >= writers
+	})
+}
+
 func (d *answeredDismissals) wantStored(t *testing.T, when string, root model.Message, dismissed bool, uncovered ...string) {
 	t.Helper()
 	var stored bool
@@ -340,13 +354,7 @@ func TestADismissalThatLeavesAnAnswerOutEnds(t *testing.T) {
 		testserver.WriteAgentReply(t, held.Tx, root.ID, "session", d.HiddenSession, testserver.DatabaseNow(t, held.Tx))
 		restored := make(chan *httptest.ResponseRecorder, 1)
 		go func() { restored <- d.restore(d.outsider, "v2", root) }()
-		apitest.AwaitWaitersBehind(t, held.Tx, 1, "the restore to wait for the answer", "the answer", func() {
-			select {
-			case response := <-restored:
-				t.Fatalf("the restore answered %d %s before the answer was saved", response.Code, response.Body.String())
-			default:
-			}
-		})
+		d.awaitInMemory(t, 1, "the restore to wait for the answer", restored)
 		held.Commit(t)
 		mustRestore(t, "v2", root, testwait.Receive(t, "the restore to answer", restored))
 	}
@@ -425,13 +433,7 @@ func TestTwoDismissalsAtOnceCountOnce(t *testing.T) {
 		for sent := range cap(answered) {
 			everyOne := everyConversationThrough(testserver.DatabaseNow(t, d.Rig.Database.Pool))
 			go func() { answered <- d.outsider.send(http.MethodPost, "/api/v1/me/inbox/dismiss", everyOne) }()
-			apitest.AwaitWaitersBehind(t, held.Tx, sent+1, "each dismissal to find the conversation", "its first post", func() {
-				select {
-				case response := <-answered:
-					t.Fatalf("a dismissal answered %d %s before both had found the conversation", response.Code, response.Body.String())
-				default:
-				}
-			})
+			d.awaitInMemory(t, sent+1, "each dismissal to find the conversation and to wait for its first post", answered)
 		}
 		held.Release()
 		var dismissed []int
