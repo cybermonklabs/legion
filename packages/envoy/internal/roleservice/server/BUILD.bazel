@@ -6,7 +6,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
 
 # keep
-ENTITLEMENT_CASES = ["TestAPrivateProjectsMessageReachesOnlyASessionThatMaySeeTheProject"]
+ENTITLEMENT_CASES = [
+    "TestAnAgentsStreamReachesOnlyAPersonWhoMaySeeItsProject",
+    "TestAPrivateProjectsMessageReachesOnlyASessionThatMaySeeTheProject",
+]
 
 # keep
 LOST_CASES = {
@@ -80,6 +83,7 @@ go_test(
     srcs = [
         "calls_test.go",
         "entitlement_cases_test.go",
+        "entitlement_stream_cases_test.go",
         "hub_rule_test.go",
         "hub_test.go",
         "listener_calls_test.go",
@@ -151,6 +155,8 @@ go_test(
         "//packages/envoy/testnatscallout",
         "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",

@@ -47,7 +47,7 @@ const (
 )
 
 var projectOwners = []struct{ project, owner string }{
-	{privateProject, "grace@example.com"}, {publicProject, "ada@example.com"}, {openProject, "ada@example.com"},
+	{privateProject, privateOwner}, {publicProject, fullMember}, {openProject, fullMember},
 }
 
 // TestAPrivateProjectsMessageReachesOnlyASessionThatMaySeeTheProject has one session for each of three persons: the
@@ -200,17 +200,19 @@ func (p *programs) recordComparedLists(t *testing.T) {
 	rolestoretest.Put(t, p.admin, topology.SessionRecordsBucket, "duty.lists", duty)
 }
 
-func (p *programs) startDispatch(t *testing.T) {
+func (p *programs) startDispatch(t *testing.T, settings ...string) {
 	t.Helper()
 	home, held := t.TempDir(), cmdtest.HoldPort(t)
 	command := exec.Command(program(t, "envoy-dispatch", "dispatch"))
 	command.Dir = home
-	command.Env = []string{
+	p.database, p.issues = testpg.URL(t), "http://"+held.Addr
+	command.Env = append([]string{
 		"HOME=" + home,
 		"TMPDIR=" + home,
 		"XDG_CONFIG_HOME=" + home,
 		"XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + testpg.URL(t),
+		"DATABASE_URL=" + p.database,
+		"DISPATCH_SERVER_URL=" + p.issues,
 		"DISPATCH_AGENT_TOKEN=example-agent-token",
 		"DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
@@ -221,10 +223,9 @@ func (p *programs) startDispatch(t *testing.T) {
 		"NATS_URLS=" + p.hub,
 		natscred.ServiceTokenFileEnvVar + "=" + p.tokenFile(t, dispatchAccount, hubAudience, ""),
 		"ENVOY_MACHINE_ID=" + dispatchIdentity,
-	}
+	}, settings...)
 	held.Pass(command, "DISPATCH_LISTEN_FD")
 	showWhenFailed(t, "Dispatch", cmdtest.Start(t, "Dispatch", command))
-	p.issues = "http://" + held.Addr
 	p.awaitReady(t, "Dispatch", p.issues)
 	for _, of := range projectOwners {
 		p.askDispatch(t, of.owner, http.MethodPost, "/api/v1/projects", map[string]any{"key": of.project, "name": of.project})
@@ -235,15 +236,20 @@ func (p *programs) startDispatch(t *testing.T) {
 
 func (p *programs) askDispatch(t *testing.T, person, method, path string, body any) {
 	t.Helper()
+	p.sendToDispatch(t, p.http, "X-Dispatch-User", person, method, path, body)
+}
+
+func (p *programs) sendToDispatch(t *testing.T, client *http.Client, header, caller, method, path string, body any) {
+	t.Helper()
 	data, err := json.Marshal(body)
 	require.NoError(t, err)
 	request, err := http.NewRequestWithContext(testwait.Context(t), method, p.issues+path, bytes.NewReader(data))
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", person)
-	status, answer, err := answerOf(p.http, request)
+	request.Header.Set(header, caller)
+	status, answer, err := answerOf(client, request)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, status/100*100, "%s %s as %s: %d %s", method, path, person, status, answer)
+	require.Equal(t, http.StatusOK, status/100*100, "%s %s by %s: %d %s", method, path, header, status, answer)
 }
 
 type said struct{ project, words string }

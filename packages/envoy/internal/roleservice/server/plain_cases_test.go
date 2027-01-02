@@ -93,6 +93,7 @@ type programs struct {
 	stream     nats.JetStreamContext
 	broker     string
 	issues     string
+	database   string
 	service    *cmdtest.Process
 	serviceURL string
 	listener   *listenertest.Listener
@@ -204,7 +205,7 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 		"BROKER_MEMORY_SECRETS_FILE=" + secrets,
 		"BROKER_K8S_OIDC_ISSUER=" + p.issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + brokerAudience,
-		"BROKER_API_ACCOUNTS=listener=" + listenerAccount,
+		"BROKER_API_ACCOUNTS=listener=" + listenerAccount + " dispatch=" + dispatchAccount,
 		"BROKER_SERVICE_LOGINS=legion-daemon=" + daemonAccount + " example-launcher=" + launcherAccount,
 		"BROKER_POD_REGISTRARS=" + strings.Join([]string{
 			daemonAccount + "=" + openWorkerAccount, daemonAccount + "=" + limitedWorkerAccount, daemonAccount + "=" + escapedWorkerAccount, launcherAccount + "=" + privateWorkerAccount,
