@@ -1,4 +1,4 @@
-# nats-session-path-mover-from-any: the move tool's request from any path is judged as the operator's, and not refused as another caller's.
+# nats-session-path-mover-from-any: the move tool's request from any path without an "after" is judged as the operator's, and not refused as another caller's.
 # package: ./internal/cipher/api/
 # must fail: TestTheMoveToolMovesNoSessionFromAnyPath
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
@@ -7,7 +7,7 @@
  
  func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
  	restoring := rules.Offer == Restoring
--	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
+-	if r.By == "" || r.restores() && !r.Operator && !restoring {
 +	if r.By == "" {
  		return &ChangeRefused{Code: RefusedNotOperator}
  	}

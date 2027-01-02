@@ -1,4 +1,4 @@
-# nats-session-path-new-link-without-the-comparison: the operator's request gives the path a new link whatever path and link it names.
+# nats-session-path-new-link-without-the-comparison: a request for a new link gives the path one whatever path and link it names.
 # package: ./internal/cipher/sessionpath/
 # must fail: TestALateRequestForANewLinkLeavesTheLink/after-another-new-link
 # must fail: TestALateRequestForANewLinkLeavesTheLink/after-a-move

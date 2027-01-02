@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -244,8 +245,8 @@ type sessionPathBody struct {
 	// is there where the change is recorded as that move's.
 	Transfer *string `json:"transfer,omitempty"`
 	// The path that the caller expects: legacy or native; none, for the operator's step that stores a
-	// path where there is none; or any, for the operator's new link of the path and, without an after,
-	// for its request after a restore of the sessions' paths.
+	// path where there is none; or any, for a new link of the path and, without an after, for the
+	// operator's request after a restore of the sessions' paths.
 	From string `json:"from"`
 	// The path that the caller wants: legacy or native; legacy alone with from none, and the present
 	// path for a new link.
@@ -287,6 +288,8 @@ func readPathBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return false
 }
 
+const newLinkMessage = "login: a session's path got a new link"
+
 func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who pathCaller) {
 	session, ok := pathSession(w, r)
 	if !ok {
@@ -304,6 +307,9 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 	case refused != nil:
 		writeChangeRefused(w, *refused)
 	default:
+		if changed.Link != "" {
+			slog.Info(newLinkMessage, "session", session, "by", who.account)
+		}
 		answer := pathAnswer{Path: changed.Path, Link: changed.Link}
 		answer.Change, answer.FromPathEnds, answer.FromPathEnded = pathChangeOf(changed)
 		writeJSON(w, http.StatusOK, answer)
@@ -323,7 +329,7 @@ func writeChangeRefused(w http.ResponseWriter, refused sessionpath.ChangeRefused
 	case sessionpath.RefusedInvalid:
 		writePathRefusal(w, http.StatusBadRequest, sessionpath.RefusedInvalid, refused.Why, refused.Changed)
 	case sessionpath.RefusedNotOperator:
-		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, `"from": "any" is the operator's alone`, refused.Changed)
+		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, `"from": "any" without an "after" is the operator's alone`, refused.Changed)
 	case sessionpath.RefusedNoPath:
 		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, why("no path is stored for the session, and its newest change is not to native"), refused.Changed)
 	case sessionpath.RefusedOtherPath:

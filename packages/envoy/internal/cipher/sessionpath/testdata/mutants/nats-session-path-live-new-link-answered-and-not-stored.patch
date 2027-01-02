@@ -1,4 +1,4 @@
-# nats-session-path-live-new-link-answered-and-not-stored: the operator is told a new link that is not stored.
+# nats-session-path-live-new-link-answered-and-not-stored: the caller is told a new link that is not stored.
 # package: ./cmd/cipherd/
 # must fail: TestASessionWithANewLinkSignsInWithItsTokenUnderANewLabel
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
