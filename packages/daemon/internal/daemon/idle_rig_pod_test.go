@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -18,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -93,6 +93,8 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	return p
 }
 
+func idleRigPodKey(cluster, pod string) string { return cluster + "/" + pod }
+
 func (p *idleRigPods) addIssueWorkspace(issue string) {
 	p.t.Helper()
 	located, err := workspace.Location(p.workspaceRoot, ghrepo.MustParse("acme/widgets"), issue)
@@ -107,8 +109,6 @@ func (p *idleRigPods) addIssueWorkspace(issue string) {
 	p.workspaces[issue] = located.Dir
 	p.mu.Unlock()
 }
-
-func idleRigPodKey(cluster, pod string) string { return cluster + "/" + pod }
 
 func (p *idleRigPods) podReady(cluster, pod, podUID, issue string, roles map[string]string, prepare func(context.Context) error,
 	record func(role, dir string, processes *idleRigPodProcesses),
@@ -195,12 +195,42 @@ func (p *idleRigPods) project(pod, slot string, data map[string][]byte) {
 		if !ok {
 			continue
 		}
-		rendered := ghconfig.Rendered{Hosts: string(hosts), Config: string(data[sandbox.GitHubConfigKey(dir)])}
-		if _, err := ghconfig.Write(filepath.Join(root, filepath.FromSlash(dir)), rendered, paneuser.Modes{}); err != nil {
+		if err := projectGitHubFiles(filepath.Join(root, filepath.FromSlash(dir)), data[sandbox.GitHubConfigKey(dir)], hosts); err != nil {
 			p.t.Errorf("project the gh files of %s/%s: %v", pod, slot, err)
 			return
 		}
 	}
+}
+
+func projectGitHubFiles(dir string, config, hosts []byte) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := projectFile(filepath.Join(dir, ghconfig.ConfigFile), config); err != nil {
+		return err
+	}
+	return projectFile(filepath.Join(dir, ghconfig.HostsFile), hosts)
+}
+
+func projectFile(path string, content []byte) error {
+	if held, err := os.ReadFile(path); err == nil && bytes.Equal(held, content) {
+		return nil
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(content)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(file.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+	}
+	return err
 }
 
 func (p *idleRigPods) privateDir() (string, error) {

@@ -1,0 +1,3 @@
+v1 v2 ACTOR_KIND 400, v1 ACTOR_KIND 400	400	application/json	{}	{"code":"ACTOR_KIND","error":"m"}
+v2 problem v2 ACTOR_KIND 400, v1 ACTOR_KIND 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#actor_kind","title":"Bad Request","status":400,"detail":"m","code":"ACTOR_KIND","error":"m"}
+v2 v2 ACTOR_KIND 400, v1 ACTOR_KIND 400	400	application/json	{}	{"code":"ACTOR_KIND","error":"m"}

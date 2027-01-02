@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Issue architects receive the remaining required Verification checks for a delivery after recording a result themselves or when a retained production check ends. The notice names the delivery and arrives without a request to close the issue.
+  The daemon retries the notice read if Dispatch has yet to record the protected merge.
+  When a tested build also contains a delivery that Dispatch records later, its architect gets the outstanding checks when that merge becomes visible.
+  Before sending a queued notice, the daemon checks that Dispatch still reports the same outstanding checks for that delivery. If Envoy has no holder for the architect's role, the daemon keeps the notice for the next architect.
+  If Dispatch withdraws a delivery before its notice is sent, the architect can still receive the list when Dispatch attributes that delivery again.
+  If the daemon never learned whether Envoy accepted the notice, it uses the original publication key when the same list returns. A retry after Envoy's 72-hour deduplication window can deliver a second copy.
+time: 2027-01-01T09:24:13Z
+custom:
+  Issue: INFRA-3570

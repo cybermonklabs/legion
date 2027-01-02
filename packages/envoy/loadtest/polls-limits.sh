@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# polls-limits.sh: the polls' limits at two commits on one seed (README.md "The polls run").
+# polls-limits.sh: the polls' limits at two commits on one seed (README.md).
 #
+#   polls-limits.sh -h | --help
+#     print this help; it reads and writes nothing of LOADTEST_ROOT.
 #   polls-limits.sh <base> <head> <out> [--step all|base|head|control] [--control-src <dir>]
 #
 # Run it from a checkout of <head>, so that loadgen, stack.sh and routes-polls.txt are the head's;
@@ -31,13 +33,13 @@
 #      start (meta.json window_start) to the log's end. For a polls step, with --routes naming both
 #      polls (<out>/routes-polls-judged.txt) and --scheduled naming the step's summary.json: each
 #      poll's p95, p99 and 5xx limits, a schedule of its own, its 200s against 95% of that schedule,
-#      no 304, and a request line for every sent request. For a writes step, every route's server
+#      no 304, and at least as many request lines as requests sent. For a writes step, every route's server
 #      time, as evidence of the revision triggers' cost beside the base's: it gates nothing.
 #   5. <out>/head-cache-stats.txt: envoy_dispatch_question_blocks_cache_entries and
 #      envoy_dispatch_question_blocks_cache_bytes, read every 30 s from the head polls step's
 #      window start on Dispatch's own /metrics, which this tree serves on Dispatch's HTTP port
-#      (cmd/dispatch's dispatchHandler; it reads no DISPATCH_METRICS_ADDR, so the stack's metrics
-#      port answers nothing), and the last reading at or before the window's end.
+#      (cmd/dispatch's dispatchHandler; it reads no DISPATCH_METRICS_ADDR, and the stack has no
+#      metrics port of its own), and the last reading at or before the window's end.
 #   6. <out>/revision-tables-stat.txt: pg_stat_user_tables' relname, n_live_tup, n_dead_tup,
 #      last_autovacuum and autovacuum_count of the four question-map revision tables in the
 #      database the head writes step loaded (`dispatch`), read after that step.
@@ -53,6 +55,9 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 resolve_paths
 unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
 
@@ -211,7 +216,7 @@ run_step() {
 set_aside_why() { jq -er '.set_aside.why // empty' "$1/summary.json"; }
 
 routes=$out/routes-polls-judged.txt
-printf '%s\n' 'GET /api/v1/references/questions' 'GET /api/v1/agents/{session_id}/answers' >"$routes"
+printf '%s\n' 'GET /api/v2/asks' 'GET /api/v2/agents/{session_id}/answers' >"$routes"
 
 polls_step() {
   local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt rc=0 qmap answers
@@ -227,8 +232,8 @@ polls_step() {
   "$stack" loadgen server-latency --log "$dir/dispatch.log" --from "$(jq -er .window_start "$dir/meta.json")" \
     --routes "$routes" --scheduled "$dir/summary.json" >"$report" || rc=$?
   if [ "$at" = control ]; then
-    qmap=$(route_verdict "$report" 'GET /api/v1/references/questions')
-    answers=$(route_verdict "$report" 'GET /api/v1/agents/{session_id}/answers')
+    qmap=$(route_verdict "$report" 'GET /api/v2/asks')
+    answers=$(route_verdict "$report" 'GET /api/v2/agents/{session_id}/answers')
     if [[ $qmap == FAIL:*p95* && $answers == pass ]]; then
       verdict "$name" "the question map fails on p95 and the answers poll passes, as the control must ($report)"
     else

@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+me=install-role-files
+refuse() { echo "$me: $*" >&2; exit 1; }
+
+role=""
+host=""
+skills_source=""
+roles_source=""
+role_dest=""
+skill_table=""
+target_dir=""
+declare -A community_roots
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --role) role="$2"; shift 2 ;;
+    --host) host="$2"; shift 2 ;;
+    --target-dir) target_dir="$2"; shift 2 ;;
+    --skills-source) skills_source="$2"; shift 2 ;;
+    --roles-source) roles_source="$2"; shift 2 ;;
+    --role-dest) role_dest="$2"; shift 2 ;;
+    --skill-table) skill_table="$2"; shift 2 ;;
+    --community-root)
+      key="${2%%=*}"
+      value="${2#*=}"
+      community_roots["$key"]="$value"
+      shift 2 ;;
+    *) refuse "unknown argument: $1" ;;
+  esac
+done
+
+[ -n "$role" ] || refuse "missing --role"
+[ -n "$host" ] || refuse "missing --host"
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+[ -n "$skills_source" ] || skills_source="$repo_root/skills"
+[ -n "$roles_source" ] || roles_source="$repo_root/.legion/roles"
+
+if [ -n "$target_dir" ]; then
+  :
+elif [ "$host" = "omp" ] || [ "$host" = "codex" ]; then
+  target_dir="${HOME}/.agents/skills"
+elif [ "$host" = "claude" ]; then
+  config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  target_dir="$config_dir/skills"
+else
+  refuse "unknown host: $host (expected omp, claude or codex)"
+fi
+
+[ -n "$skill_table" ] || skill_table="$repo_root/packages/pi-shared/src/role-skills.json"
+[ -f "$skill_table" ] || refuse "role-skills.json not found at $skill_table"
+
+row=$(jq -e --arg role "$role" '.[$role] // empty' "$skill_table" 2>/dev/null) ||
+  refuse "role \"$role\" not found in $skill_table"
+
+# model_invoked says whether Legion's prompts tell the model to load the skill, as MODEL_INVOKED in
+# packages/pi-shared/src/role-skills.ts does.
+model_invoked() {
+  [ "$1/$2" = "compound-engineering/ce-dogfood" ]
+}
+
+# allow_model_invocation takes the line that forbids it out of the skill's front matter.
+allow_model_invocation() {
+  local file=$1 text
+  text=$(awk '
+    NR == 1 && $0 == "---" { front = 1; print; next }
+    front && $0 == "---" { front = 0 }
+    front && $0 == "disable-model-invocation: true" { cut = 1; next }
+    { print }
+    END { exit !cut }
+  ' "$file") || refuse "$file has no disable-model-invocation line in its front matter, and the prompts load the skill"
+  printf '%s\n' "$text" > "$file"
+}
+
+install_skill() {
+  local source_key=$1 name=$2 source_dir
+  case "$source_key" in
+    legion) source_dir="$skills_source/$name" ;;
+    *)
+      local root="${community_roots[$source_key]:-}"
+      [ -n "$root" ] || refuse "no community root for $source_key; use --community-root $source_key=<dir>"
+      source_dir="$root/$name"
+      ;;
+  esac
+
+  [ -d "$source_dir" ] || refuse "$source_key skill \"$name\" not found at $source_dir"
+  [ -f "$source_dir/SKILL.md" ] || refuse "$source_dir/SKILL.md is missing"
+
+  local dest="$target_dir/$name"
+  mkdir -p "$dest"
+  cp -R "$source_dir/." "$dest/"
+  chmod -R a+rX,go-w "$dest"
+  if model_invoked "$source_key" "$name"; then
+    allow_model_invocation "$dest/SKILL.md"
+  fi
+
+  if [ "$host" = "codex" ]; then
+    local transform_script
+    local script_dir
+    script_dir="$(dirname "${BASH_SOURCE[0]}")"
+    if [ -f "$script_dir/codex-skill-transform.js" ]; then
+      transform_script="$script_dir/codex-skill-transform.js"
+    elif [ -f "$script_dir/codex-skill-transform.ts" ]; then
+      transform_script="$script_dir/codex-skill-transform.ts"
+    elif [ -f "$repo_root/scripts/codex-skill-transform.ts" ]; then
+      transform_script="$repo_root/scripts/codex-skill-transform.ts"
+    else
+      refuse "codex-skill-transform not found beside install-role-files or in $repo_root/scripts"
+    fi
+    bun "$transform_script" "$dest"
+  fi
+
+  echo "$me: installed $name to $dest"
+}
+
+for source_key in legion superpowers compound-engineering; do
+  names=$(jq -r --arg key "$source_key" '.[$key] // [] | .[]' <<< "$row")
+  for name in $names; do
+    install_skill "$source_key" "$name"
+  done
+done
+
+role_file="$roles_source/$role.md"
+if [ -f "$role_file" ]; then
+  [ -n "$role_dest" ] || role_dest="/opt/legion/roles"
+  mkdir -p "$role_dest"
+  cp "$role_file" "$role_dest/$role.md"
+  chmod 0644 "$role_dest/$role.md"
+  echo "$me: installed role text to $role_dest/$role.md"
+fi
+
+echo "$me: done for role=$role host=$host"

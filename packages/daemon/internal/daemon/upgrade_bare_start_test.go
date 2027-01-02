@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -27,11 +29,13 @@ import (
 func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		bootFirst bool
+		name       string
+		beforeStop bool
+		bootFirst  bool
 	}{
-		{name: "the upgrade's bare start runs first"},
-		{name: "the boot's start runs first", bootFirst: true},
+		{name: "the queued upgrade start covers the boot"},
+		{name: "the upgrade start before the stop runs first", beforeStop: true},
+		{name: "the boot start runs before the upgrade start", beforeStop: true, bootFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -43,22 +47,31 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 			}
 			t.Cleanup(st.Close)
 			const key = "LEGION-1"
-			implementer := mustClaimToken(t, key, claim.RoleImplementer)
-			seedWorkflowTreeIn(t, st, "legion", record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: key, Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
-				supervise.Claim{Token: implementer, Project: "legion", Tree: key, Issue: key, Role: claim.RoleImplementer, Generation: 1,
-					State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(),
-					Session: "ses_implementer", SessionFile: filepath.Join(t.TempDir(), "implementer.jsonl")})
+			architect := mustClaimToken(t, key, claim.RoleArchitect)
+			issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: key, Title: key, Phase: phase.Held,
+				Hold:       &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped},
+				Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"}
+			held := supervise.Claim{Token: architect, Project: "legion", Tree: key, Issue: key, Role: claim.RoleArchitect,
+				Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
+				PluginContract: api.DaemonAPIVersion(), Session: "ses_architect", SessionFile: filepath.Join(t.TempDir(), "architect.jsonl")}
 			records := record.NewStore()
-			bare, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleImplementer, Generation: 1}, time.Now().UTC())
+			bare, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleArchitect, Generation: 1}, time.Now().UTC())
 			if err != nil {
 				t.Fatalf("build the upgrade's start: %v", err)
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.Enqueue(ctx, tx, bare)
+				id, err := records.EnqueueID(ctx, tx, bare)
+				if err != nil || !tc.beforeStop {
+					return err
+				}
+				held.StoppedStartRow = id
+				return tx.QueryRow(ctx, "select nextval(pg_get_serial_sequence('outbox', 'id'))").Scan(&held.LastStartRow)
 			}); err != nil {
 				t.Fatalf("queue the upgrade's start: %v", err)
 			}
+			seedWorkflowTreeIn(t, st, "legion", issue, held)
+			holdSlot(t, pool, key)
 
 			rt := fake.NewRuntime()
 			sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
@@ -84,36 +97,48 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 				t.Fatalf("apply the boot: %v", err)
 			}
 			starts := startRowsInOrder(t, pool, key)
-			if len(starts) != 2 || starts[0].Phase != "" || starts[0].RuleResume || starts[1].Phase != phase.Implementing || !starts[1].RuleResume {
-				t.Fatalf("the starts of the implementer = %+v, want the upgrade's bare start and then the boot's resume of its phase: the case's own premise", starts)
+			wantRows := 1
+			if tc.beforeStop {
+				wantRows = 2
 			}
+			if len(starts) != wantRows || starts[0].Phase != "" || starts[0].RuleResume ||
+				(tc.beforeStop && (starts[1].Phase != "" || !starts[1].RuleResume)) {
+				t.Fatalf("the architect's starts after boot = %+v, want %d rows with one rule-resume only when the bare start predates the stop", starts, wantRows)
+			}
+			board := newLiveDispatch(t, "LEGION")
+			board.show(key, "in_progress")
 
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
+				dispatch:  dispatch.New(board.url, api.DaemonAPIVersion(), nil),
 				githubAPI: newBranchGitHub(t, nil, branchExists).url,
 				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil
 				}},
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			order := []bareOrBootStart{starts[0], starts[1]}
-			if tc.bootFirst {
-				order = []bareOrBootStart{starts[1], starts[0]}
+			expectedLaunches := []int{1}
+			switch {
+			case tc.bootFirst:
+				starts[0], starts[1] = starts[1], starts[0]
+				expectedLaunches = []int{1, 1}
+			case tc.beforeStop:
+				expectedLaunches = []int{0, 1}
 			}
-			for i, start := range order {
-				if err := runner.execute(ctx, start.row); err != nil {
-					t.Fatalf("run start row %d (phase %q): %v", start.row.ID, start.Phase, err)
+			for i, start := range starts {
+				if err := runner.execute(ctx, start.row); err != nil && !stopEnded(err) {
+					t.Fatalf("run architect start row %d: %v", start.row.ID, err)
 				}
-				machine, found := sup.Machine(implementer)
+				machine, found := sup.Machine(architect)
 				if !found {
-					t.Fatalf("after start row %d the supervisor holds no machine of %s", start.row.ID, implementer)
+					t.Fatalf("after start row %d the supervisor holds no machine of %s", start.row.ID, architect)
 				}
-				machine.Wait()
-				if got := len(launchesOf(rt, implementer)); got != 1 {
-					t.Fatalf("after %d of the two start rows the runtime was asked for %d launches of %s, want one: %v",
-						i+1, got, implementer, launchesOf(rt, implementer))
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+				if got := len(launchesOf(rt, architect)); got != expectedLaunches[i] {
+					t.Fatalf("after start row %d the runtime was asked for %d launches of %s, want %d",
+						start.row.ID, got, architect, expectedLaunches[i])
 				}
-				if state := machine.Claim().State; state == supervise.StateQueued || state == supervise.StateFailed {
-					t.Fatalf("after start row %d the implementer is %s, want it brought back", start.row.ID, state)
+				if state := machine.Claim().State; expectedLaunches[i] == 1 && (state == supervise.StateQueued || state == supervise.StateFailed) {
+					t.Fatalf("after start row %d the architect is %s, want it brought back", start.row.ID, state)
 				}
 			}
 		})

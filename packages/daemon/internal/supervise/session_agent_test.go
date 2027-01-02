@@ -219,9 +219,9 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	if err := r.handle(RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retry of %s whose fresh spawns the runtime refused = %v; want the runtime's last refusal", stepAgentA, err)
 	}
-	r.wantState(StateFailed)
+	r.wantState(StateExhausted)
 	if got := r.claim(); got.Abandoned.Session != idSession || got.Session != "" || got.SessionAgent != stepAgentA {
-		t.Fatalf("the failed claim abandoned %q, records session %q of agent %q; want %s abandoned, no session, and %s's",
+		t.Fatalf("the exhausted claim abandoned %q, records session %q of agent %q; want %s abandoned, no session, and %s's",
 			got.Abandoned.Session, got.Session, got.SessionAgent, idSession, stepAgentA)
 	}
 	r.advance(time.Hour)
@@ -281,7 +281,7 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &epochStore{epoch: 1}
+			store := &lifecycleStore{}
 			c := queuedClaim()
 			c.SessionAgent = stepAgentA
 			h := lifecycleHarness(t, store, c)
@@ -305,8 +305,10 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 
 			store.reserved = false
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
+			// A stop by a person or the controller holds against a spawn, a queued start (spec R36), so the
+			// agent's own start after the cleanup is then a retry asked after the stop, which lifts it.
 			var own Event = RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
-			if stopped == StateQueued {
+			if stopped == StateQueued && !h.claim().StopHolds() {
 				own = RequestSpawn{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
 			}
 			h.must(own)

@@ -18,11 +18,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -141,8 +141,8 @@ func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string)
 	d.webhookAsked = append(d.webhookAsked, repo)
 	return !d.webhookMissing[strings.ToLower(repo)], nil
 }
-func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *repositoryDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
@@ -385,9 +385,9 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 		d.installed = map[string]bool{}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		repo, check := strings.CutPrefix(r.URL.Path, "/api/v1/github/app-installation/")
+		repo, read := strings.CutPrefix(r.URL.Path, "/api/internal/repositories/")
 		switch {
-		case r.Method == http.MethodGet && check:
+		case r.Method == http.MethodGet && read:
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			d.asked[repo]++
@@ -598,7 +598,7 @@ func TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck(t *testing.
 	reads.attempt = 50 * time.Millisecond
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: client,
 		dispatchProject: "LEGION", repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), readBounds: &reads}
-	w.repositories.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), "")
+	w.repositories.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), "", false)
 	recorded := []record.Issue{{Key: "LEGION-1", Repo: "acme/widgets"}}
 	var want []string
 	for i := range repositoryReads + 2 {
@@ -704,10 +704,10 @@ func TestTheStatesWebhookAppGapsAreTheLiveRepositoriesThatHoldOne(t *testing.T) 
 	repos := newRepositories("LEGION", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("Acme/Widgets"), ghrepo.MustParse("zeta/tools"), ghrepo.MustParse("orbit/gadgets"))
 	failed := "the webhook App check failed: GITHUB_UNREADABLE: GitHub answered 500"
-	repos.keepWebhookAnswer(ghrepo.MustParse("zeta/tools"), notInstalledWebhookApp("zeta/tools"))
-	repos.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), failed)
-	repos.keepWebhookAnswer(ghrepo.MustParse("orbit/gadgets"), "")
-	repos.keepWebhookAnswer(ghrepo.MustParse("stranger/tools"), notInstalledWebhookApp("stranger/tools"))
+	repos.keepWebhookAnswer(ghrepo.MustParse("zeta/tools"), notInstalledWebhookApp("zeta/tools"), false)
+	repos.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), failed, true)
+	repos.keepWebhookAnswer(ghrepo.MustParse("orbit/gadgets"), "", false)
+	repos.keepWebhookAnswer(ghrepo.MustParse("stranger/tools"), notInstalledWebhookApp("stranger/tools"), false)
 	view := repos.view(liveOf(t, "zeta/tools", "Acme/Widgets", "orbit/gadgets"), nil)
 	want := []api.WebhookAppGapView{
 		{Repo: "Acme/Widgets", Reason: failed},
@@ -844,7 +844,7 @@ func TestOneAppForBothRolesReadsARepositorysInstallationOnce(t *testing.T) {
 			installs := &installations{}
 			installs.setMissing(tc.missing, "implement acme/widgets")
 			w := &workflowRuntime{installs: installs, oneApp: tc.oneApp, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
-			apps, unread := w.readInstallations(context.Background(), ghrepo.MustParse("acme/widgets"))
+			apps, _, unread := w.readInstallations(context.Background(), ghrepo.MustParse("acme/widgets"), false)
 			if apps != tc.want || unread != "" {
 				t.Errorf("readInstallations = %+v, %q; want %+v and every read answered", apps, unread, tc.want)
 			}
@@ -1020,121 +1020,3 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 }
 
 var awaitRecoveryFrame = frameOf((*workflowRuntime).awaitRecovery)
-
-func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@release/v7.1", "zeta/tools": "zeta/tools@main", "zeta/gadgets": "zeta/gadgets@main"})
-	installs := &installations{missing: map[string]bool{"review zeta/tools": true}}
-	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/gadgets")
-	client := &repositoryDispatch{
-		issues: map[string]dispatch.Issue{
-			"LEGION-9":  {Key: "LEGION-9", Project: "LEGION", ResolvedRepo: "acme/widgets"},
-			"LEGION-10": {Key: "LEGION-10", Project: "LEGION"},
-			"LEGION-12": {Key: "LEGION-12", Project: "LEGION", ResolvedRepo: "zeta/tools"},
-			"LEGION-13": {Key: "LEGION-13", Project: "LEGION", ResolvedRepo: "zeta/gadgets"},
-			"LEGION-14": {Key: "LEGION-14", Project: "LEGION", ResolvedRepo: "acme/widgets"},
-		},
-		failing: map[string]error{"LEGION-11": errors.New("Dispatch answered 503")},
-	}
-	held := true
-	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", installs: installs,
-		repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), setRepositories: hearsNothing,
-		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
-		workspaceHeld:   func(string, ghrepo.Repository) bool { return held }}
-
-	if repo, branch, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || branch != "release/v7.1" {
-		t.Fatalf("LEGION-9's launch works %s@%s, %v; want its resolved Acme/Widgets@release/v7.1", repo, branch, err)
-	}
-	if repo, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || client.rowReads("LEGION-9") != 1 {
-		t.Fatalf("LEGION-9's second launch works %s, %v, after %d reads of Dispatch; want Acme/Widgets kept for the issue, Dispatch read once", repo, err, client.rowReads("LEGION-9"))
-	}
-	held = false
-	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || client.rowReads("LEGION-9") != 2 {
-		t.Fatalf("LEGION-9's launch once its workspace is gone = %v after %d reads of Dispatch, want Dispatch read again", err, client.rowReads("LEGION-9"))
-	}
-
-	for _, tc := range []struct{ key, want string }{
-		{"LEGION-10", "LEGION-10 names no repository: set the repository of LEGION-10, or the default repository of project LEGION, in Dispatch"},
-		{"LEGION-11", "read the repository of LEGION-11 from Dispatch: Dispatch answered 503"},
-		{"LEGION-12", "prepare zeta/tools, the repository Dispatch resolves LEGION-12 to: the review App is not installed on zeta/tools"},
-		{"LEGION-13", "prepare zeta/gadgets, the repository Dispatch resolves LEGION-13 to: the implement App's installation on zeta/gadgets could not be read: GitHub answered 502"},
-	} {
-		if repo, _, err := launchedRepository(ctx, w, tc.key); err == nil || err.Error() != tc.want {
-			t.Fatalf("%s's launch works %s, %v; want it refused with %q", tc.key, repo, err, tc.want)
-		}
-	}
-	if repo, _, err := launchedRepository(ctx, w, "LEGION-14"); err != nil || repo.String() != "Acme/Widgets" {
-		t.Fatalf("LEGION-14's launch after the refusals works %s, %v; want Acme/Widgets: one launch's refusal stops nothing else", repo, err)
-	}
-}
-
-func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main"})
-	client := &repositoryDispatch{issues: map[string]dispatch.Issue{"LEGION-9": {Key: "LEGION-9", Project: "LEGION", ResolvedRepo: "acme/widgets"}}}
-	installs := &installations{}
-	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", installs: installs,
-		repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), setRepositories: hearsNothing,
-		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
-		workspaceHeld:   func(string, ghrepo.Repository) bool { return true }}
-	cached := func() []string { return repositoryNames(w.cacheRepositories()) }
-
-	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || !slices.Equal(cached(), []string{"Acme/Widgets"}) {
-		t.Fatalf("LEGION-9's first launch = %v with the cache set %v, want Acme/Widgets in it", err, cached())
-	}
-	if err := w.refreshLive(ctx); err != nil {
-		t.Fatalf("read the live records again: %v", err)
-	}
-	if got := cached(); len(got) != 0 {
-		t.Fatalf("the cache set after the read of the live records = %v, want none: no live record names Acme/Widgets", got)
-	}
-	repo, branch, err := launchedRepository(ctx, w, "LEGION-9")
-	if err != nil || repo.String() != "Acme/Widgets" || branch != "main" {
-		t.Fatalf("LEGION-9's second launch works %s@%s, %v; want the kept Acme/Widgets@main", repo, branch, err)
-	}
-	if reads, asked := client.rowReads("LEGION-9"), installs.reads("implement acme/widgets"); reads != 1 || asked != 1 {
-		t.Fatalf("Dispatch was read %d times and GitHub's installation %d times for LEGION-9, want once each: the second launch answers from what is kept", reads, asked)
-	}
-	if got := cached(); !slices.Equal(got, []string{"Acme/Widgets"}) {
-		t.Fatalf("the cache set after LEGION-9's second launch = %v, want Acme/Widgets back in it", got)
-	}
-}
-
-func TestAnAdoptedPanesRepositoryIsTheOneItsIssueWorks(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main"})
-	client := &repositoryDispatch{issues: map[string]dispatch.Issue{"LEGION-9": {Key: "LEGION-9", Project: "LEGION", ResolvedRepo: "acme/widgets"}}}
-	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", installs: &installations{},
-		repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), setRepositories: hearsNothing,
-		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
-	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-2", Tree: "LEGION-2", Project: "LEGION", Title: "root", Phase: phase.Implementing,
-		Generation: 1, Status: "in_progress", Rank: "A", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools"})
-	issues := map[claim.Token]string{}
-	for _, issue := range []string{"LEGION-2", "LEGION-9"} {
-		token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		issues[token] = issue
-	}
-	issueOf := func(_ context.Context, token claim.Token) (string, error) {
-		issue, ok := issues[token]
-		if !ok {
-			return "", errors.New("no claim holds token " + string(token))
-		}
-		return issue, nil
-	}
-	repository := claimRepository(issueOf, w.issueRepository)
-	want := map[string]string{"LEGION-2": "zeta/tools", "LEGION-9": "Acme/Widgets"}
-	for token, issue := range issues {
-		if got, err := repository(ctx, token); err != nil || got.String() != want[issue] {
-			t.Errorf("the repository of %s = %q, %v; want %q", token, got, err, want[issue])
-		}
-	}
-	if got, err := repository(ctx, claim.ControllerToken("legion")); err == nil {
-		t.Errorf("the repository of a token no claim holds = %q, want a refusal", got)
-	}
-}

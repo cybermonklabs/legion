@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  When the daemon tells Dispatch that it applied a run report
+  (`PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}`), it sends no request
+  body. Dispatch's document declares none, and the route reads none.
+time: 2026-12-31T06:35:00Z
+custom:
+  Issue: INFRA-10463

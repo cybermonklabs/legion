@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -439,7 +439,7 @@
+   /// The minute pass deletes a key if its role has another holder or was released, or if its time is
+   /// over. Without a lease the key stands for it.
+   action dropKey(over: bool): bool =
+-    val isOld = (counts(now.lease) and now.lease.holder != now.key.session) or (over and not(markStands(now)))
++    val isOld = now.lease.holder != now.key.session or (over and not(markStands(now)))
+     all {
+       now.key != NO_KEY,
+       if (isOld) write(now, { of: NOBODY, number: 0, mark: 0, todo: [DROP_KEY], late: false, end: NO_END, twin: false }, acts, "key is old")

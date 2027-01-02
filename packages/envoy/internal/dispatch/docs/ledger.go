@@ -3,22 +3,19 @@ package docs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -31,42 +28,50 @@ type Ledger struct {
 	Asks            *asks.Unsent
 	writes          *writequeue.Writes
 	service         *Service
+	attempt         *store.Attempt
 	tx              pgx.Tx
 	ownTx           bool
+	schema          pmdoc.Schema
+	schemas         map[string]pmdoc.Schema
+	pinned          bool
+	stepping        bool
+	staged          stagedWrites
 	events          []model.Event
+	committedAt     time.Time
+	afterPublish    []func()
 	live            map[string]*liveWrite
 	order           []string
 	versions        []ledgerVersion
 	seeds           map[string]ledgerSeed
 	rebuilds        []string
+	ownerTakes      []roomowner.Held
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
+	uploads         []uploadOrphans
 	owedSettlements []string
 	announced       []ledgerAnnouncement
-	roomSyncSends   map[string]int
+	signals         []roombus.Signal
+	leftIndexes     []leftIndexSeries
 	flushes         []*RoomFlush
+	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
-	// kept for one release: decisions-step
-	stepRebuilt  []RebuiltDocument
-	artifacts    map[string]refs.DocumentAddress
-	issues       map[string]struct{}
-	rooms        map[string]*pendingRoom
-	lockedRooms  map[string]*appendGateRead
-	numbers      map[string]int
-	latest       map[string]latestVersionRow
-	anchors      map[string][]*PendingAnchor
-	reviews      map[string]model.ArtifactReview
-	referenced   map[refs.Target][]refs.Target
-	blockIndexes map[string]refs.BlockIndex
-	owedAuthors  map[string]map[string]model.Actor
-	owedRows     map[string]queuedOwedRow
-	askAuthors   map[string]map[string]model.Actor
-	owners       map[string]artifactOwner
-	lockedOwners map[string]lockedOwner
-	// kept for one release: roll-window-attributes
-	// kept for one release: stored-ask-state
-	liveAhead    *[]processes.Process
-	membersAhead map[string]roomMembersRead
+	artifacts       map[string]refs.DocumentAddress
+	issues          map[string]struct{}
+	rooms           map[string]*pendingRoom
+	lockedRooms     map[string]*appendGateRead
+	numbers         map[string]int
+	latest          map[string]latestVersionRow
+	anchors         map[string][]*PendingAnchor
+	reviews         map[string]model.ArtifactReview
+	storedReviews   map[string]*model.ArtifactReview
+	referenced      map[refs.Target][]refs.Target
+	blockIndexes    map[string]refs.BlockIndex
+	owedAuthors     map[string]map[string]model.Actor
+	owedRows        map[string]queuedOwedRow
+	askAuthors      map[string]map[string]queuedAskAuthor
+	closing         []preparedClose
+	owners          map[string]artifactOwner
+	lockedOwners    map[string]lockedOwner
 }
 
 func (l *Ledger) logger() *slog.Logger {
@@ -76,10 +81,16 @@ func (l *Ledger) logger() *slog.Logger {
 	return l.service.logger
 }
 
-func (l *Ledger) openQueue(tx pgx.Tx, hooks writequeue.Hooks) {
-	hooks.Reads, hooks.Discarded = l.ReadContext, l.release
-	l.writes = writequeue.New(tx, hooks)
-	l.Asks = asks.NewUnsent(l.writes)
+func (l *Ledger) openQueue(tx pgx.Tx) {
+	l.openQueueWith(writequeue.New(tx, writequeue.Hooks{Reads: l.ReadContext, Discarded: l.release}))
+}
+
+func (l *Ledger) openQueueWith(writes *writequeue.Writes) {
+	var origins text.Origins
+	if l.service != nil {
+		origins = l.service.origins
+	}
+	l.writes, l.Asks = writes, asks.NewUnsent(writes, origins)
 }
 
 func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(step) }
@@ -90,6 +101,15 @@ func (l *Ledger) Now(ctx context.Context) (time.Time, error) { return l.writes.N
 
 func (l *Ledger) SeedNow(now time.Time) { l.writes.SeedNow(now) }
 
+func (l *Ledger) changedDocuments() []string {
+	if l == nil {
+		return nil
+	}
+	return slices.AppendSeq(slices.Collect(maps.Keys(l.live)), maps.Keys(l.owedRows))
+}
+
+//carry:part ledger_versions.go
+
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes.Holds(tx) {
 		return ledger
@@ -98,7 +118,7 @@ func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 }
 
 func unsentAsks(ctx context.Context, tx pgx.Tx) *asks.Unsent {
-	if ledger := queueFor(ctx, tx); ledger != nil {
+	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes != nil && ledger.writes.Tx() == tx {
 		return ledger.Asks
 	}
 	return nil
@@ -124,7 +144,7 @@ func writeExec(ctx context.Context, tx pgx.Tx, what, sql string, args ...any) er
 
 func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{}
-	ledger.openQueue(tx, writequeue.Hooks{})
+	ledger.openQueue(tx)
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -144,432 +164,42 @@ func transactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 	return writequeue.ReadNow(ctx, tx)
 }
 
-func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.Time, error) {
-	if l.writes == nil {
-		return 0, time.Time{}, errUnjoined
-	}
-	number, numbered := l.numbers[artifactID]
-	if !numbered {
-		latest, now, err := latestStoredVersion(ctx, l.writes.Tx(), artifactID)
-		if err != nil {
-			return 0, time.Time{}, err
-		}
-		number = latest
-		l.SeedNow(now)
-	}
-	number++
-	if l.numbers == nil {
-		l.numbers = make(map[string]int)
-	}
-	l.numbers[artifactID] = number
-	now, err := l.Now(ctx)
-	return number, now, err
-}
+//carry:part ledger_versions.go
 
-func (l *Ledger) PendingVersionMarkdown(artifactID string, number int) (string, bool) {
-	if l.writes.Sealed() {
-		return "", false
-	}
-	pending, queued := l.latest[artifactID]
-	if !queued || pending.Number != number {
-		return "", false
-	}
-	return pending.markdown, true
-}
+//carry:part ledger_credit.go
 
-func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, bool) {
-	ledger := queueFor(ctx, tx)
-	if ledger == nil {
-		return "", false
-	}
-	return ledger.PendingVersionMarkdown(artifactID, number)
-}
+//carry:part ledger_versions.go
 
-// QueuedVersionAuthors returns the authors of a version that the carry gate can judge
-// before the transaction's write phase inserts it. The caller must not modify the slice.
-func QueuedVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, number int) ([]model.Actor, bool) {
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		if pending, ok := ledger.latest[artifactID]; ok && pending.Number == number {
-			return pending.Authors, true
-		}
-	}
-	return nil, false
-}
+//carry:part ledger_pending.go
 
-func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
-	if l.latest == nil {
-		l.latest = make(map[string]latestVersionRow)
-	}
-	l.latest[artifactID] = pending
-}
+//carry:part ledger_commit.go
 
-func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
-	if l.owedAuthors == nil {
-		l.owedAuthors = make(map[string]map[string]model.Actor, 1)
-	}
-	owed := l.owedAuthors[artifactID]
-	if owed == nil {
-		owed = make(map[string]model.Actor, len(authors))
-		l.owedAuthors[artifactID] = owed
-	}
-	for _, author := range authors {
-		mergeAuthor(owed, author.actor)
-	}
-}
+//carry:part ledger_versions.go
 
-func (l *Ledger) queuedOwedRows(rooms []string, lastActor *model.Actor, setLastActor bool, person *model.Actor, setPerson bool) {
-	if l.owedRows == nil {
-		l.owedRows = make(map[string]queuedOwedRow, len(rooms))
-	}
-	for _, room := range rooms {
-		row := l.owedRows[room]
-		if setLastActor {
-			row.sourceSet, row.source = true, lastActor
-		}
-		if setPerson {
-			row.personSet, row.person = true, person
-		}
-		l.owedRows[room] = row
-	}
-}
-
-func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Actor) {
-	if l.askAuthors == nil {
-		l.askAuthors = make(map[string]map[string]model.Actor, 1)
-	}
-	queued := l.askAuthors[artifactID]
-	if queued == nil {
-		queued = make(map[string]model.Actor, len(authors))
-		l.askAuthors[artifactID] = queued
-	}
-	for block, actor := range authors {
-		if _, recorded := queued[block]; !recorded {
-			queued[block] = actor
-		}
-	}
-}
-
-func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string, schemaVersion int) (model.Version, error) {
-	if err := l.writes.Refusal(); err != nil {
-		return model.Version{}, err
-	}
-	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
-}
-
-type pendingRoom struct {
-	head      int64
-	deletes   int64
-	recovered *int64
-	rebuilt   bool
-	appended  int64
-	changed   bool
-}
-
-func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		return ledger.rooms[room]
-	}
-	return nil
-}
-
-type PendingAnchor struct {
-	ID     string
-	Kind   MarkKind
-	Anchor model.Anchor
-	Open   bool
-	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
-}
-
-func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
-	if row.Kind == MarkAsk {
-		l.Asks.KeepAnchor(row.ID, row.Anchor)
-		return
-	}
-	artifactID := row.Anchor.ArtifactID
-	if l.anchors == nil {
-		l.anchors = make(map[string][]*PendingAnchor)
-	}
-	for index, registered := range l.anchors[artifactID] {
-		if registered.ID == row.ID {
-			l.anchors[artifactID][index] = &row
-			return
-		}
-	}
-	l.anchors[artifactID] = append(l.anchors[artifactID], &row)
-}
-
-func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
-	ledger := ledgerFrom(ctx)
-	if ledger == nil || ledger.writes.Sealed() {
-		return nil
-	}
-	pending := slices.Clone(ledger.anchors[artifactID])
-	for _, ask := range ledger.Asks.Anchors(artifactID) {
-		pending = append(pending, &PendingAnchor{ID: ask.ID, Kind: MarkAsk, Anchor: ask.Anchor, Open: true})
-	}
-	return pending
-}
-
-func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.DocumentAddress) {
-	if l.artifacts == nil {
-		l.artifacts = make(map[string]refs.DocumentAddress)
-	}
-	l.artifacts[artifactID] = address
-}
-
-type ArtifactOwnerRow struct {
-	IssueKey   *string
-	Project    string
-	Slug, Name string
-	Primary    bool
-}
-
-func (l *Ledger) RegisterArtifactOwner(artifactID string, row ArtifactOwnerRow) {
-	if l.owners == nil {
-		l.owners = make(map[string]artifactOwner, 1)
-	}
-	l.owners[artifactID] = artifactOwner{IssueKey: row.IssueKey, Project: row.Project, Slug: row.Slug, Name: row.Name, Primary: row.Primary}
-}
-
-func (l *Ledger) registeredOwner(artifactID string) (artifactOwner, bool) {
-	if l == nil {
-		return artifactOwner{}, false
-	}
-	owner, registered := l.owners[artifactID]
-	return owner, registered
-}
-
-type lockedOwner struct {
-	owner artifactOwner
-	open  bool
-}
-
-func (l *Ledger) heldOwner(artifactID string) (lockedOwner, bool) {
-	if l == nil {
-		return lockedOwner{}, false
-	}
-	held, locked := l.lockedOwners[artifactID]
-	return held, locked
-}
-
-func (l *Ledger) holdOwner(artifactID string, owner artifactOwner, open bool) {
-	if l == nil {
-		return
-	}
-	if l.lockedOwners == nil {
-		l.lockedOwners = make(map[string]lockedOwner, 1)
-	}
-	l.lockedOwners[artifactID] = lockedOwner{owner: owner, open: open}
-}
-
-func (l *Ledger) forgetHeldOwner(artifactID string) {
-	if l != nil {
-		delete(l.lockedOwners, artifactID)
-	}
-}
-
-func (l *Ledger) RegisterPendingIssue(key string) {
-	if l.issues == nil {
-		l.issues = make(map[string]struct{}, 1)
-	}
-	l.issues[key] = struct{}{}
-}
-
-func (l *Ledger) PendingIssue(key string) bool {
-	if l == nil {
-		return false
-	}
-	_, pending := l.issues[key]
-	return pending
-}
-
-func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
-	if l == nil {
-		return "", "", false
-	}
-	for id, address := range l.artifacts {
-		if address.RefKey == refKey {
-			return id, address.Ref, true
-		}
-	}
-	return "", "", false
-}
-
-func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
-	if l == nil || l.writes.Sealed() {
-		return "", false
-	}
-	pending, queued := l.latest[artifactID]
-	return pending.markdown, queued
-}
-
-func (l *Ledger) PendingBlockAsks(artifactID string) []refs.PendingBlockAsk {
-	if l == nil {
-		return nil
-	}
-	return l.Asks.PendingBlockAsks(artifactID)
-}
-
-func (l *Ledger) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
-	if l == nil {
-		return refs.PendingBlockAsk{}, false
-	}
-	return l.Asks.PendingAsk(id)
-}
-
-func (l *Ledger) QueueAskParts(
-	ctx context.Context,
-	ask model.Ask,
-	indexed refs.AskText,
-	origins text.Origins,
-	document *refs.PendingDocument,
-	at time.Time,
-	questionReconciled bool,
-	beside model.ReferenceChanges,
-) (model.ReferenceChanges, error) {
-	if err := l.writes.Refusal(); err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	ctx = l.ReadContext(ctx)
-	reader := refs.NewReaderInScope(ctx, l.writes.Tx(), ask.Author, "ask", ask.ID, origins, document)
-	changes, parts, err := planAskPartsCounted(ctx, l.writes.Tx(), reader, ask, indexed, at, questionReconciled, beside)
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	if err := l.Queue(parts); err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	return changes, nil
-}
-
-func pendingArtifact(ctx context.Context, artifactID string) (refs.DocumentAddress, bool) {
-	ledger := ledgerFrom(ctx)
-	if ledger == nil {
-		return refs.DocumentAddress{}, false
-	}
-	address, pending := ledger.artifacts[artifactID]
-	return address, pending
-}
-
-func recordPendingReview(ctx context.Context, tx pgx.Tx, artifactID string, review model.ArtifactReview) error {
-	ledger := queueFor(ctx, tx)
-	if ledger == nil {
-		return nil
-	}
-	createdAt, err := ledger.Now(ctx)
-	if err != nil {
-		return err
-	}
-	review.CreatedAt = createdAt
-	if ledger.reviews == nil {
-		ledger.reviews = make(map[string]model.ArtifactReview)
-	}
-	ledger.reviews[artifactID] = review
-	return nil
-}
-
-func (l *Ledger) queuedReferences(source refs.Target) ([]refs.Target, bool) {
-	if l == nil {
-		return nil, false
-	}
-	if source.Kind == "ask" {
-		return l.Asks.References(source.ID)
-	}
-	held, queued := l.referenced[source]
-	return held, queued
-}
-
-func (l *Ledger) keepReferences(source refs.Target, held []refs.Target) {
-	if source.Kind == "ask" {
-		l.Asks.KeepReferences(source.ID, held)
-		return
-	}
-	if l.referenced == nil {
-		l.referenced = make(map[refs.Target][]refs.Target)
-	}
-	l.referenced[source] = held
-}
-
-func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change) (asks.Settled, error) {
-	if unsent := unsentAsks(ctx, tx); unsent != nil {
-		return unsent.PlanSettle(ctx, askID, change)
-	}
-	return asks.PlanSettle(ctx, tx, askID, change)
-}
-
-func (l *Ledger) PendingReview(artifactID string) (model.ArtifactReview, bool) {
-	if l == nil || l.writes.Sealed() {
-		return model.ArtifactReview{}, false
-	}
-	review, queued := l.reviews[artifactID]
-	return review, queued
-}
-
-type ledgerAnnouncement struct {
-	artifactID string
-	head       persistence.Version
-}
-
-func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Version) {
-	for index := range l.announced {
-		if l.announced[index].artifactID == artifactID {
-			l.announced[index].head = version
-			return
-		}
-	}
-	l.announced = append(l.announced, ledgerAnnouncement{artifactID: artifactID, head: version})
-}
-
-func (l *Ledger) announceAppends(ctx context.Context) error {
-	if len(l.announced) == 0 {
-		return nil
-	}
-	rooms := make([]string, 0, len(l.announced))
-	heads := make([]int64, 0, len(l.announced))
-	for _, announced := range l.announced {
-		rooms = append(rooms, announced.artifactID)
-		heads = append(heads, int64(announced.head))
-	}
-	l.announced = nil
-	l.noteRoomSyncSends(documentHeadChannel, len(rooms))
-	l.noteRoomSyncSends(documentChangedChannel, len(rooms))
-	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
-		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
-		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
-		order by announced.position
-	`, rooms, heads, l.service.processID)
-}
-
-type ledgerVersion struct {
-	artifactID string
-	version    model.Version
-	capture    authorCapture
-}
-
-type ledgerSeed struct {
-	actor       model.Actor
-	rendered    renderedTree
-	owesNothing bool
-}
+//carry:part ledger_texts.go
 
 type ledgerContextKey struct{}
 
 var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
 
+// Join opens a request's write on tx, under the block schema served now. Each schema-dependent
+// step of the write stages everything it decides and changes nothing shared before its check
+// (UnderWriteSchema); where the served schema is no longer the one the step's document was last
+// written under, the whole step runs again under the served schema, as often as an install
+// overtakes it, and only its last run is kept, so no step stores what it read or decided under
+// two schemas. Across steps, the write stores its rows in the order its steps made them, each
+// spelled whole under the one schema its step ran under, and the commit refuses no install on its
+// own: a row made before an install keeps its spelling, and the next writer that meets it runs
+// whole. A read inside the write runs under its own schema (underOneSchema).
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx}
-	ledger.openQueue(tx, writequeue.Hooks{
+	ledger := &Ledger{service: s, tx: tx, attempt: store.RoomAttemptFrom(ctx), schema: pmdoc.ServedSchema(), pinned: true}
+	ledger.openQueueWith(writequeue.New(tx, writequeue.Hooks{
+		Reads:        ledger.ReadContext,
 		LastWrites:   ledger.commitWrites,
 		AroundCommit: ledger.commitConsuming,
-	})
+		Discarded:    ledger.release,
+	}))
 	return withLedger(ctx, ledger), ledger
-}
-
-// kept for one release: decisions-step
-func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	joined, ledger := s.Join(ctx, tx)
-	ledger.writes.Seal()
-	return joined, ledger
 }
 
 func (l *Ledger) inTransaction() bool {
@@ -600,173 +230,7 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 	return ledger.tx, true
 }
 
-// Commit runs the queue, commits with the written documents' rooms locked, and publishes the
-// documents and the events. A write that fails rolls back the whole transaction and publishes
-// nothing.
-func (l *Ledger) Commit(ctx context.Context) error {
-	return l.CommitReading(ctx, nil)
-}
-
-// CommitReading is Commit with a last read of the written transaction before it commits.
-func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	if err := l.writes.CommitReading(ctx, read); err != nil {
-		return err
-	}
-	l.publish()
-	l.publishEvents()
-	events.ObserveCommitted(ctx, l.events...)
-	for _, room := range l.owedSettlements {
-		l.service.scheduleSettle(room)
-	}
-	return nil
-}
-
-func (l *Ledger) publishEvents() {
-	for _, event := range l.events {
-		l.service.events.Publish(event)
-	}
-}
-
-func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Context) error) error {
-	captures := make([]roomCapture, 0, len(l.versions)+len(l.flushes)+len(l.order))
-	for _, written := range l.versions {
-		captures = append(captures, roomCapture{room: written.artifactID, capture: written.capture})
-	}
-	for _, flush := range l.flushes {
-		captures = append(captures, flushCapture(flush))
-	}
-	for _, artifactID := range l.order {
-		write := l.live[artifactID]
-		if l.service.checkRendering != nil && !write.finished {
-			l.service.checkRendering("commit", write)
-		}
-		if shadow := write.newShadow(); shadow != nil {
-			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
-		}
-	}
-	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
-		l.endRebuilds()
-	})
-	if err == nil && l.service.afterLiveCommit != nil {
-		for _, artifactID := range l.order {
-			l.service.afterLiveCommit(artifactID)
-		}
-	}
-	l.versions = nil
-	if err != nil {
-		l.fail(err)
-		l.flushes = nil
-		return err
-	}
-	for _, flush := range l.flushes {
-		if flush.storedContentChange() {
-			l.service.scheduleSettleAfterAppend(flush.room)
-		}
-	}
-	l.noteAppended()
-	l.countRoomSyncSends()
-	l.flushes = nil
-	l.creditRooms()
-	return nil
-}
-
-func (l *Ledger) noteAppended() {
-	for _, artifactID := range l.order {
-		if versions := l.live[artifactID].versions; len(versions) > 0 {
-			l.service.noteStoredUpdates(artifactID, int64(versions[len(versions)-1]))
-		}
-	}
-	for _, flush := range l.flushes {
-		if appended := flush.appended(nil); len(appended) > 0 {
-			l.service.noteStoredUpdates(flush.room, int64(appended[len(appended)-1]))
-		}
-	}
-}
-
-func (l *Ledger) countRoomSyncSends() {
-	for channel, sent := range l.roomSyncSends {
-		countRoomSyncSends(l.service.metered.syncSends, channel, sent)
-	}
-	l.roomSyncSends = nil
-}
-
-func (l *Ledger) takeRoomCursors() {
-	taken := make(map[*RoomFlush]bool, len(l.flushes))
-	for _, artifactID := range l.order {
-		write := l.live[artifactID]
-		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
-			taken[flush] = true
-			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
-		} else {
-			advanceRoomCursorThrough(write.point.cursor, write.versions)
-		}
-		for _, version := range write.versions {
-			l.service.tookResidentVersion(artifactID, version)
-		}
-	}
-	for _, flush := range l.flushes {
-		if !taken[flush] {
-			advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
-		}
-	}
-}
-
-type roomCapture struct {
-	room    string
-	capture authorCapture
-	flush   *RoomFlush
-	shadow  *roomShadow
-}
-
-func flushCapture(flush *RoomFlush) roomCapture {
-	return roomCapture{room: flush.room, capture: authorCapture{state: flush.state}, flush: flush}
-}
-
-func (s *Service) commitConsuming(ctx context.Context, commit func(context.Context) error, captures []roomCapture, ended func(error)) error {
-	sorted := slices.Clone(captures)
-	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
-	locked := make([]roomCapture, 0, len(sorted))
-	holds := func(state *roomState) bool {
-		return slices.ContainsFunc(locked, func(held roomCapture) bool { return held.capture.state == state })
-	}
-	for _, written := range sorted {
-		if state := written.capture.state; state != nil && !holds(state) {
-			state.mu.Lock()
-			locked = append(locked, written)
-		}
-	}
-	err := commit(ctx)
-	var unlanded []*UpdateCredit
-	var dropped []*roomShadow
-	if err == nil {
-		for _, written := range captures {
-			written.capture.consumeLocked()
-			if written.flush != nil {
-				unlanded = append(unlanded, written.flush.markStored(holds)...)
-				if state := written.capture.state; state != nil {
-					dropped = append(dropped, state.dropDrainedShadowLocked())
-				}
-			}
-			if written.shadow != nil {
-				s.installShadowLocked(written.room, written.capture.state, written.shadow)
-			}
-		}
-	}
-	if ended != nil {
-		ended(err)
-	}
-	for _, held := range locked {
-		s.unlockState(held.room, held.capture.state)
-	}
-	for _, shadow := range dropped {
-		shadow.release()
-	}
-	for _, credit := range unlanded {
-		credit.landed()
-	}
-	return err
-}
+//carry:part ledger_commit.go
 
 // Discard gives up the writes the queue still holds and the documents not published yet. A
 // caller defers it, since after Commit it only releases what the ledger holds.
@@ -779,13 +243,12 @@ func (l *Ledger) Discard() {
 }
 
 func (l *Ledger) release() {
-	for _, artifactID := range l.order {
-		l.service.finishLiveWrite(l.live[artifactID])
-	}
+	l.finishLiveWrites()
 	l.versions = nil
 	l.flushes = nil
 	l.readBacks = nil
 	l.wholeTexts = nil
+	l.uploads = nil
 	l.latest = nil
 	l.blockIndexes = nil
 	l.referenced = nil
@@ -794,15 +257,17 @@ func (l *Ledger) release() {
 	l.askAuthors = nil
 	l.anchors = nil
 	l.reviews = nil
+	l.storedReviews = nil
+	l.closing = nil
 	l.seeds = nil
 	l.rooms = nil
 	l.lockedRooms = nil
 	l.owners = nil
 	l.lockedOwners = nil
-	l.liveAhead = nil
-	l.membersAhead = nil
 	l.events = nil
-	l.Asks = asks.NewUnsent(l.writes)
+	l.afterPublish = nil
+	l.signals = nil
+	l.forgetOwnerTakes()
 	l.endRebuilds()
 }
 
@@ -817,23 +282,21 @@ func (l *Ledger) endRebuilds() {
 	l.rebuilds = nil
 }
 
-func (l *Ledger) recordVersion(artifactID string, version model.Version, capture authorCapture) {
-	l.versions = append(l.versions, ledgerVersion{artifactID: artifactID, version: version, capture: capture})
-	if write := l.liveWriteFor(artifactID); write != nil {
-		for _, author := range version.Authors {
-			delete(write.credits, actorKey(author))
-			delete(write.creditedBy, actorKey(author))
-		}
-	}
-}
-
-func (l *Ledger) WroteVersion(artifactID string, version model.Version) {
-	write := l.liveWriteFor(artifactID)
-	if write == nil || len(write.updates) == 0 {
+func (l *Ledger) tookOwnership(tx pgx.Tx, held roomowner.Held) {
+	if l == nil || l.tx != tx {
 		return
 	}
-	l.recordVersion(artifactID, version, uploadCapture(write))
+	l.ownerTakes = append(l.ownerTakes, held)
 }
+
+func (l *Ledger) forgetOwnerTakes() {
+	for _, held := range l.ownerTakes {
+		l.service.roomOwners.ForgetTake(held)
+	}
+	l.ownerTakes = nil
+}
+
+//carry:part ledger_versions.go
 
 func (l *Ledger) liveWriteFor(artifactID string) *liveWrite {
 	if l == nil {
@@ -859,214 +322,10 @@ func (l *Ledger) addLiveWrite(write *liveWrite) {
 	write.flushed = l.flushFor(write.artifactID)
 }
 
-func (l *Ledger) commitWrites(ctx context.Context) error {
-	if err := l.recordSettlementCredit(ctx); err != nil {
-		return err
-	}
-	return l.announceAppends(ctx)
-}
+//carry:part ledger_commit.go
 
-func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
-	for _, written := range l.versions {
-		if err := deleteCapturedPendingAuthors(ctx, l.tx, written.artifactID, written.capture); err != nil {
-			return err
-		}
-	}
-	released := l.releasedAuthors()
-	for artifactID, seed := range l.seeds {
-		if err := recordAskAuthors(ctx, l.tx, artifactID, seededAskAuthors(seed)); err != nil {
-			return err
-		}
-		if seed.owesNothing {
-			continue
-		}
-		if _, listed := released[artifactID][actorKey(seed.actor)]; listed {
-			continue
-		}
-		if err := recordLatestEditSource(ctx, l.tx, artifactID, &seed.actor); err != nil {
-			return err
-		}
-	}
-	for _, artifactID := range l.order {
-		write := l.live[artifactID]
-		if write.actor == nil {
-			continue
-		}
-		pending := pendingAuthorsOf(write.credits, func(key string) persistence.Version { return write.creditedBy[key] })
-		if err := upsertPendingAuthors(ctx, l.tx, artifactID, pending); err != nil {
-			return err
-		}
-		if err := recordLatestEditSource(ctx, l.tx, artifactID, write.actor); err != nil {
-			return err
-		}
-		if err := recordAskAuthors(ctx, l.tx, artifactID, writtenAskAuthors(write)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
+//carry:part ledger_credit.go
 
-func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {
-	ids := askBlockIDs(seed.rendered.tree)
-	authors := make(map[string]model.Actor, len(ids))
-	for id := range ids {
-		authors[id] = seed.actor
-	}
-	return authors
-}
+//carry:part ledger_texts.go
 
-func writtenAskAuthors(write *liveWrite) map[string]model.Actor {
-	authors := make(map[string]model.Actor, len(write.addedAskBlockIDs)+len(write.carriedAskAuthors))
-	for id := range write.addedAskBlockIDs {
-		authors[id] = *write.actor
-	}
-	maps.Copy(authors, write.carriedAskAuthors)
-	return authors
-}
-
-func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {
-	released := make(map[string]map[string]struct{}, len(l.versions))
-	for _, written := range l.versions {
-		keys := released[written.artifactID]
-		if keys == nil {
-			keys = make(map[string]struct{}, len(written.version.Authors))
-			released[written.artifactID] = keys
-		}
-		for _, actor := range written.version.Authors {
-			keys[actorKey(actor)] = struct{}{}
-		}
-	}
-	return released
-}
-
-func (l *Ledger) creditRooms() {
-	for artifactID, seed := range l.seeds {
-		if seed.owesNothing {
-			continue
-		}
-		state := l.service.lockState(artifactID)
-		state.creditSeq.Add(1)
-		state.lastActor = new(seed.actor)
-		state.unsettled = true
-		state.registerAskAuthors(askBlockIDs(seed.rendered.tree), seed.actor)
-		l.service.unlockState(artifactID, state)
-	}
-	for _, artifactID := range l.order {
-		write := l.live[artifactID]
-		if write.actor == nil {
-			continue
-		}
-		state := l.service.lockState(artifactID)
-		state.creditSeq.Add(1)
-		state.lastActor = write.actor
-		state.unsettled = true
-		if write.actor != nil {
-			state.registerCarriedAskAuthors(write.carriedAskAuthors)
-			state.registerAskAuthors(write.addedAskBlockIDs, *write.actor)
-		}
-		l.service.unlockState(artifactID, state)
-	}
-}
-
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
-	if l.seeds == nil {
-		l.seeds = make(map[string]ledgerSeed)
-	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
-}
-
-func (l *Ledger) seedOwes(artifactID string) bool {
-	return !l.seeds[artifactID].owesNothing
-}
-
-func (l *Ledger) writtenRendering(artifactID string) renderedTree {
-	if l == nil {
-		return renderedTree{}
-	}
-	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
-	}
-	return l.seeds[artifactID].rendered
-}
-
-func (l *Ledger) wroteReadBack(artifactID string, read pmdoc.WrittenReadBack) {
-	if l == nil || read.Tree == nil {
-		return
-	}
-	if l.readBacks == nil {
-		l.readBacks = make(map[string]pmdoc.WrittenReadBack)
-	}
-	l.readBacks[artifactID] = read
-}
-
-func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
-	if l == nil {
-		return nil
-	}
-	read, held := l.readBacks[artifactID]
-	if !held || read.Markdown != markdown {
-		return nil
-	}
-	return read.Tree
-}
-
-type wholeText struct {
-	markdown      string
-	schemaVersion int
-	repaired      bool
-}
-
-func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, repaired bool) {
-	if l == nil {
-		return
-	}
-	if l.wholeTexts == nil {
-		l.wholeTexts = make(map[string]wholeText, 1)
-	}
-	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
-}
-
-func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
-	if l == nil {
-		return 0
-	}
-	written, held := l.wholeTexts[artifactID]
-	if !held || written.markdown != markdown {
-		return 0
-	}
-	return written.schemaVersion
-}
-
-func (l *Ledger) repairedOf(artifactID, markdown string) bool {
-	if l == nil {
-		return false
-	}
-	written, held := l.wholeTexts[artifactID]
-	return held && written.markdown == markdown && written.repaired
-}
-
-func (l *Ledger) publish() {
-	for _, artifactID := range l.order {
-		if write := l.live[artifactID]; !write.finished {
-			l.service.publishLiveWrite(write)
-		}
-	}
-}
-
-func (l *Ledger) fail(cause error) {
-	for _, flush := range l.flushes {
-		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
-			l.service.failRoom(flush.room, fmt.Errorf("commit flushed document updates: %w", cause))
-		}
-	}
-	for _, artifactID := range l.order {
-		write := l.live[artifactID]
-		if write.finished {
-			continue
-		}
-		if len(write.updates) > 0 {
-			l.service.failRoom(artifactID, fmt.Errorf("commit live document write: %w", cause))
-		}
-		l.service.finishLiveWrite(write)
-	}
-}
+//carry:part ledger_commit.go

@@ -34,7 +34,7 @@ func (s *Store) FillMeaningVectorsBatch(ctx context.Context) (MeaningVectorsFill
 		if state.Is(pgerrcode.NoDataFound) {
 			return result, fmt.Errorf("%w: %w", ErrMeaningVectorsFillProgressGone, err)
 		}
-		return result, fmt.Errorf("fill meaning vectors: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))
+		return result, fmt.Errorf("fill meaning vectors: %w", ProgressRowGone(ErrMeaningVectorsFillProgressGone, err))
 	}
 	if result.Paused && !result.Done {
 		return result, ErrMeaningVectorsFillPaused
@@ -47,9 +47,15 @@ func (s *Store) FillMeaningVectorsBatch(ctx context.Context) (MeaningVectorsFill
 }
 
 func (s *Store) MeaningVectorsFillDone(ctx context.Context) (bool, error) {
+	return ReadMeaningVectorsFillDone(ctx, s.Pool)
+}
+
+// ReadMeaningVectorsFillDone is MeaningVectorsFillDone read on q, such as a search's own
+// transaction.
+func ReadMeaningVectorsFillDone(ctx context.Context, q Queryer) (bool, error) {
 	var done bool
-	if err := s.Pool.QueryRow(ctx, `select done from public.meaning_vectors_fill where singleton`).Scan(&done); err != nil {
-		return false, fmt.Errorf("read meaning vector fill completion: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))
+	if err := q.QueryRow(ctx, `select done from public.meaning_vectors_fill where singleton`).Scan(&done); err != nil {
+		return false, fmt.Errorf("read meaning vector fill completion: %w", ProgressRowGone(ErrMeaningVectorsFillProgressGone, err))
 	}
 	return done, nil
 }

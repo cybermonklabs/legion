@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -54,12 +55,34 @@ func requestSeries(t *testing.T, registry *metrics.Registry, method, route, code
 	return series, found
 }
 
+func serverErrorCount(t *testing.T, registry *metrics.Registry, method, route string) (int64, bool) {
+	t.Helper()
+	series := ServerErrorsMetric + `{method="` + method + `",route="` + route + `"} `
+	for line := range strings.SplitSeq(string(registry.Text(ServerErrorsMetric)), "\n") {
+		if value, found := strings.CutPrefix(line, series); found {
+			count, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("the count line %q: %v", line, err)
+			}
+			return count, true
+		}
+	}
+	return 0, false
+}
+
 func requireObserved(t *testing.T, registry *metrics.Registry, method, route, code string, seconds float64) {
 	t.Helper()
 	series, found := requestSeries(t, registry, method, route, code)
 	if !found || series.count != 1 || math.Abs(series.sum-seconds) > 1e-9 {
 		t.Fatalf("%s %s %s: series found %v with count %d and sum %g, want one observation of %g s\n%s",
 			method, route, code, found, series.count, series.sum, seconds, registry.Text(RequestDurationMetric))
+	}
+	var wantErrors int64
+	if code == "5xx" {
+		wantErrors = 1
+	}
+	if got, _ := serverErrorCount(t, registry, method, route); got != wantErrors {
+		t.Fatalf("%s %s %s: %d server errors counted, want %d\n%s", method, route, code, got, wantErrors, registry.Text(ServerErrorsMetric))
 	}
 }
 
@@ -122,7 +145,7 @@ func newObservedRig() observedRig {
 	return observedRig{
 		registry: registry,
 		clock:    clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
-		observer: NewObserver(registry, []string{http.MethodGet, http.MethodPost}),
+		observer: NewObserver(registry, []TimedRoute{{Method: http.MethodGet, Pattern: "/r"}, {Method: http.MethodPost, Pattern: "/r"}}),
 	}
 }
 
@@ -305,6 +328,23 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 			t.Fatalf("the download that sent no byte was observed under 2xx:\n%s", rig.registry.Text(RequestDurationMetric))
 		}
 	})
+	for _, stream := range []struct{ name, header, value string }{
+		{"an event stream", "Content-Type", "text/event-stream"},
+		{"a download", "Content-Disposition", "attachment"},
+	} {
+		t.Run(stream.name+" whose first byte comes after the read deadline is a 5xx, as the 503 its client gets", func(t *testing.T) {
+			rig := newObservedRig()
+			ctx, end := context.WithCancelCause(context.Background())
+			end(ErrReadDeadline)
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/late", nil).WithContext(ctx), "/late", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(stream.header, stream.value)
+				w.WriteHeader(http.StatusOK)
+				rig.clock.Advance(20 * time.Millisecond)
+				_, _ = io.WriteString(w, "the first byte")
+			})
+			requireObserved(t, rig.registry, http.MethodGet, "/late", "5xx", 0.02)
+		})
+	}
 	t.Run("an unmatched path is route unmatched, and an unmounted method is other", func(t *testing.T) {
 		rig := newObservedRig()
 		for _, method := range []string{"BREW", http.MethodGet} {
@@ -341,7 +381,13 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 		}
 		get()
 		requireObserved(t, registry, OtherMethod, "/r", "2xx", 0.002)
-		rig.observer.Mount([]string{http.MethodGet})
+		if count, found := serverErrorCount(t, registry, http.MethodGet, "/r"); found {
+			t.Fatalf("GET /r has the server error count %d before it is mounted, want no series", count)
+		}
+		rig.observer.Mount([]TimedRoute{{Method: http.MethodGet, Pattern: "/r"}})
+		if count, found := serverErrorCount(t, registry, http.MethodGet, "/r"); !found || count != 0 {
+			t.Fatalf("GET /r mounted after the start: server error series found %v with count %d, want it at 0\n%s", found, count, registry.Text(ServerErrorsMetric))
+		}
 		get()
 		requireObserved(t, registry, http.MethodGet, "/r", "2xx", 0.002)
 	})
@@ -364,10 +410,43 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 }
 
+func TestADryRunIsObservedAndLoggedApartFromItsRoute(t *testing.T) {
+	rig, logged := newObservedRig(), capture(t)
+	const route = "/api/v2/issues/{key}/asks"
+	serve := func(handler http.HandlerFunc) string {
+		t.Helper()
+		before := len(accesslogtest.Lines(logged.String()))
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v2/issues/ACME-1/asks", nil), route, handler)
+		return strings.Join(accesslogtest.Lines(logged.String())[before:], "\n")
+	}
+	tried := serve(func(w http.ResponseWriter, r *http.Request) {
+		NoteDryRun(r.Context())
+		rig.clock.Advance(4 * time.Second)
+		NoteComparison(r.Context(), []slog.Attr{slog.Int64("search_ms", 700)})
+		w.WriteHeader(http.StatusOK)
+	})
+	requireObserved(t, rig.registry, http.MethodPost, route+"?dry_run=true", "2xx", 4)
+	for _, field := range []string{`"route":"` + route + `"`, `"dry_run":true`, `"search_ms":700`, `"elapsed_ms":4000`} {
+		if !strings.Contains(tried, field) {
+			t.Errorf("the line of a dry run lacks %s: %s", field, tried)
+		}
+	}
+	if _, found := requestSeries(t, rig.registry, http.MethodPost, route, "2xx"); found {
+		t.Error("the dry run is observed under its route too")
+	}
+	created := serve(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) })
+	for _, field := range []string{"dry_run", "search_ms"} {
+		if strings.Contains(created, field) {
+			t.Errorf("the line of a create holds %s: %s", field, created)
+		}
+	}
+	requireObserved(t, rig.registry, http.MethodPost, route, "2xx", 0)
+}
+
 // Once a method, route and status class has a series, observing another request in it allocates
 // nothing, so timing a request adds no allocation to the request.
 func TestAWarmObservationAllocatesNothing(t *testing.T) {
-	observer := NewObserver(metrics.New(), []string{http.MethodGet})
+	observer := NewObserver(metrics.New(), []TimedRoute{{Method: http.MethodGet, Pattern: "/r"}})
 	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
 	allocs := testing.AllocsPerRun(1000, func() { observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond) })
 	if allocs != 0 {
@@ -380,7 +459,7 @@ func TestAWarmObservationAllocatesNothing(t *testing.T) {
 // first request of a new series does while it adds that series.
 func TestAWarmObservationDoesNotWaitOnTheObserversLock(t *testing.T) {
 	registry := metrics.New()
-	observer := NewObserver(registry, []string{http.MethodGet})
+	observer := NewObserver(registry, []TimedRoute{{Method: http.MethodGet, Pattern: "/r"}})
 	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
 	observer.mu.Lock()
 	locked := true
@@ -405,7 +484,7 @@ func TestAWarmObservationDoesNotWaitOnTheObserversLock(t *testing.T) {
 // the row also covers two first observations of one series.
 func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 	registry := metrics.New()
-	observer := NewObserver(registry, []string{http.MethodGet})
+	observer := NewObserver(registry, []TimedRoute{{Method: http.MethodGet, Pattern: "/r"}})
 	const routes, each = 8, 16
 	start := make(chan struct{})
 	var observing, done sync.WaitGroup
@@ -434,7 +513,8 @@ func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 }
 
 // Mount is safe beside concurrent observations: every request is counted once, under OtherMethod
-// or under its own method, and one observed after Mount returns is under its own method. Under
+// or under its own method, and one observed after Mount returns is under its own method. A Mount that
+// declares a server error series beside the answers that count in it loses none of them. Under
 // -race, a Mount that mutates a published set is reported.
 func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
 	t.Parallel()
@@ -452,19 +532,26 @@ func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
 			<-start
 			for range each {
 				observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
+				observer.observe(http.MethodGet, "/r", http.StatusInternalServerError, time.Millisecond)
 			}
 		}()
 	}
 	observing.Wait()
 	close(start)
 	for range each {
-		observer.Mount([]string{http.MethodGet})
+		observer.Mount([]TimedRoute{{Method: http.MethodGet, Pattern: "/r"}})
 	}
 	testwait.Returns(t, "every goroutine's observations", done.Wait)
 	other, _ := requestSeries(t, registry, OtherMethod, "/r", "2xx")
 	get, _ := requestSeries(t, registry, http.MethodGet, "/r", "2xx")
 	if other.count+get.count != workers*each {
 		t.Fatalf("%d requests under %s and %d under GET, want %d in all\n%s", other.count, OtherMethod, get.count, workers*each, registry.Text(RequestDurationMetric))
+	}
+	for _, method := range []string{OtherMethod, http.MethodGet} {
+		failed, _ := requestSeries(t, registry, method, "/r", "5xx")
+		if counted, _ := serverErrorCount(t, registry, method, "/r"); counted != failed.count {
+			t.Errorf("%s /r counts %d server errors, and %d of its answers were 5xx", method, counted, failed.count)
+		}
 	}
 	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
 	if after, _ := requestSeries(t, registry, http.MethodGet, "/r", "2xx"); after.count != get.count+1 {
@@ -484,6 +571,33 @@ func TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses(t *testing.T) {
 		if got := statusClass(status); got != want {
 			t.Errorf("status %d is labelled %q, want %q", status, got, want)
 		}
+	}
+}
+
+func TestEachAnswerThatRefusesWorkIsCountedOnceByItsCode(t *testing.T) {
+	t.Parallel()
+	rig := newObservedRig()
+	refuse := func(codes ...string) {
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edits", nil), "/edits", func(w http.ResponseWriter, r *http.Request) {
+			for _, code := range codes {
+				NoteOverloadRefusal(r.Context(), code)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+	}
+	refuse()
+	refuse("EDIT_QUEUE_FULL")
+	refuse("EDIT_QUEUE_FULL", "EDIT_QUEUE_FULL")
+	refuse("OVERLOADED")
+	text := string(rig.registry.Text(OverloadRefusalsMetric))
+	for code, want := range map[string]string{"EDIT_QUEUE_FULL": "2", "OVERLOADED": "1"} {
+		line := OverloadRefusalsMetric + `{method="POST",route="/edits",code="4xx",error="` + code + `"} ` + want + "\n"
+		if !strings.Contains(text, line) {
+			t.Errorf("the refusals read\n%s\nwant the line %s", text, line)
+		}
+	}
+	if got := strings.Count(text, OverloadRefusalsMetric+"{"); got != 2 {
+		t.Errorf("the refusals hold %d series, want one for each code", got)
 	}
 }
 

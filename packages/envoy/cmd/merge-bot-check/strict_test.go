@@ -281,8 +281,6 @@ const bepTwoRunsPassed = `{"id":{"started":{"uuid":"u2","command":"test"}},"star
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS","code":0}},"lastMessage":true}
 `
 
-// The part producer combines every retry of one run and shard into one test.xml object, so a
-// stream that names two attempts of one shard names one position.
 const bepTwoAttemptsOfOneShard = `{"id":{"started":{"uuid":"u3","command":"test"}},"started":{"uuid":"u3","command":"test"}}
 {"id":{"testResult":{"label":"//pkg:retried_test","run":1,"shard":1,"attempt":1}},"testResult":{"status":"FAILED","testActionOutput":[{"name":"test.xml","uri":"file:///out/pkg/retried_test/shard_1_of_1/test.xml"}]}}
 {"id":{"testResult":{"label":"//pkg:retried_test","run":1,"shard":1,"attempt":2}},"testResult":{"status":"PASSED","testActionOutput":[{"name":"test.xml","uri":"file:///out/pkg/retried_test/shard_1_of_1/test.xml"}]}}
@@ -737,7 +735,7 @@ func TestStagingWindowRejectsIncompleteGitHubCollections(t *testing.T) {
 	defer srv.Close()
 	c := apiClient{github: srv.URL, http: srv.Client()}
 	p := windowPush{Ref: "refs/heads/automation/merge-bot/1", After: "abcdef"}
-	if runs, _, err := c.windowRuns(t.Context(), "acme/project", p); err == nil || !strings.Contains(err.Error(), "incomplete_results") {
+	if runs, _, err := c.windowRuns(t.Context(), "acme/project", *fixtureActions(t), p); err == nil || !strings.Contains(err.Error(), "incomplete_results") {
 		t.Errorf("read runs %v, err %v; want an incomplete workflow-run error", runs, err)
 	}
 	if jobs, _, err := c.windowJobs(t.Context(), "acme/project", 123); err == nil || !strings.Contains(err.Error(), "incomplete_results") {
@@ -827,7 +825,7 @@ func TestReadJUnitPositionsRequiresUnambiguousOutcomes(t *testing.T) {
 		{"cancelled result", `<testsuite><testcase name="case" result="cancelled"/></testsuite>`, `result="cancelled"`},
 		{"interrupted status", `<testsuite><testcase name="case" status="interrupted"/></testsuite>`, `status="interrupted"`},
 		{"empty result", `<testsuite><testcase name="case" result=""/></testsuite>`, `result=""`},
-		{"foreign result beside completion", `<testsuite xmlns:x="urn:runner"><testcase name="case" result="completed" x:result="deferred-by-runner"/></testsuite>`, ""},
+		{"foreign result beside completion", `<testsuite xmlns:x="urn:runner"><testcase name="case" result="completed" x:result="deferred-by-runner"/></testsuite>`, `result="deferred-by-runner"`},
 		{"foreign skipped", `<testsuite xmlns:p="urn:x"><testcase name="case" p:skipped="true"/></testsuite>`, ""},
 		{"foreign status", `<testsuite xmlns:p="urn:x"><testcase name="case" p:status="notrun"/></testsuite>`, ""},
 		{"foreign result", `<testsuite xmlns:p="urn:x"><testcase name="case" p:result="suppressed"/></testsuite>`, ""},
@@ -865,7 +863,13 @@ func TestReadJUnitPositionsRequiresUnambiguousOutcomes(t *testing.T) {
 				return []byte(tc.report), nil
 			})
 			if tc.reason == "" {
-				want := junitCase{Name: "case", Status: "PASSED", Positions: path}
+				status := "PASSED"
+				switch tc.name {
+				case "foreign skipped", "foreign status", "foreign result",
+					"foreign status alongside report alias", "XML status outside the report namespace":
+					status = "SKIPPED"
+				}
+				want := junitCase{Name: "case", Status: status, Positions: path}
 				if len(g) != 0 || len(read.Missing) != 0 || len(read.Cases) != 1 || read.Cases[0] != want {
 					t.Fatalf("read %+v with gaps %v; want %+v and no gaps", read, g, want)
 				}
@@ -900,7 +904,7 @@ func TestReadListPagesRejectsAmbiguousEnvelope(t *testing.T) {
 			var err error
 			switch tc.key {
 			case "workflow_runs":
-				_, _, err = c.windowRuns(t.Context(), "acme/project", windowPush{})
+				_, _, err = c.windowRuns(t.Context(), "acme/project", *fixtureActions(t), windowPush{})
 			default:
 				_, _, err = c.windowJobs(t.Context(), "acme/project", 123)
 			}
@@ -996,9 +1000,9 @@ func TestReadJUnitSeparatesSuiteMetadataFromCaseOutcomes(t *testing.T) {
 	}{
 		{"suite status", `<testsuite status="notrun"><testcase name="case"/></testsuite>`, "status"},
 		{"qualified suite-list result", `<testsuites xmlns="urn:fixture" xmlns:p="urn:fixture" p:result="suppressed"><testsuite><testcase name="case"/></testsuite></testsuites>`, `testcase outcome attribute "result"`},
-		{"foreign suite-list result", `<testsuites xmlns:p="urn:fixture" p:result="suppressed"><testsuite><testcase name="case"/></testsuite></testsuites>`, ""},
-		{"foreign suite count", `<testsuite xmlns:p="urn:fixture" p:skipped="extension-value"><testcase name="case"/></testsuite>`, ""},
-		{"XML result outside the report namespace", `<testsuite xml:result="suppressed"><testcase name="case"/></testsuite>`, ""},
+		{"foreign suite-list result", `<testsuites xmlns:p="urn:fixture" p:result="suppressed"><testsuite><testcase name="case"/></testsuite></testsuites>`, `testcase outcome attribute "result"`},
+		{"foreign suite count", `<testsuite xmlns:p="urn:fixture" p:skipped="extension-value"><testcase name="case"/></testsuite>`, `invalid skipped count "extension-value"`},
+		{"XML result outside the report namespace", `<testsuite xml:result="suppressed"><testcase name="case"/></testsuite>`, `testcase outcome attribute "result"`},
 		{"same report URI suite count", `<testsuite xmlns="urn:fixture" xmlns:p="urn:fixture" p:skipped="0"><testcase name="case"/></testsuite>`, ""},
 		{"unknown suite attribute", `<testsuite outcome="notrun"><testcase name="case"/></testsuite>`, "outcome"},
 		{"invalid suite count", `<testsuite disabled="true"><testcase name="case"/></testsuite>`, "disabled"},

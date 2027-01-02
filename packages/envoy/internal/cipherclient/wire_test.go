@@ -94,6 +94,8 @@ func TestTheWireCorpusHoldsThisClient(t *testing.T) {
 				Scope:                exchange.Form["scope"],
 				AsOf:                 exchange.Form[oauthwire.FormAsOf],
 				ApproveRequest:       exchange.Form[oauthwire.FormApprove] == "true",
+				Paths:                strings.Fields(exchange.Form["envoy_paths"]),
+				Replaces:             strings.Fields(exchange.Form["envoy_replaces"]),
 			})
 			if err != nil {
 				t.Fatalf("New: %v", err)
@@ -168,6 +170,18 @@ func corpusSource(t *testing.T, spec corpusToken) Source {
 			t.Fatalf("write the projected token: %v", err)
 		}
 		return NewProjectedToken(path)
+	case "oidc-token-file":
+		path := filepath.Join(t.TempDir(), "token")
+		if err := os.WriteFile(path, []byte(spec.Token+"\n"), 0o600); err != nil {
+			t.Fatalf("write the OIDC token: %v", err)
+		}
+		source, err := MachineIdentity(func(name string) string {
+			return map[string]string{IdentityVar: IdentityOIDC, MachineTokenFileVar: path}[name]
+		})
+		if err != nil {
+			t.Fatalf("MachineIdentity for %s=%s: %v", IdentityVar, IdentityOIDC, err)
+		}
+		return source
 	case "google-metadata":
 		return metadataSource(t, spec.Token)
 	case "github-actions-run":
@@ -333,6 +347,18 @@ func tokenAsCorpus(t *testing.T, token *Token) map[string]any {
 	}
 	if token.Scope != "" {
 		read["scope"] = token.Scope
+	}
+	if token.Path != "" {
+		read["envoy_path"] = token.Path
+	}
+	if token.PathPlace != nil {
+		read["envoy_path_place"] = float64(*token.PathPlace)
+	}
+	if token.PathProblem != "" {
+		read["envoy_path_problem"] = token.PathProblem
+	}
+	if token.ListDiffers != "" {
+		read["envoy_list_differs"] = token.ListDiffers
 	}
 	if request := token.ApproveRequest; request != nil {
 		fields := map[string]any{"state": request.State}

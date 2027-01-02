@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -94,18 +95,12 @@ func (w *Watcher) end(ctx context.Context) {
 }
 
 func takeWithin[T any](ctx context.Context, c <-chan T) (T, bool) {
-	return takeWithinAfter(ctx, c, nil)
-}
-
-func takeWithinAfter[T any](ctx context.Context, c <-chan T, ended func()) (T, bool) {
 	select {
 	case value := <-c:
 		return value, true
 	case <-ctx.Done():
 	}
-	if ended != nil {
-		ended()
-	}
+	beforeLastTake(ctx)
 	select {
 	case value := <-c:
 		return value, true
@@ -168,6 +163,7 @@ type subscription struct {
 
 func (s *subscription) stop() error {
 	err := s.watcher.Stop()
+	eventline.APIError("subscription.stop", "CONSUMER.DELETE", err)
 	s.cancel()
 	return err
 }

@@ -3,9 +3,11 @@ import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
-import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
+import { COMMIT_ID_PATTERN, ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
+import { IssueClosedDispositionSchema } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
 import { legionStepRole } from "./legion-claim-recovery";
+import { STEP_ROLE_PATTERN } from "./legion-roles";
 
 export const IssuePrioritySchema = /* @__PURE__ */ lazySchema("IssuePrioritySchema", () =>
   z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)])
@@ -75,6 +77,7 @@ export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   created_at: z.string(),
   updated_at: z.string(),
   closed_at: z.string().nullable(),
+  cancelled_close_seq: z.number().int().positive().optional(),
   primary_artifact_id: z.string(),
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),
@@ -112,6 +115,7 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
   "issueEventChangesFields",
   () => ({
     changed: z.array(z.string()).optional(),
+    reason: z.string().optional(),
     ancestors: z.array(z.string()).optional(),
     thread_logins: z.array(z.string()).optional(),
     forced: z
@@ -119,16 +123,25 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
       .readonly()
       .optional(),
     p0_role: z.literal("controller").optional(),
-    status_rights: z.literal(true).optional(),
-    status_role: z.literal("controller").optional(),
+    status_rights: z.boolean().optional(),
+    status_role: z.enum(["controller", "managing_parent", "person"]).optional(),
     write_id: z.uuid().optional(),
     acceptance_previous_status: issueFields.status.optional(),
     closed_by_person: z.literal(true).optional(),
-    rank_revision: z.number().int().nonnegative().optional(),
-    cause: z
-      .strictObject({ kind: z.literal("rank"), issue: z.string() })
+    opening_github_reference: z
+      .strictObject({
+        repository: z.string(),
+        number: z.number().int().positive(),
+        kind: z.enum(["issue", "pull_request"]).optional(),
+      })
       .readonly()
       .optional(),
+    rank_revision: z.number().int().nonnegative().optional(),
+    cause: z
+      .strictObject({ kind: z.enum(["rank", "status"]), issue: z.string() })
+      .readonly()
+      .optional(),
+    close: z.optional(IssueClosedDispositionSchema),
   })
 );
 
@@ -142,7 +155,13 @@ export const WrittenIssueEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "WrittenIssueEventPayloadSchema",
   () =>
     z
-      .strictObject({ ...issueFields, ...referenceChangesFields, ...issueEventChangesFields })
+      .strictObject({
+        ...issueFields,
+        ...referenceChangesFields,
+        ...issueEventChangesFields,
+        eligible: z.boolean().optional(),
+        unmet_blockers: z.array(z.string()).optional(),
+      })
       .readonly()
 );
 
@@ -158,8 +177,10 @@ export const IssueEventPayloadSchema = /* @__PURE__ */ lazySchema("IssueEventPay
     priority_from: issueFields.priority_from,
     rank: issueFields.rank.optional(),
     route: issueFields.route.optional(),
+    opening_github_reference: issueEventChangesFields.opening_github_reference,
     rank_revision: issueEventChangesFields.rank_revision,
     changed: issueEventChangesFields.changed,
+    reason: issueEventChangesFields.reason,
     ancestors: issueEventChangesFields.ancestors,
     thread_logins: issueEventChangesFields.thread_logins,
     p0_role: issueEventChangesFields.p0_role,
@@ -224,6 +245,58 @@ export type IssueRoleHoldersChangedEventPayload = z.output<
   typeof IssueRoleHoldersChangedEventPayloadSchema
 >;
 
+/**
+ * The kinds of an agent failure that `issue.role_failed` records: `start_failed`, a launch whose
+ * agent never started to run, and `process_lost`, an agent that ran and whose process the daemon
+ * lost.
+ */
+export const ROLE_FAILURE_KINDS = ["start_failed", "process_lost"] as const;
+
+export type RoleFailureKind = (typeof ROLE_FAILURE_KINDS)[number];
+
+/**
+ * The payload of `issue.role_failed`: one failure of an agent of the issue's role, as the issue's
+ * Legion daemon recorded it. `launch` is the daemon's number of the launch that failed and `at` the
+ * time the daemon saw the failure. `task`, `session` and `detail` are absent where the failure names
+ * none, and a frame holds `session` as "" for a reader who may not see that session. The event
+ * notifies nobody.
+ */
+export const IssueRoleFailedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueRoleFailedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        key: z.string(),
+        kind: z.enum(ROLE_FAILURE_KINDS),
+        role: z.string().regex(STEP_ROLE_PATTERN),
+        task: z.string().optional(),
+        session: z.string().optional(),
+        cause: z.string(),
+        detail: z.string().optional(),
+        launch: z.number().int().positive(),
+        at: z.iso.datetime(),
+      })
+      .readonly()
+);
+
+export type IssueRoleFailedEventPayload = z.output<typeof IssueRoleFailedEventPayloadSchema>;
+
+export const IssueEligibilityChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueEligibilityChangedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        key: z.string(),
+        eligible: z.boolean(),
+        unmet_blockers: z.array(z.string()),
+      })
+      .readonly()
+);
+
+export type IssueEligibilityChangedEventPayload = z.output<
+  typeof IssueEligibilityChangedEventPayloadSchema
+>;
+
 export const IssueDeployedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "IssueDeployedEventPayloadSchema",
   () =>
@@ -236,6 +309,33 @@ export const IssueDeployedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 );
 
 export type IssueDeployedEventPayload = z.output<typeof IssueDeployedEventPayloadSchema>;
+
+/** The causes an `issue.stopped` notice may carry: envoy's `DispatchStopCauses`. */
+export const DISPATCH_STOP_CAUSES = ["backlog", "label_removed", "cancelled"] as const;
+
+/**
+ * The payload of `issue.stopped`, the notice Dispatch writes on each open descendant of an issue
+ * whose write stops it: a move into backlog, icebox or triage (cause `backlog`), a removal of the
+ * legion label, or a close as cancelled. The event is the recipient's own and claims no stop of
+ * it; `by` names the stopped issue and `by_seq` the stopping event's own sequence on that issue.
+ * `cause` is the originating cause, never "ancestor". `by` and `by_seq` are both absent for a reader
+ * who may not know the stopped issue.
+ */
+export const IssueStoppedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueStoppedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        by: z.string().optional(),
+        by_seq: z.number().int().positive().optional(),
+        cause: z.enum(DISPATCH_STOP_CAUSES),
+      })
+      .refine(({ by, by_seq }) => (by === undefined) === (by_seq === undefined), {
+        message: "by and by_seq are both there or both absent",
+      })
+);
+
+export type IssueStoppedEventPayload = z.output<typeof IssueStoppedEventPayloadSchema>;
 
 export const DeployRecordedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "DeployRecordedEventPayloadSchema",
@@ -294,9 +394,12 @@ export const CheckResultEventPayloadSchema = /* @__PURE__ */ lazySchema(
         check_block_id: z.string(),
         check_version: z.number().int(),
         when: CheckWhenSchema,
-        verdict: z.enum(["pass", "fail"]),
-        role: z.string(),
-        commit_sha: z.string(),
+        verdict: z.enum(["pass", "fail"]).optional(),
+        role: z.string().optional(),
+        commit_sha: z.string().optional(),
+        request_id: z.string().optional(),
+        attempt_id: z.string().optional(),
+        ran: z.boolean().optional(),
       })
       .readonly()
 );
@@ -312,8 +415,8 @@ export const CheckResultRetractedEventPayloadSchema = /* @__PURE__ */ lazySchema
         issue: z.string().optional(),
         check_issue: z.string(),
         check_block_id: z.string(),
-        commit_sha: z.string(),
-        reason: z.string(),
+        commit_sha: z.string().optional(),
+        reason: z.string().optional(),
       })
       .readonly()
 );
@@ -353,7 +456,7 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         issue: z.string(),
         check_artifact_id: z.string().nullable(),
         repo: z.string(),
-        head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+        head: z.string().regex(COMMIT_ID_PATTERN),
         pull_requests: z.array(z.number().int()),
         checks: z.array(z.string()),
         check: z.string().nullable(),
@@ -362,6 +465,9 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
         roles: z.array(z.string()),
         results: z.array(z.string()),
+        result_sources: z
+          .array(z.strictObject({ project: z.string(), role: z.string() }).readonly())
+          .optional(),
         ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
         failed_ci_run_ids: z.array(z.number().int().positive()).optional(),
         serial: z.number().int(),
@@ -371,6 +477,89 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 );
 
 export type CheckStateChangedEventPayload = z.output<typeof CheckStateChangedEventPayloadSchema>;
+
+export const NODE_CHANGED_ACTS = [
+  "proposed",
+  "accepted",
+  "edited",
+  "rejected",
+  "withdrawn",
+  "restored",
+  "moved",
+] as const;
+
+const NODE_CHANGED_STATES = ["proposed", "settled", "gone", "live", "overtaken"] as const;
+
+const NODE_CHANGED_KINDS = ["requirement", "check", "supersession", "ask", "comment"] as const;
+
+export const NodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "NodeChangedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        nodes: z.array(
+          z
+            .strictObject({
+              address: z.string(),
+              kind: z.enum(NODE_CHANGED_KINDS),
+              text: z.string(),
+              text_cut: z.boolean(),
+              under: z.string(),
+              state_before: z.enum(NODE_CHANGED_STATES).nullable(),
+              state_after: z.enum(NODE_CHANGED_STATES),
+              act: z.enum(NODE_CHANGED_ACTS),
+              author: ActorSchema,
+              fields: z.record(z.string(), z.string()).optional(),
+              fields_cut: z.boolean().optional(),
+              serves: z.array(z.string()).optional(),
+            })
+            .readonly()
+        ),
+        by_person: z.boolean(),
+      })
+      .readonly()
+);
+
+export const NodeChangedPageEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "NodeChangedPageEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        nodes: z.array(
+          z.strictObject({ address: z.string(), act: z.enum(NODE_CHANGED_ACTS) }).readonly()
+        ),
+      })
+      .readonly()
+);
+export type NodeChangedPageEventPayload = z.infer<typeof NodeChangedPageEventPayloadSchema>;
+
+export type NodeChangedEventPayload = z.output<typeof NodeChangedEventPayloadSchema>;
+
+export const InboundNodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "InboundNodeChangedEventPayloadSchema",
+  () =>
+    z.object({
+      nodes: z
+        .array(
+          z.object({
+            address: z.string().optional(),
+            kind: z.string().optional(),
+            text: z.string().optional(),
+            text_cut: z.boolean().optional(),
+            under: z.string().optional(),
+            state_before: z.string().nullish(),
+            state_after: z.string().optional(),
+            act: z.string().optional(),
+            author: z.object({ kind: z.string(), id: z.string() }).passthrough().optional(),
+            fields: z.record(z.string(), z.string()).optional(),
+            fields_cut: z.boolean().optional(),
+            serves: z.array(z.string()).optional(),
+          })
+        )
+        .optional(),
+      by_person: z.boolean().optional(),
+    })
+);
 
 export const WrittenIssuePullRequestAttributionEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "WrittenIssuePullRequestAttributionEventPayloadSchema",

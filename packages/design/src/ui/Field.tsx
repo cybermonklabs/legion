@@ -7,7 +7,15 @@ import {
   useId,
   useRef,
 } from "react";
-import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import {
+  FIELD_LABEL,
+  FIELD_LOOK,
+  FIELD_STACK,
+  INPUT_FRAME,
+  INPUT_LOOK,
+  LIST_ARROW_HIDDEN,
+} from "./field-look";
+import { usePaletteMark } from "./PaletteScope";
 
 interface FieldControl {
   readonly id: string;
@@ -23,9 +31,6 @@ function useFieldControl(): FieldControl {
   return control;
 }
 
-const CONTROL_LOOK =
-  "w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-empty-state aria-invalid:border-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
-
 export function Label({
   htmlFor,
   children,
@@ -34,7 +39,7 @@ export function Label({
   readonly children: string;
 }) {
   return (
-    <label className="text-xs font-semibold text-text-muted" htmlFor={htmlFor}>
+    <label {...usePaletteMark()} className={FIELD_LABEL} htmlFor={htmlFor}>
       {children}
     </label>
   );
@@ -42,7 +47,7 @@ export function Label({
 
 export function Description({ id, children }: { readonly id: string; readonly children: string }) {
   return (
-    <span className="text-xs text-text-muted" id={id}>
+    <span {...usePaletteMark()} className="text-xs text-text-muted" id={id}>
       {children}
     </span>
   );
@@ -50,7 +55,7 @@ export function Description({ id, children }: { readonly id: string; readonly ch
 
 export function ErrorText({ id, children }: { readonly id: string; readonly children: string }) {
   return (
-    <span className="text-xs text-danger" id={id}>
+    <span {...usePaletteMark()} className="text-xs text-danger" id={id}>
       {children}
     </span>
   );
@@ -61,6 +66,7 @@ export function Field({
   labelHidden = false,
   description,
   error,
+  invalid = error !== undefined,
   describedBy,
   children,
 }: {
@@ -68,6 +74,7 @@ export function Field({
   readonly labelHidden?: boolean;
   readonly description?: string;
   readonly error?: string;
+  readonly invalid?: boolean;
   readonly describedBy?: string;
   readonly children: ReactNode;
 }) {
@@ -82,7 +89,7 @@ export function Field({
     .filter((part) => part !== undefined)
     .join(" ");
   return (
-    <div className={`flex min-w-0 flex-col gap-1 ${labelHidden ? "relative" : ""}`}>
+    <div className={`${FIELD_STACK} ${labelHidden ? "relative" : ""}`}>
       {labelHidden ? (
         <label className="sr-only" htmlFor={id}>
           {label}
@@ -94,7 +101,7 @@ export function Field({
         value={{
           id,
           describedBy: describedByIds === "" ? undefined : describedByIds,
-          invalid: error !== undefined,
+          invalid,
         }}
       >
         {children}
@@ -111,7 +118,8 @@ export type InputProps = Omit<
   ComponentPropsWithRef<"input">,
   "aria-describedby" | "aria-invalid" | "children" | "className" | "id" | "style" | "type"
 > & {
-  readonly type?: "text" | "search" | "email" | "url" | "number" | "date" | "password";
+  readonly type?: "text" | "search" | "email" | "url" | "number" | "date" | "time" | "password";
+  readonly listArrowHidden?: boolean;
   readonly mono?: boolean;
 };
 
@@ -120,13 +128,19 @@ function assign<T>(ref: Ref<T> | undefined, node: T | null): void {
   else if (ref !== null && ref !== undefined) ref.current = node;
 }
 
-export function Input({ type = "text", mono = false, ref, ...props }: InputProps) {
+export function Input({
+  type = "text",
+  listArrowHidden = false,
+  mono = false,
+  ref,
+  ...props
+}: InputProps) {
   const { id, describedBy, invalid } = useFieldControl();
   const input = useRef<HTMLInputElement | null>(null);
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the frame forwards a press around the input to it; the input itself takes the keys.
     <span
-      className={`${CONTROL_TARGET} block`}
+      className={INPUT_FRAME}
       onMouseDown={(event) => {
         if (event.target === input.current) return;
         event.preventDefault();
@@ -135,9 +149,10 @@ export function Input({ type = "text", mono = false, ref, ...props }: InputProps
     >
       <input
         {...props}
+        {...usePaletteMark()}
         aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
-        className={`relative ${CONTROL_FACE} ${CONTROL_LOOK} text-ellipsis ${mono ? "font-mono" : ""}`}
+        className={`${INPUT_LOOK} ${listArrowHidden ? LIST_ARROW_HIDDEN : ""} ${mono ? "font-mono" : ""}`}
         id={id}
         ref={(node) => {
           input.current = node;
@@ -161,9 +176,10 @@ export function Textarea({ rows = 3, mono = false, ...props }: TextareaProps) {
   return (
     <textarea
       {...props}
+      {...usePaletteMark()}
       aria-describedby={describedBy}
       aria-invalid={invalid || undefined}
-      className={`${CONTROL_LOOK} block py-1 ${mono ? "font-mono" : ""}`}
+      className={`${FIELD_LOOK} block py-1 ${mono ? "font-mono" : ""}`}
       id={id}
       rows={rows}
     />

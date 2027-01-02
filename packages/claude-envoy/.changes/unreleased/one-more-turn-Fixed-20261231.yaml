@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A message that no request carried starts at most one more turn, also where other prompts wait in Claude
+  Code's queue. Where Claude Code drops that prompt, a card that came after it still starts a turn.
+time: 2026-12-31T06:35:00Z
+custom:
+  Issue: INFRA-8612

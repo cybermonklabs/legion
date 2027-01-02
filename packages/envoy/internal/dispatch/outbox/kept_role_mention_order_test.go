@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -49,16 +50,16 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			rig := newRelayRig(t, listener)
 			earlier := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new(relayIssue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word on T-1."},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word on T-1."}},
 			})
 			comment := rig.mention(t, "Whoever takes the review first, a word.", nil, "role:"+role)
 			intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 			created := eventOfPost(t, rig.database, "comment.created", comment)
-			if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, created); err != nil {
+			if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, created); err != nil {
 				t.Fatalf("publish the comment's event: %v", err)
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `
-				update events
+				update event_delivery_state
 				set published_at = null, owed_keys = array[$2], owed_seq = (select last_seq from issues where key = $3),
 				    attempt_count = 1, next_attempt_at = now() + interval '1 hour'
 				where id = $1
@@ -68,7 +69,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 
 			timers := clocktest.New(time.Time{})
 			_, atRest := rig.runRelay(t, timers)
-			key := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer")
+			key := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer", 1)
 			if row.holds {
 				atRest("the intent pass resting with the mention's intent behind the earlier event")
 				if sends := listener.sendsUnder(key); len(sends) > 0 {
@@ -78,7 +79,7 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 				if held := intentByID(t, rig.database, intent.ID); held.State != model.IntentPending {
 					t.Fatalf("the mention's intent reads %+v while the earlier event owed its key, want it pending", held)
 				}
-				if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, earlier.ID); err != nil {
+				if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, earlier.ID); err != nil {
 					t.Fatalf("publish the earlier event: %v", err)
 				}
 			}
@@ -87,8 +88,8 @@ func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *
 			})
 
 			if sends := listener.sendsUnder(key); len(sends) != 1 || sends[0].role != role || sends[0].session != "" ||
-				sends[0].answered != sendKeptPrefix+roleTopic {
-				t.Fatalf("the listener took %v under the mention's key, want one publish kept on %s (it took %v in all)", sends, roleTopic, listener.allSends())
+				sends[0].answered != sendKeptPrefix+subjectnamestest.RoleTopic(role) {
+				t.Fatalf("the listener took %v under the mention's key, want one publish kept on %s (it took %v in all)", sends, subjectnamestest.RoleTopic(role), listener.allSends())
 			}
 			attempt := commentAttempt(t, rig.database, comment, "role:"+role, 1)
 			if attempt.state != model.DeliveryStateQueued || attempt.sessionID != nil {

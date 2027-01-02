@@ -107,13 +107,13 @@ func askOpenersRespelled(source []byte) ([]byte, bool) {
 func askOpener(line []byte) ([]byte, bool) {
 	line = bytes.TrimRight(line, "\r")
 	prefix := containerPrefixWidth(line)
-	colons := colonRun(line[prefix:])
+	colons := text.ColonRun(line[prefix:])
 	if colons < 3 {
 		return nil, false
 	}
 	tail := line[prefix+colons:]
 	nameEnd := 0
-	for nameEnd < len(tail) && directiveNameByte(tail[nameEnd]) {
+	for nameEnd < len(tail) && text.DirectiveNameByte(tail[nameEnd]) {
 		nameEnd++
 	}
 	name := tail[:nameEnd]

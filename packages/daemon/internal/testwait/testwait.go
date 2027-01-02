@@ -16,14 +16,20 @@ const Poll = pace
 
 const marginCeiling = 30 * time.Second
 
+var marginFlag = flag.Duration("testwait.margin", 0, "how long before the test binary's deadline a wait gives up, at most a quarter of -test.timeout, in place of testwait.Margin's 30 s")
+
 // Margin is what a wait leaves its test before the test binary's deadline to fail in and run its
-// cleanups: 30 s, or a quarter of the binary's -test.timeout where that is under 2 minutes, so a
-// short binary keeps most of its time for its waits.
+// cleanups: 30 s (or -testwait.margin, where above 0), or a quarter of the binary's -test.timeout
+// where that is less, so a short binary keeps most of its time for its waits.
 func Margin() time.Duration {
-	if span, bounded := timeoutFlag(); bounded && span/4 < marginCeiling {
+	ceiling := marginCeiling
+	if *marginFlag > 0 {
+		ceiling = *marginFlag
+	}
+	if span, bounded := timeoutFlag(); bounded && span/4 < ceiling {
 		return span / 4
 	}
-	return marginCeiling
+	return ceiling
 }
 
 const DefaultSpan = 5 * time.Minute
@@ -59,9 +65,25 @@ func Context(t testing.TB, spans ...Span) context.Context {
 	limit, limited := giveUpAt(t, margin)
 	end := endOf(t, "Context", spans, began, limit, limited)
 	shared.Watch(t, shared.Bound{Function: "Context", Began: began, End: end.at, EndDescription: end.description(margin), Caller: packagePrefix})
-	ctx, cancel := context.WithDeadline(context.Background(), end.at)
+	ctx, cancel := context.WithDeadline(context.WithValue(context.Background(), contextEndKey{}, contextEnd{end, margin}), end.at)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+type contextEndKey struct{}
+
+type contextEnd struct {
+	waitEnd
+	margin time.Duration
+}
+
+// AtDeadline reports whether a Context ends at its test binary's deadline less Margin, rather than
+// at the end of its own span, and that Margin. It is false for a context whose deadline is not the
+// one Context gave it, such as a shorter timeout derived from it.
+func AtDeadline(ctx context.Context) (margin time.Duration, atDeadline bool) {
+	end, made := ctx.Value(contextEndKey{}).(contextEnd)
+	deadline, bounded := ctx.Deadline()
+	return end.margin, made && !end.bySpan && bounded && deadline.Equal(end.at)
 }
 
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {

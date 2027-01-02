@@ -65,7 +65,7 @@ type PriorityIssue struct {
 	Key       string         `json:"key"`
 	Title     string         `json:"title"`
 	Project   string         `json:"project"`
-	Status    string         `json:"status"`
+	Status    string         `json:"status" closedset:"issue_status"`
 	Assignee  *string        `json:"assignee"`
 	Claim     *IssueClaim    `json:"claim"`
 	ChangedAt time.Time      `json:"changed_at"`
@@ -85,7 +85,7 @@ const (
 // IssueStatusesInFlight is the four statuses work is running in, and IssueStatusesParked the two
 // an issue stands parked in. They are groupings of IssueStatuses, named here because the reading
 // of the priorities is written against both of them in two places — the route's two fault lists
-// (api/priority_queries.go) and the seeded corpus's own report of those faults
+// (api/issues/priority_queries.go) and the seeded corpus's own report of those faults
 // (cmd/dispatch-seed) — and one list each is better than a copy per reader. The counts a
 // priority answers are per status and never per grouping, so nothing but a fault is fixed by
 // them (model.PriorityWork).

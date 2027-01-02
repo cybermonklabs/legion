@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "reader",
+    srcs = [
+        "lease.go",
+        "reader.go",
+        "request.go",
+        "retry.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/intake/reader",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/verify",
+        "@org_golang_x_sync//semaphore",
+    ],
+)
+
+go_test(
+    name = "reader_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = [
+        "cloud_test.go",
+        "reader_test.go",
+        "retry_test.go",
+    ],
+    embed = [":reader"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/intake/queue/queuetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/verify",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+        "@org_golang_x_sync//semaphore",
+    ],
+)

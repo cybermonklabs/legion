@@ -26,7 +26,8 @@ type Principal struct {
 	// Enrollment is the enrollment a session's proof names, "" for every other kind.
 	Enrollment string
 	// Service is the service the caller acts as: a launcher credential's, a session's (as the
-	// policy reads it), a listed caller's name, a service login's, "operator" or "hold-reader".
+	// policy reads it), a listed caller's name, a service login's, "operator", "session-move" or
+	// "hold-reader".
 	Service string
 	// Person is the person the caller acts for: a launcher credential's operator, a session's
 	// person as the policy reads it, or the signed-in person.
@@ -65,12 +66,23 @@ func (c caller) principal(auth routeAuth) Principal {
 			recorded: serviceIdentity(c.service)}
 	case authOperator:
 		return Principal{Kind: answer.CallerService, Subject: c.operator, Service: "operator", recorded: "operator@" + c.operator}
+	case authSessionMove:
+		service := "session-move"
+		if c.path.operator {
+			service = "operator"
+		}
+		return Principal{Kind: answer.CallerService, Subject: c.path.account, Service: service, recorded: service + "@" + c.path.account}
 	case authHoldRead:
 		if c.holdReader != "" {
 			return Principal{Kind: answer.CallerService, Subject: c.holdReader, Service: "hold-reader",
 				recorded: "hold-reader@" + c.holdReader}
 		}
 		return Principal{Kind: answer.CallerService, Subject: c.operator, Service: "operator", recorded: "operator@" + c.operator}
+	case authAccountOrOperator:
+		if c.operator != "" {
+			return c.principal(authOperator)
+		}
+		return c.principal(authAccount)
 	case authEdgeListener:
 		return Principal{Kind: answer.CallerEdgeListener, Subject: c.edge.Account.Address, Projects: c.edge.Projects,
 			recorded: c.edge.Account.Address}

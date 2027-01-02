@@ -5,6 +5,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
@@ -12,6 +13,21 @@ import (
 )
 
 func main() {
+	probe := len(os.Args) == 3 && os.Args[1] == toolwrap.ModeProbeNamespace
+	if probe || len(os.Args) == 2 && os.Args[1] == toolwrap.ModeNamespace {
+		if err := toolwrap.PrepareNamespace(); err != nil {
+			fmt.Fprintln(os.Stderr, "toolwrap:", err)
+			os.Exit(2)
+		}
+		if probe {
+			fmt.Fprintln(os.Stderr, "toolwrap: checking that a detached tool can run and is visible")
+			if err := toolwrap.ProbeNamespaceTool(os.Args[2]); err != nil {
+				fmt.Fprintln(os.Stderr, "toolwrap:", err)
+				os.Exit(2)
+			}
+			return
+		}
+	}
 	if code, ok := toolwrap.RunHeld(os.Args[1:], filetool.Main); ok {
 		os.Exit(code)
 	}

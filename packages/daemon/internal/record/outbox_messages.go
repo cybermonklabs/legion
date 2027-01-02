@@ -14,9 +14,10 @@ import (
 )
 
 type MessagePost struct {
-	Body        string                  `json:"body"`
-	Artifact    *MessageArtifact        `json:"artifact,omitempty"`
-	HookPrompts *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
+	Body           string                  `json:"body"`
+	Artifact       *MessageArtifact        `json:"artifact,omitempty"`
+	HookPrompts    *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
+	NoticeFallback bool                    `json:"notice_fallback,omitempty"`
 }
 
 type UndeliveredHookPrompts struct {
@@ -53,7 +54,7 @@ func OutboxPublishKey(id int64, createdAt time.Time) string {
 	return outboxKeyPrefix + rowAt(id, createdAt)
 }
 
-// LegacyNoticeCopySource records physical notice-copy rows whose copied key has no timestamp.
+// LegacyNoticeCopySource marks each notice copy that an earlier release queued under a key with no timestamp, by the copy's row id.
 const LegacyNoticeCopySource = "outbox-notice-legacy-copy"
 
 // SendKey names an attempt, preserving an id-only copied key until its first recorded refusal.
@@ -81,6 +82,12 @@ func ParseOutboxKey(key string) (id int64, createdAt time.Time, refusals int, ok
 		return 0, time.Time{}, 0, false
 	}
 	return parseRowAt(rest)
+}
+
+const AnswerKeyPrefix = "legion-answer:"
+
+func IsDaemonSendKey(key string) bool {
+	return strings.HasPrefix(key, outboxKeyPrefix) || strings.HasPrefix(key, AnswerKeyPrefix) || strings.HasPrefix(key, updateAskKeyPrefix)
 }
 
 const refusalsMark = ":r"

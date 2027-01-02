@@ -4,8 +4,11 @@ import { isAbsolute, join } from "node:path"
 
 export function boundaryProgress(fixture: "handoff" | "git") {
   const tmpdir = process.env["TMPDIR"]
-  const enabled = process.env["LEGION_CASE_CAP_TARGET"] === "//packages/claude-envoy:bun_test_codex_working_copy" &&
-    tmpdir !== undefined && isAbsolute(tmpdir)
+  const enabled =
+    process.env["LEGION_CASE_CAP_TARGET"] ===
+      "//packages/claude-envoy:bun_test_codex_working_copy" &&
+    tmpdir !== undefined &&
+    isAbsolute(tmpdir)
   let marker: string | undefined
   let active: string | undefined
   let completed: string | undefined
@@ -14,7 +17,9 @@ export function boundaryProgress(fixture: "handoff" | "git") {
 
   function record() {
     if (!enabled || closed) return
-    const name = [`codex-boundary-${fixture}`, completed, active && `active-${active}`].filter(Boolean).join("__")
+    const name = [`codex-boundary-${fixture}`, completed, active && `active-${active}`]
+      .filter(Boolean)
+      .join("__")
     const next = join(tmpdir, name)
     if (next === marker) return
     try {

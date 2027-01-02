@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -229,12 +230,13 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 	const (
 		worker     = "system:serviceaccount:example-ns:example-worker"
 		jobAccount = "system:serviceaccount:example-ns:example-job"
+		probe      = "system:serviceaccount:example-ns:example-probe"
 		jobFleet   = "example-job@example-project.iam.gserviceaccount.com"
 		repo       = "example-org/example-repo"
 	)
 	env := withEnv(everyIssuer(i), map[string]string{
 		"BROKER_EXCHANGE_ACCOUNTS":        worker + "=ACME=ada@example.com",
-		"BROKER_EXCHANGE_JOB_ACCOUNTS":    jobAccount + "=ACME",
+		"BROKER_EXCHANGE_JOB_ACCOUNTS":    jobAccount + "=ACME " + probe + "=public=example-probe>example-probe-sender>example-probe-native",
 		"BROKER_EXCHANGE_WORKFLOWS":       repo + "=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com",
 		"BROKER_EXCHANGE_JOB_WORKFLOWS":   repo + "=.github/workflows/sweep.yaml=refs/heads/main=public,PRIVB,PRIVA",
 		"BROKER_VM_SERVICES":              "example-jobs=" + jobFleet,
@@ -249,6 +251,7 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 		projects  []string
 	}{
 		{"account:" + jobAccount, []string{"ACME"}},
+		{"account:" + probe, nil},
 		{"workflow:" + repo + "/.github/workflows/sweep.yaml@refs/heads/main", []string{"PRIVA", "PRIVB"}},
 		{"google:" + jobFleet, []string{"PRIVA"}},
 	} {
@@ -256,6 +259,14 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 		if !ok || person != "" || !slices.Equal(projects, c.projects) {
 			t.Errorf("Policy().MappedProjects(%s) = %q, %v, %t; want no person and the job list %v", c.principal, person, projects, ok, c.projects)
 		}
+	}
+	want := []exchange.Reservation{
+		{Session: "example-probe", Principal: "account:" + probe},
+		{Session: "example-probe-sender", Principal: "account:" + probe},
+		{Session: "example-probe-native", Principal: "account:" + probe},
+	}
+	if got := b.Registry.Policy().Reservations(); !slices.Equal(got, want) {
+		t.Errorf("Policy().Reservations() = %+v, want %+v: each session of the job entry's list is held for its account", got, want)
 	}
 	twice := withEnv(env, map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": worker + "=ACME"})
 	_, err = boot.Load(func(name string) string { return twice[name] })

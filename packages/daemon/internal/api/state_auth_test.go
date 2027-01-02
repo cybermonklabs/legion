@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,8 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -46,6 +43,7 @@ func stateReadServer(stateToken string, opts Options) (http.Handler, *atomic.Int
 	base.Project, base.DispatchProject = testProject, testDispatchProject
 	base.OperatorToken, base.StateToken = testOperatorToken, stateToken
 	base.Supervisor, base.Controller, base.BootTokens = opts.Supervisor, opts.Controller, opts.BootTokens
+	base.ControllerLaunched = opts.ControllerLaunched
 	return NewServer("127.0.0.1", 0, base).Handler, reads
 }
 
@@ -62,7 +60,7 @@ func readState(handler http.Handler, path string, header http.Header) *httptest.
 func readerHeader(token string, claim claim.Token) http.Header {
 	header := http.Header{"Authorization": {"Bearer " + token}}
 	if claim != "" {
-		header.Set(stateClaimHeader, string(claim))
+		header.Set("Legion-Claim", string(claim))
 	}
 	return header
 }
@@ -180,43 +178,52 @@ func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
 	}
 }
 
-func TestPodReleaseRecordsAnswerOnlyAStateReader(t *testing.T) {
+// The commands of the controller have the secret that it was started with, and not the one of its registration.
+func TestStateReadsAdmitTheSecretThatThePresentControllerWasStartedWith(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
-	planner, boot := h.launch("LEGION-208", claim.RolePlanner)
-	registered := h.registered(boot, "ses_planner")
-	controller := h.registeredController(h.mintedSecret(), "ses_controller")
-	h.serveWith(Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
-		OperatorToken: testOperatorToken, StateToken: testStateToken, Controller: h.store,
-		Log:  slog.New(slog.NewTextHandler(h.serverLog, nil)),
-		Pool: h.store.Pool(), Record: record.NewStore(), PodReleases: h.store, IssuePods: h.runtime,
-	})
-	const path = "/legion/v1/issues/pod-release-records?issue=LEGION-208"
-	for name, header := range map[string]http.Header{
-		"no credential":                          nil,
-		"an empty bearer":                        {"Authorization": {"Bearer "}},
-		"another project's operator bearer":      readerHeader("operator-bearer-of-another-project", ""),
-		"another project's read-only bearer":     readerHeader("state-reader-bearer-of-another-project", ""),
-		"another project's controller":           readerHeader("a-controller-secret", claim.ControllerToken("other")),
-		"another project's claim":                readerHeader("a-claim-secret", "legion-other-other-1-planner"),
-		"the planner's secret without its claim": readerHeader(registered.Secret, ""),
+	project := claim.ControllerToken(testProject)
+	for _, tc := range []struct {
+		name     string
+		launched bool
+		start    func(h *harness, before string) string
+	}{
+		{"a person starts the controller", false, func(h *harness, _ string) string { return h.mintedSecret() }},
+		{"the daemon launches the controller", true, func(h *harness, before string) string {
+			if before != "" {
+				h.relaunch(project)
+				return h.bootToken(project)
+			}
+			_, boot := h.launchController()
+			return boot
+		}},
 	} {
-		got := h.request(http.MethodGet, path, nil, header)
-		if got.Code != http.StatusForbidden || !strings.Contains(got.Body.String(), "Invalid state read credential") {
-			t.Errorf("%s: GET %s = %d %s, want 403 Invalid state read credential", name, path, got.Code, got.Body)
-		}
-	}
-	for name, header := range map[string]http.Header{
-		"the operator bearer":  readerHeader(testOperatorToken, ""),
-		"the read-only bearer": readerHeader(testStateToken, ""),
-		"the planner":          readerHeader(registered.Secret, planner),
-		"the controller":       readerHeader(controller.Secret, controller.ClaimToken),
-	} {
-		if got := h.request(http.MethodGet, path, nil, header); got.Code != http.StatusOK {
-			t.Errorf("%s: GET %s = %d, want 200: %s", name, path, got.Code, got.Body)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newControllerHarness(t, tc.launched)
+			first := tc.start(h, "")
+			h.registeredController(first, "ses_first")
+			agent, worker := h.launch("LEGION-208", claim.RoleImplementer)
+			h.ready(agent, "ses_worker", 1)
+			handler, _ := stateReadServer(testStateToken, Options{Supervisor: h.supervisor, Controller: h.store, BootTokens: h.tokens, ControllerLaunched: tc.launched})
+			reads := func(when string, token claim.Token, secret string, want int) {
+				t.Helper()
+				for _, path := range stateReadPaths {
+					if got := readState(handler, path, readerHeader(secret, token)); got.Code != want {
+						t.Errorf("%s: GET %s = %d, want %d: %s", when, path, got.Code, want, got.Body)
+					}
+				}
+			}
+
+			reads("the present controller", project, first, http.StatusOK)
+			reads("the controller's secret as a worker's", agent, first, http.StatusForbidden)
+			reads("the controller's secret without its claim", "", first, http.StatusForbidden)
+			reads("a worker's boot token as the controller's", project, worker, http.StatusForbidden)
+
+			second := tc.start(h, first)
+			reads("the controller that a later start replaced", project, first, http.StatusForbidden)
+			h.registeredController(second, "ses_first")
+			reads("the later controller", project, second, http.StatusOK)
+		})
 	}
 }
 

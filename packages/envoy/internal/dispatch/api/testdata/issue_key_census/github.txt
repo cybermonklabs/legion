@@ -1,0 +1,6 @@
+github.githubAgeInput age_ms none
+github.githubAgeInput expires_in_ms none
+github.githubAgeInput github_user_id none
+github.githubAgeInput kind none
+github.githubAgeInput person none
+github.githubAgeInput repository none

@@ -1,7 +1,7 @@
+import type { Artifact, Ask } from "@legion/contracts";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { Artifact, Ask } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
   pageInkText,
@@ -9,7 +9,13 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { APPROVAL_NOT_REQUESTED_LABEL, ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
+import {
+  ApprovalChip,
+  ApprovalText,
+  approvalRequested,
+  approvalVersion,
+  documentVersion,
+} from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
@@ -26,7 +32,7 @@ export interface ApprovalVersions {
 
 function approvalLinkVersion(document: Artifact, asks: readonly Ask[]): number | undefined {
   const approval = document.approval;
-  if (approval === undefined || approval.state === "draft") return undefined;
+  if (!approvalRequested(approval)) return undefined;
   if (approval.state !== "awaiting") return approvalVersion(approval);
   let named: number | undefined;
   for (const ask of asks) {
@@ -42,11 +48,7 @@ function approvalLinkVersion(document: Artifact, asks: readonly Ask[]): number |
       break;
     }
   }
-  return (
-    named ??
-    approval.documents?.find((entry) => entry.artifact_id === document.id)?.version ??
-    approval.latest_version
-  );
+  return named ?? documentVersion(approval, document.id);
 }
 
 function ApprovalVersionLink({
@@ -81,6 +83,7 @@ function StepState({
   actionsTogether,
   entry,
   primaryArtifactId,
+  primaryPageVersion,
   size,
   versions,
 }: {
@@ -89,17 +92,14 @@ function StepState({
   actionsTogether: boolean;
   entry: StepEntry;
   primaryArtifactId: string;
+  primaryPageVersion: number | undefined;
   size: "compact" | "default";
   versions: ApprovalVersions | undefined;
 }): ReactNode {
   const page = usePageWords();
   const { document } = entry;
-  if (document?.approval === undefined || document.approval.state === "draft") {
-    return (
-      <span className={approvalPillClassName("draft", size, page !== null)} {...page?.pageChrome}>
-        {page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
-      </span>
-    );
+  if (document === undefined || !approvalRequested(document.approval)) {
+    return <ApprovalText size="page" wrap />;
   }
   const version =
     page === null || versions === undefined
@@ -116,6 +116,7 @@ function StepState({
         artifact={document}
         keepActionsTogether={actionsTogether}
         layout="contents"
+        pageVersion={document.id === primaryArtifactId ? primaryPageVersion : undefined}
         showActions={
           actions &&
           (actionsOn === undefined
@@ -195,6 +196,7 @@ export function ApprovalSteps({
   entries,
   layout = "block",
   primaryArtifactId,
+  primaryPageVersion,
   reasons = true,
   size = "default",
   testId = "issue-approval-steps",
@@ -205,6 +207,7 @@ export function ApprovalSteps({
   entries: StepEntry[];
   layout?: "block" | "contents";
   primaryArtifactId: string;
+  primaryPageVersion?: number | undefined;
   reasons?: boolean;
   size?: "compact" | "default";
   testId?: string;
@@ -220,14 +223,18 @@ export function ApprovalSteps({
           contents
             ? "contents"
             : size === "compact"
-              ? "flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1"
-              : "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2"
+              ? `flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 ${XL_CLEARANCE_FOR_28}`
+              : `flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 ${XL_CLEARANCE_FOR_28}`
         }
         data-testid={testId}
       >
         {entries.map((entry) => (
           <li
-            className={contents ? "contents" : "flex min-w-0 flex-wrap items-center gap-2"}
+            className={
+              contents
+                ? "contents"
+                : `flex min-w-0 flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`
+            }
             data-approval-step={entry.step}
             key={entry.step}
           >
@@ -242,6 +249,7 @@ export function ApprovalSteps({
               actionsTogether={contents}
               entry={entry}
               primaryArtifactId={primaryArtifactId}
+              primaryPageVersion={primaryPageVersion}
               size={size}
               versions={versions}
             />

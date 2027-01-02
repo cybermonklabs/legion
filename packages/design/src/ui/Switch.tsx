@@ -1,6 +1,10 @@
 import { Switch as BaseSwitch } from "@base-ui/react/switch";
 import { useId } from "react";
+import { ON_PAPER } from "./choice-look";
 import { CHOICE } from "./control-size";
+import { isHeld } from "./held";
+import { usePaletteMark } from "./PaletteScope";
+import { pressOnce } from "./press-once";
 import { passSendKey } from "./send-key";
 
 export type SwitchProps = Omit<
@@ -10,21 +14,29 @@ export type SwitchProps = Omit<
   readonly label: string;
 };
 
-export function Switch({ label, id, onKeyDown, ...props }: SwitchProps) {
+export function Switch({ label, id, onClick, onKeyDown, ...props }: SwitchProps) {
   const ownId = useId();
   const controlId = id ?? ownId;
+  const palette = usePaletteMark();
+  const held = isHeld(props);
   return (
-    <label className={CHOICE} htmlFor={controlId}>
+    <label {...palette} className={CHOICE} htmlFor={controlId}>
       <BaseSwitch.Root
         {...props}
-        className="inline-flex h-5 w-8 shrink-0 items-center rounded-full border border-border-strong bg-surface p-px data-[checked]:border-primary data-[checked]:bg-primary"
+        {...palette}
+        className={`${ON_PAPER} relative inline-flex h-5 w-8 shrink-0 items-center rounded-full border border-border-strong bg-surface p-px disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary`}
         data-design-focus=""
         id={controlId}
         nativeButton
-        onKeyDown={passSendKey(onKeyDown)}
+        onClick={held ? undefined : onClick}
+        onKeyDown={passSendKey(pressOnce(onKeyDown))}
+        readOnly={held}
         render={<button type="button" />}
       >
-        <BaseSwitch.Thumb className="block size-4 rounded-full bg-text-muted data-[checked]:translate-x-3 data-[checked]:bg-on-primary forced-colors:bg-[CanvasText] forced-colors:data-[checked]:bg-[CanvasText]" />
+        <BaseSwitch.Thumb
+          {...palette}
+          className="block size-4 rounded-full bg-text-muted data-[checked]:translate-x-3 data-[checked]:bg-on-primary forced-colors:bg-[CanvasText] forced-colors:data-[checked]:bg-[CanvasText]"
+        />
       </BaseSwitch.Root>
       {label}
     </label>

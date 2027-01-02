@@ -250,6 +250,11 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 			if info.Config.FilterSubject != "" || !slices.Equal(info.Config.FilterSubjects, consumerFilterSubjects(subjects)) {
 				t.Fatalf("%s filters %q and %v after the migration, want no filter subject and %v", namesConsumer(index), info.Config.FilterSubject, info.Config.FilterSubjects, consumerFilterSubjects(subjects))
 			}
+			for _, filter := range info.Config.FilterSubjects {
+				if !SubjectContains("notifications.>", filter) {
+					t.Errorf("%s filters %s after the migration, which its filter notifications.> did not take", namesConsumer(index), filter)
+				}
+			}
 		}
 	})
 
@@ -261,7 +266,7 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 		legacy := *streamCfg
 		legacy.Subjects = []string{"notifications.>"}
 		js := &streamInfoJetStream{config: legacy}
-		_, err := ensureStreamWithConfig(ctx, slog.Default(), js, pages, streamCfg, capsAnUnsetStream, atStart)
+		_, err := ensureStreamWithConfig(ctx, slog.Default(), plainCalls{js}, pages, streamCfg, capsAnUnsetStream, atStart)
 		return js, err
 	}
 	// wentNoFurther fails the test unless the start whose fake js is left the stream as it found

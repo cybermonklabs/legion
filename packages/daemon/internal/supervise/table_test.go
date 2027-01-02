@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -32,9 +31,7 @@ func samples() map[string][]Event {
 		"RoundHoldReleased":     {RoundHoldReleased{}},
 		"StalePlugin":           {StalePlugin{}},
 		"RecordedDeath":         {RecordedDeath{}},
-		"StallBackstop":         {StallBackstop{}},
-		"ReviewHeadMoved":       {ReviewHeadMoved{}},
-		"TurnPastBound":         {TurnPastBound{}},
+		"ReportSettled":         {ReportSettled{}},
 		"PodUpdateSignalled":    {PodUpdateSignalled{}},
 		"RequestSpawn":          {RequestSpawn{}},
 		"RequestRegister":       {RequestRegister{}},
@@ -59,6 +56,7 @@ func samples() map[string][]Event {
 		"SignOffMarked":         {SignOffMarked{}},
 		"PodSessionTaken":       {PodSessionTaken{}},
 		"SessionConflict":       {SessionConflict{}},
+		"NewTriesSpent":         {NewTriesSpent{}},
 	}
 	for _, kind := range tableTimers() {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -239,12 +237,8 @@ func fenced(ev Event, c Claim) Event {
 		return StalePlugin{Claim: c.Token}
 	case RecordedDeath:
 		return RecordedDeath{Claim: c.Token, Generation: c.Generation}
-	case StallBackstop:
-		return StallBackstop{Claim: c.Token, Bound: time.Hour, Deadline: epoch.Add(-time.Hour)}
-	case ReviewHeadMoved:
-		return ReviewHeadMoved{Claim: c.Token, Generation: c.Generation, Head: "head-2"}
-	case TurnPastBound:
-		return TurnPastBound{Claim: c.Token, Bound: time.Hour, TurnStart: c.LastTurnStart}
+	case ReportSettled:
+		return ReportSettled{Claim: c.Token}
 	case PodUpdateSignalled:
 		return PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: session, Head: "deadbeef"}
 	case PodUpdateOpen:
@@ -285,6 +279,8 @@ func fenced(ev Event, c Claim) Event {
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
 	case SessionConflict:
 		return SessionConflict{Claim: c.Token, Reason: "the session name is another claim's"}
+	case NewTriesSpent:
+		return NewTriesSpent{Claim: c.Token, Generation: c.Generation, Turn: "turn-1", Detail: "API Error: 529 Overloaded"}
 	case ProjectReleaseCleared:
 		return ProjectReleaseCleared{Claim: c.Token}
 	}

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A document page can write only the text and the marks of its document. Dispatch applies nothing
+  of an update that writes anywhere else in the document, and answers it as not applied. The page
+  stays connected, and Dispatch's own page writes nothing else.
+time: 2026-12-31T03:00:00Z
+custom:
+  Issue: INFRA-7364

@@ -17,6 +17,7 @@ go_library(
     name = "transform",
     srcs = [
         "bazelformat.go",
+        "biomeformat.go",
         "goextract.go",
         "goextract_analyze.go",
         "goextract_rewrite.go",
@@ -63,10 +64,11 @@ go_test(
         "-test.skip",
         anchored(_PARTS.values()),
     ],  # keep
-    data = glob(["testdata/**"]) + ["//tools/moves/internal/splittest:programs"],  # keep
+    data = glob(["testdata/modpath/**"]) + ["//tools/moves/internal/splittest:programs"],  # keep
     deadline = 60,  # keep
     embed = [":transform"],
     env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["cpu:4"],  # keep
     tools = _TEST_TOOLS,  # keep

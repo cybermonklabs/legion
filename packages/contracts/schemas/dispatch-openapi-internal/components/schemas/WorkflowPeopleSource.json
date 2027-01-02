@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "event_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "sequence": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "event_id",
+    "sequence",
+    "at",
+    "actor"
+  ],
+  "type": "object"
+}

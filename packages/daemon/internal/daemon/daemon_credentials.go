@@ -54,7 +54,7 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 		}
 		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log, renewal)
 	}
-	if dispatchClient != nil {
+	if dispatchClient != nil && declareEvery > 0 {
 		go declareContract(ctx, dispatchClient, declareEvery, log)
 	}
 	return settled, nil
@@ -119,7 +119,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		return nil, nil, nil
 	}
 	transport := cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)
-	daemonDispatch := daemonDispatchClient(cfg, transport, release, log)
+	daemonDispatch := daemonDispatchClient(cfg, transport, release)
 	var caller dispatch.Caller
 	err := bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
@@ -138,7 +138,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.ProjectNotFound {
 			return nil, nil, fmt.Errorf("Dispatch project %s does not exist or is not readable by %s, the person in the daemon's BROKER_EXCHANGE_ACCOUNTS entry: %w",
-				cfg.Project, whoamiValue(caller.Owner), err)
+				cfg.Project, whoamiValue(caller.Person), err)
 		}
 		return nil, nil, fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
 	}
@@ -150,8 +150,8 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 	return transport, daemonDispatch, nil
 }
 
-func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger) *dispatch.HTTPClient {
-	options := []dispatch.Option{dispatch.Release(release), dispatch.Logs(log)}
+func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string) *dispatch.HTTPClient {
+	options := []dispatch.Option{dispatch.Release(release)}
 	if cfg.DispatchTokenBroker {
 		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}
@@ -161,8 +161,9 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 const listenerCredentialLine = "legion daemon's Envoy listener credential"
 
 type listenerCredential struct {
-	bearer    string
-	transport http.RoundTripper
+	bearer        string
+	transport     http.RoundTripper
+	sourceSession string
 }
 
 func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
@@ -173,7 +174,10 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	if err != nil {
 		return listenerCredential{}, err
 	}
-	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
+	credential := listenerCredential{
+		transport:     cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport),
+		sourceSession: dispatch.DaemonSession(cfg.Project),
+	}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		_, err := lookup(ctx, string(claim.ControllerToken(project)))
@@ -190,7 +194,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 		return listenerCredential{}, fmt.Errorf("envoy_token_file is unset, so the daemon presents its broker token to the Envoy listener at envoy_url %s, which does not answer it as the listener: %w; the listener must take broker tokens (ENVOY_AGENT_SECRETS_URL and the settings beside it), and envoy_url must be its ENVOY_PUBLIC_URL, the origin every proof names",
 			cfg.EnvoyURL, err)
 	}
-	log.Info(listenerCredentialLine, "credential", "broker", "session", dispatch.DaemonSession(cfg.Project))
+	log.Info(listenerCredentialLine, "credential", "broker", "session", credential.sourceSession)
 	return credential, nil
 }
 
@@ -206,16 +210,17 @@ func listenerUnanswered(err error) bool {
 }
 
 func (p plan) roles(envoyURL string, pool *store.Pool, log *slog.Logger) notify.Roles {
-	side := p.roleSide
-	if side == nil {
-		side = p.listener.publisher(envoyURL)
+	listener := p.listener.publisher(envoyURL)
+	var side notify.Roles = listener
+	if p.roleService != nil {
+		side = notify.BySide(p.roleService, listener)
 	}
 	return epochKeeper{Roles: side, pool: pool, log: log}
 }
 
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
-		return notify.NewWithTransport(envoyURL, c.transport)
+		return notify.NewWithTransport(envoyURL, c.transport, c.sourceSession)
 	}
 	return notify.New(envoyURL, c.bearer)
 }
@@ -287,13 +292,13 @@ func checkDaemonCaller(caller dispatch.Caller, project string) error {
 	const entry = "the deployment must fix the secrets broker's exchange entry for the daemon's own account (BROKER_EXCHANGE_ACCOUNTS)"
 	switch {
 	case caller.Session == nil || *caller.Session != session:
-		return fmt.Errorf("GET /api/v1/whoami answers the session %s for the daemon's broker token, not %s, and Dispatch refuses every write the daemon makes as %s with it (403 ACTOR_SESSION_MISMATCH): %s so that it fixes the session %s",
+		return fmt.Errorf("GET /api/v2/me answers the session %s for the daemon's broker token, not %s, and Dispatch refuses every write the daemon makes as %s with it (403 ACTOR_SESSION_MISMATCH): %s so that it fixes the session %s",
 			whoamiValue(caller.Session), session, session, entry, session)
 	case caller.Project == nil || *caller.Project != project:
-		return fmt.Errorf("GET /api/v1/whoami answers the project %s for the daemon's broker token, not %s: the token's project is not the daemon's, which is a fault of the exchange entry that gave it, and %s so that it names the project %s",
+		return fmt.Errorf("GET /api/v2/me answers the project %s for the daemon's broker token, not %s: the token's project is not the daemon's, which is a fault of the exchange entry that gave it, and %s so that it names the project %s",
 			whoamiValue(caller.Project), project, entry, project)
-	case caller.Owner == nil:
-		return fmt.Errorf("GET /api/v1/whoami answers the owner null for the daemon's broker token, which names the daemon's project, and an exchange entry that names a project names the person it acts for: %s so that it names the person the daemon acts for",
+	case caller.Person == nil:
+		return fmt.Errorf("GET /api/v2/me answers the person null for the daemon's broker token, which names the daemon's project, and an exchange entry that names a project names the person it acts for: %s so that it names the person the daemon acts for",
 			entry)
 	}
 	return nil

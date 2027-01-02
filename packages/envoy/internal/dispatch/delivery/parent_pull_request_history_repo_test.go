@@ -177,15 +177,15 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 			var read []string
 			parentPull := parentPullJSON(22417, "the work", "legion/"+issue, sha, "open")
 			if tc.renamed {
-				parentPull["head"].(map[string]any)["repo"] = map[string]any{"full_name": parentRepo}
+				parentPull["head"].(map[string]any)["repo"] = repositoryJSON(parentRepo, testRepositoryID(parentRepo))
 			}
 			if tc.parentRenamed {
-				parentPull["base"].(map[string]any)["repo"] = map[string]any{"full_name": "upstream/renamed"}
+				parentPull["base"].(map[string]any)["repo"] = repositoryJSON("upstream/renamed", testRepositoryID(parentRepo))
 				parentPull["html_url"] = "https://github.com/upstream/renamed/pull/22417"
 			}
 			forkPull := parentPullJSON(22417, "the work", "legion/"+issue, sha, "open")
 			forkPull["html_url"] = "https://github.com/" + forkRepo + "/pull/22417"
-			forkPull["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			forkPull["id"], forkPull["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, 22417), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 			for repo, pull := range map[string]map[string]any{parentRepo: parentPull, forkRepo: forkPull} {
 				fake.handle("GET /repos/"+repo+"/pulls/22417", func(w http.ResponseWriter, _ *http.Request) {
 					mu.Lock()
@@ -239,7 +239,7 @@ func nameTheParentsPullRequest(t *testing.T, ctx context.Context, pool *store.Po
 // request of the same number (as a read-through of the fork's commit writes it), read the fork's
 // own pull request and never the parent's: the head repair the window's list drives
 // (WindowReconcile.headRow), and the owed read of a link to the fork's pull request
-// (refreshPullRequestHead with owedRead). Each holds its caller's headReadMode.ownPullRequest.
+// (refreshPullRequestHead). Each holds its caller's headReadMode.ownPullRequest.
 func TestTheWindowReadsTheForksOwnPullRequestOfANumberItsParentShares(t *testing.T) {
 	t.Parallel()
 	t.Run("the head repair of the window's list", func(t *testing.T) {

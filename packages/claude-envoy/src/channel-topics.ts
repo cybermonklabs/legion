@@ -1,4 +1,4 @@
-import { DedupeIdentitySchema } from "@legion/envoy-client/delivery"
+import { type DedupeIdentity, DedupeIdentitySchema } from "@legion/envoy-client/delivery"
 import { natsFailureReason } from "@legion/envoy-client/errors"
 import type {
   InboundConnection,
@@ -6,7 +6,6 @@ import type {
   InboundStatus,
   InboundSubscription,
 } from "@legion/envoy-client/inbound-connection"
-import { expandSubscriptionTopics } from "@legion/envoy-client/transport"
 import { z } from "zod"
 
 export type ChannelBrokerMessage = InboundMessage
@@ -15,7 +14,9 @@ export type ChannelTopicSubscription = InboundSubscription
 
 export type ChannelConnectionStatus = InboundStatus
 
-export type ChannelConnection = InboundConnection
+export interface ChannelConnection extends InboundConnection {
+  readonly carriesUnanswered?: true
+}
 
 export interface ChannelTopics {
   follow(topic: string): void
@@ -50,6 +51,16 @@ export function deliveryIdentity(raw: string): z.infer<typeof DeliveryIdentity> 
   return identity.success ? identity.data : undefined
 }
 
+export function relayDeliveryKey(
+  identity: DedupeIdentity | undefined,
+  subject: string,
+): string | undefined {
+  const key = identity?.dedupe_key
+  return key !== undefined && identity?.source === "program"
+    ? `envoy.program.${subject} ${key}`
+    : key
+}
+
 function report(what: string, error: unknown): void {
   process.stderr.write(`envoy-channel: ${what} — ${natsFailureReason(error)}\n`)
 }
@@ -63,14 +74,14 @@ export function createChannelTopics(
 
   return {
     follow(topic) {
-      for (const subject of expandSubscriptionTopics([topic])) following.add(subject)
+      following.add(topic)
     },
     unfollow(topics) {
       if (topics.length === 0) {
         following.clear()
         return
       }
-      for (const subject of expandSubscriptionTopics(topics)) following.delete(subject)
+      for (const topic of topics) following.delete(topic)
     },
     topics() {
       return [...following]

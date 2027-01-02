@@ -42,28 +42,20 @@ func EditedTargets(previous, body string, origins text.Origins, found []text.Ref
 	return targets
 }
 
-func replaceRefs(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, whole bool) ([]Target, error) {
-	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
-	if err != nil {
-		return nil, err
-	}
-	if whole {
-		replacement = replacement.SettlingForms()
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+func writeReplacement(ctx context.Context, tx pgx.Tx, replacement Replacement) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return replacement.Changed(), nil
+	})
 }
 
 type Replacement struct {
 	fromKind, fromID string
 	kinds, ids       []string
 	insertedAt       *time.Time
+	stored           map[Target]struct{}
 	changed          []Target
+	dropped          []Target
 	held             []Target
 	forms            bool
 }
@@ -77,7 +69,7 @@ func PlanReplace(ctx context.Context, q store.Queryer, fromKind, fromID string, 
 }
 
 func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) ([]Target, error) {
-	held, err := scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
+	held, err := scanTargets(queryAsOwner(ctx, q, store.OwnerWritesTextReferences, heldTargetsStatement, fromKind, fromID, nodeKinds))
 	if err != nil {
 		return nil, fmt.Errorf("read references: %w", err)
 	}
@@ -115,12 +107,13 @@ func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, i
 			changed = append(changed, target)
 		}
 	}
+	dropped := slices.Clone(changed)
 	for _, target := range after {
 		if _, kept := stored[target]; !kept {
 			changed = append(changed, target)
 		}
 	}
-	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, changed: changed, held: after}
+	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, dropped: dropped, held: after}
 }
 
 func (r Replacement) Changed() []Target {
@@ -137,27 +130,44 @@ func (r Replacement) SettlingForms() Replacement {
 }
 
 func (r Replacement) Queue(b *store.WriteBatch) {
-	r.queue(b, 0, nil, nil)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		r.queueDropped(b)
+		r.queueInsert(b, r.kinds, r.ids)
+		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+	})
 }
 
+// QueueWithExcerpts queues the replacement and records at version the excerpts of the mentions that
+// it adds. It sends no excerpt of a mention the document already held: ExcerptRecord.Queue, queued
+// behind it, writes those that differ.
 func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpts map[Target]model.GraphExcerpt) {
-	if excerpts == nil || r.fromKind != "artifact" || len(r.kinds) == 0 {
+	if excerpts == nil || r.fromKind != "artifact" {
 		r.Queue(b)
 		return
 	}
-	n := len(r.kinds)
-	values := make([]string, 2*n)
-	columns := make([]*string, 2*n)
-	blockIDs, texts := columns[:n], columns[n:]
-	for index := range r.kinds {
-		if excerpt, found := excerpts[Target{Kind: r.kinds[index], ID: r.ids[index]}]; found {
-			values[index] = excerpt.BlockID
-			values[n+index] = excerpt.Text
-			blockIDs[index] = &values[index]
-			texts[index] = &values[n+index]
+	var keptKinds, keptIDs, newKinds, newIDs []string
+	var blockIDs, texts []*string
+	for _, target := range r.held {
+		if _, kept := r.stored[target]; kept {
+			keptKinds, keptIDs = append(keptKinds, target.Kind), append(keptIDs, target.ID)
+			continue
 		}
+		var blockID, excerptText *string
+		if excerpt, found := excerpts[target]; found {
+			blockID, excerptText = &excerpt.BlockID, &excerpt.Text
+		}
+		newKinds, newIDs = append(newKinds, target.Kind), append(newIDs, target.ID)
+		blockIDs, texts = append(blockIDs, blockID), append(texts, excerptText)
 	}
-	r.queue(b, version, blockIDs, texts)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		r.queueDropped(b)
+		r.queueInsert(b, keptKinds, keptIDs)
+		if len(newKinds) > 0 {
+			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
+				r.fromKind, r.fromID, newKinds, newIDs, r.insertedAt, version, blockIDs, texts)
+		}
+		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+	})
 }
 
 const insertReferencesStatement = `
@@ -174,24 +184,33 @@ const insertReferencesWithExcerptsStatement = `
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
-func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*string) {
-	b.Queue("clear references", `
-		delete from refs
-		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
-	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
-	if len(r.kinds) > 0 {
-		if blockIDs == nil {
-			b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
-		} else {
-			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
-				r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, version, blockIDs, texts)
-		}
+const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
+		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
+		  and (r.to_id || '') = p.to_id`
+
+const isNamedReference = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and ` + isNamedTarget
+
+func (r Replacement) queueDropped(b *store.WriteBatch) {
+	if len(r.dropped) == 0 {
+		return
 	}
-	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+	kinds, ids := make([]string, len(r.dropped)), make([]string, len(r.dropped))
+	for index, target := range r.dropped {
+		kinds[index], ids[index] = target.Kind, target.ID
+	}
+	b.Queue("clear references", `
+		with p as materialized (
+			select $1::text as from_kind, $2::text as from_id, named.*
+			from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
+		)
+		delete from refs r using p where `+isNamedReference+`
+	`, r.fromKind, r.fromID, kinds, ids)
+}
+
+func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
+	if len(kinds) > 0 {
+		b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, kinds, ids, r.insertedAt)
+	}
 }
 
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {
@@ -263,13 +282,13 @@ func refTargets(found []text.Ref) ([]string, []string) {
 
 func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int64) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		queueStamp(b, fromKind, fromID, &eventID)
+		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, &eventID) })
 		return nil
 	})
 }
 
 func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
-	queueStamp(b, fromKind, fromID, nil)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, nil) })
 }
 
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
@@ -305,7 +324,9 @@ func Unstamped(ctx context.Context, q store.Queryer, fromKind, fromID string) (b
 		args = append(args, fromID)
 	}
 	var found bool
-	if err := q.QueryRow(ctx, query, args...).Scan(&found); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		return q.QueryRow(ctx, query, args...).Scan(&found)
+	}); err != nil {
 		return false, fmt.Errorf("read whether %s %s holds an edge with no provenance: %w", fromKind, fromID, err)
 	}
 	return found, nil
@@ -334,6 +355,10 @@ const CountedChangeLimit = 100
 var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 
 func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (model.ReferenceChanges, error) {
+	return readAsOwner(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) (model.ReferenceChanges, error) { return countedChanges(ctx, q, changed) })
+}
+
+func countedChanges(ctx context.Context, q store.Queryer, changed []Target) (model.ReferenceChanges, error) {
 	type counted struct{ target, lookup Target }
 	lookups := map[string][]string{}
 	ordered := make([]counted, 0, len(changed))
@@ -512,7 +537,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, issue_key, artifact_id::text
+		select id::text, issue_key, artifact_id::text, (select d.project_key from artifacts d where d.id = asks.artifact_id)
 		from asks
 		where id = any($1)
 	`, addressable)
@@ -522,7 +547,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 	defer rows.Close()
 	for rows.Next() {
 		reference := model.ChangedReference{Kind: "ask"}
-		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID); err != nil {
+		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID, &reference.Project); err != nil {
 			return nil, fmt.Errorf("scan changed ask reference: %w", err)
 		}
 		found[reference.ID] = askTarget(reference)
@@ -535,7 +560,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		if !queued {
 			return resolvedTarget{}, false
 		}
-		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}), true
+		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Project: ask.Project}), true
 	})
 	return found, nil
 }
@@ -753,7 +778,8 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 
 const outgoingTargetColumns = `e.to_kind, e.to_id,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
-		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch')`
+		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
 const outgoingFrom = `from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
@@ -781,6 +807,7 @@ func (o *outgoingTarget) destinations() []any {
 		&o.artifact.Primary,
 		&o.createdBy,
 		&o.artifact.CreatedAt,
+		&o.artifact.Retired,
 	}
 }
 

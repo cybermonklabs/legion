@@ -1,0 +1,34 @@
+diff --git a/packages/envoy/internal/dispatch/api/core/documentkit/BUILD.bazel b/packages/envoy/internal/dispatch/api/core/documentkit/BUILD.bazel
+index 555dcf071d7369ce8d4f49131ea257efb3b8901b..607a650d78b3ae39cf232fd8cf1731d15667e71d 100644
+--- a/packages/envoy/internal/dispatch/api/core/documentkit/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/core/documentkit/BUILD.bazel
+@@ -7,7 +7,9 @@ go_library(
+         "approval_gate.go",
+         "artifact_files.go",
+         "artifact_items.go",
++        "artifact_lists.go",
+         "artifact_upload_preparation.go",
++        "artifact_versions.go",
+         "artifacts.go",
+         "bridge_access_testhooks.go",
+         "bridge_documents_testhooks.go",
+@@ -20,7 +22,10 @@ go_library(
+         "coverage.go",
+         "display_trees.go",
+         "document_as_of.go",
++        "document_lookup.go",
++        "document_names.go",
+         "document_test_hooks.go",
++        "document_text.go",
+         "issue_parent.go",
+         "plan_document_authority.go",
+         "results.go",
+@@ -33,6 +38,8 @@ go_library(
+         "task_take_authority.go",
+         "thread_logs.go",
+         "transaction_deadline.go",
++        "upload_destination.go",
++        "upload_input.go",
+         "v2_documents.go",
+         "v2_refusals.go",
+         "write_advice.go",

@@ -1,10 +1,13 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -16,7 +19,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -44,7 +46,6 @@ func tuningFor(t testing.TB) *intakeTuning {
 	}
 	tuning := newIntakeTuning()
 	tuning.callWait.Store(math.MaxInt64)
-	tuning.mergedHeadClock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	for ancestor := name; strings.Contains(ancestor, "/"); {
 		ancestor = ancestor[:strings.LastIndex(ancestor, "/")]
 		if parent, ok := tunings.byTest[ancestor]; ok {
@@ -67,25 +68,18 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		maxAckPending:           from.maxAckPending,
 		ackLanding:              from.ackLanding,
 		stopBudget:              from.stopBudget,
-		takeDeadline:            from.takeDeadline,
 		clock:                   from.clock,
 		callClock:               from.callClock,
-		mergedHeadClock:         from.mergedHeadClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
 		createDurable:           from.createDurable,
 		fallbackRetry:           from.fallbackRetry,
+		metrics:                 from.metrics,
 		log:                     from.log,
 	}
 	to.callWait.Store(from.callWait.Load())
 	to.drainWait.Store(from.drainWait.Load())
-	to.stopArmed.Store(from.stopArmed.Load())
-	to.beforeRelease.Store(from.beforeRelease.Load())
-	to.attempted.Store(from.attempted.Load())
-	to.retrying.Store(from.retrying.Load())
-	to.checked.Store(from.checked.Load())
-	to.awaitingSettings.Store(from.awaitingSettings.Load())
-	to.settingsWaiting.Store(from.settingsWaiting.Load())
+	copyHooks(to, from)
 	return to
 }
 
@@ -93,8 +87,6 @@ func deliveryTestPool(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
 	return storetest.Open(t).Pool, t.Context()
 }
-
-const branchCommitsMigration = 20261107234701
 
 func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()
@@ -174,6 +166,113 @@ func seedProjectRepository(t *testing.T, ctx context.Context, pool *store.Pool, 
 	`, key, name, repo); err != nil {
 		t.Fatalf("seed the project with its default repository: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id) values ($1, lower($2), $3)
+		on conflict (project, repo) do nothing`, key, repo, testRepositoryID(repo)); err != nil {
+		t.Fatalf("record the GitHub id of %s for %s: %v", repo, key, err)
+	}
+}
+
+// testRepositoryID is the GitHub repository id the fixtures give repo where a test names none.
+// Production records a project's repository id from GitHub's repository read and a pull carries
+// its own, so a seeded project and an envelope or pull read under the same name agree. The
+// delivery repository is 31, the id the identity tests name for it.
+func testRepositoryID(repo string) int64 {
+	if strings.EqualFold(repo, deliveryRepo) {
+		return 31
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.ToLower(repo)))
+	return 1_000_000 + int64(h.Sum32()%1_000_000)
+}
+
+func testPullRequestID(repo string, number int) int64 {
+	return testRepositoryID(repo)*100_000 + int64(number)
+}
+
+// withTestIDs gives a pull request envelope's payload each of GitHub's ids it names none of, as
+// the listener sends them; an id the payload names, even as 0, stays its own.
+func withTestIDs(payload map[string]string, repo string, number int) map[string]string {
+	if repo == "" {
+		return payload
+	}
+	filled := maps.Clone(payload)
+	if filled == nil {
+		filled = map[string]string{}
+	}
+	if _, named := filled["pull_repository_id"]; !named {
+		filled["pull_repository_id"] = strconv.FormatInt(testRepositoryID(repo), 10)
+	}
+	if _, named := filled["pull_request_id"]; !named {
+		filled["pull_request_id"] = strconv.FormatInt(testPullRequestID(repo, number), 10)
+	}
+	return filled
+}
+
+// recordTestRepositoryIDs records the fixtures' GitHub id of each of repos (testRepositoryID) for
+// every project that names it, as its default repository or as an issue's own, the way the
+// production repository read records it (recordProjectRepositoryIDs). Call it after the projects
+// and issues that name the repository are stored.
+func recordTestRepositoryIDs(t *testing.T, ctx context.Context, pool *store.Pool, repos ...string) {
+	t.Helper()
+	for _, repo := range repos {
+		if err := recordProjectRepositoryIDs(ctx, pool, repo, testRepositoryID(repo)); err != nil {
+			t.Fatalf("record the GitHub id of %s: %v", repo, err)
+		}
+	}
+}
+
+// withTestHeadIDs gives head the fixtures' GitHub ids of its pull request where it names none
+// (testRepositoryID, testPullRequestID): every production writer of a head row has them from
+// GitHub's read or the listener's envelope. An id the head names stays its own.
+func withTestHeadIDs(head PullRequestHead) PullRequestHead {
+	if head.PullRepositoryID == 0 {
+		head.PullRepositoryID = testRepositoryID(head.Repo)
+	}
+	if head.PullRequestID == 0 {
+		head.PullRequestID = testPullRequestID(head.Repo, head.Number)
+	}
+	return head
+}
+
+// withTestFactIDs gives facts the fixtures' GitHub ids of the pull request where they name none,
+// as GitHub's read and the listener's envelope give them (payloadFacts, envelopePullIdentity). The
+// pull's own id needs its number (facts.pull); the repository's needs only facts.Repo.
+func withTestFactIDs(facts attributionFacts) attributionFacts {
+	if facts.Repo == "" {
+		return facts
+	}
+	if facts.ids.repositoryID == 0 {
+		facts.ids.repositoryID = testRepositoryID(facts.Repo)
+	}
+	if facts.ids.pullID == 0 && facts.pull.Number > 0 {
+		facts.ids.pullID = testPullRequestID(cmp.Or(facts.pull.Repo, facts.Repo), facts.pull.Number)
+	}
+	return facts
+}
+
+// seedHeadRowIDs stores the head row production writes beside a merged delivery row, from the
+// merge's envelope or GitHub's read: with GitHub's ids of the pull request (withTestHeadIDs) and
+// its merge commit, without which a merged row keeps no ids (upsertHeadNewIdentity). A pass over
+// stored rows holds a delivery row's issue by its head row's ids alone
+// (attributionStoredIdentity), so a delivery row with no head row is credited to nobody. The row
+// credits issue, the issue the delivery row was stored crediting ("" for nobody), and is read
+// and complete under the current rule, so the reconcile offers it no refresh and the stored pass
+// moves it with the delivery row (storedJudgement.wants).
+func seedHeadRowIDs(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, issue string) {
+	t.Helper()
+	read := time.Now()
+	head := PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: fmt.Sprintf("%040x", 0xbeef0000+number), HeadRef: "topic", BaseRef: "main",
+		State: "merged", AttributionSource: string(sourceNone), AttributionComplete: true,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &read,
+		MergeCommitSHA: fmt.Sprintf("%040x", number),
+	}
+	if issue != "" {
+		head.IssueKey, head.AttributionSource = &issue, string(sourceTitleBody)
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(head)); err != nil {
+		t.Fatalf("store the head row of %s#%d: %v", repo, number, err)
+	}
 }
 
 func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -183,7 +282,7 @@ func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {
 
 func publishPullRequestEnvelope(t *testing.T, natsClient *envoybustest.Client, owner, repo string, number int, fields map[string]string) uint64 {
 	t.Helper()
-	payload, err := json.Marshal(fields)
+	payload, err := json.Marshal(withTestIDs(fields, owner+"/"+repo, number))
 	if err != nil {
 		t.Fatalf("encode payload: %v", err)
 	}
@@ -204,15 +303,16 @@ func publishPullRequestEnvelope(t *testing.T, natsClient *envoybustest.Client, o
 	return stored.Sequence
 }
 
-func publishGitHubEnvelope(t *testing.T, natsClient *envoybustest.Client, topic, payload string) {
+func publishGitHubEnvelope(t *testing.T, natsClient *envoybustest.Client, topic, payload string) (id string) {
 	t.Helper()
-	id := testID(t)
+	id = testID(t)
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id, Topic: topic, Payload: payload,
 		TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
+	return id
 }
 
 var testSerials atomic.Uint64

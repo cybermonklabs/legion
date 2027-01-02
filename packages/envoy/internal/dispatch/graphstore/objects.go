@@ -29,19 +29,17 @@ const (
 	SupertagMessage  = "message"
 )
 
-func PartyPerson(login string) string { return party(KindPerson, model.CanonicalLogin(login)) }
-
 func PartySession(id string) string { return party(KindSession, id) }
 
 func party(kind, id string) string { return kind + ":" + id }
 
 func IssueNode(key, project string, who model.Actor, at time.Time) Node {
-	return objectNode(KindIssue, key, SupertagIssue, project, nil, who, at)
+	return objectNode(TypeIssue, key, project, nil, who, at)
 }
 
 func ArtifactNode(refKey, project, session string, who model.Actor, at time.Time) Node {
 	project, parties := SessionScope(project, session)
-	return objectNode(KindArtifact, refKey, SupertagDocument, project, parties, who, at)
+	return objectNode(TypeDocument, refKey, project, parties, who, at)
 }
 
 func SessionScope(project, session string) (string, []string) {
@@ -52,16 +50,16 @@ func SessionScope(project, session string) (string, []string) {
 }
 
 func AskNode(id, project string, parties []string, who model.Actor, at time.Time) Node {
-	return objectNode(KindAsk, id, SupertagAsk, project, parties, who, at)
+	return objectNode(TypeAsk, id, project, parties, who, at)
 }
 
 func MessageNode(id, project string, parties []string, who model.Actor, at time.Time) Node {
-	return objectNode(KindMessage, id, SupertagMessage, project, parties, who, at)
+	return objectNode(TypeMessage, id, project, parties, who, at)
 }
 
-func objectNode(kind, id, supertag, project string, parties []string, who model.Actor, at time.Time) Node {
+func objectNode(nodeType NodeType, id, project string, parties []string, who model.Actor, at time.Time) Node {
 	return Node{
-		Kind: kind, ID: id, Supertag: supertag,
+		Type: nodeType, ID: id,
 		Visibility: VisibilityProject, State: StateLive,
 		Project: project, Parties: parties,
 		MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
@@ -140,39 +138,27 @@ func QueueScopeOf(b *pgx.Batch, issueKey, artifactID *string, project *string, p
 	})
 }
 
-func scanScope(row pgx.Row) (project string, parties []string, err error) {
-	var projectKey, session *string
-	if err := row.Scan(&projectKey, &session); err != nil {
+func scanScope(row pgx.Row, before ...any) (project string, parties []string, err error) {
+	var session string
+	if err := row.Scan(append(before, &project, &session)...); err != nil {
 		return "", nil, fmt.Errorf("read the project of what an item belongs to: %w", err)
 	}
-	project, parties = rowScope(projectKey, session)
+	project, parties = SessionScope(project, session)
 	return project, parties, nil
 }
 
 func CommentScopeOf(ctx context.Context, q store.Queryer, commentID string, issueKey, artifactID *string) (stored bool, project string, parties []string, err error) {
-	var projectKey, session *string
-	if err := q.QueryRow(ctx, `select (select node_kind is not null from comments where id = $3), `+scopeRead,
-		issueKey, artifactID, commentID).Scan(&stored, &projectKey, &session); err != nil {
-		return false, "", nil, fmt.Errorf("read whether the comment %s names its node, and the project of what it belongs to: %w", commentID, err)
+	project, parties, err = scanScope(q.QueryRow(ctx, `select (select node_kind is not null from comments where id = $3), `+scopeRead,
+		issueKey, artifactID, commentID), &stored)
+	if err != nil {
+		return false, "", nil, fmt.Errorf("read whether the comment %s names its node: %w", commentID, err)
 	}
-	project, parties = rowScope(projectKey, session)
 	return stored, project, parties, nil
 }
 
-const scopeRead = `coalesce((select project_key from issues where key = $1), a.project_key), a.session_id
+const scopeRead = `coalesce((select project_key from issues where key = $1), a.project_key, ''), coalesce(a.session_id, '')
 		from (select 1) as one
 		left join artifacts a on a.id = $2::uuid`
-
-func rowScope(projectKey, session *string) (project string, parties []string) {
-	var owner, conversation string
-	if projectKey != nil {
-		owner = *projectKey
-	}
-	if session != nil {
-		conversation = *session
-	}
-	return SessionScope(owner, conversation)
-}
 
 func ThreadParties(rootAuthor model.Actor, rootTarget *string) []string {
 	var parties []string

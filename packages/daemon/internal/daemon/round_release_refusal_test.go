@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateRound(t *testing.T) {
@@ -17,7 +18,6 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 	t.Run("through_a_process", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 		rig.rt.FailReplacePod(refused)
 		rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
 		rig.clockAt(podUpdateBound)
@@ -26,8 +26,8 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 		if records := rig.replacementRecords(); records != 0 {
 			t.Fatalf("the store holds %d pod_replacements record(s) after ErrProjectReleased, want none", records)
 		}
-		if notices := rig.notices(); len(notices) != 0 {
-			t.Fatalf("the controller was told %+v of a replacement the project release refused, want no late-round notice", notices)
+		if notices := rig.stallNotices(); len(notices) != 0 {
+			t.Fatalf("the issue's architect was told %+v of a replacement the project release refused, want no late-round notice", notices)
 		}
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 			if c := rig.claimOf(role); c.UpdateRound != podUpdateRound {
@@ -52,8 +52,8 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 		if records := rig.replacementRecords(); records != 0 {
 			t.Fatalf("the store holds %d pod_replacements record(s) after ErrProjectReleased by issue, want none", records)
 		}
-		if notices := rig.notices(); len(notices) != 0 {
-			t.Fatalf("the controller was told %+v of a by-issue replacement the project release refused, want no late-round notice", notices)
+		if notices := rig.stallNotices(); len(notices) != 0 {
+			t.Fatalf("the issue's architect was told %+v of a by-issue replacement the project release refused, want no late-round notice", notices)
 		}
 		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 			t.Fatalf("the implementer records round %q after ErrProjectReleased by issue, want the round still open", c.UpdateRound)
@@ -69,16 +69,20 @@ func TestARoundPodEndsAtLaunchRefusedByProjectReleaseForgetsItsRecord(t *testing
 	rig := podlessBreakingRound(t)
 	release := &projectRelease{}
 	rig.s.plan.release = release
-	rig.rt.OnWorkspaceWork(func() { release.mark() })
 	rig.intoRoundPod(claim.RoleImplementer)
 
 	token := rig.tokens[claim.RoleImplementer]
-	_, err := rig.rt.Resume(rig.ctx, nil, runtime.SpawnSpec{Claim: token, Issue: podUpdateIssue, Role: claim.RoleImplementer})
-	if !release.held() {
-		t.Fatal("the workspace read did not run to set the project release mark")
-	}
-	if !errors.Is(err, runtime.ErrProjectReleased) {
-		t.Fatalf("the launch whose RoundPodEnds read raced with the project release = %v, want runtime.ErrProjectReleased", err)
+	letGo := rig.holdRecordWrites()
+	done := make(chan error, 1)
+	go func() {
+		_, err := rig.rt.Resume(rig.ctx, nil, runtime.SpawnSpec{Claim: token, Issue: podUpdateIssue, Role: claim.RoleImplementer})
+		done <- err
+	}()
+	rig.awaitRecordWriteHeld()
+	release.mark()
+	letGo()
+	if err := testwait.Receive(t, "the launch to see the release mark", done); !errors.Is(err, runtime.ErrProjectReleased) {
+		t.Fatalf("the launch raced with a project release during the record write: %v, want runtime.ErrProjectReleased", err)
 	}
 	if records := rig.replacementRecords(); records != 0 {
 		t.Fatalf("the store holds %d pod_replacements record(s) after RoundPodEnds saw the project release, want none", records)

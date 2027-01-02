@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -6,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -283,7 +287,7 @@ func TestTheSeedRetriesATimedOutBatchWithOneSource(t *testing.T) {
 		create function refuse_large_one_source_batch() returns trigger language plpgsql as $$
 		begin
 			if (select count(*) from added) > 1 then
-				raise exception 'planted statement timeout on a seed batch' using errcode = '57014';
+				raise exception 'planted statement timeout on a seed batch' using errcode = 'query_canceled';
 			end if;
 			return null;
 		end $$;
@@ -295,7 +299,7 @@ func TestTheSeedRetriesATimedOutBatchWithOneSource(t *testing.T) {
 	seeder := newOneSourceSeeder()
 	seeder.size = 8
 	seeder.held = func(refs.OneSourceSeedBatch) time.Duration { return time.Millisecond }
-	if _, err := service.seedOneSource(ctx, seeder, time.Millisecond); err == nil || !strings.Contains(err.Error(), "57014") {
+	if _, err := service.seedOneSource(ctx, seeder, time.Millisecond); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("the oversized batch returned %v, want the planted statement timeout", err)
 	}
 	if _, err := service.seedOneSource(ctx, seeder, time.Millisecond); err != nil {

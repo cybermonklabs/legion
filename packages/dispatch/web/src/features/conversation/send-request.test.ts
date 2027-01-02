@@ -1,8 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 
 import { ApiError, api, commentBodyRequest, isPreconditionFailed } from "../../api/client";
+import { draftParties } from "../refs/draft-party-markdown";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import { keptRefusal, refusalFrom } from "../writes/write-storage";
 import {
   readsAs,
   requestFor,
@@ -93,12 +95,24 @@ test("an earlier Compose send says what sending it again does in its kind's word
   const comment: SentRequest = { ...refused, owner: { issueKey: "CORE-1", kind: "issue" } };
   const stopped = new SendStoppedError();
   const expired = new SendExpiredError();
+  const anew = refusalFrom(
+    keptRefusal(new SendInterruptedError()),
+    refused.sendKey,
+    null,
+    Date.now(),
+    "elsewhere"
+  );
   expect({
+    anewMessage: sameAddressSendNote(refused, anew),
     comment: sameAddressSendNote(comment, stopped),
     expiredComment: sameAddressSendNote(comment, expired),
     expiredMessage: sameAddressSendNote(refused, expired),
     message: sameAddressSendNote(refused, stopped),
   }).toEqual({
+    anewMessage:
+      "Sending this text again makes a new message. If the first message arrived, the same text " +
+      "can be delivered twice. If you close this dialog without discarding, find this send in " +
+      "the recipient's session.",
     comment:
       "Send this exact text here within 24 hours of the first attempt to reuse the original key. " +
       "After that, sending it again makes a new comment. If the first comment was posted, the same " +
@@ -146,7 +160,7 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
       (value) => ({ made: value }),
       (error: unknown) => ({
         refused: isPreconditionFailed(error),
-        stopped: error instanceof SendStoppedError,
+        stopped: error instanceof SendStoppedError ? error.message : undefined,
       })
     );
   try {
@@ -176,8 +190,15 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
     }).toEqual({
       landed: { made: { saved: true } },
       lostAnswer: { made: answer(" Beta ").answer },
-      otherSave: { refused: true, stopped: false },
-      readFailed: { refused: false, stopped: true },
+      otherSave: { refused: true, stopped: undefined },
+      readFailed: {
+        refused: false,
+        stopped:
+          "Dispatch has not confirmed this change: it may have been made. Retry sends it again. " +
+          "If you retry within 24 hours of the first try, Dispatch makes this change only once. " +
+          "After 24 hours, a Retry is a new write, so check first that nobody has made a newer " +
+          "change.",
+      },
       reads: 3,
       saves: [request, request, request, request],
     });
@@ -187,7 +208,7 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
   }
 });
 
-test("an edit's unedited Retry after Stop trying keeps the If-Match its press read", () => {
+test("an edit's Retry after Stop trying keeps its key and If-Match while its text is the same, and other text goes under a new key", () => {
   const stopped: SentRequest = {
     ...refused,
     draft: { body: "Beta", replacement: "" },
@@ -201,6 +222,10 @@ test("an edit's unedited Retry after Stop trying keeps the If-Match its press re
     edit: heldTo('"5"'),
   };
   expect(requestFor(stopped, new SendStoppedError(), readSince)).toBe(stopped);
+  const changed = { ...readSince, draft: { body: "Gamma", replacement: "" } };
+  const anew = requestFor(stopped, new SendStoppedError(), changed);
+  expect(anew).toEqual({ ...changed, sendKey: anew.sendKey });
+  expect(anew.sendKey).not.toBe(stopped.sendKey);
 });
 
 test("a comment on a statement is sent with its quote and no occurrence", async () => {
@@ -238,6 +263,31 @@ test("an explicit comment mode leaves a delivery command in the body", async () 
     expect(createComment.mock.calls).toStrictEqual([
       ["CORE-1", { anchor: undefined, body, delivery: "aside" }, { key: "send-1" }],
     ]);
+  } finally {
+    createComment.mockRestore();
+  }
+});
+
+test("an address quoted on the line of /btw is no recipient, and the comment asks for a delivery only if its own words name one", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
+  try {
+    const quote = "> dispatch://agent/quoted-session asked for this.\n\n";
+    const unaddressed = `${quote}Any objection?`;
+    const addressed = `${quote}[@Planner](dispatch://agent/planner-session) any objection?`;
+    for (const body of [unaddressed, addressed]) {
+      await sendAttempt({
+        ...refused,
+        draft: { body: `/btw ${body}`, replacement: "" },
+        owner: { issueKey: "CORE-1", kind: "issue" },
+        pickedDelivery: undefined,
+      })({ key: "send-1" });
+    }
+    expect(createComment.mock.calls.map(([, input]) => input)).toStrictEqual([
+      { anchor: undefined, body: unaddressed },
+      { anchor: undefined, body: addressed, delivery: "btw" },
+    ]);
+    expect(draftParties(`/btw ${unaddressed}`).targets).toEqual([]);
+    expect(draftParties(`/btw ${addressed}`).targets).toEqual(["session:planner-session"]);
   } finally {
     createComment.mockRestore();
   }

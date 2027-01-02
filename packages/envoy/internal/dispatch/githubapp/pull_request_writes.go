@@ -67,7 +67,7 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 	options := restOptions{scope: c.TokenScope(token)}
 	var comments []IssueComment
 	var items int
-	err := c.walkPages(path, pageWalk{perPage: numberedPerPage, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
+	err := c.walkPages(path, pageWalk{perPage: objectsPerPage, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, options, nil)
 		if err != nil {
 			return nil, false, err
@@ -131,15 +131,16 @@ type MergeRequest struct {
 	Status, Message, SHA string
 }
 
-func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo string, number int, sha string) (string, error) {
+func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo string, number int, sha, message string) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
 	}
 	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPut, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge-async", http.StatusAccepted,
 		struct {
-			MergeMethod string `json:"merge_method"`
-			SHA         string `json:"sha"`
-		}{"squash", sha})
+			MergeMethod   string `json:"merge_method"`
+			SHA           string `json:"sha"`
+			CommitMessage string `json:"commit_message,omitempty"`
+		}{"squash", sha, message})
 	if err != nil {
 		return "", err
 	}
@@ -182,13 +183,15 @@ func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path st
 		}
 	}
 	target := c.base + path
-	body, status, _, _, err := c.readRESTResponse(ctx, method, target, token,
+	body, status, headers, _, err := c.readRESTResponse(ctx, method, target, token,
 		restOptions{scope: c.TokenScope(token)}, encoded)
 	if err != nil {
 		return nil, err
 	}
 	if status != want {
-		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{Status: status, Body: string(body)})
+		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{
+			Status: status, Body: string(body), ProxyNotForwarded: headers.Get("Cipher-Proxy-Forwarded") == "false",
+		})
 	}
 	return body, nil
 }

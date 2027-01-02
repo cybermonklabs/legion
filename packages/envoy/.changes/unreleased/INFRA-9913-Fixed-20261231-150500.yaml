@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The listener takes a later try of Dispatch's at an event that a take-over moved to the role's next
+  holder. Such an event has a key under `agent.takeover.`, and the listener refused each send under
+  such a key with `400`, so the event was not kept again once its first keep ended.
+time: 2026-12-31T15:05:00Z
+custom:
+  Issue: INFRA-9913

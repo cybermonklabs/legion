@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `legion.yaml` and the file of `legion controller start` take an optional `native_nats_urls`: the
+  NATS servers an agent's Envoy client connects to when the Envoy listener puts its session on the
+  native path. It has the form and the checks of `nats_urls`, and each agent that Legion starts
+  receives it as `ENVOY_NATIVE_NATS_URL`. Without the key the variable is not set, and an agent has
+  servers for the native path only where its own `envoy.json` names them (`envoy.nativeNatsUrls`).
+  Where one set of servers carries both paths, name it in both keys. The daemon itself connects to the
+  servers of `nats_urls` alone. When the key is added, changed or removed, a daemon that runs its
+  agents in pods starts each running agent again with the new list, as it does for `nats_urls`. On a
+  machine whose `envoy.json` asks for the broker's token and whose environment sets no `NATS_AUTH`,
+  name the same servers in that file's `envoy.nativeNatsUrls` first, or a session there leaves the
+  list out and stays on the relay. `ENVOY_NATIVE_NATS_URL` is now the runtime's own variable, so
+  `runtime.tmux.pane_env` and `runtime.kubernetes.pod.env` may not set it.
+time: 2027-01-01T04:32:37Z
+custom:
+  Issue: INFRA-8612

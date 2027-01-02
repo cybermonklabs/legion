@@ -119,6 +119,23 @@ async function probe(session: SurfaceSession): Promise<Request> {
 }
 
 test.skipIf(skip)(
+  "after an abort the next turn is the next prompt's, not the request the abort left behind",
+  async () => {
+    const session = await startSession();
+    await session.command({ type: "prompt", message: "What is the first case?" });
+    await session.until("the model request the abort leaves behind", () => session.turns[0]);
+    await session.command({ type: "abort" });
+    await session.settled();
+
+    await session.command({ type: "prompt", message: "What is the second case?" });
+    const turn = await session.nextTurn("the second prompt's model request");
+    expect(conversation(turn.request)).toContain("What is the second case?");
+    turn.reply([text("The second case.")]);
+    await session.settled();
+  }
+);
+
+test.skipIf(skip)(
   "a Send of `printf hi` with no mark runs no command and reaches the model as a prompt",
   async () => {
     const session = await shellSession();
@@ -163,17 +180,15 @@ test.skipIf(skip)(
     expect(conversation(request).split("!printf hi").length - 1).toBe(1);
 
     const entries = await session.entries();
-    expect(
-      entries.filter(
-        (entry) => entry.includes("envoy-replay-delivered") && entry.includes(sent.eventID)
-      )
-    ).toHaveLength(1);
-    expect(
+    const recorded = (kind: string, id: string) =>
       entries.filter(
         (entry) =>
-          entry.includes("envoy-dispatch-handled-attempt") && entry.includes(sent.messageID)
-      )
-    ).toHaveLength(1);
+          entry.includes("envoy-host-record") &&
+          entry.includes(`"kind":"${kind}"`) &&
+          entry.includes(id)
+      );
+    expect(recorded("completion", sent.eventID)).toHaveLength(1);
+    expect(recorded("acceptance-attempt", sent.messageID)).toHaveLength(1);
   }
 );
 

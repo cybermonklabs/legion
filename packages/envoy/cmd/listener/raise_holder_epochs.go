@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -54,20 +55,15 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s takes no arguments, and was given %q\n", raiseHolderEpochsCommand, flags.Args())
 		return 2
 	}
-	dialOptions := listenerDialOptions()
 	cfg, err := config.Load(9020)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 		return 1
 	}
-	options := append([]bus.ConnectOption{bus.WithName("envoy-" + raiseHolderEpochsCommand)}, dialOptions...)
-	if len(cfg.EdgeProjects) > 0 {
-		edge, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, metrics.New())
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
-			return 1
-		}
-		options = append(edge.connectOptions(), options...)
+	options, err := raiseHolderEpochsDialOptions(cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
+		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -85,14 +81,32 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 	return raiseHolderEpochs(ctx, registry, stdout, stderr)
 }
 
+func raiseHolderEpochsDialOptions(cfg config.Service) ([]bus.ConnectOption, error) {
+	options := append(listenerBuildDialOptions(), bus.WithName("envoy-"+raiseHolderEpochsCommand))
+	if len(cfg.EdgeProjects) == 0 {
+		return options, nil
+	}
+	edge, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, metrics.New())
+	if err != nil {
+		return nil, err
+	}
+	return append(options, edge.connectOptions()...), nil
+}
+
 func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stderr io.Writer) int {
-	raise, err := registry.RaiseHolderEpochs(ctx)
+	var stops kvwatch.ScanStops
+	defer stops.Wait() // the caller closes the connection, and a scan that stops after that warns of a failure
+	raise, err := registry.RaiseHolderEpochs(stops.Context(ctx))
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 		return 1
 	}
-	if len(raise.Failures) > 0 {
-		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, errors.Join(raise.Failures...))
+	return writeEpochRaise(raise, out, stderr)
+}
+
+func writeEpochRaise(raise store.HolderEpochRaise, out, stderr io.Writer) int {
+	for _, failure := range raise.Failures {
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, failure)
 	}
 	if _, err := fmt.Fprintf(out, "raised %d; left %d that a write changed first; left %d unreadable; failed %d\n", raise.Raised, raise.Changed, raise.Unreadable, len(raise.Failures)); err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: write the result line: %v\n", raiseHolderEpochsCommand, err)

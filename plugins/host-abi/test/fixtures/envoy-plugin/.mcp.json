@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "host-abi-envoy": {
+      "command": "bun",
+      "args": ["run", "${CLAUDE_PLUGIN_ROOT}/envoy-mcp.ts"],
+      "env": {
+        "HOST_ABI_SESSIONS": "${HOST_ABI_SESSIONS}"
+      }
+    }
+  }
+}

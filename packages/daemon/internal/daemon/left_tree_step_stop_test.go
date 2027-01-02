@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,7 +84,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	stepRun := func() string {
 		t.Helper()
 		var run string
-		if err := pool.QueryRow(ctx, `select run from step_starts where issue = $1 and task = 'a' and kind = 'step' and place = 1
+		if err := pool.QueryRow(ctx, `select run from retained_runs where issue = $1 and task = 'a' and kind = 'step' and place = 1
 			order by starts desc limit 1`, childKey).Scan(&run); err != nil {
 			t.Fatalf("read the implementer's step run: %v", err)
 		}
@@ -119,7 +120,14 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("finish the root and fence the child's hand-over: %v", err)
 	}
-	apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
+	var mu sync.Mutex
+	reads := map[string]int{}
+	admission.UseTaskReader(func(key string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads[key]++
+	})
+	apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1, Seq: 2, TodoMoveSeq: 2})
 	var carried *record.Issue
 	var stopped claim.Role
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -132,10 +140,23 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || stopped != claim.RoleImplementer {
 		t.Fatalf("the handed-over child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, held for its stopped task", carried, stopped, err)
 	}
+	mu.Lock()
+	asked := reads[childKey]
+	mu.Unlock()
 	var restarts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'implementer'`, childKey).Scan(&restarts); err != nil || restarts != 1 {
-		t.Fatalf("the hand-over queued %d starts of the stopped step's implementer, %v; want one: this test is of that start", restarts, err)
+		and payload->>'role' = 'implementer'`, childKey).Scan(&restarts); err != nil || asked == 0 || restarts != 0 {
+		t.Fatalf("the hand-over asked for %d reads of the child's tasks and queued %d starts of the stopped step's implementer, %v; want a read and no start: the read of its tasks starts its workers", asked, restarts, err)
+	}
+	before := machine.Claim().LastStartRow
+	var ownStart int64
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		ownStart, err = records.EnqueueID(ctx, tx, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "start", Tree: childKey,
+			Role: claim.RoleImplementer, Generation: 2}, clock))
+		return err
+	}); err != nil {
+		t.Fatalf("queue a start of the stopped step's implementer in the child's own tree at generation 2: %v", err)
 	}
 
 	for range 4 {
@@ -143,6 +164,13 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 			t.Fatalf("run the outbox: %v", err)
 		}
 		clock = clock.Add(5 * time.Minute)
+	}
+	var unrun int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where id = $1`, ownStart).Scan(&unrun); err != nil || unrun != 0 {
+		t.Fatalf("the start of the stopped step's implementer, row %d, is still queued (%d rows), %v; want the outbox to have finished it", ownStart, unrun, err)
+	}
+	if got := machine.Claim().LastStartRow; got != before {
+		t.Fatalf("the implementer's last start row = %d, want %d: a start of the role of a stopped task's step reaches no claim", got, before)
 	}
 	architect := mustClaimToken(t, childKey, claim.RoleArchitect)
 	var launched bool

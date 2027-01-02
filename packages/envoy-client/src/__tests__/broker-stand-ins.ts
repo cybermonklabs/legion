@@ -128,7 +128,7 @@ export interface Minted {
 export function natsBrokerStandIns(prefix: string) {
   const { servers, tempDir } = standInScope(prefix);
 
-  function stubBroker(lifeSeconds: number) {
+  function stubBroker(lifeSeconds: number, releaseFailure?: Promise<void>) {
     const minted: Minted[] = [];
     const state = {
       down: false,
@@ -136,8 +136,11 @@ export function natsBrokerStandIns(prefix: string) {
       minted,
       revoked: new Set<string>(),
       trades: 0,
+      failuresSent: 0,
       seconds: lifeSeconds,
       badProofs: 0,
+      pathProblem: "",
+      listDiffers: "",
     };
     const server = Bun.serve({
       port: 0,
@@ -157,11 +160,15 @@ export function natsBrokerStandIns(prefix: string) {
             project_scope: "person",
             jkt: held.jkt,
             exp: Math.floor(held.expiresAt / 1000),
-            valid_for: Math.min(8, Math.floor((held.expiresAt - now) / 1000)),
+            valid_for: Math.min(6, Math.floor((held.expiresAt - now) / 1000)),
           });
         }
         state.trades += 1;
-        if (state.down) return new Response("the broker is away", { status: 503 });
+        if (state.down) {
+          if (releaseFailure) await releaseFailure;
+          state.failuresSent += 1;
+          return new Response("the broker is away", { status: 503 });
+        }
         if (state.unregistered) return unregisteredPodResponse(form.get("session") ?? "");
         let header: { readonly jwk: JsonWebKey };
         try {
@@ -185,7 +192,10 @@ export function natsBrokerStandIns(prefix: string) {
           jkt: await thumbprintOf(header.jwk),
           expiresAt: Date.now() + state.seconds * 1000,
         });
-        return cipherTokenResponse(value, state.seconds);
+        return cipherTokenResponse(value, state.seconds, {
+          ...(state.pathProblem === "" ? {} : { envoy_path_problem: state.pathProblem }),
+          ...(state.listDiffers === "" ? {} : { envoy_list_differs: state.listDiffers }),
+        });
       },
     });
     servers.push(server);

@@ -2,7 +2,7 @@
 name: using-dispatch
 description: "Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting a result, tracking a wait or checking who receives a write."
 metadata:
-  plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
+  plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
 
 # Using Dispatch
@@ -12,7 +12,7 @@ metadata:
 ## 1. Find the existing record
 
 1. **Search first.**
-   Run `dispatch search` and read relevant matches, their parent issues, current status and recent events.
+   Run `dispatch search --query '<issue key, or words for the subject>'` and read relevant matches, their parent issues, current status and recent events.
    Open an issue with `dispatch read --issue KEY`.
    If Dispatch cannot complete your search, treat the result as unknown.
    Continue without a result. Do not retry or reword the failed search before continuing.
@@ -37,12 +37,12 @@ Link from the work record to the answer that settled the ask: the person's or th
 | Issue | One deliverable, its goal and current state. |
 | Document | The current spec or design and other text a person needs to understand or decide the work. |
 | Plan task | Accepted work and its skills and guides; keep decisions in the task's thread. |
-| Comment | A finding, evidence summary or discussion tied to an issue or document block. |
-| Message | An answer to a person or information they need now; link to the recorded decisions. |
+| Comment | A finding, evidence summary or discussion tied to an issue or document block. To answer a person or tell them something they need now, add `--mention-person <their lowercase email>`, which puts the thread in their Inbox; link to the recorded decisions. |
 | Ask | A question, approval or act needed from a person; read `skill://asking-well` before sending. |
 | Result | The observed outcome of a check at the revision you examined. |
 
-To read a plan task's thread or comments for your role, use `dispatch api --path /api/v1/issues/KEY/comments`.
+To read a plan task's thread or comments for your role, use `dispatch api --path '/api/v2/issues/KEY/comments?limit=200'`.
+`items` holds one page of at most 200, oldest first: while `offset` plus the page's items is below `total`, read the next page with `&offset=<that sum>`.
 For a plan task, find its quoted text in `anchor.quote` and read the replies.
 For comments to your role, match `mentions[].target` to `role:<name>`.
 
@@ -52,7 +52,8 @@ For comments to your role, match `mentions[].target` to `role:<name>`.
    To edit the plan, run `dispatch doc-edit` with `--artifact plan-md`.
    For architectural work, use `--components-json` on `dispatch issue` or `dispatch issue-update` to attach the affected components.
    Attach the root issue to its components before splitting the work.
-   Write `depends_on` on one line, each edge with its kind, as in `{api: build, bus: runtime}` or `{}`.
+   Under `depends_on:`, write each edge on a line of its own with its kind, as in `  api: build`, sorted by target.
+   With no edge, write `depends_on: {}`.
    An edge is `build` where the note's code imports or may import the target's code.
    An edge is `runtime` where the component reaches the target only as it runs: events, HTTP calls, a deploy, a wire contract.
    An edge of both kinds is `build`.

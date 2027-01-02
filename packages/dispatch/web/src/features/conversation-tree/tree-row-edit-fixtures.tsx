@@ -1,0 +1,256 @@
+import { expect, spyOn } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
+import { answerRequests } from "../../__tests__/network";
+import { ApiError, api, type WriteRequest } from "../../api/client";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import ConversationTreeTab from "./ConversationTreeTab";
+import type { ConversationNode } from "./conversation-wire";
+import { keptLinesEntry } from "./kept-lines";
+import {
+  askReadOf,
+  conversationPage,
+  IDS,
+  KEY,
+  READ_MARK_ANSWERS,
+  READER,
+  sampleAsks,
+  sampleNodes,
+  treeNode,
+} from "./tree-fixtures";
+import { resetTreeLineStores } from "./tree-line-store";
+import { TREE_WORDS } from "./tree-words";
+
+const MY_QUESTION = "a-ask-mine";
+export const POST = `comment/${IDS.post}`;
+const QUESTION = `ask/${MY_QUESTION}`;
+export const R1 = `requirement/${IDS.r1}`;
+export const C1 = `check/${IDS.c1}`;
+
+export const EDITS = [
+  { kind: "post", row: POST },
+  { kind: "question", row: QUESTION },
+  { kind: "requirement", row: R1 },
+  { kind: "check", row: C1 },
+] as const;
+
+interface Op {
+  readonly node: string;
+  readonly op: string;
+  readonly text?: string;
+  readonly revision?: string;
+}
+
+export interface Sent {
+  readonly key: string;
+  readonly login: string | undefined;
+  readonly request: WriteRequest;
+}
+
+export interface Server {
+  nodes: ConversationNode[];
+  readonly sent: Sent[];
+  reply: (server: Server, request: WriteRequest) => Promise<unknown>;
+  reads?: Promise<void>;
+}
+
+export interface Tree {
+  readonly client: QueryClient;
+  readonly row: (id: string) => HTMLElement;
+  readonly user: UserEvent;
+  readonly view: RenderResult;
+}
+
+export function nodesWithMyQuestion(): ConversationNode[] {
+  return [
+    ...sampleNodes(),
+    treeNode({
+      author: [READER],
+      id: MY_QUESTION,
+      kind: "ask",
+      made_at: "2026-12-21T10:30:00Z",
+      text: "How wide should the map be on a phone?",
+    }),
+  ];
+}
+
+export function rowOf(node: ConversationNode): string {
+  return `${node.kind}/${node.id}`;
+}
+
+export function textOf(server: Server, row: string): string {
+  return server.nodes.find((node) => rowOf(node) === row)?.text ?? "";
+}
+
+export function opsOf(sent: Sent | undefined): readonly Op[] {
+  return (sent?.request.body as { readonly ops?: readonly Op[] } | undefined)?.ops ?? [];
+}
+
+export function changed(server: Server, row: string, text: string): void {
+  server.nodes = server.nodes.map((node) =>
+    rowOf(node) === row ? { ...node, revision: String(Number(node.revision) + 1), text } : node
+  );
+}
+
+export function nodeChanged(server: Server, row: string): ApiError {
+  const node = server.nodes.find((each) => rowOf(each) === row);
+  return new ApiError(409, {
+    code: "NODE_CHANGED",
+    error: "The node changed.",
+    ...({ current_revision: node?.revision, node: `dispatch://${row}` } as object),
+  });
+}
+
+export async function stores(server: Server, request: WriteRequest): Promise<unknown> {
+  const body = request.body as {
+    readonly body?: string;
+    readonly question?: string;
+    readonly ops?: readonly Op[];
+  };
+  const route = /^\/api\/(?:v1\/comments|v2\/asks)\/([^/]+)$/u.exec(request.path);
+  if (request.method === "PATCH" && route !== null) {
+    const id = decodeURIComponent(route[1] ?? "");
+    const text = body.body ?? body.question ?? "";
+    server.nodes = server.nodes.map((node) => (node.id === id ? { ...node, text } : node));
+    return { id };
+  }
+  const ops = body.ops ?? [];
+  const nodeAt = (op: Op) => server.nodes.find((node) => `dispatch://${rowOf(node)}` === op.node);
+  for (const op of ops) {
+    const node = nodeAt(op);
+    if (node === undefined) throw new ApiError(404, { code: "NOT_FOUND", error: "No such node." });
+    if (op.revision !== undefined && op.revision !== node.revision) {
+      throw nodeChanged(server, rowOf(node));
+    }
+  }
+  const nodes = ops.map((op) => {
+    const node = nodeAt(op);
+    const revision = String(Number(node?.revision) + 1);
+    const state = op.op === "delete" ? "rejected" : op.op === "restore" ? "proposed" : node?.state;
+    server.nodes = server.nodes.map((each) =>
+      each === node
+        ? {
+            ...each,
+            revision,
+            ...(state === undefined ? {} : { state }),
+            ...(op.op === "text" ? { text: op.text ?? "" } : {}),
+          }
+        : each
+    );
+    return {
+      address: op.node,
+      revision,
+      state: op.op === "delete" ? "gone" : (state ?? "proposed"),
+    };
+  });
+  return { nodes };
+}
+
+const views: RenderResult[] = [];
+
+export async function withServer(body: (server: Server) => Promise<void>): Promise<void> {
+  const server: Server = { nodes: nodesWithMyQuestion(), reply: stores, sent: [] };
+  answerRequests(
+    ...READ_MARK_ANSWERS,
+    http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(server.nodes))),
+    http.get("/api/v1/asks/:id", ({ params }) => {
+      const read = askReadOf(sampleAsks(server.nodes), String(params.id));
+      return read === undefined
+        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
+        : Response.json(read);
+    })
+  );
+  const get = spyOn(api, "get").mockImplementation((async (path: string) => {
+    if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    await server.reads;
+    return conversationPage(server.nodes);
+  }) as never);
+  const send = spyOn(api, "send").mockImplementation(((
+    request: WriteRequest,
+    bounds: { readonly key: string; readonly login?: string }
+  ) => {
+    server.sent.push({ key: bounds.key, login: bounds.login, request });
+    return server.reply(server, request);
+  }) as never);
+  try {
+    await body(server);
+  } finally {
+    for (const view of views.splice(0)) view.unmount();
+    await act(() => Bun.sleep(0));
+    get.mockRestore();
+    send.mockRestore();
+  }
+}
+
+export function treeClient(login: string): QueryClient {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
+  return client;
+}
+
+export async function openTree(
+  login: string = READER.id,
+  client = treeClient(login),
+  shows: string = POST
+): Promise<Tree> {
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeymapProvider>
+        <ConversationTreeTab isClosed={false} issueKey={KEY} />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+  views.push(view);
+  const row = (id: string): HTMLElement => {
+    const found = view.container.querySelector<HTMLElement>(`[data-tree-row="${id}"]`);
+    if (found === null) throw new Error(`the tree draws no row ${id}`);
+    return found;
+  };
+  await waitFor(() => expect(row(shows)).toBeTruthy());
+  return { client, row, user: userEvent.setup(), view };
+}
+
+export function leavePage(tree: Tree): void {
+  views.splice(views.indexOf(tree.view), 1);
+  tree.view.unmount();
+}
+
+export function closeTab(tree: Tree, server: Server): void {
+  const entry = keptLinesEntry(READER.id, KEY);
+  const kept = window.localStorage.getItem(entry) ?? "[]";
+  const sent = server.sent.length;
+  server.reply = () => new Promise(() => undefined);
+  leavePage(tree);
+  resetTreeLineStores();
+  window.localStorage.setItem(entry, kept);
+  server.sent.splice(sent);
+}
+
+export function fieldOf(row: HTMLElement): HTMLTextAreaElement | null {
+  return within(row).queryByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+}
+
+export async function editRow(tree: Tree, id: string): Promise<HTMLTextAreaElement> {
+  const row = tree.row(id);
+  act(() => row.focus());
+  await waitFor(() => expect(row.getAttribute("aria-selected")).toBe("true"));
+  await tree.user.keyboard("e");
+  return waitFor(() => {
+    const field = fieldOf(tree.row(id));
+    if (field === null) throw new Error(`e opened no field in ${id}`);
+    return field;
+  });
+}
+
+export function noteOf(row: HTMLElement): string {
+  return row.querySelector("[data-tree-note]")?.textContent ?? "";
+}
+
+export const rest = (ms: number) => act(() => Bun.sleep(ms));
+
+export const keptWrites = () =>
+  Object.keys(window.sessionStorage).filter((name) => name.startsWith("dispatch.write:"));

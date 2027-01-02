@@ -46,7 +46,7 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".")
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the relay restart to read an interest row (the hold to withhold its reply)", held.Withheld())
 
 	locked := make(chan time.Time, 1)
@@ -119,7 +119,7 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 		if err := js.DeleteConsumer(bus.Stream, name); err != nil {
 			t.Errorf("delete the session's consumer under the confirm: %v", err)
 		}
-		held.Store(hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.SessionBucket + "."))
+		held.Store(hold.Hold("$JS.API.STREAM.MSG.GET.KV_" + bus.SessionBucket))
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -195,16 +195,17 @@ const refusalWindow = 4 * time.Second
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // the first registration must answer 200 within 2.5 s of the admit.
+//nolint:paralleltest // the first registration must answer 200 within 3.5 s of the admit.
 func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t *testing.T) {
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+	prompt := []bus.ConnectOption{bus.WithPromptReconnect()}
+	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, append(prompt, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener through the proxy: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := newSessionConsumerRigOn(t, client, proxy.URL())
+	rig := newSessionConsumerRigWithConnections(t, client, proxy.URL(), proxy.URL(), prompt, prompt)
 	const sessionID = "ses_refusal_window"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 
@@ -254,8 +255,8 @@ func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t
 		if took < 0 {
 			t.Fatalf("a registration answered 200 %s before the admit, inside the refusal window", -took)
 		}
-		if took > 2500*time.Millisecond {
-			t.Fatalf("the first registration answered 200 %s after the admit, want within one reconnect wait (1 s) and a registration's round trips (2.5 s)", took)
+		if took > 3500*time.Millisecond {
+			t.Fatalf("the first registration answered 200 %s after the admit, want within the longest reconnect wait (2 s) and a registration's round trips (3.5 s)", took)
 		}
 		return
 	}

@@ -3,32 +3,25 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// catalogFacts are what a schema dump does not show: the extensions' versions, the indexes that are
-// not valid or not ready, each sequence's state, and each table's indexes in the order of their
-// OIDs, the order the planner reads them in and breaks a tie of two plans' costs by.
 type catalogFacts struct {
-	extensions map[string]string
-	invalid    []string
-	sequences  map[string]string
-	indexes    map[string][]string
+	extensions    map[string]string
+	invalid       []string
+	sequences     map[string]string
+	settings      map[string]string
+	versionRights map[string]map[string]string
+	indexes       map[string][]string
 }
 
-// indexOrder is how compareCatalogs compares each table's indexes. Two databases a runner built
-// from empty build them in one order, so the history half compares that order (inOIDOrder). A
-// database a release migrated and this runner then moved forward builds a late lower-version
-// file's index after the indexes of higher files, and holds the right schema all the same, so the
-// upgrade half compares only which indexes each table has (asASet); the schema check compares
-// their definitions in both halves.
 type indexOrder bool
 
 const (
@@ -42,9 +35,9 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 		return catalogFacts{}, err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, indexes: map[string][]string{}}
-	pairs := func(query string, into map[string]string) error {
-		rows, err := conn.Query(ctx, query)
+	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, settings: map[string]string{}, versionRights: map[string]map[string]string{}, indexes: map[string][]string{}}
+	pairs := func(query string, into map[string]string, args ...any) error {
+		rows, err := conn.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -61,6 +54,33 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	if err := pairs("select extname, extversion from pg_extension", facts.extensions); err != nil {
 		return catalogFacts{}, fmt.Errorf("read the extensions: %w", err)
 	}
+	if err := pairs(`select case when s.setrole = 0 then 'every role' else pg_get_userbyid(s.setrole)::text end, s.setconfig::text
+		from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase where d.datname = current_database()`, facts.settings); err != nil {
+		return catalogFacts{}, fmt.Errorf("read the settings of the database's roles: %w", err)
+	}
+	for _, table := range runnerTables {
+		var stands bool
+		if err := conn.QueryRow(ctx, "select to_regclass('public.' || $1::text) is not null", table).Scan(&stands); err != nil {
+			return catalogFacts{}, fmt.Errorf("read whether %s stands: %w", table, err)
+		}
+		if !stands {
+			continue
+		}
+		rights := map[string]string{}
+		if err := pairs(`select $1::text || o.part || ' of ' || case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee)::text end,
+				string_agg(x.privilege_type || case when x.is_grantable then ' WITH GRANT OPTION' else '' end, ', ' order by x.privilege_type, x.is_grantable)
+			from (
+				select '' as part, coalesce(c.relacl, acldefault('r', c.relowner)) as acl from pg_class c where c.oid = to_regclass('public.' || $1::text)
+				union all
+				select '(' || quote_ident(a.attname) || ')', a.attacl from pg_attribute a
+					where a.attrelid = to_regclass('public.' || $1::text) and a.attnum > 0 and not a.attisdropped
+			) o cross join lateral aclexplode(o.acl) x
+			where o.part = '' or x.privilege_type <> 'SELECT' or x.is_grantable or pg_get_userbyid(x.grantee) <> 'dispatch_reader'
+			group by o.part, x.grantee`, rights, table); err != nil {
+			return catalogFacts{}, fmt.Errorf("read the rights on %s: %w", table, err)
+		}
+		facts.versionRights[table] = rights
+	}
 	rows, err := conn.Query(ctx, "select indexrelid::regclass::text from pg_index where not indisvalid or not indisready order by 1")
 	if err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes: %w", err)
@@ -70,8 +90,8 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	}
 	rows, err = conn.Query(ctx, `select i.indrelid::regclass::text, i.indexrelid::regclass::text
 		from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
-		where `+dbcompare.UserSchema("n.nspname")+` and i.indrelid <> 'public.schema_migrations'::regclass
-		order by i.indrelid, i.indexrelid`)
+		where `+userSchema("n.nspname")+` and not (n.nspname = 'public' and c.relname = any($1))
+		order by i.indrelid, i.indexrelid`, runnerTables)
 	if err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes' order: %w", err)
 	}
@@ -89,7 +109,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	sequences := map[string]string{}
 	if err := pairs(`select c.oid::regclass::text, quote_ident(n.nspname) || '.' || quote_ident(c.relname)
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where c.relkind = 'S' and `+dbcompare.UserSchema("n.nspname"), sequences); err != nil {
+		where c.relkind = 'S' and `+userSchema("n.nspname"), sequences); err != nil {
 		return catalogFacts{}, fmt.Errorf("read the sequences: %w", err)
 	}
 	for name, sql := range sequences {
@@ -103,7 +123,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	return facts, nil
 }
 
-func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order indexOrder) ([]finding, error) {
+func compareCatalogs(ctx context.Context, log io.Writer, aLabel, a, bLabel, b string, order indexOrder) ([]finding, error) {
 	fa, err := readCatalog(ctx, a)
 	if err != nil {
 		return nil, fmt.Errorf("read the catalog of %s: %w", aLabel, err)
@@ -131,6 +151,19 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order ind
 	}
 	differ("extensions", "extension", fa.extensions, fb.extensions)
 	differ("sequences", "sequence", fa.sequences, fb.sequences)
+	differ("settings", "the settings in the database of", fa.settings, fb.settings)
+	for _, table := range runnerTables {
+		x, y := fa.versionRights[table], fb.versionRights[table]
+		if x == nil {
+			_, _ = fmt.Fprintf(log, "version rights: %s has no %s, so its rights are not compared\n", aLabel, table)
+		}
+		if y == nil {
+			_, _ = fmt.Fprintf(log, "version rights: %s has no %s, so its rights are not compared\n", bLabel, table)
+		}
+		if x != nil && y != nil {
+			differ("version rights", "the rights on", x, y)
+		}
+	}
 	indexesOf, what := func(names []string) string { return strings.Join(names, ", ") }, "the indexes, in the order of their OIDs, of"
 	if order == asASet {
 		indexesOf, what = func(names []string) string { return strings.Join(slices.Sorted(slices.Values(names)), ", ") }, "the indexes of"
@@ -152,13 +185,6 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order ind
 	return findings, nil
 }
 
-// compareIndexUse finds each index of built, a database the baseline built, that has
-// pg_index.indcheckxmin while the same index of other, which the files migrated, has not: the
-// planner leaves such an index out of every plan while a transaction that holds a transaction ID
-// older than its pg_index row runs in any database of the server, so built would plan otherwise
-// than other on a busy server. An index gets it where its build meets a row a HOT update left
-// dead, in the build's own transaction or while a running transaction may still see it, as indexes
-// of a baseline whose UPDATE statements run before its indexes can.
 func compareIndexUse(ctx context.Context, builtLabel, built, otherLabel, other string) ([]finding, error) {
 	builtHeld, err := indexesHoldingXmin(ctx, built)
 	if err != nil {
@@ -177,8 +203,6 @@ func compareIndexUse(ctx context.Context, builtLabel, built, otherLabel, other s
 	return findings, nil
 }
 
-// indexesHoldingXmin is the name of each index of the database databaseURL names that has
-// pg_index.indcheckxmin, in name order.
 func indexesHoldingXmin(ctx context.Context, databaseURL string) ([]string, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {

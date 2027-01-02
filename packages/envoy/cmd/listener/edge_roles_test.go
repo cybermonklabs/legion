@@ -119,7 +119,7 @@ func TestARoleLaneOfAnotherProjectReachesNoHolderOfItsLegionRole(t *testing.T) {
 	requireFrames(t, receiveFrames(t, standIn, 1), own)
 
 	other := lane("PRIV", "lane-other")
-	if cfg.attemptCache.Seen(bus.MsgIDKey(other), holder) || cfg.dedupeCache.Seen(bus.MsgIDKey(other), holder) {
+	if ledgerAttempted(t, cfg, bus.MsgIDKey(other).String(), holder) || ledgerDelivered(t, cfg, bus.MsgIDKey(other).String(), holder) {
 		t.Fatalf("the role lane forwarded the message on %s to %s, the holder of INFRA's %s", other.Topic, holder, role)
 	}
 	after := lane("INFRA", "lane-after")
@@ -537,13 +537,14 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	recorder := httptest.NewRecorder()
 	record := &requestRecord{logger: rig.harness.config.logger, line: "listener publish", laneKey: "topic"}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-in-process")
-	sender := senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item)
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil)
+	sender := senderOf(request, item)
 	keep := false
 	arrived := time.Now()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		sendToRole(ctx, recorder, scope, nil, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, bus.Keep{})
+		sendToRole(ctx, recorder, request, scope, nil, record, rig.deps, item, sender, listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil, bus.Keep{}, "", nil)
 	}()
 	if movedTo == "" {
 		testwait.Next(t, "the send's third forward, which its third pass makes", forwarded, func(n int32) bool { return n == 3 })
@@ -641,7 +642,7 @@ func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 	cfg := wireTestRoleForwarder(t, rig.harness.config)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+infraRole, "edge-infra-role-"+id.New())
 	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
-	if cfg.attemptCache.Seen(bus.MsgIDKey(item), moved) || cfg.dedupeCache.Seen(bus.MsgIDKey(item), moved) {
+	if ledgerAttempted(t, cfg, bus.MsgIDKey(item).String(), moved) || ledgerDelivered(t, cfg, bus.MsgIDKey(item).String(), moved) {
 		t.Fatalf("the role lane forwarded INFRA's %s message to %s, a session whose token lists only PRIV", infraRole, moved)
 	}
 	sentinel, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
@@ -667,7 +668,7 @@ func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T)
 	cfg := wireTestRoleForwarder(t, rig.harness.config)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+infraRole, "edge-forwarded-before-"+id.New())
 	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
-	if !cfg.attemptCache.Seen(bus.MsgIDKey(item), sessionID) && !cfg.dedupeCache.Seen(bus.MsgIDKey(item), sessionID) {
+	if !ledgerAttempted(t, cfg, bus.MsgIDKey(item).String(), sessionID) && !ledgerDelivered(t, cfg, bus.MsgIDKey(item).String(), sessionID) {
 		t.Fatalf("UNKNOWN: the role lane forwarded INFRA's %s message to no session, so the row has no frame to see", infraRole)
 	}
 

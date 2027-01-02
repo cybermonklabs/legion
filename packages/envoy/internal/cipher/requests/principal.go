@@ -22,6 +22,8 @@ type SessionPrincipal struct {
 	Service string
 	// Projects are the Dispatch projects the enrollment named, sorted; empty for none.
 	Projects []string
+	// Kind, Issuer and Subject come from the enrollment whose key the session proved.
+	Kind, Issuer, Subject string
 }
 
 // Actor is the stored actor of a row the session itself writes: the request.created and grant.used
@@ -38,7 +40,7 @@ func sessionActor(enrollmentID string) string { return "session:" + enrollmentID
 func (m *Machine) principalOf(e enrollmentRow) SessionPrincipal {
 	return SessionPrincipal{
 		Enrollment: e.ID, Session: e.SessionID, Person: deref(m.operatorOf(e)), Service: m.serviceOf(e),
-		Projects: e.Projects,
+		Projects: e.Projects, Kind: e.Kind, Issuer: deref(e.Issuer), Subject: deref(e.Subject),
 	}
 }
 

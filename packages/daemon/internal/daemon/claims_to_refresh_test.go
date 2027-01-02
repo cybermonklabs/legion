@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -118,10 +117,7 @@ func projectOf(key string) string {
 
 func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
 	t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d; body %s", status, body)
-	}
+	body := d.stateBody()
 	var state map[string]json.RawMessage
 	if err := json.Unmarshal(body, &state); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
@@ -137,7 +133,7 @@ func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *sourc
 	}
 	return &source{
 		store: st, records: record.NewStore(), project: cfg.Project, projectToken: project,
-		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(),
+		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(), standalone: true,
 		deployment:      func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:         func() map[claim.Token]capabilities.Report { return nil },
 		noPluginInstall: func(c supervise.Claim) bool { return c.Role == claim.RoleReviewer },
@@ -188,13 +184,15 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		{issue: cfg.Project + "-9", role: claim.RoleReviewer, state: supervise.StateIdle},
 		{issue: cfg.Project + "-10", role: claim.RoleImplementer, state: supervise.StateIdle,
 			shape: func(c *supervise.Claim) { c.Session = "" }},
+		{issue: cfg.Project + "-11", role: claim.RoleImplementer, state: supervise.StateIdle,
+			shape: func(c *supervise.Claim) { c.Pending = nil }},
 	}
 
 	run := previousRun{}
 	want := 0
 	for _, seed := range seeds {
 		c := previousClaim(t, cfg, seed.issue, seed.issue, seed.role, seed.state)
-		c.PluginContract = stale
+		c.PluginContract, c.Pending = stale, owedTask(c.Token)
 		if seed.shape != nil {
 			seed.shape(&c)
 		}
@@ -268,7 +266,7 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateReady, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
-		PluginContract: 1, Locator: pluginTestLocator(token),
+		PluginContract: 1, Locator: pluginTestLocator(token), Pending: owedTask(token),
 	})
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))

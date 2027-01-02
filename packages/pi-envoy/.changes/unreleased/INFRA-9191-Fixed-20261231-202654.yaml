@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The start of a session no longer waits while the plugin reads a long journal and takes over
+  what an older plugin recorded in it. On a 325,000-entry session that held Oh My Pi's main
+  thread for about 8 s at the first start and 1.5 to 2 s at each later one, and Enter did
+  nothing meanwhile. The plugin now reads in 50 ms slices, and `session_start` and
+  `session_switch` return at the first slice. The takeover is written in parts of at most 200
+  records, and a start after a process that ended between parts finishes it with no message
+  lost or shown twice. Envoy tools called meanwhile wait for the read, for at most 30 s. The
+  hold came with 33.42.0.
+time: 2026-12-31T20:26:54Z
+custom:
+  Issue: INFRA-9191

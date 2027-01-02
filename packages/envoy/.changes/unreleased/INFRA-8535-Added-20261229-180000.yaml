@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The NATS auth service offers login level 2. From that level on, the auth service signs in no
+  client, but for the role service's own stores login, that can write the stores of the role
+  service: `envoy_role_leases`, `envoy_role_succession`, `envoy_role_groups` and
+  `envoy_role_outcomes`. During a writer hold, the held operator keeps the three keys of
+  `envoy_role_leases` that it writes.
+
+  A hub needs no new level for this release. Below `loginLevel` 2, an auth service of an older
+  release can still answer a sign-in without these denies, so a deployment that relies on them
+  sets its hub to level 2.
+time: 2026-12-29T18:00:00Z
+custom:
+  Issue: INFRA-8535

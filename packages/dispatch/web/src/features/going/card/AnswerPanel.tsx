@@ -3,9 +3,11 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SEARCH_FAILED,
   GOING_ERROR_SERVER_BUSY,
   GOING_ERROR_SERVER_RESTARTED,
 } from "@legion/contracts/going";
+import { Sign } from "@legion/design/forms";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
@@ -17,10 +19,12 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  pressClearanceAbove,
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
 import { MarkdownBody } from "../../refs/MarkdownBody";
+import { issueKeyPattern } from "../../refs/page-routes";
 import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
@@ -35,6 +39,7 @@ const FAILURE_WORDS: Readonly<Record<string, string>> = {
   [GOING_ERROR_ANSWER_FAILED]: MODEL_UNREACHABLE_WORDS,
   [GOING_ERROR_ANSWER_WITHDRAWN]: ANSWER_WITHDRAWN_WORDS,
   [GOING_ERROR_NO_MODEL_CONFIGURED]: NO_MODEL_WORDS,
+  [GOING_ERROR_SEARCH_FAILED]: "The search for this answer failed.",
   [GOING_ERROR_SERVER_BUSY]: "Dispatch was too busy to finish this answer. Ask again.",
   [GOING_ERROR_SERVER_RESTARTED]: "Dispatch restarted before this answer finished. Ask again.",
 };
@@ -59,10 +64,12 @@ function changedText(dropped: number): string {
     : `the answer changed: ${dropped} links, images or tags were dropped`;
 }
 
+const WRITTEN_KEY = new RegExp(`(?<![\\w-])(${issueKeyPattern})(?![\\w-])`, "u");
+
 function writesKey(text: string, key: string): boolean {
   return text
     .replace(/\\(.)/gu, "$1")
-    .split(/(?<![\w-])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![\w-])/u)
+    .split(WRITTEN_KEY)
     .some((part, index) => index % 2 === 1 && part === key);
 }
 
@@ -158,7 +165,7 @@ export function ShortAnswerPanel({
         </AnswerBody>
       </div>
       {actions ? (
-        <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
+        <div className={`flex justify-end gap-2 px-3 pt-1 pb-3 ${pressClearanceAbove}`}>
           {onStop === undefined ? null : (
             <Button
               data-testid="going-answer-stop"
@@ -229,7 +236,7 @@ function AnswerBody({
               className={`shrink-0 text-sm ${textMutedOnSurface}`}
               data-testid="going-answer-mark"
             >
-              ✦
+              <Sign sign="agent" />
             </span>
             <div
               className={`line-clamp-3 min-w-0 flex-1 ${stale ? textMutedOnSurface : textPrimaryOnSurface}`}

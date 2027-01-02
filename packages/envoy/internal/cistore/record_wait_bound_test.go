@@ -223,17 +223,29 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 
 	t.Run("DoneReading", func(t *testing.T) {
 		r := newBoundRig(t)
+		if _, err := r.writer.store.requestRead(t.Context(), ciHead); err != nil {
+			t.Fatalf("write the read request: %v", err)
+		}
+		requests, err := r.writer.ReadRequests(testnats.Context(t))
+		if err != nil || len(requests) != 1 {
+			t.Fatalf("list the read request: %+v (%v)", requests, err)
+		}
 		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
 		r.bound("DoneReading", held, func() error {
-			return r.writer.DoneReading(context.Background(), ciHead, 1)
+			return r.writer.DoneReading(context.Background(), requests[0])
 		})
 	})
 
 	t.Run("DoneVerifying", func(t *testing.T) {
 		r := newBoundRig(t)
+		revision, err := r.writer.store.requestVerify(t.Context(), ciHead, 1, "")
+		if err != nil {
+			t.Fatalf("write the verify request: %v", err)
+		}
+		request := listedRequest(t, r.writer, revision)
 		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
 		r.bound("DoneVerifying", held, func() error {
-			return r.writer.DoneVerifying(context.Background(), ciHead, 1)
+			return r.writer.DoneVerifying(context.Background(), request)
 		})
 	})
 
@@ -310,12 +322,12 @@ func (r *boundRig) store() *Store { return r.writer.store }
 func (r *boundRig) put(h head, edit func(st *State)) (State, uint64) {
 	r.t.Helper()
 	st := State{
-		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, RunsWhole: true,
 		Checks: map[string]Check{
 			"build": {Name: "build", CheckRunID: 801, URL: "https://example-host/runs/801", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
+			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z", LatestRuns: countedNoRuns},
 		},
 		Generation: 1,
 		Schema:     recordSchema,

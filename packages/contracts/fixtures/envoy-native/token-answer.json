@@ -523,6 +523,91 @@
       "name": "on_behalf_of before binding_generation",
       "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"on_behalf_of\":\"person:alex@example.com\",\"binding_generation\":0}",
       "refused": true
+    },
+    {
+      "name": "the member full",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":\"full\"}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
+      },
+      "sid": "ses_a",
+      "ctx": "a4ddc8af9b8a34f1fa002f5872c5800f359465ea5d02410a14c9f450b0c38c07"
+    },
+    {
+      "name": "the member limited",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":\"limited\"}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com",
+        "member": "limited"
+      },
+      "sid": "ses_a",
+      "ctx": "3e4db25bdce8c6d66f4a611b55460a52929c24f9041b756045ef3d3428de62bc"
+    },
+    {
+      "name": "the member full on behalf of a service",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"service:system:serviceaccount:example-ns:example-job\",\"member\":\"full\"}",
+      "decoded": {
+        "scope": "projects",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA", "LEGION"],
+        "binding_generation": 0,
+        "on_behalf_of": "service:system:serviceaccount:example-ns:example-job",
+        "member": "full"
+      },
+      "sid": "ses_a",
+      "ctx": "54e20f77adc9babb299ca2f065c976268099490f42eedcc909a07fbb13cdd8c7"
+    },
+    {
+      "name": "the member Full with an upper-case letter",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":\"Full\"}",
+      "refused": true
+    },
+    {
+      "name": "a person's kind at Dispatch as the member",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":\"restricted\"}",
+      "refused": true
+    },
+    {
+      "name": "an empty member",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":\"\"}",
+      "refused": true
+    },
+    {
+      "name": "a member written as null",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":null}",
+      "refused": true
+    },
+    {
+      "name": "a member written as true",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":true}",
+      "refused": true
+    },
+    {
+      "name": "the key Member with an upper-case M",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"Member\":\"full\"}",
+      "refused": true
+    },
+    {
+      "name": "member twice, limited and full",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":\"limited\",\"member\":\"full\"}",
+      "refused": true
+    },
+    {
+      "name": "member before on_behalf_of",
+      "answer": "{\"scope\":\"projects\",\"read_only\":false,\"approve_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"binding_generation\":0,\"member\":\"full\",\"on_behalf_of\":\"person:alex@example.com\"}",
+      "refused": true
     }
   ],
   "sign_in_answers": [
@@ -640,6 +725,31 @@
     {
       "name": "not JSON",
       "answer": "token-a",
+      "refused": true
+    },
+    {
+      "name": "the member full",
+      "answer": "{\"access_token\":\"token-a\",\"authority\":{\"scope\":\"person\",\"read_only\":false,\"approve_only\":false,\"projects\":[],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":\"full\"},\"expires_in\":300,\"token_type\":\"DPoP\"}",
+      "decoded": {
+        "scope": "person",
+        "read_only": false,
+        "approve_only": false,
+        "projects": [],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
+      },
+      "sid": "ses_a",
+      "ctx": "8b7eae627d9814920e0705e1397b4d38b7fa5c9ff7ac44d15222e52834995323"
+    },
+    {
+      "name": "the member Full with an upper-case letter",
+      "answer": "{\"access_token\":\"token-a\",\"authority\":{\"scope\":\"person\",\"read_only\":false,\"approve_only\":false,\"projects\":[],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":\"Full\"},\"expires_in\":300,\"token_type\":\"DPoP\"}",
+      "refused": true
+    },
+    {
+      "name": "member twice, limited and full",
+      "answer": "{\"access_token\":\"token-a\",\"authority\":{\"scope\":\"person\",\"read_only\":false,\"approve_only\":false,\"projects\":[],\"binding_generation\":0,\"on_behalf_of\":\"person:alex@example.com\",\"member\":\"limited\",\"member\":\"full\"},\"expires_in\":300,\"token_type\":\"DPoP\"}",
       "refused": true
     }
   ]

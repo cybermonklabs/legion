@@ -7,10 +7,11 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var planIssues = `with recursive held(key,title,status,parent,path,visible,closed,rank) as (
@@ -18,7 +19,7 @@ var planIssues = `with recursive held(key,title,status,parent,path,visible,close
 	from issues i where i.key=$1
 	union all
 	select i.key,i.title,i.status,case when h.visible then h.key else h.parent end,
-	       h.path||i.key,` + refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.ProjectClause("i.project_key", "$3") + `,
+	       h.path||i.key,` + VisibleIssue("i", "$2", "$3") + `,
 	       h.closed or i.closed_at is not null or i.status='done',(h.rank||i.rank||chr(1)||i.key||chr(1)) collate "C"
 	from held h join issues i on i.parent_key=h.key where not i.key=any(h.path)
 )
@@ -64,14 +65,29 @@ left join artifacts a on a.id=target.artifact_id
 left join issues i on i.key=a.issue_key
 where (link.kind='needs' and link.to_id=any($1)) or
 	(link.kind='serves' and target.type='requirement' and ` + refs.VisibleKind("block", "target.node_id", "$4") + ` and ` +
-	visibleDocumentWith("a", "$4", "$5") + ` and ` + refs.VisibleKind("issue", "i.key", "$4") + ` and ` + access.ProjectClause("i.project_key", "$5") + `)
+	visibleDocumentWith("a", "$4", "$5") + ` and ` + VisibleIssue("i", "$4", "$5") + `)
 order by source.id,link.kind,link.to_id`
+
+// planNeedRows reads the stored qualified plan needs of the Plan's issues ($1) into other issues
+// (workflowstore.QualifiedNeedsOfStatement), each target an issue the reader may see ($2, $3), as a
+// blocked_by target must be. A target outside the read's issues still answers, as a serves pointer
+// names a requirement outside them.
+var planNeedRows = `select e.waiter,e.task,e.target,e.reference
+from (` + workflowstore.QualifiedNeedsOfStatement + `) e
+join issues i on i.key=e.target
+where ` + VisibleIssue("i", "$2", "$3") + `
+order by e.waiter collate "C",e.target collate "C",e.task collate "C",e.reference collate "C"`
+
+// PlanNeedsKind is the kind of the tuple from a waiting task, or its issue where the Plan holds
+// no row of the task, to the issue a stored qualified plan need of its selected plan names.
+const PlanNeedsKind = "plan_needs"
 
 type planIssue struct {
 	key, title, status, parent string
 	closed                     bool
 	tasks                      []string
 	needs                      []string
+	planNeeds                  []displaymodel.IssueTreeTuple
 }
 
 type planBlock struct {
@@ -129,11 +145,16 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		return Plan{}, err
 	}
 	rows.Close()
+	edges, err := s.planNeeds(ctx, keys)
+	if err != nil {
+		return Plan{}, err
+	}
 	documents, versions, err := s.planDocuments(ctx, keys)
 	if err != nil {
 		return Plan{}, err
 	}
 	if len(documents) == 0 {
+		attachPlanNeeds(edges, issues, nil)
 		return projectPlan(keys, issues, nil), nil
 	}
 	rows, err = s.q.Query(ctx, planBlocks, documents, versions, s.actor)
@@ -156,7 +177,7 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		if position == nil {
 			return Plan{}, ErrDocumentOrderOwed
 		}
-		document.Position = *position
+		document.Position, document.TextVersion = *position, document.Version
 		n.Document, n.Kind, n.Role, n.MadeAt = document, "block", "query", madeAt
 		n.Parent = &displaymodel.IssueTreeParent{ID: n.Issue, Kind: "issue", Supertag: "issue", FirstLine: issues[n.Issue].title}
 		n.Author = []model.Actor{}
@@ -175,7 +196,7 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		}
 		n.Attributes = map[string]string{}
 		for key, value := range stored {
-			if key == "text" || key == "rank" {
+			if key == "text" || key == "rank" || key == graphstore.AttributePlace {
 				continue
 			}
 			var text string
@@ -209,7 +230,43 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 	if err := rows.Err(); err != nil {
 		return Plan{}, err
 	}
+	attachPlanNeeds(edges, issues, blocks)
 	return projectPlan(keys, issues, blocks), nil
+}
+
+func (s *StoreSource) planNeeds(ctx context.Context, keys []string) ([]workflowstore.QualifiedNeedEdge, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := s.q.Query(ctx, planNeedRows, keys, s.actor, s.viewer)
+	if err != nil {
+		return nil, fmt.Errorf("read Plan qualified needs: %w", err)
+	}
+	return workflowstore.ScanQualifiedNeedEdges(rows)
+}
+
+// attachPlanNeeds puts each stored qualified plan need on the Plan row of its waiting task, the
+// task block of the waiter whose block id is the task's key, else on the waiter's issue row.
+func attachPlanNeeds(edges []workflowstore.QualifiedNeedEdge, issues map[string]*planIssue, blocks map[string]*planBlock) {
+	for _, edge := range edges {
+		waiter := issues[edge.Waiter]
+		if waiter == nil {
+			continue
+		}
+		link := displaymodel.IssueTreeTuple{Kind: PlanNeedsKind, From: displaymodel.IssueTreeEnd{Kind: "issue", ID: edge.Waiter},
+			To: displaymodel.IssueTreeEnd{Kind: "issue", ID: edge.Target}}
+		task := slices.IndexFunc(waiter.tasks, func(id string) bool {
+			b := blocks[id]
+			return b.node.Supertag == "plan_task" && b.node.BlockID == edge.Task
+		})
+		if task < 0 {
+			waiter.planNeeds = append(waiter.planNeeds, link)
+			continue
+		}
+		b := blocks[waiter.tasks[task]]
+		link.From = displaymodel.IssueTreeEnd{Kind: "block", ID: b.node.ID}
+		b.pointers = append(b.pointers, link)
+	}
 }
 
 type planVertex struct {
@@ -332,6 +389,9 @@ func projectPlan(keys []string, issues map[string]*planIssue, blocks map[string]
 		}
 		index[key] = len(projected.Nodes)
 		projected.Nodes = append(projected.Nodes, n)
+		if len(i.planNeeds) > 0 {
+			projected.Pointers[key] = i.planNeeds
+		}
 	}
 	emitBlock := func(id string) {
 		b := blocks[id]
@@ -384,6 +444,31 @@ func projectPlan(keys []string, issues map[string]*planIssue, blocks map[string]
 		}
 	}
 	return projected
+}
+
+var planIndexOwed = `with behind as materialized (
+	select distinct a.id,a.issue_key,a.slug,true as named
+	from document_blocks task
+	join block_refs r on r.artifact_id=task.artifact_id and r.block_id=task.block_id and r.kind='serves' and r.to_kind='block'
+	join artifacts a on a.ref_key=split_part(r.to_id,'#',1) and a.kind='doc'
+	join issues i on i.key=a.issue_key
+	where task.node_id=any($1) and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + VisibleIssue("i", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
+)
+select ` + refs.IndexOwed("behind")
+
+// PlanIndexOwed names the documents that a task of nodes serves a block of and whose newest version
+// the block index does not hold yet: a requirement that is new there is missing from the task's links.
+func (s *StoreSource) PlanIndexOwed(ctx context.Context, nodes []displaymodel.IssueTreeNode) (*displaymodel.IndexOwed, error) {
+	var tasks []string
+	for _, node := range nodes {
+		if node.Kind == "block" {
+			tasks = append(tasks, node.ID)
+		}
+	}
+	if len(tasks) == 0 {
+		return nil, nil
+	}
+	return s.indexOwed(ctx, planIndexOwed, tasks, s.actor, s.viewer)
 }
 
 func (s *StoreSource) PlanWords(ctx context.Context, nodes []displaymodel.IssueTreeNode) error {

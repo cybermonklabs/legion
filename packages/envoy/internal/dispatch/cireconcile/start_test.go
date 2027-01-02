@@ -11,10 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,7 +50,7 @@ func (c pacedPassClock) Sleep(ctx context.Context, d time.Duration) error {
 
 // wantRunCompleted fails the test unless state, the record of the head what names, holds ci-ok
 // completed with success.
-func wantRunCompleted(t *testing.T, state *cistore.State, what string) {
+func wantRunCompleted(t *testing.T, state *cirecord.State, what string) {
 	t.Helper()
 	if state == nil {
 		t.Errorf("%s has no CI record", what)
@@ -62,7 +63,7 @@ func wantRunCompleted(t *testing.T, state *cistore.State, what string) {
 // record st, which holds the run runningRunID in progress or none at all, and makes GitHub list
 // that run completed with success: a head whose record lacks the end of a run GitHub ran, which
 // only a read of the head writes.
-func (h *harness) staleHead(pull fakePull, eventAt time.Time, st cistore.State) {
+func (h *harness) staleHead(pull fakePull, eventAt time.Time, st cirecord.State) {
 	h.t.Helper()
 	h.seedHead(gitHubRepository, pull.number, pull.sha, "open", eventAt)
 	h.putRecordAt(gitHubOwner, gitHubName, pull, st)
@@ -541,9 +542,9 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 // settlerReader is a reader of the harness's CI bucket opened as the check states settler's is
 // (cmd/dispatch's ciRecordReaders): it folds every key of a head under any case of its
 // repository's name.
-func (h *harness) settlerReader() *cistore.Reader {
+func (h *harness) settlerReader() *cirecord.Reader {
 	h.t.Helper()
-	reader, err := cistore.OpenReader(h.bus.Connection(), h.bus.JS(), cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)))
+	reader, err := cirecord.OpenReader(h.t.Context(), h.bus.Connection(), h.bus.JS(), cirecord.WithSettlerLookup(), cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)))
 	if err != nil {
 		h.t.Fatalf("open a settler's reader of the CI bucket: %v", err)
 	}
@@ -552,7 +553,7 @@ func (h *harness) settlerReader() *cistore.Reader {
 
 // wantFoldedRun fails the test unless reader, asked under the harness's repository, folds ci-ok of
 // pull's head to run runningRunID in status with conclusion.
-func wantFoldedRun(t *testing.T, h *harness, reader *cistore.Reader, pull fakePull, status, conclusion, when string) {
+func wantFoldedRun(t *testing.T, h *harness, reader *cirecord.Reader, pull fakePull, status, conclusion, when string) {
 	t.Helper()
 	st, held, err := reader.Head(h.ctx, gitHubOwner, gitHubName, strconv.FormatInt(pull.number, 10), pull.sha)
 	if check := st.Checks["ci-ok"]; err != nil || !held || check.CheckRunID != runningRunID || check.Status != status || check.Conclusion != conclusion {
@@ -676,7 +677,7 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 			h.pacedBound()
 			paced := h.bound.Now()
 			h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(paced)) }
-			h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateLimitClock(h.bound))
+			h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapptest.WithRateLimitClock(h.bound))
 			h.github.atGraphQL(func() { h.bound.Advance(row.took) })
 			if row.status != 0 {
 				h.github.answerStatus(graphQLPath, row.status)

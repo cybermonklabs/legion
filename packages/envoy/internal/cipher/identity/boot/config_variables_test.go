@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/identity/oidcissuer"
 )
 
 const (
@@ -42,6 +43,10 @@ const (
 	varNATSK8sAud    = "envoy-nats"
 	varNATSGoogleAud = "envoy-nats-google"
 	varRegisterAud   = "example-registration"
+	varOIDCIssuer    = "https://actors.example"
+	varOIDCAudience  = "https://cipher.example"
+	varOIDCIssuers   = "actors=" + varOIDCIssuer + "=" + varOIDCAudience + "=/actor.example/space=/actor.example/uid"
+	varOIDCAccount   = "oidc:actors:team-a"
 )
 
 func baseEnv(t *testing.T) map[string]string {
@@ -441,6 +446,46 @@ func TestEachProviderLoadsItsVariables(t *testing.T) {
 			badWithoutNATS: true,
 			bad:            map[string]string{"BROKER_NATS_GOOGLE_AUDIENCE": varNATSGoogleAud},
 			names:          []string{"BROKER_NATS", "BROKER_NATS_URLS"},
+		},
+		{
+			variable: "BROKER_OIDC_ISSUERS",
+			good:     map[string]string{"BROKER_OIDC_ISSUERS": varOIDCIssuers},
+			read: func(t *testing.T, cfg config.Config) {
+				issuers, _ := boot.ConfigOf[oidcissuer.Config](cfg.Identity, oidcissuer.Kind)
+				if len(issuers.Issuers) != 1 || issuers.Issuers[0].Name != "actors" || issuers.Issuers[0].URL != varOIDCIssuer || issuers.Issuers[0].Audience != varOIDCAudience {
+					t.Errorf("the oidc provider's issuers = %+v, want the one issuer actors", issuers.Issuers)
+				}
+			},
+			bad:   map[string]string{"BROKER_OIDC_ISSUERS": "actors=" + varOIDCIssuer},
+			names: []string{"BROKER_OIDC_ISSUERS"},
+		},
+		{
+			variable: "BROKER_OIDC_ACCOUNTS",
+			good:     map[string]string{"BROKER_OIDC_ISSUERS": varOIDCIssuers, "BROKER_OIDC_ACCOUNTS": varOIDCAccount + "=" + varProject + "=" + varPerson},
+			read: func(t *testing.T, cfg config.Config) {
+				issuers, _ := boot.ConfigOf[oidcissuer.Config](cfg.Identity, oidcissuer.Kind)
+				if len(issuers.Accounts) != 1 || issuers.Accounts[0].Account != varOIDCAccount || issuers.Accounts[0].Person != varPerson || issuers.Accounts[0].Project != varProject {
+					t.Errorf("the oidc provider's accounts = %+v, want the one entry of %s", issuers.Accounts, varOIDCAccount)
+				}
+			},
+			bad:   map[string]string{"BROKER_OIDC_ACCOUNTS": varOIDCAccount + "=" + varProject + "=" + varPerson},
+			names: []string{"BROKER_OIDC_ACCOUNTS", "BROKER_OIDC_ISSUERS"},
+		},
+		{
+			variable: "BROKER_POD_REGISTRARS",
+			good: cluster(map[string]string{
+				"BROKER_OIDC_ISSUERS": varOIDCIssuers, "BROKER_OIDC_ACCOUNTS": varOIDCAccount + "=" + varProject + "=" + varPerson,
+				"BROKER_POD_REGISTRARS": varAccount + "=" + varOIDCAccount + " " + varAccount + "=" + varJobAccount,
+			}),
+			read: func(t *testing.T, cfg config.Config) {
+				if !cfg.PodRegistrars.Lists(varAccount, varOIDCAccount) || !cfg.PodRegistrars.Lists(varAccount, varJobAccount) {
+					t.Errorf("the registrars = %v, want %s listed for the oidc account %s and the pod account %s", cfg.PodRegistrars, varAccount, varOIDCAccount, varJobAccount)
+				}
+			},
+			bad: cluster(map[string]string{
+				"BROKER_OIDC_ISSUERS": varOIDCIssuers, "BROKER_POD_REGISTRARS": varOIDCAccount + "=" + varOIDCAccount,
+			}),
+			names: []string{"BROKER_POD_REGISTRARS"},
 		},
 	} {
 		t.Run(c.variable, func(t *testing.T) {
@@ -1096,6 +1141,33 @@ func TestEveryRefusalPathOfAnAccountSettingNamesItsSettings(t *testing.T) {
 			env:   cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:worker=system:serviceaccount:example-ns:other"}),
 			nats:  false,
 			names: []string{"BROKER_POD_OPERATORS", "BROKER_SESSION_ACCOUNT_PAIRS"},
+		},
+		{
+			path: "BROKER_POD_REGISTRARS/oidc-account-no-entry",
+			env: cluster(map[string]string{
+				"BROKER_OIDC_ISSUERS": varOIDCIssuers, "BROKER_OIDC_ACCOUNTS": varOIDCAccount + "=" + varProject + "=" + varPerson,
+				"BROKER_POD_REGISTRARS": varAccount + "=oidc:actors:team-z",
+			}),
+			nats:  false,
+			names: []string{"BROKER_POD_REGISTRARS", "BROKER_OIDC_ACCOUNTS"},
+		},
+		{
+			path: "BROKER_POD_REGISTRARS/oidc-issuer-not-listed",
+			env: cluster(map[string]string{
+				"BROKER_OIDC_ISSUERS": varOIDCIssuers, "BROKER_OIDC_ACCOUNTS": varOIDCAccount + "=" + varProject + "=" + varPerson,
+				"BROKER_POD_REGISTRARS": varAccount + "=oidc:workers:team-a",
+			}),
+			nats:  false,
+			names: []string{"BROKER_POD_REGISTRARS", "BROKER_OIDC_ISSUERS"},
+		},
+		{
+			path: "BROKER_POD_REGISTRARS/oidc-account-of-no-form",
+			env: cluster(map[string]string{
+				"BROKER_OIDC_ISSUERS": varOIDCIssuers, "BROKER_OIDC_ACCOUNTS": varOIDCAccount + "=" + varProject + "=" + varPerson,
+				"BROKER_POD_REGISTRARS": varAccount + "=oidc:actors",
+			}),
+			nats:  false,
+			names: []string{"BROKER_POD_REGISTRARS"},
 		},
 	} {
 		t.Run(c.path, func(t *testing.T) {

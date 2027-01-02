@@ -6,22 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
-	"sync"
-	"weak"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
-
-var fixtureConns sync.Map
-
-func CreateCopiedBucketsOn(conn *nats.Conn) {
-	key := weak.Make(conn)
-	if _, marked := fixtureConns.LoadOrStore(key, struct{}{}); !marked {
-		runtime.AddCleanup(conn, func(key weak.Pointer[nats.Conn]) { fixtureConns.Delete(key) }, key)
-	}
-}
 
 var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
 
@@ -50,9 +40,10 @@ func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.Jet
 func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
 	config, ok := CopiedBucketConfig(bucket, replicas)
 	if !ok {
-		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
+		return KeyValue{}, fmt.Errorf("bucket %q is outside the operator-managed set", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, clientOwning(conn), conn, js, &config, mode)
+	owner := clientOwning(conn)
+	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, mode)
 }
 
 func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {
@@ -79,7 +70,12 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		if err != nil {
 			return jetstream.StreamConfig{}, namedOn(ctx, conn, err)
 		}
-		return servedStreamConfig(answer.Data)
+		config, err := servedStreamConfig(answer.Data)
+		eventline.APIError("ServedStreamConfig", "STREAM.INFO", err)
+		if err != nil {
+			return jetstream.StreamConfig{}, err
+		}
+		return config, RefuseOtherStream(stream, config.Name)
 	})
 }
 
