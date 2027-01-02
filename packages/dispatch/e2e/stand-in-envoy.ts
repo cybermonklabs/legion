@@ -26,6 +26,7 @@ export interface NativeFollower {
 export interface StandInEnvoy {
   follow(follower: NativeFollower): Promise<void>;
   loseOneList(): void;
+  silenceOneSlice(): void;
   stop(): Promise<void>;
 }
 
@@ -43,6 +44,7 @@ export async function startStandInEnvoy(busUrl: string): Promise<StandInEnvoy> {
   const presence = await new Kvm(connection).create(ENVOY_PRESENCE_BUCKET);
   const followers: NativeFollower[] = [];
   let inDoubt = false;
+  let silent = false;
 
   const answer = (endpoint: DispatchEndpoint, fields: Readonly<Record<string, unknown>>) => {
     connection.subscribe(`${dispatchEndpointPrefix(endpoint)}*`, {
@@ -66,6 +68,7 @@ export async function startStandInEnvoy(busUrl: string): Promise<StandInEnvoy> {
         }))
         .filter(({ topics }) => topics.length > 0);
       for (let slice = 0; slice < FANOUT_SLICES; slice += 1) {
+        if (silent && slice === sliceInDoubt) continue;
         message.respond(
           encodeFanoutAnswer({
             v: FANOUT_QUESTION_VERSION,
@@ -107,6 +110,9 @@ export async function startStandInEnvoy(busUrl: string): Promise<StandInEnvoy> {
     },
     loseOneList: () => {
       inDoubt = true;
+    },
+    silenceOneSlice: () => {
+      silent = true;
     },
     stop: () => connection.close(),
   };
