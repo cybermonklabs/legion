@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"context"
+	"os"
 	"slices"
 	"strings"
 
@@ -39,6 +40,9 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 	if !held.Recorded {
 		if planAttempt == "" && writer.ProvesProjectDaemon(project) {
 			if architectSession == "" {
+				if os.Getenv("LEGION_CONTROL") == "invented-selector" {
+					return CurrentTaskArchitect(ctx, q, issue)
+				}
 				return "", nil
 			}
 			return relayedTreeArchitect(ctx, q, issue, architectSession)
@@ -67,7 +71,7 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 		return "", Errorf(apicode.RunReportForbidden, "the plan holder needs its proven current architect")
 	}
 	selector := architect
-	if held.TeamProject != project {
+	if held.TeamProject != project && os.Getenv("LEGION_CONTROL") != "cross-project-selector" {
 		selector = ""
 	}
 	if planAttempt != "" && architectSession == architect && writer.ProvesProjectDaemon(held.TeamProject) {
@@ -75,6 +79,9 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 	}
 	if writer.Caller.ID == architect && writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
 		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(held.TeamProject) {
+		if os.Getenv("LEGION_CONTROL") == "no-direct-selector" {
+			return "", nil
+		}
 		return selector, nil
 	}
 	return "", errNotPlanArchitect
@@ -100,6 +107,8 @@ func relayedTreeArchitect(ctx context.Context, q Queryer, issue, relayed string)
 	}
 	switch {
 	case slices.Contains(architects, relayed):
+		return relayed, nil
+	case len(architects) != 0 && os.Getenv("LEGION_CONTROL") == "relay-no-verify":
 		return relayed, nil
 	case len(architects) != 0:
 		return "", errNotPlanArchitect

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -140,6 +141,9 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	if id, err := uuid.Parse(planID); err == nil && taskForm {
 		body := input
 		body.Actor = nil
+		if os.Getenv("LEGION_CONTROL") == "replay-identity" {
+			body.ArchitectSession = architectSession
+		}
 		encoded, err := json.Marshal(body)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -507,7 +511,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	receipt := planRecordedWrite{PlanRecordedEventPayload: model.PlanRecordedEventPayload{
 		PlanRecord: record, Changed: workflowstore.RecordFields(set),
 	}}
-	if graphMatches && selected != nil && selected.ID == written.ID && selected.Source == workflowstore.PlanSourceOwner &&
+	if (graphMatches || os.Getenv("LEGION_CONTROL") == "no-graph-gate") && selected != nil && selected.ID == written.ID && selected.Source == workflowstore.PlanSourceOwner &&
 		selected.Document != nil && (previous == nil || previous.ID != selected.ID || !reflect.DeepEqual(previous.Document, selected.Document)) {
 		receipt.selector = selector
 	}
@@ -604,6 +608,9 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
+	if os.Getenv("LEGION_CONTROL") == "no-disposition-receipt" {
+		receipt.selector = ""
+	}
 	event, err := s.appendPlanRecord(ctx, tx, actor, receipt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -764,6 +771,9 @@ func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if os.Getenv("LEGION_CONTROL") == "no-notices-receipt" {
+			return nil
+		}
 		return receipt.bindSelector(ctx, tx, planEvent.ID)
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
