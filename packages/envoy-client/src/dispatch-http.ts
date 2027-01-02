@@ -829,6 +829,9 @@ function asOfRefusalWords(
   filledThrough: string | null
 ): string | undefined {
   const said = `Dispatch said: ${refusal.message}`;
+  if (queryKeyUnknown(refusal, "as_of")) {
+    return `${route} gives no answer as of ${cut}: this Dispatch server does not answer that address at a past time yet, and a later release of it does. Nothing was read from it. ${said}`;
+  }
   switch (refusal.code) {
     case DISPATCH_AS_OF_NOT_SERVED:
       return `${route} gives no answer as of ${cut}: it holds no history, or it cannot read one of its parameters at a past time. ${said}`;

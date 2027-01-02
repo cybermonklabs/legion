@@ -8,6 +8,8 @@ body: |-
     was `NOT_FOUND: issue not found`. The command exits 1 as before.
   - For an issue with 200 or more checks at that time, the command exits 1 and says so if it sees in each of
     three readings that the number or the order of the checks changed between two pages.
+  - A Dispatch server of an earlier release does not take a past time at this address. The command then
+    prints no check, says that a later release of the server does, and exits 1.
 
   The help of `--as-of` says which version of the Verification document gives the checks.
 time: 2027-01-02T11:00:00Z
