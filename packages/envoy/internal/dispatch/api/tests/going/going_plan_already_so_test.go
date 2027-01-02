@@ -29,19 +29,24 @@ func TestAWriteThatFindsItsChangeAlreadyMadeIsMadeWithNoChangeAndNoUndo(t *testi
 		name   string
 		change func(t *testing.T, issue string) agentwire.PlanChange
 		undo   string
+		then   func(t *testing.T, issue string) agentwire.PlanChange
 	}{
 		{"a_kept_title", func(t *testing.T, issue string) agentwire.PlanChange {
 			return apitest.E4Rename(t, issue, "Ferry timetable for May")
-		}, "title"},
-		{"a_state_call", func(t *testing.T, issue string) agentwire.PlanChange {
-			return apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/state", map[string]any{"state": "in_progress", "reason": "The crew started on it."})
-		}, ""},
+		}, "title", nil},
+		{"a_state_call", startState, "", nil},
+		{"a_kept_status_then_a_state_call", startStatus, "", startState},
+		{"a_state_call_then_a_kept_status", startState, "", startStatus},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-			path, _ := w.Propose(t, "make the same change twice", tc.change(t, issue), tc.change(t, issue))
+			then := tc.change
+			if tc.then != nil {
+				then = tc.then
+			}
+			path, _ := w.Propose(t, "make the same change twice", tc.change(t, issue), then(t, issue))
 			ticks := []apitest.CommandTick{{Row: 0, Tick: true}, {Row: 1, Tick: true}}
 			apitest.RequireCommandStatus(t, "approve the plan", w.Review(t, path, w.ReadPlan(t, path), ticks...), http.StatusOK)
 			w.PlannerCarriesOut(t, time.Hour)
@@ -80,4 +85,12 @@ func TestAWriteThatFindsItsChangeAlreadyMadeIsMadeWithNoChangeAndNoUndo(t *testi
 			}
 		})
 	}
+}
+
+func startState(t *testing.T, issue string) agentwire.PlanChange {
+	return apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/state", map[string]any{"state": "in_progress", "reason": "The crew started on it."})
+}
+
+func startStatus(t *testing.T, issue string) agentwire.PlanChange {
+	return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "in_progress"})
 }

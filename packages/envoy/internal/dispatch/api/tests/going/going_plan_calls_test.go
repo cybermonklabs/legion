@@ -320,7 +320,9 @@ func TestAnUndoWhoseFirstAnswerWasNotKeptIsWhatThatAnswersStatusSays(t *testing.
 				if tc.reversed {
 					routes.ServeHTTP(httptest.NewRecorder(), r)
 				}
-				apirefusal.WriteAt(out, r, core.RequestRefusalForm(r), apicode.AnswerNotKept, tc.status, refused)
+				ctx, forget := apitest.UnrecordedRoutePolicyViolations(r.Context())
+				defer forget()
+				apirefusal.WriteAt(out, r.WithContext(ctx), core.RequestRefusalForm(r), apicode.AnswerNotKept, tc.status, refused)
 			})
 			testserver.GoingWritesOf(c.W.Server).Put(notKept)
 			field, left := c.Undo(t).Fields[0], c.Comments(t, words)
