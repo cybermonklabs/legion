@@ -1597,6 +1597,14 @@ class GoTextTest(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertEqual(want, self.named_paths(source))
 
+    def test_a_join_with_space_or_a_comment_at_its_dot_names_its_path(self):
+        # Reviewer19718's n-a of round 4: gofmt never writes these forms, but go compiles them.
+        for form, source in (("space around the dot", 'x := filepath . Join("..", "contracts", "f.json")'),
+                             ("a comment and a line break after the dot", 'x := filepath./* c */\n\tJoin("..", "contracts", "f.json")'),
+                             ("control: gofmt's form", 'x := filepath.Join("..", "contracts", "f.json")')):
+            with self.subTest(form=form):
+                self.assertIn("../contracts/f.json", rollback.named_paths(source))
+
 
 class ReplayClosureTest(unittest.TestCase):
     """plan selects the template replay by the Go closure of what the replay builds. The expected

@@ -171,9 +171,10 @@ JSON_SPACE = re.compile(r"\s*")
 GO_GAP = r"(?:\s|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*"
 # In Go source: a comment, a rune literal, or a string literal (group 1); or the start of a call of a function
 # named Join (group 2), such as filepath.Join, also with a comment before its ( (Reviewer19718's n2 of round
-# 3). Comments and rune literals are matched only to skip them.
+# 3) or space around its dot (Reviewer19718's n-a of round 4). Comments and rune literals are matched only to
+# skip them.
 GO_STRING = r"""(`[^`]*`|"(?:[^"\\\n]|\\.)*")"""
-GO_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|""" + GO_STRING + r"|(\.Join" + GO_GAP + r"\()", re.S)
+GO_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|""" + GO_STRING + r"|(\." + GO_GAP + "Join" + GO_GAP + r"\()", re.S)
 # One argument of such a call that is a string literal alone, and the comma or parenthesis after it.
 JOIN_ARGUMENT = re.compile(GO_GAP + GO_STRING + GO_GAP + "([,)])", re.S)
 GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\'"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))""")
