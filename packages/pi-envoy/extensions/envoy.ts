@@ -12206,11 +12206,12 @@ function installSessionLifecycle(
     const began = registrations.sent();
     let failedAtRegistration = false;
     try {
-      const completed = await registrationState.passes.run((handle) => {
+      const completed = await registrationState.passes.run(async (handle) => {
         handle.onStartReleased(released);
-        return reconcileNow(context, {}, handle);
+        await reconcileNow(context, {}, handle);
+        return true;
       });
-      if (completed !== undefined || registrations.acceptedAfter(began)) return;
+      if (completed === true || registrations.acceptedAfter(began)) return;
       failedAtRegistration = true;
     } catch (error) {
       if (vars.shuttingDown || registrations.visit().session !== session) return;
@@ -12240,11 +12241,16 @@ function installSessionLifecycle(
         }
         attempting = true;
         void registrationState.passes
-          .run((handle) =>
-            reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
-          )
+          .run(async (handle) => {
+            await reconcileNow(
+              context,
+              failedAtRegistration ? { registeredSince: began } : {},
+              handle
+            );
+            return true;
+          })
           .then((completed) => {
-            if (failedAtRegistration ? accepted() : completed !== undefined) {
+            if (failedAtRegistration ? accepted() : completed === true) {
               registered();
             }
           })
