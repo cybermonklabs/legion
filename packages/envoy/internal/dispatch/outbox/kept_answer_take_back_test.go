@@ -108,7 +108,10 @@ func requireKeptAnswerTakeBack(t *testing.T, late bool) {
 		}
 	}
 	claim := func(session string) {
-		post("/v1/interests/subscribe", listenerwire.SubscribeRequest{SessionID: session, SelfSubscribed: true, Topics: []string{}})
+		post("/v1/interests/subscribe", listenerwire.SubscribeRequest{
+			SessionID: session, SelfSubscribed: true, Topics: []string{},
+			Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "kept-answer-test"},
+		})
 		post("/v1/roles/set", listenerwire.RoleSetRequest{SessionID: session, Role: role})
 	}
 	claim(former)
