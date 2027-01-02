@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "report",
     srcs = [
+        "agent_task.go",
         "report.go",
         "run_writes.go",
         "task_workflow.go",
