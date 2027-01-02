@@ -216,7 +216,7 @@ func (s *Server) goingTokenCaller(ctx context.Context, q core.Queryer, grant cor
 		return core.ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenExpired}
 	}
 	person := model.Actor{Kind: "user", ID: grant.Login, Credential: core.PersonalTokenCredential(token), Proven: true}
-	return GoingBarCaller(person, true, run), nil
+	return GoingBarCaller(person, false, run), nil
 }
 
 func GoingBarCaller(actor model.Actor, human bool, run string) core.ResolvedCaller {
