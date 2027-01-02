@@ -7399,11 +7399,13 @@ grep -qE -- "delete jobs -l dispatch-loadtest/run=$run .*--cascade=foreground" "
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-size
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-cpu 16 --runner-memory 32Gi --runner-compute-class dispatch-scratch-db \
-  --listener-cpu 7 --listener-memory 13Gi
+  --dispatch-compute-class Balanced --listener-cpu 7 --listener-memory 13Gi
 ((RC == 0)) || fail "up with a sized runner exited $RC: $(cat "$tmp/out")"
 { [ "$(grep -cxE ' +cpu: "16"' "$fake/created.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 32Gi' "$fake/created.yaml")" = 2 ] &&
   grep -qxE ' +cloud.google.com/compute-class: "dispatch-scratch-db"' "$fake/created.yaml"; } ||
   fail "the sized runner is not 16 CPU and 32Gi on dispatch-scratch-db: $(grep -nE ' (cpu|memory):|compute-class' "$fake/created.yaml")"
+[ "$(grep -c 'compute-class: "Balanced"' "$fake/applied.yaml")" = "$(grep -c '^        dispatch-loadtest/api: ' "$fake/applied.yaml")" ] && grep -q 'compute-class: "Balanced"' "$fake/applied.yaml" ||
+  fail "not each Dispatch server, or another pod, asks for --dispatch-compute-class: $(grep -nE 'compute-class|dispatch-loadtest/(api|role): ' "$fake/applied.yaml")"
 { [ "$(grep -cxE ' +cpu: "7"' "$fake/applied.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 13Gi' "$fake/applied.yaml")" = 2 ]; } ||
   fail "the one listener pod does not request and limit 7 CPU and 13Gi: $(grep -nE ' (cpu|memory):' "$fake/applied.yaml")"
 grep -A1 -- '- name: GOMEMLIMIT$' "$fake/applied.yaml" | grep -qxE ' +value: 11093MiB' ||
@@ -7412,6 +7414,7 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the sized runner's run exited $RC: $(cat "$tmp/out")"
 for arg in "--runner-cpu 0|--runner-cpu '0' is not a whole number of CPUs" "--runner-memory 32|--runner-memory '32' is not a whole number of Gi" \
   "--runner-compute-class a/b|--runner-compute-class 'a/b' is not a ComputeClass name" \
+  "--dispatch-compute-class a/b|--dispatch-compute-class 'a/b' is not a ComputeClass name" \
   "--listener-cpu 0|--listener-cpu '0' is not a whole number of CPUs" "--listener-memory 13|--listener-memory '13' is not a whole number of Gi"; do
   reset_fake
   # shellcheck disable=SC2086 # the flag and its value
