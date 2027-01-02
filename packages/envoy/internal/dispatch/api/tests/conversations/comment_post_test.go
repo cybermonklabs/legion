@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -140,6 +141,21 @@ func wantOneDelivery(t *testing.T, what string, answer map[string]any, agent str
 	}
 }
 
+func wantWriteRecipients(t *testing.T, what string, answer map[string]any, agents ...string) {
+	t.Helper()
+	recipients, _ := answer["write_recipients"].(map[string]any)
+	items, _ := recipients["items"].([]any)
+	var reached []string
+	for _, item := range items {
+		if one := item.(map[string]any); one["kind"] == "session" {
+			reached = append(reached, one["id"].(string))
+		}
+	}
+	if events, _ := recipients["event_ids"].([]any); recipients["known"] != true || len(events) != 1 || !slices.Equal(reached, agents) {
+		t.Errorf("%s has the recipients %v, want %v by one known event", what, answer["write_recipients"], agents)
+	}
+}
+
 func membersOf(answer map[string]any) []string { return slices.Sorted(maps.Keys(answer)) }
 
 var membersOfAComment = []string{
@@ -158,7 +174,7 @@ func TestACommentIsPostedToAnIssue(t *testing.T) {
 		"state": "open", "resolved_by": nil, "edited_at": nil, "deleted_at": nil, "words_revision": "1",
 	})
 	wantOneDelivery(t, "the comment", answer, "planner")
-	wantWriteRecipients(t, "the comment", answer)
+	wantWriteRecipients(t, "the comment", answer, "planner")
 	beside := []string{"write_recipients", "advice", "ask_waiting_on", "people", "joined_thread", "under"}
 	if got := slices.DeleteFunc(membersOf(answer), func(name string) bool { return slices.Contains(beside, name) }); !slices.Equal(got, membersOfAComment) {
 		t.Errorf("the comment has the members\n%v\nwant\n%v", got, membersOfAComment)
@@ -308,6 +324,23 @@ func TestAPostIsWrittenOnceUnderItsKey(t *testing.T) {
 	}
 }
 
+func TestARepeatNamesItsRecipientsWhereTheKeptAnswerHasNone(t *testing.T) {
+	t.Parallel()
+	f := newPostedComments(t)
+	key, post := uuid.NewString(), map[string]any{"issue": f.issue, "body": "Look here.", "mentions": []map[string]any{{"target": "session:planner"}}, "delivery": "steer"}
+	first := apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, "the post", f.send(t, post, key), http.StatusCreated))
+	kept := maps.Clone(first)
+	delete(kept, "write_recipients")
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apitest.SeedExec(t, f.database, "keep the answer without its recipients", `update request_keys set response = $2 where idempotency_key = $1`, key, encoded)
+	again := apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, "the repeat", f.send(t, post, key), http.StatusCreated))
+	wantMembers(t, "the repeat", again, map[string]any{"id": first["id"]})
+	wantWriteRecipients(t, "the repeat", again, "planner")
+}
+
 func TestARepeatAnswersACommentThatWasDeletedSince(t *testing.T) {
 	t.Parallel()
 	f := newPostedComments(t)
@@ -325,7 +358,6 @@ func TestARepeatAnswersACommentThatWasDeletedSince(t *testing.T) {
 	}
 }
 
-// A caller who no longer sees an agent reads of their own text what they would read of a text to an agent that nobody knows.
 func TestARepeatToAnAgentTellsNothingOnceItsWriterLostTheAgent(t *testing.T) {
 	t.Parallel()
 	f := newAgentRoutesFixture(t)
@@ -490,6 +522,6 @@ func TestAClosedIssueTakesACommentAndNoSuggestion(t *testing.T) {
 	apitest.WantStatus(t, "close the issue", apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/v2/issues/"+f.issue, map[string]any{"status": "canceled"}, "alice"), http.StatusOK)
 	f.posted(t, "a comment on a closed issue", map[string]any{"issue": f.issue, "body": "Why?"})
 	f.requireRefused(t, []refusedPost{{"a suggestion on a closed issue", map[string]any{
-		"issue": f.issue, "anchor": map[string]any{"artifact": artifact, "quote": "Ten words"}, "suggestion": map[string]any{"replace_with": "Nine words"},
+		"issue": f.issue, "anchor": map[string]any{"artifact": artifact.ID, "quote": "Ten words"}, "suggestion": map[string]any{"replace_with": "Nine words"},
 	}, apicode.IssueClosed, "closed"}})
 }

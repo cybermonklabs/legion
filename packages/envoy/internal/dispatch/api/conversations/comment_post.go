@@ -36,19 +36,19 @@ type CommentReader struct {
 
 // PostComment writes a comment to the one thing that sent names, and answers it as its writer reads it. That thing is looked up
 // before each rule about what the comment holds.
-func (s *Server) PostComment(ctx context.Context, sent CommentSent) (comments.PostedComment, error) {
+func (s *Server) PostComment(ctx context.Context, sent CommentSent) (displaymodel.PostedComment, error) {
 	target, err := targetOf(sent)
 	if err != nil {
-		return comments.PostedComment{}, err
+		return displaymodel.PostedComment{}, err
 	}
 	if target.member == "agent" {
 		if _, err := sent.Person(); err != nil {
-			return comments.PostedComment{}, err
+			return displaymodel.PostedComment{}, err
 		}
 	}
 	place, err := s.placeOf(ctx, target)
 	if err != nil {
-		return comments.PostedComment{}, postRefusal(err)
+		return displaymodel.PostedComment{}, postRefusal(err)
 	}
 	writer := sent.Actor
 	if place.direct() {
@@ -56,53 +56,53 @@ func (s *Server) PostComment(ctx context.Context, sent CommentSent) (comments.Po
 	}
 	actor, err := writer()
 	if err != nil {
-		return comments.PostedComment{}, err
+		return displaymodel.PostedComment{}, err
 	}
 	if err := memberRefusal(sent.CommentPost, place); err != nil {
-		return comments.PostedComment{}, err
+		return displaymodel.PostedComment{}, err
 	}
 	var direct *conversationkit.DirectPost
 	if place.direct() {
 		ctx, direct, err = s.directPostOf(ctx, sent.Reader, actor, *place.owner.SessionID, sent.Urgency, sent.ConnectedOnly)
 		if err != nil {
-			return comments.PostedComment{}, postRefusal(err)
+			return displaymodel.PostedComment{}, postRefusal(err)
 		}
 	}
-	posted, err := core.UnderWriteSchema(ctx, s.Server, func(ctx context.Context) (comments.PostedComment, error) {
+	posted, err := core.UnderWriteSchema(ctx, s.Server, func(ctx context.Context) (displaymodel.PostedComment, error) {
 		return s.writePost(ctx, sent, place, actor, direct)
 	})
 	if err != nil {
-		return comments.PostedComment{}, postRefusal(err)
+		return displaymodel.PostedComment{}, postRefusal(err)
 	}
 	return posted, nil
 }
 
 func (s *Server) writePost(
 	ctx context.Context, sent CommentSent, place postPlace, actor model.Actor, direct *conversationkit.DirectPost,
-) (comments.PostedComment, error) {
+) (displaymodel.PostedComment, error) {
 	kit := conversationkit.Of(s.Server)
 	validated, err := kit.ValidComment(ctx, place.owner, inputOf(sent.CommentPost, place), actor, direct)
 	if err != nil {
-		return comments.PostedComment{}, err
+		return displaymodel.PostedComment{}, err
 	}
 	if sent.Urgency != nil && direct == nil {
 		switch {
 		case len(validated.Parties.Targets) == 0:
-			return comments.PostedComment{}, core.InputErrorf("urgency", apicode.InvalidInput,
+			return displaymodel.PostedComment{}, core.InputErrorf("urgency", apicode.InvalidInput,
 				"urgency is for a text that is sent to an agent: name one in mentions, or leave urgency out")
 		case !conversationkit.ValidMessageUrgency(*sent.Urgency):
-			return comments.PostedComment{}, core.InputErrorf("urgency", apicode.InvalidInput, "urgency must be one of low, med, high, blocking")
+			return displaymodel.PostedComment{}, core.InputErrorf("urgency", apicode.InvalidInput, "urgency must be one of low, med, high, blocking")
 		}
 		validated.Input.Urgency = sent.Urgency
 	}
 	var revision string
 	written, err := kit.StoreComment(ctx, place.owner, validated, core.RecoveryHandle[core.CommentRecovery]{}, &revision)
 	if err != nil {
-		return comments.PostedComment{}, err
+		return displaymodel.PostedComment{}, err
 	}
-	return comments.PostedComment{
+	return displaymodel.PostedComment{
 		CommentItem: commentItemSent(written.Comment, revision, sent.Reader.Trees),
-		WriterHears: comments.WriterHears{
+		WriterHears: displaymodel.WriterHears{
 			AskWaitingOn: written.AskWaitingOn, People: written.People, JoinedThread: written.JoinedThread, Under: written.Under, Advice: written.Advice,
 		},
 	}, nil
@@ -127,7 +127,7 @@ func inputOf(sent comments.CommentPost, place postPlace) core.CommentInput {
 func (s *Server) RepeatedPost(ctx context.Context, reader CommentReader, kept []byte) ([]byte, error) {
 	var first struct {
 		ID string `json:"id"`
-		comments.WriterHears
+		displaymodel.WriterHears
 		Recipients json.RawMessage `json:"write_recipients,omitempty"`
 	}
 	if err := json.Unmarshal(kept, &first); err != nil {
@@ -160,8 +160,26 @@ func (s *Server) RepeatedPost(ctx context.Context, reader CommentReader, kept []
 	if err != nil {
 		return nil, err
 	}
+	posted := displaymodel.PostedComment{CommentItem: commentItemSent(comment, revision, reader.Trees), WriterHears: first.WriterHears}
+	if first.Recipients == nil {
+		if first.Recipients, err = s.recipientsOf(ctx, posted); err != nil {
+			return nil, err
+		}
+	}
 	return json.Marshal(struct {
-		comments.PostedComment
+		displaymodel.PostedComment
 		Recipients json.RawMessage `json:"write_recipients,omitempty"`
-	}{comments.PostedComment{CommentItem: commentItemSent(comment, revision, reader.Trees), WriterHears: first.WriterHears}, first.Recipients})
+	}{posted, first.Recipients})
+}
+
+func (s *Server) recipientsOf(ctx context.Context, posted displaymodel.PostedComment) (json.RawMessage, error) {
+	encoded, err := json.Marshal(posted)
+	if err != nil {
+		return nil, err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		return nil, err
+	}
+	return json.Marshal(s.RecoveredPostRecipients(ctx, posted, members))
 }

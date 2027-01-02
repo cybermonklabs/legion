@@ -110,7 +110,7 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
 			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
 		} else {
-			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
+			recipients = s.RecoveredPostRecipients(r.Context(), fresh, current)
 		}
 		if recipients != nil {
 			current["write_recipients"], _ = json.Marshal(recipients)

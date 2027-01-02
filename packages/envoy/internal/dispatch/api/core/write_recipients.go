@@ -522,14 +522,16 @@ func (s *Server) replayedWriteRecipients(ctx context.Context, stored *model.Writ
 	return recipients
 }
 
-func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
+// RecoveredPostRecipients is whom the post that fresh answers reached, where the kept answer does not say it, and nil where fresh is
+// not the answer of a post: the row alone is also what an edit and a delete answer. current is fresh by its JSON members.
+func (s *Server) RecoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
 	created := func(kind string) string {
 		return `select id from events where issue_key is not distinct from $2
 			and artifact_id is not distinct from $3::uuid and type = '` + kind + `' and payload->>'id' = $1`
 	}
 	from := created("comment.created")
 	switch fresh.(type) {
-	case displaymodel.ShapedComment, model.Comment, ReplayedComment:
+	case displaymodel.ShapedComment, displaymodel.PostedComment, model.Comment, ReplayedComment:
 	case ShapedMessage, model.Message:
 		from += " union all " + created("message.created")
 	default:

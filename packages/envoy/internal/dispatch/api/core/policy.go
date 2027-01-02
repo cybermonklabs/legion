@@ -27,7 +27,7 @@ func (row RouteRow) policy() routing.Policy {
 		ApproveOnly:  row.ApproveOnly, ApproveStates: row.ApproveStates, ApproveApprovalAsks: row.ApproveApprovalAsks,
 		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, ResultsScope: row.ResultsScope, DeploysScope: row.DeploysScope,
-		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
+		TargetsPathIssue: row.TargetsPathIssue, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 		ProjectScopedCallers: row.ProjectScopedCallers,
 	}
 }

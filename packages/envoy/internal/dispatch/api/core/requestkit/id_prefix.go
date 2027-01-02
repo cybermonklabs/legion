@@ -131,16 +131,16 @@ func resolvePathValue(
 	}
 	if whole == "" {
 		if notFound.none {
-			return nil
+			return nil, nil
 		}
 		message := notFound.message
 		if message == "" {
 			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
 		}
-		return &apicode.Refused{Code: notFound.code, Message: message}
+		return &apicode.Refused{Code: notFound.code, Message: message}, nil
 	}
 	set(name, whole)
-	return nil
+	return nil, nil
 }
 
 func itemNotFound(entry routing.IDRoute, prefix string) prefixNotFound {

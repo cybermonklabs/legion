@@ -21,6 +21,7 @@ go_library(
         "item_blocks.go",
         "my_answers.go",
         "my_replies.go",
+        "posted_comment.go",
         "priorities.go",
         "reference_questions.go",
         "reference_targets.go",
