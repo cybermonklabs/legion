@@ -120,6 +120,7 @@ func (inst *instance) limited(ctx context.Context, limit time.Duration, work fun
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	watch := startWatch(ctx, inst.iso, limit)
+	defer watch.stop()
 	answer, err := work()
 	if stopped := watch.stop(); stopped != nil {
 		return "", stopped
@@ -156,6 +157,11 @@ func startWatch(ctx context.Context, iso *v8.Isolate, limit time.Duration) *watc
 	w := &watch{iso: iso}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.unwatch = context.AfterFunc(ctx, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.end(ctx.Err())
+	})
 	w.timer = time.AfterFunc(limit, func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -164,11 +170,6 @@ func startWatch(ctx context.Context, iso *v8.Isolate, limit time.Duration) *watc
 			return
 		}
 		w.end(ErrCPULimit)
-	})
-	w.unwatch = context.AfterFunc(ctx, func() {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		w.end(ctx.Err())
 	})
 	return w
 }

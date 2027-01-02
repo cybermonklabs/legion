@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/editorengine/engine_v8.go
++++ b/packages/envoy/internal/dispatch/editorengine/engine_v8.go
+@@ -80,7 +80,7 @@
+ 		rounds: rounds,
+ 		idle:   make(chan *instance, config.Instances),
+ 		empty:  make(chan struct{}, config.Instances),
+-		large:  make(chan struct{}, max(1, config.Instances/2)),
++		large:  make(chan struct{}, config.Instances),
+ 		done:   make(chan struct{}),
+ 	}
+ 	for range config.Instances {

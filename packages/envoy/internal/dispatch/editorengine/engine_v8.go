@@ -32,6 +32,7 @@ type Engine struct {
 
 	idle       chan *instance
 	empty      chan struct{}
+	large      chan struct{}
 	done       chan struct{}
 	installing sync.Mutex
 	starting   sync.WaitGroup
@@ -79,6 +80,7 @@ func newEngine(config Config, code string, start []exchange, rounds int) (*Engin
 		rounds: rounds,
 		idle:   make(chan *instance, config.Instances),
 		empty:  make(chan struct{}, config.Instances),
+		large:  make(chan struct{}, max(1, config.Instances/2)),
 		done:   make(chan struct{}),
 	}
 	for range config.Instances {
@@ -104,7 +106,7 @@ func (e *Engine) Install(blockSchemaJSON []byte) error {
 	e.mu.Unlock()
 	schema := bytes.Clone(blockSchemaJSON)
 	if err := e.prepare(inst, schema, version); err != nil {
-		e.replace(inst)
+		e.replace(inst, func() {})
 		return err
 	}
 	e.mu.Lock()
@@ -162,28 +164,63 @@ func (e *Engine) shut() {
 }
 
 // Call answers one request of the editor's code. Both are JSON, as packages/proof-editor's
-// src/engine-host.ts declares them, and an error inside the editor's code is an answer too.
-func (e *Engine) Call(ctx context.Context, request []byte) (string, error) {
+// src/engine-host.ts declares them, and an error inside the editor's code is an answer too. It
+// waits for an idle instance, and a large request first for its place among those that large
+// requests may take. Hold no database connection and no lock over a large request.
+func (e *Engine) Call(ctx context.Context, request []byte) (answer string, err error) {
 	if len(request) > e.config.RequestLimit {
 		return "", fmt.Errorf("%w: %d bytes, and the limit is %d", ErrRequestLimit, len(request), e.config.RequestLimit)
 	}
-	inst, err := e.acquire(ctx)
+	leave, err := e.enter(ctx, request)
 	if err != nil {
+		return "", err
+	}
+	var inst *instance
+	answered := false
+	defer func() {
+		switch {
+		case inst == nil:
+			leave()
+		case answered:
+			e.put(inst)
+			leave()
+		default:
+			e.replace(inst, leave)
+		}
+	}()
+	if inst, err = e.acquire(ctx); err != nil {
 		return "", err
 	}
 	e.mu.Lock()
 	schema, version := e.schema, e.version
 	e.mu.Unlock()
-	var answer string
-	if err = e.prepare(inst, schema, version); err == nil {
-		answer, err = inst.call(ctx, e.config.CPULimit, string(request))
-	}
-	if err != nil {
-		e.replace(inst)
+	if err = e.prepare(inst, schema, version); err != nil {
 		return "", err
 	}
-	e.put(inst)
-	return answer, nil
+	answer, err = inst.call(ctx, e.config.CPULimit, string(request))
+	answered = err == nil
+	return answer, err
+}
+
+func isLarge(request []byte) bool {
+	if bytes.HasPrefix(request, []byte(`{"op":"write"`)) {
+		return len(request) >= LargeWrite
+	}
+	return len(request) >= LargeRead
+}
+
+func (e *Engine) enter(ctx context.Context, request []byte) (leave func(), err error) {
+	if !isLarge(request) {
+		return func() {}, nil
+	}
+	select {
+	case <-e.done:
+		return nil, ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case e.large <- struct{}{}:
+		return func() { <-e.large }, nil
+	}
 }
 
 func (e *Engine) acquire(ctx context.Context) (*instance, error) {
@@ -233,15 +270,17 @@ func (e *Engine) vacate() {
 	e.empty <- struct{}{}
 }
 
-func (e *Engine) replace(inst *instance) {
+func (e *Engine) replace(inst *instance, leave func()) {
 	inst.dispose()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
 		heaps.give(e.config.HeapLimit)
+		leave()
 		return
 	}
 	e.starting.Go(func() {
+		defer leave()
 		fresh, err := e.newInstance()
 		if err != nil {
 			e.vacate()

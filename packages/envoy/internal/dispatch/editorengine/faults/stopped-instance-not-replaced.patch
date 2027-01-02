@@ -1,18 +1,16 @@
 --- a/packages/envoy/internal/dispatch/editorengine/engine_v8.go
 +++ b/packages/envoy/internal/dispatch/editorengine/engine_v8.go
-@@ -241,14 +241,7 @@
- 		heaps.give(e.config.HeapLimit)
- 		return
+@@ -281,12 +281,7 @@
  	}
--	e.starting.Go(func() {
+ 	e.starting.Go(func() {
+ 		defer leave()
 -		fresh, err := e.newInstance()
 -		if err != nil {
 -			e.vacate()
 -			return
 -		}
 -		e.put(fresh)
--	})
-+	e.starting.Go(e.vacate)
++		e.vacate()
+ 	})
  }
  
- func (e *Engine) newInstance() (*instance, error) {
