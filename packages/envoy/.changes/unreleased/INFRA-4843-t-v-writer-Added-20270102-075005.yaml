@@ -26,6 +26,9 @@ body: |-
   An issue's check states follow its Verification document: a document that comes or goes, a
   write of a document's role, issue or slug, and a retirement of a `verification.md` with no role
   or its end mark its check scope and check states owed where they can change which document that is.
+  Where an issue has both a document that holds the verification role and a `verification.md`
+  with no role, the approval gate, the reads of an issue at a cut and the task workflow take the
+  role holder, as the check states do.
 time: 2027-01-02T07:50:05Z
 custom:
   Issue: INFRA-4843
