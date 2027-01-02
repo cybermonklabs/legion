@@ -386,10 +386,14 @@ func (s *runServer) launch(t *testing.T, env ...string) {
 func (s *runServer) seedEvents(t *testing.T, key string) {
 	t.Helper()
 	pool := s.memory.database.Pool
-	if _, err := pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select $1, top.seq + n, first.type, first.actor, first.payload, false, now()
-		from (select type, actor, payload from events where issue_key = $1 order by seq limit 1) first,
-			(select max(seq) seq from events where issue_key = $1) top, generate_series(1, $2) n`, key, s.seed.events); err != nil {
+	if _, err := pool.Exec(t.Context(), `with added as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select $1, top.seq + n, first.type, first.actor, first.payload, false
+			from (select type, actor, payload from events where issue_key = $1 order by seq limit 1) first,
+				(select max(seq) seq from events where issue_key = $1) top, generate_series(1, $2) n
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from added`, key, s.seed.events); err != nil {
 		t.Fatalf("seed the events of %s: %v", key, err)
 	}
 	if _, err := pool.Exec(t.Context(), `update issues set last_seq = (select max(seq) from events where issue_key = $1) where key = $1`, key); err != nil {
