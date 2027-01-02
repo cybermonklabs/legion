@@ -230,8 +230,6 @@ func TestAnAcknowledgedCoverageLossCanRestoreItsSuccess(t *testing.T) {
 	w := newStatusLossWindow(t)
 	const repo = mergewindowtest.Repo
 	head := w.open(t, 1, "feature.txt", 90*time.Second)
-	heads := []string{head}
-	post := "POST /repos/o/r/check-runs"
 	requireVerdict := func(stage string, run mergewindowtest.PostedCheckRun, wantConfirmed bool) {
 		t.Helper()
 		var id int64
@@ -244,64 +242,66 @@ func TestAnAcknowledgedCoverageLossCanRestoreItsSuccess(t *testing.T) {
 				stage, id, conclusion, title, confirmed, err, run.ID, run.Conclusion, run.Title, wantConfirmed)
 		}
 	}
-	w.assertPass(t, "initial success", "success", heads, nil)
+	w.Evaluator.ReadOnly = true
+	w.assertPass(t, "read-only setup", "", nil, statusLossColdCredentials[:2])
 	if t.Failed() {
 		return
 	}
-	success := w.Posted()[0]
-	requireVerdict("initial success", success, true)
-
-	w.Exec(`create function refuse_coverage_loss_verdict() returns trigger language plpgsql as $$
-		begin raise exception 'injected coverage loss verdict write failure'; end $$;
-		create trigger refuse_coverage_loss_verdict before update of check_run_id on merge_window_verdicts
-		for each row when (old.conclusion = 'success' and new.conclusion = 'action_required'
-			and old.check_run_id <> new.check_run_id) execute function refuse_coverage_loss_verdict()`)
 	w.watch(t, 2*time.Minute, 202, 12, 1)
+	w.requireLossAt(t, head, true)
 	w.GitHub.HideHeadRollup(head)
 	w.ReadGitHub(1)
-	w.assertPass(t, "acknowledged coverage loss", "action_required", heads, []string{post})
+	w.Evaluator.ReadOnly = false
+	w.assertPass(t, "before required checks are read", "", nil, statusLossColdCredentials[2:])
 	if t.Failed() {
 		return
 	}
-	loss := w.Posted()[1]
-	requireVerdict("refused confirmation", success, false)
+
+	w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, newer_at=$1, stream_seq=13
+		where repo=$2 and head_sha=$3`, w.start.Add(150*time.Second), repo, head)
+	w.project(t, head)
+	w.GitHub.SetHeadRollup(head, mergewindow.GitHubCheckEvidence{Name: statusLossCheck, State: "SUCCESS", At: w.start.Add(150 * time.Second)})
+	w.assertPass(t, "after GitHub has the checks and before they are read", "", nil, []string{})
+	if t.Failed() {
+		return
+	}
+	w.ReadGitHub(1)
+	w.requireLossAt(t, head, false)
+
+	w.Exec(`create function refuse_restored_verdict() returns trigger language plpgsql as $$
+		begin raise exception 'injected restored verdict write failure'; end $$;
+		create trigger refuse_restored_verdict before insert on merge_window_verdicts
+		for each row when (new.conclusion = 'success') execute function refuse_restored_verdict()`)
+	w.assertPass(t, "acknowledged restoration after the read", "success", []string{head}, nil)
+	if t.Failed() {
+		return
+	}
+	restored := w.Posted()[0]
 	requireReceipt := func(stage string, wantUnresolved bool) {
 		t.Helper()
 		var received int64
 		var createsRun, unresolved bool
 		err := w.Store.Pool.QueryRow(t.Context(), `select received_run_id, creates_run, unresolved
 			from merge_window_post_attempts where repo=$1 and head_sha=$2 and head_sha || ':' || id=$3`,
-			repo, head, loss.ExternalID).Scan(&received, &createsRun, &unresolved)
-		if err != nil || received != loss.ID || !createsRun || unresolved != wantUnresolved {
+			repo, head, restored.ExternalID).Scan(&received, &createsRun, &unresolved)
+		if err != nil || received != restored.ID || !createsRun || unresolved != wantUnresolved {
 			t.Fatalf("%s: attempt %q recorded run %d creates=%t unresolved=%t (%v), want run %d creates=true unresolved=%t",
-				stage, loss.ExternalID, received, createsRun, unresolved, err, loss.ID, wantUnresolved)
+				stage, restored.ExternalID, received, createsRun, unresolved, err, restored.ID, wantUnresolved)
 		}
 	}
-	requireReceipt("acknowledged coverage loss", true)
-	w.Exec(`drop trigger refuse_coverage_loss_verdict on merge_window_verdicts; drop function refuse_coverage_loss_verdict()`)
+	requireReceipt("acknowledged restoration", true)
+	w.Exec(`drop trigger refuse_restored_verdict on merge_window_verdicts; drop function refuse_restored_verdict()`)
 
 	w.Clock.Advance(time.Minute)
 	list := "GET /repos/o/r/commits/" + head + "/check-runs"
-	w.assertPass(t, "adopt acknowledged coverage loss", "", nil, []string{"GET /app", list, list})
-	requireVerdict("adopted coverage loss", loss, true)
-	requireReceipt("adopted coverage loss", false)
-
-	w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, newer_at=$1, stream_seq=13
-		where repo=$2 and head_sha=$3`, w.start.Add(150*time.Second), repo, head)
-	w.project(t, head)
-	w.GitHub.SetHeadRollup(head, mergewindow.GitHubCheckEvidence{Name: statusLossCheck, State: "SUCCESS", At: w.start.Add(150 * time.Second)})
-	w.ReadGitHub(1)
+	w.assertPass(t, "adopt acknowledged restoration", "", nil, []string{"GET /app", list, list})
+	requireVerdict("adopted restoration", restored, true)
+	requireReceipt("adopted restoration", false)
 	warm := w.Evaluator
 	w.Evaluator = &mergewindow.Evaluator{Pool: warm.Pool, GitHub: w.GitHubClient(), Worker: warm.Worker,
 		Repos: warm.Repos, Load: warm.Load, Clock: warm.Clock}
-	w.assertPass(t, "restored success on a cold replica", "success", heads,
-		slices.Concat(statusLossColdCredentials, []string{post}))
-	restored, ok := w.GitHub.LatestCheckRun(head)
-	if !ok || restored.ID <= loss.ID || restored.Conclusion != "success" || restored.Title != success.Title || restored.Summary != success.Summary {
-		t.Errorf("coverage repair left run %d %s %q (%t), want a new success with the original title and summary from run %d",
-			restored.ID, restored.Conclusion, restored.Title, ok, success.ID)
-	}
-	w.assertPass(t, "quiet after restoration", "", nil, []string{})
+	w.assertPass(t, "keep restored success on a cold replica", "", nil, statusLossColdCredentials)
+	requireVerdict("kept restored success", restored, true)
 }
 
 type statusLossLabelWriter struct{ client *githubapp.Client }

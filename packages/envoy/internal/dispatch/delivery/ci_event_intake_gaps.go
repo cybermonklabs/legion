@@ -272,19 +272,24 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		}
 		for _, gap := range parts {
 			var id int64
-			// A lost part extends the newest open row only where that row is a lost prefix's and
-			// meets it: an open marker said a copy might be redelivered, and the copy's later loss
-			// is a new finding.
+			// Keep ordinary losses in one open episode unless a confirmed purge owns
+			// part of the combined range. A marker for a possibly redelivered copy
+			// does not establish an open lost prefix.
 			err := tx.QueryRow(ctx, `with prior as materialized (
 				select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
 				order by id desc limit 1 for update
 			)
-			update ci_event_gaps set
-				first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
-				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
-			where id = (select id from prior)
-				and (not $6 or ((reason is null or reason = $7) and first_seq <= $3 + 1 and last_seq + 1 >= $2))
-			returning id`,
+			update ci_event_gaps g set
+				first_seq = least(g.first_seq, $2), last_seq = greatest(g.last_seq, $3),
+				gap_from = least(g.gap_from, $4), gap_to = greatest(g.gap_to, $5)
+			where g.id = (select id from prior)
+				and (not $6 or ((g.reason is null or g.reason = $7) and not exists (
+					select 1 from ci_event_gaps p
+					where p.stream_epoch = g.stream_epoch and p.operator_purge
+						and p.first_seq <= greatest(g.last_seq, $3)
+						and p.last_seq >= least(g.first_seq, $2)
+				)))
+			returning g.id`,
 				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix,
 				ciGapRetentionPrefix).Scan(&id)
 			wrote := false
