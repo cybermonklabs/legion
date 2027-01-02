@@ -1,11 +1,5 @@
 import type { Migration } from "../../model";
 
-/**
- * The Experiment surface's own tables. It once kept a read of tool calls and model cost here;
- * no authorized, complete source of them exists for a selected cut, so the page shows both as
- * unknown, and `experiment.no-calls.001` drops that read's tables and the rows the model kept for
- * its refresh step.
- */
 export const migrations: readonly Migration[] = [
   {
     id: "experiment.001",
@@ -82,6 +76,21 @@ export const migrations: readonly Migration[] = [
       DELETE FROM replica_coverage_notices WHERE surface = 'experiment';
       DELETE FROM replica_pending_reads WHERE surface = 'experiment';
       DELETE FROM coverage WHERE source = 'experiment history';
+    `,
+  },
+  {
+    id: "experiment.no-messages.001",
+    sql: `
+      DROP TABLE IF EXISTS experiment_message_sessions;
+      DROP TABLE IF EXISTS experiment_message_hours;
+      DROP TABLE IF EXISTS experiment_message_read;
+      DELETE FROM surface_preparations WHERE surface = 'experiment-messages';
+      DELETE FROM surface_history_status WHERE surface = 'experiment-messages';
+      DELETE FROM surface_replica_reads WHERE surface = 'experiment-messages';
+      DELETE FROM surface_history_unverified WHERE surface = 'experiment-messages';
+      DELETE FROM replica_coverage_notices WHERE surface = 'experiment-messages';
+      DELETE FROM replica_pending_reads WHERE surface = 'experiment-messages';
+      DELETE FROM coverage WHERE source = 'experiment-messages history';
     `,
   },
 ];

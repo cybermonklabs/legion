@@ -6,7 +6,6 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListSchema, experimentSchema } from "./contract";
 import { gradeMigrations, gradesRefresh } from "./grades";
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
-import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment, readExperimentList } from "./read";
 import { recordMigrations, recordRefresh } from "./record";
 import { migrations as storageMigrations } from "./storage";
@@ -16,7 +15,6 @@ export const migrations = [
   ...storageMigrations,
   ...gradeMigrations,
   ...mergeFactsMigrations,
-  ...experimentMessageMigrations,
   ...recordMigrations,
 ];
 
@@ -44,14 +42,9 @@ function pageNumber(url: URL, name: keyof typeof pageRules) {
   return value;
 }
 
-/**
- * Message presence, project-scoped merge and grade facts, and the record each experiment keeps of
- * itself. Tool time and model cost have no source (see `noToolHistory` and `modelCostUnverified`).
- */
 export function refresh(store: StoreReader) {
   const { project } = configuration();
   return [
-    experimentMessageRefresh(store),
     recordRefresh(createMlflowReaders()),
     ...(project === undefined
       ? []

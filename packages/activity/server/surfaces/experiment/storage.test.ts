@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openModel } from "../../model";
-import { migrations } from "./storage";
+import { migrations } from "./index";
 
 const callTables = [
   "experiment_tool_hours",
@@ -16,6 +16,11 @@ const callTables = [
   "experiment_call_snapshot",
   "experiment_read_refusals",
 ];
+const messageTables = [
+  "experiment_message_sessions",
+  "experiment_message_hours",
+  "experiment_message_read",
+];
 const surfaceTables = [
   "surface_preparations",
   "surface_history_status",
@@ -25,12 +30,34 @@ const surfaceTables = [
   "replica_pending_reads",
 ];
 
-test("the migration drops the old calls read's tables and every row the model kept for its refresh step, and keeps other surfaces' rows", () => {
+test("the migrations drop the old calls and message reads and keep other surfaces' rows", () => {
   const directory = mkdtempSync(join(tmpdir(), "experiment-migration-"));
   try {
     const path = join(directory, "activity.sqlite");
-    expect(migrations.at(-1)?.id).toBe("experiment.no-calls.001");
-    const before = openModel(path, migrations.slice(0, -1));
+    const before = openModel(path, [
+      ...migrations.filter(
+        ({ id }) => id !== "experiment.no-calls.001" && id !== "experiment.no-messages.001"
+      ),
+      {
+        id: "experiment.009",
+        sql: `
+          CREATE TABLE experiment_message_sessions (
+            host TEXT NOT NULL, session_id TEXT NOT NULL, read_from INTEGER NOT NULL,
+            untimed INTEGER NOT NULL CHECK (untimed IN (0, 1)),
+            PRIMARY KEY (host, session_id)
+          ) WITHOUT ROWID, STRICT;
+          CREATE TABLE experiment_message_hours (
+            host TEXT NOT NULL, session_id TEXT NOT NULL, hour INTEGER NOT NULL,
+            PRIMARY KEY (host, session_id, hour)
+          ) WITHOUT ROWID, STRICT;
+          CREATE INDEX experiment_message_hours_hour ON experiment_message_hours (hour);
+          CREATE TABLE experiment_message_read (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            generation_id TEXT NOT NULL, observed_at INTEGER NOT NULL, through INTEGER NOT NULL
+          ) STRICT;
+        `,
+      },
+    ]);
     const { db } = before;
     db.run("INSERT INTO experiment_tool_hours VALUES ('box-1', 's-1', 0, 'bash', 5, 1, 0)");
     db.run("INSERT INTO experiment_tool_slices VALUES ('box-1', 's-1', 0, 'bash', '[]')");
@@ -41,7 +68,10 @@ test("the migration drops the old calls read's tables and every row the model ke
     db.run("INSERT INTO experiment_held_call_hosts VALUES ('box-1')");
     db.run("INSERT INTO experiment_call_snapshot VALUES ('g1', 3600000)");
     db.run("INSERT INTO experiment_read_refusals VALUES ('core', 'g1', 3600000, '[]')");
-    for (const surface of ["experiment", "pulls"]) {
+    db.run("INSERT INTO experiment_message_sessions VALUES ('box-1', 's-1', 0, 0)");
+    db.run("INSERT INTO experiment_message_hours VALUES ('box-1', 's-1', 0)");
+    db.run("INSERT INTO experiment_message_read VALUES (1, 'g1', 3600000, 3600000)");
+    for (const surface of ["experiment", "experiment-messages", "pulls"]) {
       db.run("INSERT INTO surface_preparations VALUES (?, 'g1', 3600000, 0, NULL, NULL)", [
         surface,
       ]);
@@ -64,8 +94,14 @@ test("the migration drops the old calls read's tables and every row the model ke
         .query("SELECT source FROM coverage WHERE source LIKE '% history' ORDER BY source")
         .values()
         .map(([source]) => source);
-    expect(surfaceRows(db)).toEqual(surfaceTables.map((table) => [table, ["experiment", "pulls"]]));
-    expect(historyCoverage(db)).toEqual(["experiment history", "pulls history"]);
+    expect(surfaceRows(db)).toEqual(
+      surfaceTables.map((table) => [table, ["experiment", "experiment-messages", "pulls"]])
+    );
+    expect(historyCoverage(db)).toEqual([
+      "experiment history",
+      "experiment-messages history",
+      "pulls history",
+    ]);
     before.close();
 
     const after = openModel(path, migrations);
@@ -75,6 +111,7 @@ test("the migration drops the old calls read's tables and every row the model ke
         .values()
         .map(([name]) => name);
       expect(tables.filter((name) => callTables.includes(String(name)))).toEqual([]);
+      expect(tables.filter((name) => messageTables.includes(String(name)))).toEqual([]);
       expect(tables).toContain("experiment_memberships");
       expect(surfaceRows(after.db)).toEqual(surfaceTables.map((table) => [table, ["pulls"]]));
       expect(historyCoverage(after.db)).toEqual(["pulls history"]);

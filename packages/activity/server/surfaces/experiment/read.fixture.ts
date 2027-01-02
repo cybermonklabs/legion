@@ -1,15 +1,12 @@
 import { workTimeClassification } from "../../../shared/timeline";
 import { type Model, openModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
-import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { iso, withSelection } from "../../selection";
 import caseFile from "../../sources/mlflow-record-cases.json";
-import type { StoreReader } from "../../sources/store";
 import { type Experiment, experimentSchema } from "./contract";
 import { migrations } from "./index";
 import { mergeFactsSurface } from "./merges";
 import { merge, modified } from "./merges.fixture";
-import { experimentMessageRefresh, messageHoursSql } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment } from "./read";
 import { withExperimentSelection } from "./window";
 
@@ -28,11 +25,6 @@ export const caseMetrics = experimentSchema.shape.record.shape.metrics.parse(
   caseFile.cases[0]?.record.metrics
 );
 
-/**
- * An in-memory read model of one generation `g` over `span`, with four members of `forest-exp-a`
- * on two hosts and one of `linux-exp-b`: their roles, spans, work coverage, uncounted work and
- * the hosts whose calls were read.
- */
 export function experimentModel(span: { from: number; to: number } = day) {
   const model = openModel(":memory:", migrations);
   model.db.run(
@@ -90,40 +82,6 @@ export const prepared = (
     observedAt,
     reason,
   ]);
-
-/** Publishes the store's committed message hours through the Experiment refresh step. */
-export async function publishMessages(
-  model: Model,
-  messages: readonly { host: string; sessionId: string; at: number; committedAt: number }[] = []
-) {
-  const cut = { ...day, observedAt: day.to + 300_000, previous: null };
-  const reader: StoreReader = async function* (sql, params, decode) {
-    if (sql !== messageHoursSql) throw new Error("Expected the first read of message hours.");
-    const hosts = params.hosts as string[];
-    const sessions = params.sessions as string[];
-    for (const message of messages)
-      if (
-        message.committedAt < Number(params.observedAt) &&
-        message.at >= Number(params.from) &&
-        hosts.some((host, i) => host === message.host && sessions[i] === message.sessionId)
-      )
-        yield decode({
-          host: message.host,
-          sessionId: message.sessionId,
-          hour: String(Math.floor(message.at / hour) * hour),
-        });
-  };
-  const budgetMs = 60_000;
-  const steps = await prepareSurfaces(
-    model.db,
-    surfaceGenerationRead(model.db, "experiment_memberships"),
-    [experimentMessageRefresh(reader)],
-    cut,
-    new AbortController().signal,
-    budgetMs
-  );
-  model.db.transaction(() => writeSurfaces(model.db, steps, "g", cut.observedAt, budgetMs))();
-}
 
 const readSince = day.from - 24 * hour;
 const repo = "acme/forest-exp-a";
