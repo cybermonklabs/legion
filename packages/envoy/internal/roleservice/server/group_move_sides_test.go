@@ -180,7 +180,7 @@ func (s listenerSide) Read(ctx context.Context, request rolemove.ReadRequest) ro
 	read.Messages, read.Lanes = s.mail(ctx, request.Small)
 	newest := s.log[len(s.log)-1]
 	read.Positions = []rolemove.Position{{
-		Store: rolemove.Store{Kind: rolemove.StoreLog}, Sequence: newest.at, At: newest.time.Truncate(time.Millisecond), Listed: len(read.Messages), Read: len(read.Messages),
+		Store: rolemove.Store{Kind: rolemove.StoreLog}, Sequence: newest.at, At: newest.time, Listed: len(read.Messages), Read: len(read.Messages),
 	}}
 	return read
 }
