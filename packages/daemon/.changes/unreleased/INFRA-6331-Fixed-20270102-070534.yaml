@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The pod part of the role prompts (`roles/pod.md`) again says that after the
+  third return of a pull request no fourth round starts: the work goes to the
+  joint repair, and so does each later return. A tester failure and a
+  reviewer's request for changes each count as a return. Legion sets no limit
+  on joint repair passes, and the work goes on until it passes.
+time: 2027-01-02T07:05:34Z
+custom:
+  Issue: INFRA-6331

@@ -31,10 +31,10 @@
 
 #### Three rounds, then a step back
 
-1. Count one pull-request return for each round that ends with a changed result or a `fail`: a tester failure, a reviewer's `fail`, or a CI fix that commits a change. A round with several of these is one return. A CI fix that commits no change and whose checks all pass is no return. After the third return, use the joint repair below. Legion sets no limit on further pull-request rounds.
+1. A tester failure and a reviewer's request for changes each count as a return when they send the pull request back. After the third return, no fourth round starts: the work goes to the joint repair below, and so does each later return. Legion sets no limit on joint repair passes; the work goes on until it passes.
 2. The planner, tester and reviewer use the architect's diagnosis to find the cause on Envoy. The architect fills in if the plan has no planner task. Together they write and record one repair plan that covers every finding.
    You can diagnose the problem on a recovery branch.
-3. The implementer, tester and reviewer work through the plan together on Envoy in one pass. Fix each defect found in the pass inside it, without returning the work. The pass ends when the same commit has the tester's `pass`, the reviewer's `pass` and passing required checks. Send defects found after the pass to the architect.
+3. The implementer, tester and reviewer work through the plan together on Envoy in one pass. Fix each defect found in the pass inside it, without returning the work. The pass ends when the same commit has the tester's `pass`, the reviewer's approval and passing required checks. Send defects found after the pass to the architect.
 
 #### Checks and pushes
 

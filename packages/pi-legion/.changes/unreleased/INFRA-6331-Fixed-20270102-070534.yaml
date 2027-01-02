@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The `legion-stalled-work` skill again says that after the third return no
+  fourth round starts: the agents plan the next fix together, and each later
+  return goes to that joint repair. Legion sets no limit on joint repair passes.
+time: 2027-01-02T07:05:34Z
+custom:
+  Issue: INFRA-6331

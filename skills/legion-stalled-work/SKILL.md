@@ -56,8 +56,8 @@ The advice sets no limit, count or gate.
 Count each round that ends with a changed result or a `fail` as one return: a test failure, a reviewer's `fail`, or a CI fix that commits a change. A CI fix that commits no change and whose checks all pass is no return.
 Use the recorded return count.
 
-After the third return, the agents plan the next fix together. Legion sets no limit on further rounds.
+After the third return, no fourth round starts: the agents plan the next fix together, and each later return goes to that joint repair. Legion sets no limit on joint repair passes.
 The planner, tester and reviewer write one repair plan together on Envoy, with the architect in the planner's place when the plan has no planner step.
 The implementer, tester and reviewer then carry it out together in one pass, and fix each defect found in the pass inside it.
-The pass ends when one commit has the tester's `pass`, the reviewer's `pass` and passing required checks, as “Three rounds, then a step back” in the pod prompt says.
+The pass ends when one commit has the tester's `pass`, the reviewer's approval and passing required checks, as “Three rounds, then a step back” in the pod prompt says.
 When diagnosing that third round, use `skill://legion-stalled-work/references/third-round.md` to find the root cause and identify any split or spec decision.
