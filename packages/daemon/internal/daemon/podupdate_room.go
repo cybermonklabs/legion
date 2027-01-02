@@ -86,11 +86,8 @@ func (s *supervision) recoverRoomWithdrawal(ctx context.Context, issue, round st
 
 func (s *supervision) roundRoomLastWord(ctx context.Context, issue, round string, group []supervise.Claim) error {
 	pod := supervise.PodOfRound(round)
-	if err := s.requireRoundStops(ctx, issue, pod); err != nil {
-		return fmt.Errorf("%w: %w", errReplacementNotDue, err)
-	}
 	if _, ok := s.runtime.(clusterRoomReader); !ok {
-		return nil
+		return s.roundStopLastWord(ctx, issue, pod)
 	}
 	unlock := s.supervisor.podUpdateNotices.Lock(issue)
 	defer unlock()
@@ -108,7 +105,7 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, round string
 		return errors.Join(errReplacementNotDue, errPodUpdateWithdrawn)
 	}
 	if waits == 0 || room.ActiveFor >= podUpdateRoomBound {
-		return nil
+		return s.roundStopLastWord(ctx, issue, pod)
 	}
 	text := fmt.Sprintf("Update round %s for %s was withdrawn because the cluster has no room. Your pod stays. Continue your work.", round, issue)
 	writer := ProjectRecords(s.plan.project)
@@ -139,6 +136,13 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, round string
 		"issue", issue, "pod", pod, "round", round, "since", room.Since, "waits", waits)
 	s.endWithdrawnRoomRound(issue, round, group)
 	return errors.Join(errReplacementNotDue, errPodUpdateWithdrawn)
+}
+
+func (s *supervision) roundStopLastWord(ctx context.Context, issue, pod string) error {
+	if err := s.requireRoundStops(ctx, issue, pod); err != nil {
+		return fmt.Errorf("%w: %w", errReplacementNotDue, err)
+	}
+	return nil
 }
 
 func (s *supervision) forgetPodRoom(ctx context.Context, issue, pod string) {

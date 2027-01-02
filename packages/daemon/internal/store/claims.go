@@ -294,8 +294,8 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	if err := recordClaimScopes(ctx, tx, c, stored, over); err != nil {
 		return false, false, fmt.Errorf("put claim %s: store execution scopes: %w", c.Token, err)
 	}
-	if !over && c.InfrastructureChanged {
-		if err := recordInfrastructureOutcome(ctx, tx, c, stored); err != nil {
+	if c.InfrastructureChanged {
+		if err := recordInfrastructureOutcome(ctx, tx, c, stored, over); err != nil {
 			return false, false, fmt.Errorf("put claim %s: record its infrastructure outcome: %w", c.Token, err)
 		}
 	}

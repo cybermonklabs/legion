@@ -964,3 +964,59 @@ func seedTaskCustodyIssue(t *testing.T, st *Store) {
 		t.Fatal(err)
 	}
 }
+
+func TestAPreparedTaskBindsAndClosesItsExactPodScope(t *testing.T) {
+	t.Parallel()
+	ctx, st := t.Context(), migratedStore(t)
+	seedTaskCustodyIssue(t, st)
+	take, err := st.ReserveTaskTake(ctx, "LEGION-209", "work", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.NewString()
+	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	c := tmuxClaim("legion-legion-legion-209-implementer")
+	key := claim.TaskLaunch{Issue: c.Issue, Task: take.Task, Attempt: attempt, Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.State, c.Locator, c.NativeTaskStartBinding = supervise.StateLaunching, nil, saved.BindingID
+	c.Session, c.SessionFile = "", ""
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: c.Token, Incarnation: runtime.SandboxIncarnation("prepared-uid", c.Generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "workers", Name: "prepared", PodUID: "prepared-uid",
+			Container: runtime.IssuePodContainer, Generation: c.Generation}}
+	if err := st.BindPreparedTaskPod(ctx, saved, loc); err != nil {
+		t.Fatal(err)
+	}
+	scope, found, err := st.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || !sameScopeLocator(scope.Locator, &loc) || !scope.EndedAt.IsZero() || !scope.IssuedAt.IsZero() {
+		t.Fatalf("the prepared pod did not bind the live, unknown scope: %+v, %t, %v", scope, found, err)
+	}
+	c.State = supervise.StateQueued
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = st.ReadTaskLaunch(ctx, key, take.TeamRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := loc
+	wrong.Sandbox = &runtime.SandboxLocator{Namespace: "workers", Name: "prepared", PodUID: "successor-uid",
+		Container: runtime.IssuePodContainer, Generation: c.Generation}
+	if err := st.RecordPreparedTaskExit(ctx, saved, runtime.Observation{Kind: runtime.Gone, Locator: wrong, At: at(5)}); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("end of the successor pod = %v, want stale custody", err)
+	}
+	if err := st.RecordPreparedTaskExit(ctx, saved, runtime.Observation{Kind: runtime.Gone, Locator: loc, At: at(6)}); err != nil {
+		t.Fatal(err)
+	}
+	scope, found, err = st.ReadExecutionScope(ctx, c.Token, c.Generation)
+	if err != nil || !found || !scope.EndedAt.Equal(at(6)) || !sameScopeLocator(scope.Locator, &loc) {
+		t.Fatalf("the exact prepared scope did not end: %+v, %t, %v", scope, found, err)
+	}
+}

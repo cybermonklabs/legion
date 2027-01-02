@@ -600,6 +600,24 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 		if err != nil {
 			return err
 		}
+		for binding, pod := range absentPods {
+			if pod == nil || pod.Runtime != runtime.RuntimeSandbox || pod.OutsideTask || pod.Claim != token ||
+				pod.Validate() != nil || pod.Sandbox.Generation != generation {
+				continue
+			}
+			var exact bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches
+				where binding_id = $1::uuid and claim_token = $2 and process_generation = $3 and issue = $4
+				  and process_locator is null and ended_at is null and prepared_pod = $5::jsonb)`,
+				binding, token, generation, issue, pod).Scan(&exact); err != nil {
+				return err
+			}
+			if exact {
+				if err := resolvePreparedExecutionScope(ctx, tx, token, pod, time.Now().UTC()); err != nil {
+					return err
+				}
+			}
+		}
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, prepared_pod = null,
 			ended_at = case when l.checkout_refusal_generation = l.process_generation and l.session = '' then now() end,
 			checkout_refusal_generation = null
@@ -1014,7 +1032,38 @@ func (s *Store) BindPreparedTaskPod(ctx context.Context, saved SavedTaskLaunch, 
 	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Runtime != runtime.RuntimeSandbox || loc.OutsideTask {
 		return ErrTaskCustodyChanged
 	}
-	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, nil, &loc)
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
+			return err
+		}
+		if err := openPreparedExecutionScope(ctx, tx, saved.Claim, &loc); err != nil {
+			return err
+		}
+		return bindTaskProcess(ctx, tx, saved, loc.Sandbox.Generation, nil, &loc)
+	})
+}
+
+func openPreparedExecutionScope(ctx context.Context, tx pgx.Tx, token claim.Token, loc *runtime.Locator) error {
+	scope := runtime.ExecutionScope{Claim: token, Generation: loc.Sandbox.Generation, Locator: loc}
+	if err := tx.QueryRow(ctx, `select project, issue, tree from claims where token = $1`, token).
+		Scan(&scope.Project, &scope.Issue, &scope.Tree); err != nil {
+		return err
+	}
+	return OpenExecutionScope(ctx, tx, scope)
+}
+
+func resolvePreparedExecutionScope(ctx context.Context, tx pgx.Tx, token claim.Token, loc *runtime.Locator, at time.Time) error {
+	if err := openPreparedExecutionScope(ctx, tx, token, loc); err != nil {
+		return err
+	}
+	scope, err := lockExecutionScope(ctx, tx, token, loc.Sandbox.Generation)
+	if err != nil {
+		return err
+	}
+	return ResolveExecutionScope(ctx, tx, runtime.ExecutionScopeEnd{
+		Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding,
+		Locator: loc, Kind: runtime.ScopeEnded, At: at,
+	})
 }
 
 func (s *Store) RestorePreparedTaskBinding(ctx context.Context, saved SavedTaskLaunch) error {
@@ -1368,6 +1417,9 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if err != nil {
 			return err
 		}
+		if err := resolvePreparedExecutionScope(ctx, tx, saved.Claim, &loc, observed.At); err != nil {
+			return err
+		}
 		var session string
 		err = tx.QueryRow(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $7),
 			process_generation = case when ($12 or checkout_refusal_generation = process_generation) and session = '' then 0 else process_generation end,
@@ -1382,8 +1434,11 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}
-		if err != nil || session == "" {
+		if err != nil {
 			return err
+		}
+		if session == "" {
+			return nil
 		}
 		return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At)
 	})
