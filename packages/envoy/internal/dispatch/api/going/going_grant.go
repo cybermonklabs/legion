@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"time"
@@ -78,6 +79,19 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q core.Queryer, ru
 	}); err != nil {
 		return core.ResolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
 	}
+	return s.grantCaller(ctx, q, store.OwnerReadsGoingRunGrant, grant, model.ActAgentCommandBar, run, budgetEnds, hold, check, lock)
+}
+
+// RunGrantCaller resolves the grant of another feature's run, which that feature keeps, with every
+// check the grant of a command-bar run gets at each of its calls (goingGrantCallerChecked): a sign-in
+// that still stands at its generation and expiry, a membership that still stands, an IAP sign-in
+// only until budgetEnds, and an agent token its person still owns that is neither revoked nor
+// expired, read under rule. The caller acts as agent in run (RunCaller).
+func (s *Server) RunGrantCaller(ctx context.Context, q core.Queryer, rule ownerrule.Rule, grant core.GoingGrant, agent, run string, budgetEnds time.Time) (core.ResolvedCaller, error) {
+	return s.grantCaller(ctx, q, rule, grant, agent, run, budgetEnds, false, CurrentGoingMembership, "")
+}
+
+func (s *Server) grantCaller(ctx context.Context, q core.Queryer, rule ownerrule.Rule, grant core.GoingGrant, agent, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck, lock string) (core.ResolvedCaller, error) {
 	switch grant.Kind {
 	case core.GoingGrantSignIn:
 		if err := s.GoingSignInStands(ctx, q, grant, hold, check); err != nil {
@@ -91,13 +105,13 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q core.Queryer, ru
 			return core.ResolvedCaller{}, err
 		}
 	case core.GoingGrantToken:
-		return s.goingTokenCaller(ctx, q, grant, run, lock)
+		return s.goingTokenCaller(ctx, q, rule, grant, agent, run, lock)
 	case core.GoingGrantHeader:
 	default:
 		return core.ResolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.Kind)
 	}
 	person := model.Actor{Kind: "user", ID: grant.Login, Credential: core.PersonCredential, Proven: true}
-	return GoingBarCaller(person, true, run), nil
+	return RunCaller(person, true, agent, run), nil
 }
 
 func (s *Server) GoingSignInStands(ctx context.Context, q core.Queryer, grant core.GoingGrant, hold bool, check goingMembershipCheck) error {
@@ -172,12 +186,12 @@ func CurrentGoingMembership(membership *identity.Membership, ctx context.Context
 	}
 	return membership.ConfirmCurrent(ctx, login, read)
 }
-func (s *Server) goingTokenCaller(ctx context.Context, q core.Queryer, grant core.GoingGrant, run, lock string) (core.ResolvedCaller, error) {
+func (s *Server) goingTokenCaller(ctx context.Context, q core.Queryer, rule ownerrule.Rule, grant core.GoingGrant, agent, run, lock string) (core.ResolvedCaller, error) {
 	if grant.Token == nil {
 		return core.ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	token := identity.KeptToken{ID: *grant.Token}
-	err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, rule, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			with current_token as materialized (
 				select owner, name, scopes, projects, revoked_at, expires_at
@@ -201,16 +215,21 @@ func (s *Server) goingTokenCaller(ctx context.Context, q core.Queryer, grant cor
 		return core.ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenExpired}
 	}
 	person := model.Actor{Kind: "user", ID: grant.Login, Credential: core.PersonalTokenCredential(token), Proven: true}
-	return GoingBarCaller(person, true, run), nil
+	return RunCaller(person, true, agent, run), nil
 }
 
 func GoingBarCaller(actor model.Actor, human bool, run string) core.ResolvedCaller {
-	actor.Act = goingBarAct(actor.Credential, run)
+	return RunCaller(actor, human, model.ActAgentCommandBar, run)
+}
+
+// RunCaller is actor acting as agent in run, with its credential's token and scopes on the act.
+func RunCaller(actor model.Actor, human bool, agent, run string) core.ResolvedCaller {
+	actor.Act = runAct(actor.Credential, agent, run)
 	return core.ResolvedCaller{Actor: actor, Human: human}
 }
 
-func goingBarAct(credential *model.Credential, run string) *model.ActorAct {
-	act := &model.ActorAct{Agent: model.ActAgentCommandBar, Run: run}
+func runAct(credential *model.Credential, agent, run string) *model.ActorAct {
+	act := &model.ActorAct{Agent: agent, Run: run}
 	if credential != nil {
 		act.TokenID, act.TokenName, act.Scopes = credential.TokenID, credential.TokenName, core.ActScopes(credential)
 	}

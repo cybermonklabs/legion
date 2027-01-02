@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "harness",
+    srcs = [
+        "deps_harness.go",
+        "mcp.go",
+        "runs.go",
+        "tools.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/harness",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/asks",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/going",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/legionacp",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_modelcontextprotocol_go_sdk//mcp",
+    ],
+)

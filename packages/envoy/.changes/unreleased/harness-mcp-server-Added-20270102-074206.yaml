@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch serves an MCP server at `POST /api/v2/mcp` for the runs of Rewrite and Define on Legion
+  harness sessions. It is stateless: each request is one JSON-RPC message, and any Dispatch process
+  answers it. It takes only a harness run's bearer (`dhr_`), which any other route refuses with
+  `401 UNAUTHORIZED`. At each call Dispatch checks the bearer against the open run that holds its
+  hash, checks the run's grant again (sign-in, membership or agent token), and checks that the call
+  names the run's own root session. A `tools/call` runs only when the deployment's tool-call
+  provenance confirms the call's `toolCallId`; with no provenance source configured, every
+  `tools/call` is `409 STALE_HARNESS_CALL`. The tools are `dispatch_read`, `dispatch_search`, and
+  the run's own `submit_rewrite` or `record_definitions`, which go through the same checks and the
+  same `Idempotency-Key` replay as other writes, keyed by the `toolCallId`. The migration
+  `20270102055616_harness_runs` adds the `harness_runs` and `harness_run_attempts` tables.
+time: 2027-01-02T07:42:06Z
+custom:
+    Issue: INFRA-9156

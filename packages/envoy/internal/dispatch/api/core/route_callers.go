@@ -313,6 +313,9 @@ func CallerRuleRefusalCode(rule routing.Caller) apicode.Code {
 var SocketMounts = []RouteDecl{
 	{Method: http.MethodGet, Pattern: LiveSocketPattern, Caller: routing.Caller{Kind: routing.CallerSignedIn}},
 	{Method: http.MethodGet, Pattern: DocumentSocketPattern, Caller: routing.Caller{Kind: routing.CallerPageOrBrokerToken}},
+	// Dispatch's MCP server takes a harness run's bearer alone, and resolves it to the person the run
+	// acts for at each call (harness.Server.ServeMCP); its tools call their routes as that person.
+	{Method: http.MethodPost, Pattern: HarnessMCPPattern, Caller: routing.Caller{Kind: routing.CallerPerson}},
 }
 
 func DeclaredSocket(pattern string) RouteDecl {

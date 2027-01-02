@@ -351,6 +351,7 @@ type Deps struct {
 	PostsDeps        `dispatch:"private"`
 	ProjectsDeps     `dispatch:"private"`
 	GraphDeps        `dispatch:"private"`
+	HarnessDeps      `dispatch:"private"`
 }
 
 // defaultStreamHeartbeat is how often a live socket pings its page and sends it a heartbeat frame;
@@ -409,6 +410,7 @@ type Server struct {
 	ServerGoingState       `dispatch:"private"`
 	ServerIssueListState   `dispatch:"private"`
 	ServerSessionsState    `dispatch:"private"`
+	ServerHarnessState     `dispatch:"private"`
 }
 
 // detachedFrom is ctx for work a request hands to the server's background work (detached.Go),

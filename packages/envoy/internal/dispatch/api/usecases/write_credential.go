@@ -51,7 +51,7 @@ func (s *Server) WithWriteCredentialCheck(next http.HandlerFunc) http.HandlerFun
 				return committed, nil
 			}
 			check := r.WithContext(store.AsideFromRequest(ctx))
-			if err := s.CallerResolvesAgain(check); err != nil {
+			if err := s.callerResolvesAgain(check); err != nil {
 				return nil, core.RefuseWrite(ctx, held, err)
 			}
 			return committed, nil
@@ -68,11 +68,31 @@ func (s *Server) askAtCommit(held *core.WriteCredential, r *http.Request) store.
 		if admitted {
 			return nil
 		}
-		if err := s.AskCredential(r, func() error { return going.Of(s.Server).CredentialStandsOn(ctx, tx, r) }); err != nil {
+		if err := s.AskCredential(r, func() error { return s.credentialStandsOn(ctx, tx, r) }); err != nil {
 			return core.RefuseWrite(r.Context(), held, err)
 		}
 		return nil
 	}
+}
+
+// callerResolvesAgain is CallerResolvesAgain, or for a request the process made on a resolved
+// caller's behalf, which presents no credential, the check of that caller it carries
+// (core.CallerStandsOf), asked as the credential is.
+func (s *Server) callerResolvesAgain(r *http.Request) error {
+	stands := core.CallerStandsOf(r.Context())
+	if stands == nil {
+		return s.CallerResolvesAgain(r)
+	}
+	return s.AskCredential(r, func() error { return stands(r.Context(), s.Deps.Store.Pool) })
+}
+
+// credentialStandsOn is going.Server.CredentialStandsOn, or the check of an in-process request's
+// caller it carries (core.CallerStandsOf), inside tx.
+func (s *Server) credentialStandsOn(ctx context.Context, tx pgx.Tx, r *http.Request) error {
+	if stands := core.CallerStandsOf(r.Context()); stands != nil {
+		return stands(ctx, tx)
+	}
+	return going.Of(s.Server).CredentialStandsOn(ctx, tx, r)
 }
 
 func (s *Server) AskAtLinkCommit(ctx context.Context, w http.ResponseWriter, r *http.Request) context.Context {
