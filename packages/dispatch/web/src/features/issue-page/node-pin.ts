@@ -1,7 +1,7 @@
 import { type QueryClient, useQuery } from "@tanstack/react-query";
 
 import { userStateQuery } from "../../api/queries";
-import { writePin } from "../issue/pin-write";
+import { togglePinnedItem } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 
 interface PinnedNode {
@@ -23,9 +23,5 @@ export function useNodePinned(issueKey: string): (node: PinnedNode) => boolean |
 
 export function toggleNodePin(client: QueryClient, issueKey: string, node: PinnedNode): void {
   const pinId = nodePinId(node);
-  if (pinId === undefined) return;
-  writePin(client, issueKey, (now) => ({
-    id: pinId,
-    op: isPinnedConversation(now, pinId) ? "unpin" : "pin",
-  }));
+  if (pinId !== undefined) togglePinnedItem(client, issueKey, pinId);
 }

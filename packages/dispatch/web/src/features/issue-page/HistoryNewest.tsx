@@ -5,7 +5,7 @@ import { type ReactNode, useMemo, useRef } from "react";
 import { api } from "../../api/client";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
-import { writePin } from "../issue/pin-write";
+import { togglePinnedItem } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { standsFailed } from "../refs/reference-target";
@@ -77,10 +77,7 @@ export function HistoryNewest({
     [events, issue.artifacts, issue.created_at, issueState.last_read_seq, today]
   );
   const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (pins) => ({
-      id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(pins, eventId) ? "unpin" : "pin",
-    }));
+    togglePinnedItem(queryClient, issueKey, eventItemId({ id: eventId }));
   return (
     <section
       aria-label={CONTROL_LABELS.history}

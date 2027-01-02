@@ -37,7 +37,7 @@ import {
   dockedRoom,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { writePin } from "../issue/pin-write";
+import { togglePinnedItem } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
@@ -403,17 +403,11 @@ export const ConversationTab = memo(function ConversationTab({
       newestId !== undefined
   );
 
-  const pinConversation = (id: string) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
-      id,
-      op: isPinnedConversation(dismissed, id) ? "unpin" : "pin",
-    }));
-
   const latestActions: ConversationActions = {
     commentAction: (id, kind) => commentActions.mutateItem({ id, kind }),
     openPhoneThread: phone.open,
     phoneReply: phone.beginReply,
-    pin: pinConversation,
+    pin: (id) => togglePinnedItem(queryClient, issueKey, id),
     reply: beginReply,
     retryCommentAction: commentActions.retryItem,
     setEditing,
@@ -617,7 +611,7 @@ export const ConversationTab = memo(function ConversationTab({
                     onPhoneThreadToggle={phone.leave}
                     onRetryAction={commentActions.retryItem}
                     pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
-                    onPin={() => pinConversation(phoneThread.id)}
+                    onPin={() => togglePinnedItem(queryClient, issueKey, phoneThread.id)}
                     onReply={phone.beginReply}
                     pinned={isPinnedConversation(issueState.dismissed ?? [], phoneThread.id)}
                     register={phoneThreadIsNewest ? registerNewest : undefined}

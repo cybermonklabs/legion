@@ -37,7 +37,7 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-cla
 import { dateKey } from "../activity/activity-model";
 import { useFailedReadLine } from "../conversation/failed-read-line";
 import { useReadAgainFocus } from "../doc/read-again-focus";
-import { writePin } from "../issue/pin-write";
+import { togglePinnedItem } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH } from "../refs/reference-queries";
@@ -287,10 +287,7 @@ export function IssueHistory({
     if (readsOn) readOlderPage();
   });
   const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
-      id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
-    }));
+    togglePinnedItem(queryClient, issueKey, eventItemId({ id: eventId }));
   const anchor = useRef<ViewportAnchor>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const addressedHandoff = addressed?.kind === "handoff" ? addressed : undefined;
