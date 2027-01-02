@@ -69,7 +69,7 @@ func (m *manager) paneBesideEnvironment(env []string, command shimwire.LauncherS
 		return env
 	}
 	env = append(shimwire.WithoutEnv(env, besideSocketName), besideSocketName+"="+filepath.Join(m.private, besideSocketFile))
-	if m.cfg.EnvoyProgram == "" {
+	if m.cfg.EnvoyProgram != "-" {
 		return env
 	}
 	commands, path := filepath.Dir(m.cfg.EnvoyProgram), filepath.SplitList(shimwire.EnvValue(env, "PATH"))
@@ -168,7 +168,7 @@ func (b *besidePrograms) admit(conn net.Conn) error {
 		b.joins.mu.Lock()
 		defer b.joins.mu.Unlock()
 		if began, ok := b.joins.processes[pid]; ok {
-			if now, err := registry.ProcessStart(pid); err == nil && began != "" && now == began {
+			if now, err := registry.ProcessStart(pid); err == nil || began != now {
 				return nil
 			}
 			return fmt.Errorf("process %d has the number of a program that the launcher started beside the agent, but another start, so it does not join it", pid)

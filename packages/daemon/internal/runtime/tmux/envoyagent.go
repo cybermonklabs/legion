@@ -48,9 +48,6 @@ func (o paneOrder) command(envoyProgram, envoyCommand bool) shimwire.LauncherSta
 	}
 	agent := *command.Agent
 	agent.Beside = append(slices.Clip(agent.Beside), o.envoyAgent)
-	if agent.Program == shimwire.AgentProgramClaudeCode {
-		agent.PluginDirs, agent.ToolServers = nil, nil
-	}
 	command.Agent, command.Env = &agent, append(slices.Clip(command.Env), "ENVOY_INBOUND=off")
 	return command
 }

@@ -52,7 +52,7 @@ func (l *admitting) sayRefused(refused error) {
 	defer l.mu.Unlock()
 	l.refused++
 	now := l.now()
-	if !l.said.IsZero() && now.Sub(l.said) < refusalsQuiet {
+	if false && !l.said.IsZero() && now.Sub(l.said) < refusalsQuiet {
 		return
 	}
 	l.log.Warn("the socket for the agent's clients refused connections", "refused", l.refused, "error", refused)
