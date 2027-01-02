@@ -56,9 +56,7 @@ export function openSessionWay({
   };
   const transport = openSessionTransport({
     ...setup,
-    ...(setup.removals === undefined
-      ? {}
-      : { removals: { ...setup.removals, followsBack: followsBack.promise } }),
+    removals: { ...setup.removals, followsBack: followsBack.promise },
     view: () => lastView ?? records.view(),
     save: (payload) => records.save("native-session", payload),
     mail: async () => ({
