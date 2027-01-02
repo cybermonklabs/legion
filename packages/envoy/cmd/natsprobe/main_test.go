@@ -390,6 +390,18 @@ func TestNatsprobeReadsAStoredReceiptAsTheTopologyLogin(t *testing.T) {
 		require.Equal(t, exitErrorReply, exit, out)
 		require.Contains(t, out, "answered with an error: 404 (")
 	})
+	t.Run("the topology login without its inbox prefix is refused the inbox and sends no request", func(t *testing.T) {
+		heard, err := admin.SubscribeSync("_INBOX.>")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = heard.Unsubscribe() })
+		require.NoError(t, admin.Flush())
+		bare := []string{"--service-token-file", write("reader-token-bare", platformToken(readerAccount, now, time.Hour))}
+		exit, out := probe(t, append(bare, "--request", get, "--data", `{"last_by_subj":"`+receipt+`"}`)...)
+		require.Equal(t, exitRefused, exit, out)
+		require.Contains(t, out, "refused: Permissions Violation for Subscription to ")
+		reply, err := heard.NextMsg(2 * time.Second)
+		require.ErrorIs(t, err, nats.ErrTimeout, "the request went out after the hub refused its inbox, and its answer went to %v", reply)
+	})
 	for _, row := range []struct {
 		name, account string
 		login         []string
