@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `envoy session send` and `envoy topic publish` exit 0 when Envoy answers `202`: Envoy stored the message and no live session took it.
+  The text says that the message is stored and that no live session took it, and `--json` prints Envoy's answer unchanged, with `kept: true` and `kept_until`.
+  `envoy session broadcast` lists such a recipient under `stored`, apart from `sent` and `failed`, and exits 0 when each recipient is sent or stored.
+  A failure before Envoy stored the message still exits 1, and an unknown outcome still exits 75.
+time: 2027-01-02T14:24:58Z
+custom:
+  Issue: INFRA-3469

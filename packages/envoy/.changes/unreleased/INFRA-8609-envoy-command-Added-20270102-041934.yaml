@@ -1,6 +1,7 @@
 kind: Added
 body: |-
-  The command `envoy`, for an agent that Legion's launcher runs with Envoy's own program beside it: `session list|view|send`, `topic list|follow|unfollow|publish`, `role claim|view` and `inbox view`.
+  The command `envoy`, with which agents, timers and people message each other through Envoy's listener and the local agent socket: `session list|view|send|broadcast`, `topic list|follow|unfollow|publish`, `role claim|view`, `inbox view` and `config view|check`.
+  An agent that Legion's launcher runs with Envoy's own program beside it uses the same command.
   `envoy-agent` tells such an agent to answer a message with `envoy session send`, and no longer with the tool `envoy_send`.
 time: 2027-01-02T04:19:34Z
 custom:
