@@ -209,7 +209,7 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 	if form.atDocumentStart() {
 		front, rest, unclosed = parseFrontmatterBlock(source)
 	}
-	root, err := blocksOf(source[rest:], unclosed, form.budget())
+	root, err := refusedBlocksOf(source[rest:], unclosed, form.budget())
 	if err != nil {
 		read.Open = !form.Whole && unclosed
 		return
@@ -239,7 +239,7 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 	}
 }
 
-func blocksOf(source []byte, unclosedFrontmatter bool, budget *WriteBudget) (root ast.Node, err error) {
+func refusedBlocksOf(source []byte, unclosedFrontmatter bool, budget *WriteBudget) (root ast.Node, err error) {
 	defer recoverPanic(&root, &err, "reading the blocks of a refused text")
 	root, _, _, err = blockReader.read(source, unclosedFrontmatter, budget, 0)
 	return root, err
