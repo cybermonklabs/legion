@@ -320,6 +320,42 @@ func TestANearEvenFurtherChangeIsAskedBesideTheRowsThePlanHas(t *testing.T) {
 	}
 }
 
+func TestEachChosenWriteEndsAsARowAQuestionOrALineThatNamesIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		first    string
+		second   string
+		yes      []string
+		rows     []string
+		question string
+		left     []string
+	}{
+		{"a write whose fill the words do not settle", postComment, reviewIssue, nil, []string{commentRow}, "",
+			[]string{"Left out: review an issue, as I still need to know: Which verdict should it have: approve or reject?"}},
+		{"an issue change in which the words change nothing", postComment, changeIssue, nil, []string{commentRow}, "",
+			[]string{"Left out: the change of an issue, as I found nothing in the request to change"}},
+		{"an issue change with a clear field and an unclear label", postComment, changeIssue, []string{"op:priority", "op:label_add"},
+			[]string{commentRow, `PATCH DEMO-1 {"priority":2}`}, "", []string{"Left out: a label, as I still need to know: Which label should I add to DEMO-1?"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(commenting(tc.yes...), `{"body":"`+commentSaid+`"}`)
+			source.choices["route"], source.choices["change:2"], source.choices["priority:DEMO-1"] = tc.first, tc.second, "2"
+			source.unsure = map[string]bool{"value:verdict": true}
+			outcome, got := plannedChosen(t, source, Request{Words: "comment that it shipped on Monday and review it", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}})
+			if outcome.Proposal == nil {
+				got = nil
+			}
+			left := slices.DeleteFunc(slices.Clone(*source.notes), func(note string) bool { return !strings.HasPrefix(note, "Left out:") })
+			if !slices.Equal(got, tc.rows) || outcome.Question != tc.question || !slices.Equal(left, tc.left) {
+				t.Errorf("rows %s, question %q, lines %q; want %s, %q, %q: each write the chooser picks ends as a row, as the plan's question or as a line that names it",
+					got, outcome.Question, left, tc.rows, tc.question, tc.left)
+			}
+		})
+	}
+}
+
 func TestWordsThatChooseNoWriteOrOnlyIssueChangesArePlannedAsBefore(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
