@@ -2,7 +2,6 @@ package issues
 
 import (
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type nearCopyChecksV2Query struct {
@@ -82,31 +79,4 @@ func (s *Server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
-}
-
-type priorityActsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Sort           routing.QuerySort `query:"sort" enum:"at" default:"-at"`
-}
-
-func (s *Server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := s.priorityHeld(r.Context(), id); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	query := core.V2Query[priorityActsV2Query](r)
-	acts, err := priorityActsOf(r.Context(), s.Deps.Store.Pool, id)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !query.Sort.Descending {
-		slices.Reverse(acts)
-	}
-	page := core.PageOf(acts, query.PageQuery)
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	shapePriorityActs(reader, page.Items)
-	reader.Resolve()
-	routing.WriteJSON(w, http.StatusOK, page)
 }

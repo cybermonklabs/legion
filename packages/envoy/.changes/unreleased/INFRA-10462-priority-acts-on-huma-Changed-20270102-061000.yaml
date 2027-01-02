@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `GET /api/v2/priorities/{id}/acts` is declared as a Huma operation. It takes,
+  answers and refuses what it did before, and the published document of the API is the same.
+time: 2027-01-02T06:10:00Z
+custom:
+  Issue: INFRA-10462
