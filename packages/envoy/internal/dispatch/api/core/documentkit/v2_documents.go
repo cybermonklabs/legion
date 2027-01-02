@@ -5,8 +5,6 @@ import (
 
 	"net/http"
 
-	"time"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -15,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -31,36 +30,7 @@ var (
 	SpecFormBrokenRefusal       = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
-type ArtifactV2 struct {
-	ID                string                                 `json:"id"`
-	IssueKey          *string                                `json:"issue_key"`
-	Project           string                                 `json:"project"`
-	SessionID         *string                                `json:"session_id"`
-	RefKey            string                                 `json:"ref_key"`
-	Slug              string                                 `json:"slug"`
-	Name              string                                 `json:"name"`
-	Kind              string                                 `json:"kind"`
-	Primary           bool                                   `json:"primary"`
-	Role              string                                 `json:"role,omitempty"`
-	CreatedBy         model.Actor                            `json:"created_by"`
-	CreatedAt         time.Time                              `json:"created_at"`
-	Retired           bool                                   `json:"retired,omitempty"`
-	DeletedAt         *time.Time                             `json:"deleted_at,omitempty"`
-	DeletedBy         *model.Actor                           `json:"deleted_by,omitempty"`
-	LatestVersion     *int                                   `json:"latest_version"`
-	LatestVersionAt   *time.Time                             `json:"latest_version_at"`
-	LatestVersionSize *int                                   `json:"latest_version_size"`
-	VersionCount      int                                    `json:"version_count"`
-	Approval          *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
-	Markdown          *string                                `json:"markdown,omitempty"`
-	MarkdownTree      displaymodel.DisplayTree               `json:"markdown_tree,omitempty"`
-	Token             *string                                `json:"token,omitempty"`
-	DeleteCount       *int64                                 `json:"delete_count,omitempty"`
-	Version           *int                                   `json:"version,omitempty"`
-	Unsettled         *bool                                  `json:"unsettled"`
-	Asks              []displaymodel.TextAskWithTrees        `json:"asks,omitzero"`
-	Blocks            *[]model.ArtifactBlock                 `json:"blocks,omitempty"`
-}
+type ArtifactV2 = displaymodel.ArtifactV2
 
 type ArtifactV2Include struct {
 	Text, Blocks bool `json:"-" dispatch:"private"`
@@ -81,7 +51,7 @@ func NewArtifactV2(ctx context.Context, artifact model.Artifact, head ArtifactHe
 
 // ArtifactRowsV2 reads artifacts as /api/v2 shows them. A read at a past time names what it leaves
 // out of a row by the row's JSON pointer in the answer, which at gives.
-func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include, at func(index int) string) ([]ArtifactV2, error) {
+func (s *Server) ArtifactRowsV2(ctx context.Context, headers http.Header, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include, at func(index int) string) ([]ArtifactV2, error) {
 	rows := make([]ArtifactV2, len(artifacts))
 	var textRows []int
 	var ids, places []string
@@ -112,7 +82,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	}
 	if len(textRows) > 0 {
 		// kept for one release: stored-ask-state
-		texts, err := s.documentTexts(ctx, ids, places, include.Blocks, !ReadsAsks(r))
+		texts, err := s.documentTexts(ctx, ids, places, include.Blocks, !ReadsAsks(headers))
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +96,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			row.Asks, row.DeleteCount = text.Asks, &deletes[position]
 		}
 	}
-	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(ctx, texttrees.WantedBy(headers))
 	for index := range rows {
 		if approval := rows[index].Approval; approval != nil {
 			reader.TextOf(&approval.ReasonTree, approval.Reason)
@@ -150,4 +120,18 @@ func (s *Server) RequireArtifactV2(w http.ResponseWriter, r *http.Request, id st
 
 func V2DocumentIDs() *routing.IDRoute {
 	return &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
+}
+
+// DocumentIDHook is the ID hook of an operation whose path names a document by its id, which the
+// caller can write short: it finds the id among those of the documents that the caller may read.
+func DocumentIDHook(server func() *core.Server) func(ctx context.Context, viewer any, path routing.PathValues, hole, prefix string) (string, error) {
+	return func(ctx context.Context, viewer any, _ routing.PathValues, _, prefix string) (string, error) {
+		caller, _, admitted := core.AdmittedCallerIn(ctx)
+		if !admitted {
+			return "", core.ErrNoAdmittedCaller
+		}
+		s := server()
+		return core.WholeID(ctx, s.Database(), "artifact", refs.Scope{}, prefix, caller,
+			refs.Viewer{Origins: s.Deps.Origins, Projects: viewer.(model.Viewer), Documents: true})
+	}
 }

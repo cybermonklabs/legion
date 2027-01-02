@@ -281,13 +281,13 @@ var callRefusals struct {
 	routes   map[string]core.ApiRouteForTest
 }
 
-func holdCallRefusal(t *testing.T, name string, response *httptest.ResponseRecorder) {
+func holdCallRefusal(t *testing.T, rig WriteRig, name string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	callRefusals.mu.Lock()
 	defer callRefusals.mu.Unlock()
 	if callRefusals.contract == nil {
 		callRefusals.contract, callRefusals.routes = NewTourContract(t), map[string]core.ApiRouteForTest{}
-		for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		for _, route := range ServedRoutes(rig.Served) {
 			callRefusals.routes[route.Method+" "+route.Pattern] = route
 		}
 	}
@@ -325,7 +325,7 @@ func (rig WriteRig) SendRequest(t *testing.T, pattern string, request *http.Requ
 	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
 	if response.Code >= http.StatusBadRequest {
 		result.Code = apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code
-		holdCallRefusal(t, request.Method+" "+pattern, response)
+		holdCallRefusal(t, rig, request.Method+" "+pattern, response)
 	}
 	return result
 }

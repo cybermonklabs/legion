@@ -37,6 +37,18 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 		{http.StatusNotFound, http.MethodGet, "/spec-form?session=%00;bad", nil},
 		{http.StatusBadRequest, http.MethodGet, "/spec-form?session=%FF", nil},
 		{http.StatusBadRequest, http.MethodGet, "/spec-form?version=%00", nil},
+		{http.StatusNotFound, http.MethodPatch, "", map[string]any{"name": "Renamed notes"}},
+		{http.StatusNotFound, http.MethodPatch, "", map[string]any{"name": 1}},
+		{http.StatusNotFound, http.MethodPatch, "?number=1", map[string]any{"name": "Renamed notes"}},
+		{http.StatusNotFound, http.MethodPatch, "?session=%00;bad", map[string]any{"name": "Renamed notes"}},
+		{http.StatusBadRequest, http.MethodPatch, "?session=%FF", map[string]any{"name": "Renamed notes"}},
+		{http.StatusBadRequest, http.MethodPatch, "?session=%00", map[string]any{"name": "Renamed notes"}},
+		{http.StatusNotFound, http.MethodDelete, "", nil},
+		{http.StatusNotFound, http.MethodDelete, "", map[string]any{"actor": 1}},
+		{http.StatusNotFound, http.MethodDelete, "?number=1", nil},
+		{http.StatusNotFound, http.MethodDelete, "?session=%00;bad", nil},
+		{http.StatusBadRequest, http.MethodDelete, "?session=%FF", nil},
+		{http.StatusBadRequest, http.MethodDelete, "?session=%00", nil},
 	} {
 		send := func(id, login string) *httptest.ResponseRecorder {
 			return f.Send(t, request.method, "/api/v2/artifacts/"+id+request.rest, request.body, login)

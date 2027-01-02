@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"reflect"
 	"runtime"
@@ -12,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -132,11 +132,10 @@ func saysZero(field reflect.Value, text string) bool {
 // decoder: a query that cannot be read, a key that the operation does not declare, a key given twice, a
 // key with no value, 1 or T for true, and text that Dispatch cannot store. A list that commas split
 // can hold an empty text, and the address of its next page then gives that member a key with no value.
-func (shape inputShape) passedOver(ctx huma.Context, session bool) error {
+func (shape inputShape) passedOver(request *http.Request, session bool) error {
 	refuse := func(input, format string, args ...any) error {
 		return apicode.RefuseInput(input, apicode.InvalidInput, format, args...)
 	}
-	request, _ := humago.Unwrap(ctx)
 	given, err := url.ParseQuery(request.URL.RawQuery)
 	if err != nil {
 		return refuse("", "the query cannot be read: %v", err)
@@ -161,12 +160,12 @@ func (shape inputShape) passedOver(ctx huma.Context, session bool) error {
 		}
 	}
 	for _, value := range shape.path {
-		if !text.Storable(ctx.Param(value.name)) {
+		if !text.Storable(request.PathValue(value.name)) {
 			return refuse(value.name, "the path's %s holds %s", value.name, unstorable)
 		}
 	}
 	for _, header := range shape.headers {
-		if !text.Storable(ctx.Header(header.name)) {
+		if !text.Storable(request.Header.Get(header.name)) {
 			return refuse(header.name, "the header %s holds %s", header.name, unstorable)
 		}
 	}

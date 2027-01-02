@@ -11,6 +11,7 @@ COUNTED = ["TestTheWorkOfAJudgmentGrowsInProportionToItsTextPart%d" % (part + 1)
 go_library(
     name = "specform",
     srcs = [
+        "answer.go",
         "extract.go",
         "footnotes.go",
         "instructions.go",
