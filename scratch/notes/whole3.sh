@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+exec /opt/legion-remote-test/legion-remote-test.sh --ref "$1" --owner engineering --project infra --class build-nosandbox-spot --cpus 30 --mem 96Gi --work-disk 60Gi --deadline 5400 --artifacts /work/proof --out "/legion/scratch/tmp/arch-7430/$2.log" --title "INFRA-7430 $2" --sh 'set -uo pipefail
+export GOGC=20 GOFLAGS=-p=8
+export LEGION_BASE_SHA='"${3:-$(git -C /legion/workspaces/cybermonklabs/legion/infra-7430 rev-parse origin/main-7430)}"'
+mkdir -p /work/proof; . .github/scripts/ci-tools.sh; ci_tools_fetch bazel "$TMPDIR/bazel-bin" || exit 7; chmod +x "$TMPDIR/bazel-bin"
+bz=("$TMPDIR/bazel-bin" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m)
+: > /work/proof/labels.txt; for p in //packages/envoy/internal/dispatch/docs //packages/envoy/internal/dispatch/pmdoc //packages/envoy/internal/dispatch/accesslog //packages/envoy/internal/dispatch/api/tests/documents //packages/envoy/internal/dispatch/api/tests/artifacts //packages/envoy/internal/dispatch/api/tests/asks //packages/envoy/internal/dispatch/api/tests/conversations //packages/envoy/internal/dispatch/api/tests/delivery //packages/envoy/internal/dispatch/api/tests/issues //packages/envoy/internal/dispatch/api/tests/roundtrips //packages/envoy/internal/dispatch/api/tests/workflow //packages/envoy/internal/dispatch/api/tests/writes //packages/envoy/internal/dispatch/api/tests/rest; do "${bz[@]}" query "kind(\".*_test rule\", $p:*) except attr(tags, \"manual\", $p:*)" --output=label 2>/dev/null >> /work/proof/labels.txt; done
+mapfile -t labels < /work/proof/labels.txt; labels+=( //packages/envoy/internal/dispatch/docs/docspeer:docspeer_test //packages/envoy/internal/dispatch/docs/roombus:roombus_test //packages/envoy/internal/dispatch/docs/roombus:roombus_untagged_test //packages/envoy/internal/dispatch/docs/roomowner:roomowner_test //packages/envoy/internal/dispatch/docs/roomwork:roomwork_test //packages/envoy/internal/dispatch/pmdoc/gen:check //packages/envoy/internal/dispatch/pmdoc/gen:typecheck //packages/envoy/internal/dispatch/pmdoc/gen:differential //packages/envoy/internal/dispatch/pmdoc/genbytealg:genbytealg_test //packages/envoy/internal/dispatch/pmdoc/genviews:genviews_test //packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted:crafted_test //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test ); echo "TARGETS=${#labels[@]}"
+rc=0; "${bz[@]}" test --config=ci --jobs=8 --local_test_jobs=4 --local_resources=cpu=28 --local_resources=memory=88064 --keep_going --test_output=errors --build_event_json_file=/work/proof/bep.json "${labels[@]}" > /work/proof/test.log 2>&1 || rc=$?
+grep -aoE "^--- FAIL: \w+" /work/proof/test.log | sort -u | tee /work/proof/failed.txt
+grep -aE "cap 60 s|^//.*(PASSED|FAILED|TIMEOUT|NO STATUS)|^Executed" /work/proof/test.log | cut -c1-240
+exit $rc
+
+'

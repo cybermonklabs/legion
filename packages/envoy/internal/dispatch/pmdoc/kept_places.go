@@ -3,6 +3,8 @@ package pmdoc
 import (
 	"slices"
 	"sort"
+	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -11,8 +13,8 @@ import (
 // new text of a replacement without the marks of the old one, also where the two hold the same words.
 //
 // Reads is what the batch of the edit has read, and DistinctIDs says that the document that the batch began with has a block
-// id of its own on each block. A keeper that knows both searches, in a table or a container that an edit changed, only the rows
-// or children that differ. The zero value searches each changed block whole. Both answer the same.
+// id of its own on each block. A keeper that knows both searches, in a table, a list or a container that an edit changed, only
+// the textblocks that differ. The zero value searches each changed block whole. Both answer the same.
 type PlaceKeeper struct {
 	Reads       *NodeReads
 	DistinctIDs bool
@@ -23,8 +25,9 @@ type PlaceKeeper struct {
 // A mark that no longer covers all its text goes back on it where that text, in each textblock that held some, stood exactly
 // once there, and stands exactly once in the block of that id and the blocks that the edit made, taken together, in the same
 // order. A text that is a part of longer words does not count, unless it was one before. In a block of the same id with the
-// same text, a mark keeps its offset, however often its words stand there. Every other mark stays as the edit left it, so no
-// mark goes to other text.
+// same text, a mark keeps its offset, however often its words stand there. A suggestion goes back only in the block that held
+// it, and only where the rest of its sentence is the same, so that an accept writes in no other sentence. Every other mark
+// stays as the edit left it, so no mark goes to other text.
 //
 // After shares each block that it does not change with its answer.
 func (k PlaceKeeper) KeepPlaces(before, after *Node) *Node {
@@ -176,13 +179,16 @@ func (was editedText) standingWords(now editedText, markType string, piece Place
 		return own, stays
 	}
 	places := was.placesOf(piece, now, now.blocks[id], now.written)
+	ofSentence := func(place wordsPlace) bool {
+		return markType != "proofSuggestion" || id != "" && place.block.Node.ID() == id && was.sameSentence(block, piece.Range, now, place)
+	}
 	for _, place := range places {
 		own, err := was.text.SameWords(piece.Range, piece.Marked, now.text, place.Range)
-		if err == nil && len(own) > 0 && allWithin(own, marked) {
+		if err == nil && len(own) > 0 && allWithin(own, marked) && ofSentence(place) {
 			return own, true
 		}
 	}
-	if len(places) != 1 || sameBlock && places[0].block.ID() != id || !MarkAllowedInTextblock(markType, places[0].block.Type) || len(was.placesOf(piece, was, was.blocks[id])) != 1 {
+	if len(places) != 1 || sameBlock && places[0].block.Node.ID() != id || !ofSentence(places[0]) || !MarkAllowedInTextblock(markType, places[0].block.Node.Type) || len(was.placesOf(piece, was, was.blocks[id])) != 1 {
 		return nil, false
 	}
 	own, err := was.text.SameWords(piece.Range, piece.Marked, now.text, places[0].Range)
@@ -206,6 +212,40 @@ func (was editedText) sameText(now editedText, block BlockSpan) (next BlockSpan,
 	return next, err == nil && slices.Equal(before.units, after.units)
 }
 
+func (was editedText) sameSentence(block BlockSpan, words Range, now editedText, place wordsPlace) bool {
+	before, after, err := was.restOfSentence(block, words)
+	if err != nil {
+		return false
+	}
+	nextBefore, nextAfter, err := now.restOfSentence(place.block, place.Range)
+	return err == nil && before == nextBefore && after == nextAfter
+}
+
+// restOfSentence returns what stands before and after words in their sentence, with each run of white space as one space and
+// an upright stroke at the words' side. A sentence begins and ends at the edge of its block, or where white space follows a
+// full stop, an exclamation mark or a question mark.
+func (t editedText) restOfSentence(block BlockSpan, words Range) (before, after string, err error) {
+	whole, err := t.text.textIn(block.Content)
+	if err != nil {
+		return "", "", err
+	}
+	endsAt := func(at int) bool {
+		return at == len(whole.units) || at == 0 ||
+			unicode.IsSpace(rune(whole.units[at])) && strings.ContainsRune(".!?", rune(whole.units[at-1]))
+	}
+	from, _ := slices.BinarySearch(whole.positions, words.From)
+	to, _ := slices.BinarySearch(whole.positions, words.To)
+	first, end := from, to
+	for !endsAt(first) {
+		first--
+	}
+	for !endsAt(end) {
+		end++
+	}
+	spaced := func(text string) string { return strings.Join(strings.Fields(text), " ") }
+	return spaced(text.Decode16(whole.units[first:from]) + "|"), spaced("|" + text.Decode16(whole.units[to:end])), nil
+}
+
 func allWithin(stretches, ranges []Range) bool {
 	return !slices.ContainsFunc(stretches, func(stretch Range) bool { return !withinOne(stretch, ranges) })
 }
@@ -216,7 +256,7 @@ func overlapsAny(r Range, ranges []Range) bool {
 
 type wordsPlace struct {
 	Range
-	block *Node
+	block BlockSpan
 }
 
 func (was editedText) placesOf(piece PlacePart, in editedText, among ...[]BlockSpan) []wordsPlace {
@@ -229,7 +269,7 @@ func (was editedText) placesOf(piece PlacePart, in editedText, among ...[]BlockS
 			}
 			for _, place := range each {
 				if in.text.EndsBetweenWordsAs(place, was.text, piece.Range) {
-					places = append(places, wordsPlace{Range: place, block: block.Node})
+					places = append(places, wordsPlace{Range: place, block: block})
 				}
 			}
 		}

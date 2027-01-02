@@ -63,6 +63,10 @@ func placeTrials() []placeTrial {
 			ops: replace("The baker wakes. The baker lights the oven.", "The baker wakes. The baker lights the oven."),
 		},
 		{
+			name: "replace, the whole paragraph, with an umlaut before the quote and an emoji in it", markdown: "Before.\n\nGrüße 🥐: the baker 🥐 lights the oven. Später.\n\nAfter.\n", quote: "the baker 🥐 lights the oven.",
+			ops: replace("Grüße 🥐: the baker 🥐 lights the oven. Später.", "Früh 🐈, müde: the baker 🥐 lights the oven. Ende."),
+		},
+		{
 			name: "replace, the whole paragraph, with a word of the quote in bold", markdown: bakeryAfter, quote: "The baker lights the oven,",
 			ops: replace(bakery, "The kettle boils at dawn. The **baker** lights the oven, and all is well."),
 		},
@@ -512,5 +516,34 @@ func TestABlockWithoutTextInPlaceOfCommentedWordsIsRefusedByTheIDOfTheComment(t 
 	}
 	if after := drawnTree(liveTree(t, service, artifactID)); after != before {
 		t.Errorf("the refused edit left\n%s\nwant\n%s", after, before)
+	}
+}
+
+func TestAnAcceptedSuggestionLeavesAnotherOneInItsOwnSentenceAlone(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, with string
+		stays      bool
+	}{
+		{name: "its sentence stands in the new text", with: "Welcome. You must register. Guests leave.", stays: true},
+		{name: "its words stand in another sentence", with: "You should register. Guests must leave."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Before.\n\nYou must register. Bring a pen.\n")
+			for id, quote := range map[string]string{"around": "You must register. Bring a pen.", "inside": "must"} {
+				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: id, By: model.Actor{Kind: "session", ID: "s1"}}, quote, nil); err != nil {
+					t.Fatalf("mark the suggestion %s: %v", id, err)
+				}
+			}
+			if err := joinedAcceptSuggestion(service, artifactID, "around", test.with, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("accept the suggestion: %v", err)
+			}
+			if _, marked, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkSuggestion), "inside"); found != test.stays || found && marked != "must" {
+				t.Errorf("the other suggestion stands on %q (found %t), want it on its words: %t", marked, found, test.stays)
+			}
+		})
 	}
 }

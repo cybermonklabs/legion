@@ -1,0 +1,104 @@
+package docs
+
+import (
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+func TestZZAgainstThePRForm(t *testing.T) {
+	t.Parallel()
+	seen := map[string]int{}
+	for seed := range uint64(2500) {
+		requireAsThePRForm(t, seed, seen)
+	}
+	t.Logf("compared: %v", seen)
+	for what, least := range map[string]int{
+		"operations": 5000, "a mark put back": 1000, "a mark over several blocks put back": 100, "a mark left alone": 1000,
+		"a lost mark put back after the edit": 200, "beside a block without an id": 100,
+	} {
+		if seen[what] < least {
+			t.Errorf("%s: %d, want at least %d to compare", what, seen[what], least)
+		}
+	}
+}
+
+func requireAsThePRForm(t *testing.T, seed uint64, seen map[string]int) {
+	t.Helper()
+	g := &batchGen{Rand: rand.New(rand.NewPCG(7430, seed))}
+	tree, err := pmdoc.ParseWithBlockIDs("alpha one\n\n"+g.largeBlock()+"\n"+g.largeBlock()+"\nbeta two\n", g.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree = g.withMarks(tree)
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
+	}
+	current, err := editTree(valid, func() (*pmdoc.Node, error) { return tree, nil })
+	if err != nil || !current.distinctIDs {
+		t.Fatalf("seed %d: the blocks of the generated document have no id of their own each: %v", seed, err)
+	}
+	valid, err = current.validated("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	narrow := pmdoc.PlaceKeeper{Reads: valid.NodeReads(), DistinctIDs: true}
+	var ops []model.EditOp
+	same := func(what string, before, written, got, want *pmdoc.Node) {
+		t.Helper()
+		if drawn, wanted := drawnTree(got), drawnTree(want); drawn != wanted {
+			t.Fatalf("seed %d: %s of %+v: the rows and children that differ answer\n%s\nwant, as the whole blocks,\n%s\nbefore\n%s\nwritten\n%s", seed, what, ops, drawn, wanted, drawnTree(before), drawnTree(written))
+		}
+	}
+	backs := newBlockReadBacks()
+	for range 1 + g.IntN(6) {
+		op := g.operation(current.node)
+		if g.IntN(4) > 0 {
+			op = g.rewriting(current.node)
+		}
+		var written *pmdoc.Node
+		if op.Op == "delete" {
+			_, written, err = deleteOperation(current, op)
+		} else {
+			written, err = applyOperation(current, op, pmdoc.NewWriteBudget(), backs, readBacksOf(t, current))
+		}
+		if err != nil {
+			continue
+		}
+		ops = append(ops, op)
+		got, want := narrow.KeepPlaces(current.node, written), pmdoc.PRKeepPlaces(current.node, written)
+		same("the last operation", current.node, written, got, want)
+		seen["operations"]++
+		held, left, kept := marksByBlock(current.node), marksByBlock(written), marksByBlock(want)
+		for mark, blocks := range held {
+			switch {
+			case left[mark] == kept[mark]:
+				seen["a mark left alone"]++
+			case strings.Count(blocks, "|") > 1:
+				seen["a mark over several blocks put back"]++
+			default:
+				seen["a mark put back"]++
+			}
+		}
+		if slices.ContainsFunc(textblocksOf(current.node), func(block *pmdoc.Node) bool { return block.ID() == "" }) {
+			seen["beside a block without an id"]++
+		}
+		if seed%2 == 1 {
+			got = written
+		}
+		current = current.next(got, nil)
+		if _, err := current.validated("test"); err != nil {
+			t.Fatalf("seed %d: %+v leaves a document that is not valid: %v", seed, ops, err)
+		}
+	}
+	want := pmdoc.PRKeepLostPlaces(tree, current.node)
+	same("the edit", tree, current.node, narrow.KeepLostPlaces(tree, current.node), want)
+	if drawnTree(want) != drawnTree(current.node) {
+		seen["a lost mark put back after the edit"]++
+	}
+}

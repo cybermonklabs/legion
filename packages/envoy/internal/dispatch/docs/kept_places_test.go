@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -400,6 +401,113 @@ func TestAMarkOverTwoBlocksOfOneBlockComesBackWholeAfterTheEdit(t *testing.T) {
 				}
 				if held := commentedWords(batch.tree, "c0"); !slices.Equal(held, whole) {
 					t.Errorf("the comment stands on %q, want %q", held, whole)
+				}
+			})
+		}
+	}
+}
+
+func TestASuggestionGoesBackOnlyInItsOwnSentence(t *testing.T) {
+	t.Parallel()
+	const register = "You must register."
+	for _, test := range []struct {
+		name, markdown, quote string
+		with                  []string
+		comment, lost         bool
+	}{
+		{name: "the words stand in another sentence", markdown: register, with: []string{"You should register. Guests must leave."}, lost: true},
+		{name: "a comment goes to the words in another sentence", markdown: register, with: []string{"You should register. Guests must leave."}, comment: true},
+		{
+			name: "the other sentence has the same words beside them", markdown: "The system must be fast.",
+			with: []string{"The system should be fast. The old system must be removed."}, lost: true,
+		},
+		{
+			name: "the other sentence ends in the same words", markdown: "All guests must leave by noon.",
+			with: []string{"All guests may stay. Only the day guests must leave by noon."}, lost: true,
+		},
+		{name: "the sentence stands between new ones", markdown: register, with: []string{"Welcome. You must register. Guests leave."}},
+		{name: "the sentence stands again with other white space", markdown: register + " Now.", with: []string{"Welcome!\u00a0You must  register. Guests leave."}},
+		{name: "a point is added to the word", markdown: register, with: []string{"Welcome. You must, register."}, lost: true},
+		{name: "the block is replaced by itself", markdown: "You must register. They must leave.", with: []string{"You must register. They must leave."}},
+		{name: "a text without a full stop is one sentence", markdown: "# Guests must leave", with: []string{"Guests may leave, staff must stay"}, lost: true},
+		{name: "the whole text without a full stop, and more after it", markdown: "- Guests must leave", with: []string{"Guests must leave, staff too"}, lost: true},
+		{name: "the sentence is marked whole", markdown: register + " Now.", quote: register, with: []string{"Welcome. You must register. Guests leave."}},
+		{name: "two operations, and the words stand in another sentence", markdown: register, with: []string{"Nothing of it.", "Guests must leave."}, lost: true},
+		{name: "two operations, and the sentence stands again", markdown: register, with: []string{"Nothing of it.", "Welcome. You must register."}},
+		{
+			name: "an umlaut before the words and an emoji in them", markdown: "Grüße 🥐! Später you must 🥐 register.", quote: "must 🥐",
+			with: []string{"Früh 🐈, müde. Später you must 🥐 register. Ende."},
+		},
+		{
+			name: "another umlaut before the words", markdown: "Später you must 🥐 register.", quote: "must 🥐",
+			with: []string{"Spät you must 🥐 register."}, lost: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := parseInput(test.markdown + "\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			quote, kind := test.quote, MarkSuggestion
+			if quote == "" {
+				quote = "must"
+			}
+			if test.comment {
+				kind = MarkComment
+			}
+			block := everyTextblock(tree)[0]
+			held := pmdoc.TextContent(block.Node)
+			before, _, _ := strings.Cut(held, quote)
+			from := block.Content.From + len(utf16.Encode([]rune(before)))
+			tree = withMarkOn(tree, MarkSpec{Kind: kind, ID: "s0", By: model.Actor{Kind: "user", ID: "alice"}}, pmdoc.Range{From: from, To: from + len(utf16.Encode([]rune(quote)))})
+			if marked := commentedWords(tree, "s0"); !slices.Equal(marked, []string{quote}) {
+				t.Fatalf("the mark stands on %q before the edit, want %q", marked, quote)
+			}
+			var ops []model.EditOp
+			for _, with := range test.with {
+				ops = append(ops, model.EditOp{Op: "replace", Find: held, With: with})
+				held = with
+			}
+			batch, err := runBatch(newBatchTree(tree), ops, nil, newBlockReadBacks(), notInTransaction)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{quote}
+			if test.lost {
+				want = nil
+			}
+			if marked := commentedWords(batch.tree, "s0"); !slices.Equal(marked, want) {
+				t.Errorf("the mark stands on %q, want %q", marked, want)
+			}
+		})
+	}
+}
+
+func TestASuggestionGoesToNoOtherBlock(t *testing.T) {
+	t.Parallel()
+	for name, markdowns := range map[string][2]string{
+		"a cell of a row that is written again": {"| a | b |\n| --- | --- |\n| Yes | No |\n", "| a | b |\n| --- | --- |\n| No | Yes |\n"},
+		"the same sentence in another block":    {"Yes\n\nNo\n", "# Yes\n"},
+	} {
+		for kind, want := range map[MarkKind][]string{MarkSuggestion: nil, MarkComment: {"Yes"}} {
+			t.Run(name+", "+anchorKinds[string(kind)], func(t *testing.T) {
+				t.Parallel()
+				var trees [2]*pmdoc.Node
+				for index, markdown := range markdowns {
+					tree, err := parseInput(markdown)
+					if err != nil {
+						t.Fatal(err)
+					}
+					trees[index] = tree
+				}
+				for _, block := range everyTextblock(trees[0]) {
+					if pmdoc.TextContent(block.Node) == "Yes" {
+						trees[0] = withMarkOn(trees[0], MarkSpec{Kind: kind, ID: "s0", By: model.Actor{Kind: "user", ID: "alice"}}, block.Content)
+					}
+				}
+				if marked := commentedWords(pmdoc.PlaceKeeper{}.KeepPlaces(trees[0], trees[1]), "s0"); !slices.Equal(marked, want) {
+					t.Errorf("the mark stands on %q, want %q", marked, want)
 				}
 			})
 		}

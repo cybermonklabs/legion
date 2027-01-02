@@ -11,8 +11,8 @@ const (
 )
 
 // changedChildren tells which of the children of a block, or of the blocks of a document, an edit took out and which it
-// wrote. Olds and nexts hold, by its place before and after, the children of a table or a container that stands for the one
-// that stood there, so that only its rows or children that differ count as changed.
+// wrote. Olds and nexts hold, by its place before and after, the children of a block that stands for the one of its type that
+// stood there, so that only the textblocks that differ count as changed.
 type changedChildren struct {
 	before, after []*Node
 	out, written  []bool
@@ -57,7 +57,7 @@ func changesOf(before, after []*Node, moved map[*Node]bool) *changedChildren {
 		}
 		for old, next := first+stretch.old.first, first+stretch.next.first; next < first+stretch.next.end; old, next = old+1, next+1 {
 			was, now := before[old], after[next]
-			if c.out[old] && c.written[next] && was.Type == now.Type && holdsUnits(now) {
+			if c.out[old] && c.written[next] && was.Type == now.Type && !isTextblock(now.Type) && len(now.Children) > 0 {
 				countTreeWork(2)
 				inside := changesOf(was.Children, now.Children, nil)
 				c.olds[old], c.nexts[next] = inside, inside

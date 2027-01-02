@@ -785,8 +785,11 @@ The six share one module, which pins their dependency versions, and one image; t
   Where one operation of an edit takes the words out and a later one writes them again, `pmdoc.KeepLostPlaces` puts the mark back after the last operation, by the same rule and only in the block that held it.
   A mark over several blocks comes back there in the block that lost its words where each other block that still holds the mark holds all its words of it.
   In every other case the mark stays as the operation left it, so a comment never moves to other words that read the same.
-  After an operation of an edit, both search only the rows of a table and the children of a container that changed, and those that hold another part of the same mark, so the cost of an operation follows what it changes.
-  They search each changed top-level block whole where the document repeats a block id or has a block without one, where a row or child beside the change holds text without a block id, and for an accept: an id must name one block for the smaller search to answer as the whole one does.
+  A suggestion goes back only in the block that held it, and only where the rest of its sentence is the same, white space apart, so that an accept changes no other sentence.
+  A sentence ends at a word that ends in a full stop, an exclamation mark or a question mark, or at the edge of its block.
+  A comment can stand in two blocks: where a page types inside the commented words at the same moment as an agent's edit moves these words to another block, the typed letters keep the mark in the old block, and the words have it in the new one.
+  After an operation of an edit, both search only the textblocks that changed, and those beside them that hold another part of the same mark, so the cost of an operation follows what it changes.
+  They search each changed top-level block whole where the document repeats a block id or has a block without one, where text beside the change has no block id, and for an accept: an id must name one block for the smaller search to answer as the whole one does.
   An upload has a rule of its own, above, because it has to find the block first.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
