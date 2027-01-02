@@ -159,7 +159,6 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"graph_nodes_row_security_propagate":       "it compares the keys of links, whose stamps have entries",
 	"dispatch_lock_graph_inputs":               "it takes locks",
 	"dispatch_agent_standings":                 "it answers what a reader sees and stores nothing",
-	"dispatch_search_items_statement":          "it answers what a reader sees and stores nothing",
 	"dispatch_session_ask_keys":                "it answers what a reader sees and stores nothing",
 	"dispatch_session_last_event_keys":         "it answers what a reader sees and stores nothing",
 	"dispatch_session_write_event_keys":        "it answers what a reader sees and stores nothing",
