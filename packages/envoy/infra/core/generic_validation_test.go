@@ -25,6 +25,7 @@ func TestTheGenericValidatorHoldsNoHubRefusal(t *testing.T) {
 		{"mailbox-hold-barrier", requiredDenies[1:2], requiredDenies[1:2]},
 		{"first-form", requiredDenies[2:3], requiredDenies[2:3]},
 		{"second-form", requiredDenies[3:4], requiredDenies[3:4]},
+		{"role-mail-barrier", requiredDenies[4:5], requiredDenies[4:5]},
 		{"every-subject", []string{">"}, requiredDenies},
 	} {
 		t.Run(row.name, func(t *testing.T) {
