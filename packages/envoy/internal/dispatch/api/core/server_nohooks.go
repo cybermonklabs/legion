@@ -7,11 +7,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 )
 
 // TestHooks is empty: the production build has no test hooks to switch on (Deps.TestHooks).
 type TestHooks struct{}
+
+func (TestHooks) BeforeSearchForAPI(context.Context, *store.Store) error { return nil }
 
 type serverTestHooks struct{}
 

@@ -26,7 +26,7 @@ func TestAReadKeepsItsConnectionWhenItsRollbackTakesLongerThanTwoSeconds(t *test
 		config.MaxConns = 1
 		slowed = aborttest.SlowRollbacks(t, config, 2200*time.Millisecond)
 	})
-	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: database, SearchItemsWorkerRuns: true}})
+	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: database, TestHooks: core.TestHooks{SearchItemsWorkerRuns: true}}})
 	backendOf := func(t *testing.T, what string) (backend uint32) {
 		t.Helper()
 		if err := database.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {

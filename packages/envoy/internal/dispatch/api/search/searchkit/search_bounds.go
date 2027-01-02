@@ -141,7 +141,7 @@ func (s *Server) StartSearch(ctx context.Context, parameters SearchParameters) (
 		return parameters, nil
 	}
 	if _, atCut := asof.CutFrom(ctx); !atCut && parameters.Versions == nil {
-		if err := s.DrainSearchItemsBeforeSearch(ctx); err != nil {
+		if err := s.Deps.TestHooks.BeforeSearchForAPI(ctx, s.Deps.Store); err != nil {
 			return parameters, err
 		}
 	}
