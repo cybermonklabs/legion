@@ -66,16 +66,23 @@ type mergeForwardBeforeTheRoles struct {
 
 func (mergeForwardBeforeTheRoles) OutboxKind() record.OutboxKind { return historicalMergeForwardKind }
 
-func deploymentRolesOutboxRow(issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
-	switch payload.(type) {
+type deploymentRolesPayload interface {
+	OutboxKind() record.OutboxKind
+}
+
+func deploymentRolesOutboxRow(issue string, payload deploymentRolesPayload, at time.Time) (record.OutboxRow, error) {
+	switch value := payload.(type) {
 	case mergeForwardBeforeTheRoles, deploymentRolesWorkspaceCheck:
 		raw, err := json.Marshal(payload)
 		return record.OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: raw, NextAt: at}, err
+	case record.OutboxPayload:
+		return record.NewOutboxRow(issue, value, at)
+	default:
+		return record.OutboxRow{}, fmt.Errorf("unknown deployment roles fixture payload %T", payload)
 	}
-	return record.NewOutboxRow(issue, payload, at)
 }
 
-func decodeDeploymentRolesRow(row record.OutboxRow) (record.OutboxPayload, error) {
+func decodeDeploymentRolesRow(row record.OutboxRow) (deploymentRolesPayload, error) {
 	switch row.Kind {
 	case historicalMergeForwardKind:
 		var message mergeForwardBeforeTheRoles
@@ -200,8 +207,8 @@ func refusedBeforeTheRoles(row record.OutboxRow) error {
 type deploymentRolesQueued struct {
 	name    string
 	keyed   string
-	payload record.OutboxPayload
-	left    record.OutboxPayload
+	payload deploymentRolesPayload
+	left    deploymentRolesPayload
 	waiting bool
 }
 
@@ -232,10 +239,10 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		return &record.ConflictDelivery{Generation: 1, Phase: at, Repo: "cybermonklabs/legion", Number: 42, Head: "c0de"}
 	}
 	const conflictBody = "Pull request cybermonklabs/legion#42 conflicts with main at its head c0de: merge main into it and push."
-	keeps := func(name, keyed string, payload record.OutboxPayload) deploymentRolesQueued {
+	keeps := func(name, keyed string, payload deploymentRolesPayload) deploymentRolesQueued {
 		return deploymentRolesQueued{name: name, keyed: keyed, payload: payload, left: payload}
 	}
-	deletes := func(name, keyed string, payload record.OutboxPayload) deploymentRolesQueued {
+	deletes := func(name, keyed string, payload deploymentRolesPayload) deploymentRolesQueued {
 		return deploymentRolesQueued{name: name, keyed: keyed, payload: payload}
 	}
 	catchUp := func(issues []record.CatchUpIssue) record.Notice {

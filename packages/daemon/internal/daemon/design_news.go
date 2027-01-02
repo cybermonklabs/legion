@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -25,9 +26,14 @@ import (
 
 const designChangesAttempts = 3
 
-func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error {
+type designChangesRead struct {
+	root record.Issue
+	owed record.TreeNews
+}
+
+func (r *outbox) validateDesignChanges(ctx context.Context, row record.OutboxRow, _ record.DesignNewsReconcile) (designChangesRead, outboxkit.Verdict, error) {
 	if r.dispatch == nil {
-		return errors.New("design_changes executor has no Dispatch client")
+		return designChangesRead{}, outboxkit.Verdict{}, errors.New("design_changes executor has no Dispatch client")
 	}
 	var root *record.Issue
 	var owed record.TreeNews
@@ -40,16 +46,21 @@ func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error 
 		owed = record.OwedNews(facts)
 		return err
 	}); err != nil {
-		return fmt.Errorf("read what the tree of %s owes of its approved design: %w", row.Issue, err)
+		return designChangesRead{}, outboxkit.Verdict{}, fmt.Errorf("read what the tree of %s owes of its approved design: %w", row.Issue, err)
 	}
 	if root == nil {
 		r.log.Info("outbox design_changes of a tree the record does not hold; finished without acting", "row", row.ID, "issue", row.Issue)
-		return nil
+		return designChangesRead{}, outboxkit.Verdict{Drop: "the record does not hold the tree's root"}, nil
 	}
-	items := record.OwedNewsItems(owed, root.Tree)
 	if len(owed.Members) == 0 && !owed.ArchitectOwed() {
-		return nil
+		return designChangesRead{}, outboxkit.Verdict{Drop: "the tree owes nothing"}, nil
 	}
+	return designChangesRead{root: *root, owed: owed}, outboxkit.Verdict{}, nil
+}
+
+func (r *outbox) reconcileDesignChanges(ctx context.Context, row record.OutboxRow, _ record.DesignNewsReconcile, validated designChangesRead) error {
+	root := validated.root
+	items := record.OwedNewsItems(validated.owed, root.Tree)
 	baselines, historyErr := r.resolveBaselines(ctx, row, items)
 	var recorded map[record.VersionPair]record.DesignChanges
 	if len(baselines.pairs) > 0 {

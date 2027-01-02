@@ -88,9 +88,10 @@ func overUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 	}}))
 	publisher := &holderPublisher{}
 	runner := &outbox{log: log, project: "legion", notices: publisher, supervisor: sup}
-	row := record.OutboxRow{ID: 42, Issue: "LEGION-209"}
 	ask := record.UpdateAsk{Role: claim.RoleTester, Round: "round-new", Pod: "pod", Text: "answer the round"}
-	if err := runner.updateAsk(ctx, row, ask); err != nil {
+	row := mustOutboxRow(t, "LEGION-209", ask, time.Now())
+	row.ID = 42
+	if err := runner.execute(ctx, row); err != nil {
 		t.Fatal(err)
 	}
 	attempts, _ := publisher.snapshot()
@@ -127,7 +128,8 @@ func overNumberedConflictRole(t *testing.T, keep bool) string {
 		project: "legion", now: time.Now}
 	payload := record.RoleMessage{Role: string(token), Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Reviewing,
 		Repo: "acme/widgets", Number: 86, Head: "sha-1"}}
-	if err := runner.conflictRoleMessage(ctx, record.OutboxRow{ID: 7, Issue: "LEGION-208"}, payload); err != nil {
+	_, verdict, err := runner.validateConflictNotice(ctx, record.OutboxRow{ID: 7, Issue: "LEGION-208"}, payload)
+	if err != nil || verdict.Drop == "" {
 		t.Fatalf("keep=%t: the conflict notice: %v", keep, err)
 	}
 	lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the workflow no longer owes it")

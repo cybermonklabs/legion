@@ -543,7 +543,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
-  The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox, except where Dispatch answers that it has no such issue (`permanentRefusal` in `internal/daemon/outbox.go`).
+  The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox, except where Dispatch answers that it has no such issue (`designGatesRefused` in `internal/daemon/outbox_descriptors.go`).
 
 - An authored `plan.md` is registered at a specific version and supplies the task graph.
   Each runnable task has one role.

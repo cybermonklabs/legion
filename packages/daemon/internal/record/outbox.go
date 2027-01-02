@@ -200,7 +200,10 @@ type OwedStart struct {
 	OwedEffect int64
 }
 
-type OutboxPayload interface{ OutboxKind() OutboxKind }
+type OutboxPayload interface {
+	OutboxKind() OutboxKind
+	outboxPayload()
+}
 
 var artifactSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
