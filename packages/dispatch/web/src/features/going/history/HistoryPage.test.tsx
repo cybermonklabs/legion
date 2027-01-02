@@ -528,6 +528,40 @@ test("the newest turn of a conversation that waits can be approved from History"
   }
 });
 
+test("a waiting turn in History says what its plan left out before its Approve, with nothing to open first", async () => {
+  const left = 'Left out: "ask the reviewer to check the wording"';
+  const read = readOf();
+  const runs = new Map<string, ChangeRun>([
+    [
+      "run-2",
+      changeRun({
+        id: "run-2",
+        plan: changePlan([planRow(0)], { run: "run-2" }),
+        state: "waiting",
+        words: "Now assign it to me",
+      }),
+    ],
+  ]);
+  const page = open({ read, runs }, "/command-bar/run-1");
+  try {
+    await flush();
+    const stream = page.streams.find((one) => one.path === "/api/v2/going-runs/run-2/events");
+    if (stream === undefined) throw new Error("no stream reads run-2");
+    stream.give(`id: 1\nevent: call\ndata: ${JSON.stringify({ label: left })}\n\n`);
+    await flush();
+    await tick(PLAN_READ_MS + 100, 100);
+    const now = screen.getByTestId("plan-run");
+    const line = within(now).getByText(left);
+    const approve = within(now).getByRole("button", { name: /^Approve/u });
+    expect(line.compareDocumentPosition(approve), "Approve after the line").toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    expect(line.closest("[data-plan-steps]"), "the line outside Worked for").toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
 test("after an approval in History, the conversation's state and its row in the list change with no reload", async () => {
   const user = userOnFakeClock();
   const read = readOf();

@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { holdStreams } from "../../__tests__/held-streams";
+import { type HeldStream, holdStreams } from "../../__tests__/held-streams";
 import { layPlanRowsApart } from "../../__tests__/laid-out-rows";
 import { answerMyInbox } from "../../__tests__/network";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -118,6 +118,7 @@ interface Page {
   readonly runs: Map<string, ChangeRun>;
   readonly sent: Sent[];
   readonly restore: () => void;
+  readonly streams: () => readonly HeldStream[];
   failWaiting: boolean;
 }
 
@@ -156,6 +157,7 @@ function openSection(
     restore: () => undefined,
     runs,
     sent,
+    streams: () => [],
     waitingReads: () => waitingReads,
   };
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
@@ -236,6 +238,7 @@ function openSection(
     </MemoryRouter>
   );
   return Object.assign(page, {
+    streams: () => held.reads,
     restore: () => {
       for (const spy of spies) spy.mockRestore();
       held.readStream.mockRestore();
@@ -382,6 +385,32 @@ test("opening a waiting plan shows its plan card, and approving it sends the ver
     const result = within(item("run-1")).getByTestId("plan-run").textContent;
     expect(result).not.toContain("Making the changes");
     expect(result).toContain(resultWords(page.runs.get("run-1")?.plan ?? changePlan([])));
+  } finally {
+    page.restore();
+  }
+});
+
+test("an opened plan says what it left out before its plan and its Approve, with nothing to open first", async () => {
+  const left = 'Left out: "ask the reviewer to check the wording"';
+  const page = openSection([waitingPlan("run-1")]);
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
+    await flush();
+    const stream = page.streams().find((one) => one.path === "/api/v2/going-runs/run-1/events");
+    if (stream === undefined) throw new Error("no stream reads run-1");
+    await act(async () =>
+      stream.give(`id: 1\nevent: call\ndata: ${JSON.stringify({ label: left })}\n\n`)
+    );
+    await flush();
+    const card = within(item("run-1")).getByTestId("plan-run");
+    const line = within(card).getByText(left);
+    const approve = within(card).getByRole("button", { name: /^Approve/u });
+    expect(line.compareDocumentPosition(approve), "Approve after the line").toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    expect(line.closest("[data-plan-steps]"), "the line outside Worked for").toBeNull();
   } finally {
     page.restore();
   }
