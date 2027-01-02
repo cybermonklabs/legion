@@ -205,6 +205,30 @@ func TestAVerifiedCloseRefusesASessionThatLeadsNoIssueOfTheTree(t *testing.T) {
 	testserver.WantClosed(t, sendClose(t, ofTheChild, child, verifiedCloseBody(t, rig, child, nil)), core.CloseOutcomeClosedForTest)
 }
 
+// A repeat of a refused close that Dispatch judges again asks anew who the caller is: the architect
+// that another one replaced since then closes nothing with it.
+func TestAReplacedArchitectsRepeatOfARefusedCloseClosesNothing(t *testing.T) {
+	t.Parallel()
+	rig := deliveredWorkRig(t)
+	const replacement = "ses-replacement-architect"
+	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))
+	child := rig.Issue(t, nil, root, "testing")
+	body := verifiedCloseBody(t, rig, child, map[string]any{"comment": "The child is delivered."})
+	testserver.WantCloseRefused(t, sendClose(t, rig.ProvenSession(t, apitest.ChildStatusArchitect), child, body), apicode.CloseDeliveryMissing)
+
+	rig.PublishRoles(t, root, testserver.ArchitectOf(replacement))
+	deliver(t, rig, child, 93)
+	if revision := apitest.IssueLastSeq(t, rig.Database, child); fmt.Sprint(revision) != fmt.Sprint(body["expected_revision"]) {
+		t.Fatalf("the child moved from revision %v to %d, so the repeat would be refused as stale", body["expected_revision"], revision)
+	}
+	testserver.WantCloseError(t, sendClose(t, rig.ProvenSession(t, apitest.ChildStatusArchitect), child, body), apicode.CloseCallerForbidden)
+	if status, posted := rig.IssueStatus(t, child), commentsOn(t, rig, child); status != "testing" || len(posted) != 0 {
+		t.Fatalf("the replaced architect's repeat left the child %s with the comments %+v, want testing and none", status, posted)
+	}
+	testserver.WantClosed(t, sendClose(t, rig.ProvenSession(t, replacement), child, verifiedCloseBody(t, rig, child, nil)), core.CloseOutcomeClosedForTest)
+}
+
 func TestACloseRefusesACommentItCannotPost(t *testing.T) {
 	t.Parallel()
 	rig := deliveredWorkRig(t)
