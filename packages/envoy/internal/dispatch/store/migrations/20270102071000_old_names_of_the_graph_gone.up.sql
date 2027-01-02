@@ -1,4 +1,4 @@
--- 20270102120000_old_names_of_the_graph_gone.up.sql — priority_nodes, priority_tuples, workflow_nodes and
+-- 20270102071000_old_names_of_the_graph_gone.up.sql — priority_nodes, priority_tuples, workflow_nodes and
 -- workflow_tuples go.
 --
 -- They are views of graph_nodes and graph_tuples, and only a release before the one that made them views
