@@ -109,7 +109,13 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import * as nodeCaret from "./node-caret";
 import { EDITOR_BOX_ATTRIBUTE, MAC_PLATFORM } from "./node-caret";
 import { lineOrKindWord } from "./node-line";
-import { framesByHand, readComment, TWO_THREADS, waitInAct } from "./outline-fixtures";
+import {
+  framesByHand,
+  type HeldFrames,
+  readComment,
+  TWO_THREADS,
+  waitInAct,
+} from "./outline-fixtures";
 import {
   OutlineRequestProvider,
   useAskOutline,
@@ -142,6 +148,7 @@ import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { timelineRead } from "./timeline/timeline-fixture";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
+import { useIssueKeymap } from "./useIssueKeymap";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 
@@ -11574,17 +11581,20 @@ const VIEW_PRESETS: readonly Preset[] = PRESET_ORDER.filter(
   (preset) => VIEW_SLOTS[preset] !== undefined
 );
 
+const STAND_IN_VIEWS = Object.fromEntries(
+  Object.entries(VIEW_SLOTS).map(([each, slot]) => [
+    each,
+    slot === undefined ? undefined : () => <div data-stand-in-view={each} />,
+  ])
+) as ViewSlots;
+
 function renderStage(path: string, preset: Preset, filled: boolean, issue?: IssueDetails) {
-  const views = Object.fromEntries(
-    Object.entries(VIEW_SLOTS).map(([each, slot]) => [
-      each,
-      slot === undefined ? undefined : () => <div data-stand-in-view={each} />,
-    ])
-  ) as ViewSlots;
   return renderAddressedBody(
     path,
     TWO_THREADS,
-    (props) => <StageSlot {...props} filled={{ ...SLOT_FILLED, [preset]: filled }} views={views} />,
+    (props) => (
+      <StageSlot {...props} filled={{ ...SLOT_FILLED, [preset]: filled }} views={STAND_IN_VIEWS} />
+    ),
     issue
   );
 }
@@ -11664,6 +11674,178 @@ test("under a view whose slot is filled, an item's address beside the view's dra
     names.mockRestore();
   }
 });
+
+const QUESTION_FOR_ANOTHER = {
+  ...WAITING_QUESTION,
+  created_at: "2026-11-05T03:00:00Z",
+  id: "ask-for-bob",
+  last_reply: null,
+  options: [],
+  waiting_on_person: "bob",
+};
+
+const CONTROL_THAT_STAYS = "A control over every view";
+
+function ChordKeys(): ReactNode {
+  useIssueKeymap(KEY);
+  return <button type="button">{CONTROL_THAT_STAYS}</button>;
+}
+
+function renderChordStage(preset: Preset, unread: readonly QueryKey[] = []) {
+  const body = renderAddressedBody(
+    presetPath(KEY, preset),
+    TWO_THREADS,
+    (props) => (
+      <>
+        <ChordKeys />
+        <StageSlot {...props} views={STAND_IN_VIEWS} />
+      </>
+    ),
+    { ...issueDetails(), artifacts: [], open_asks: [QUESTION_FOR_ANOTHER] },
+    unread
+  );
+  return { ...body, control: body.view.getByRole("button", { name: CONTROL_THAT_STAYS }) };
+}
+
+async function runEveryFrame(frames: HeldFrames): Promise<void> {
+  for (let left = 60; frames.asked().length > 0; left -= 1) {
+    if (left === 0) throw new Error("the page still asks for a frame after 60 frames");
+    await waitInAct(0, frames.runNow);
+  }
+}
+
+async function pressConversationWithCommentsOut(user: UserEvent, frames: HeldFrames) {
+  const body = renderChordStage("dashboard", [["comments", KEY]]);
+  await act(async () => body.control.focus());
+  await user.keyboard("tc");
+  await runEveryFrame(frames);
+  expect(
+    drawnRowIds(body.view.container),
+    "the outline does not draw the question alone while the comments' read is out"
+  ).toEqual([QUESTION_FOR_ANOTHER.id]);
+  return body;
+}
+
+test.each([
+  {
+    answer: async () => TWO_THREADS,
+    draws: '[data-node-row][data-node-id="head-a"]',
+    ends: "on the first row once they answer",
+    place: "head-a",
+  },
+  {
+    answer: () => Promise.reject(serverDown()),
+    draws: FAILED_READ_RETRY,
+    ends: "on the Retry of the read that fails",
+    place: onRetryOf(STATE_LINES.comments_unreadable),
+  },
+])(
+  "t c pressed before the outline's reads answer puts the focus $ends",
+  async ({ answer, draws, place }) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const out = Promise.withResolvers<void>();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const comments = spyOn(api, "listComments").mockReturnValue(out.promise.then(answer) as never);
+    const frames = framesByHand();
+    try {
+      const { container } = (await pressConversationWithCommentsOut(user, frames)).view;
+      await act(async () => out.resolve());
+      await waitFor(() =>
+        expect(container.querySelector(draws), "the comments' read drew nothing").not.toBeNull()
+      );
+      await runEveryFrame(frames);
+      expect(focusPlace(container), "t c left the focus elsewhere").toBe(place);
+    } finally {
+      frames.restore();
+      comments.mockRestore();
+      names.mockRestore();
+    }
+  }
+);
+
+test.each(["the page's body", "a control that stays", "the outline that t w puts away"] as const)(
+  "t c pressed on %s puts the focus on the question that waits, not on the first row",
+  async (from) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const frames = framesByHand();
+    try {
+      const away = from === "the outline that t w puts away";
+      const { client, control, view } = renderChordStage(away ? "conversation" : "dashboard");
+      await act(async () => {
+        client.setQueryData(
+          ["asks", KEY],
+          [{ ...WAITING_QUESTION, created_at: "2026-11-05T02:00:00Z" }]
+        );
+      });
+      await runEveryFrame(frames);
+      if (from === "a control that stays") await act(async () => control.focus());
+      if (away) await user.keyboard("tw");
+      await user.keyboard("tc");
+      await runEveryFrame(frames);
+      expect(drawnRowIds(view.container)[0], "the first row is not a comment").toBe("head-a");
+      expect(focusPlace(view.container), "t c left the focus elsewhere than on the question").toBe(
+        WAITING_QUESTION.id
+      );
+    } finally {
+      frames.restore();
+      names.mockRestore();
+    }
+  }
+);
+
+test.each(["moves the focus", "presses a key"] as const)(
+  "a reader who %s after t c, before the outline's reads answer, keeps the focus there",
+  async (does) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const out = Promise.withResolvers<readonly Comment[]>();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const comments = spyOn(api, "listComments").mockReturnValue(out.promise as never);
+    const frames = framesByHand();
+    try {
+      const { control, view } = await pressConversationWithCommentsOut(user, frames);
+      if (does === "moves the focus") await act(async () => control.focus());
+      else await user.keyboard("{Shift}");
+      const kept = document.activeElement;
+      await act(async () => out.resolve(TWO_THREADS));
+      await waitFor(() => expect(rowsFor(view.container, "head-a")).toHaveLength(1));
+      await runEveryFrame(frames);
+      expect(document.activeElement, "the answers took the focus from the reader").toBe(kept);
+    } finally {
+      frames.restore();
+      comments.mockRestore();
+      names.mockRestore();
+    }
+  }
+);
+
+test.each(["a control that stays", "what holds the outline"] as const)(
+  "t c pressed on %s goes back to the reader's row of an outline that stands",
+  async (from) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const frames = framesByHand();
+    try {
+      const { control, view } = renderChordStage("conversation");
+      const { container } = view;
+      container.tabIndex = -1;
+      await runEveryFrame(frames);
+      expect(focusedRow(container), "the outline did not open on its first row").toBe("head-a");
+      await act(async () => rowsFor(container, "head-b")[0]?.focus());
+      await act(async () => (from === "a control that stays" ? control : container).focus());
+      await user.keyboard("tc");
+      await runEveryFrame(frames);
+      expect(focusedRow(container), "t c left the reader's row").toBe("head-b");
+    } finally {
+      frames.restore();
+      names.mockRestore();
+    }
+  }
+);
 
 test("a block or the children an address names that the tree holds none of draw a line saying so, with the focus on it", async () => {
   setViewport(1440);

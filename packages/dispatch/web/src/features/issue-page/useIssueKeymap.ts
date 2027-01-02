@@ -5,10 +5,11 @@ import { type KeyBinding, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { placeInView } from "../../lib/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { blurForKeptSlot } from "./focused-node";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
-import { FAILED_READ_RETRY } from "./tree-focus";
+import { FAILED_READ_RETRY, OUTLINE } from "./tree-focus";
 
 const PARTS = {
   tree: `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`,
@@ -30,22 +31,28 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
   return shown;
 }
 
+function drawn(selector: string): HTMLElement | null {
+  const found = document.querySelector<HTMLElement>(selector);
+  return found?.closest("[hidden]") === null ? found : null;
+}
+
 function reachPart(
   part: keyof typeof PARTS,
   landing: AbortController,
+  opens: boolean,
   left = DRAWING_FRAMES
 ): void {
   if (landing.signal.aborted) return;
-  const found = document.querySelector<HTMLElement>(PARTS[part]);
-  if (found === null || found.closest("[hidden]") !== null) {
-    if (left > 0) requestAnimationFrame(() => reachPart(part, landing, left - 1));
+  const found = drawn(PARTS[part]);
+  if (found === null) {
+    if (left > 0) requestAnimationFrame(() => reachPart(part, landing, opens, left - 1));
     else landing.abort();
     return;
   }
   const inside = TAKES_FOCUS[part];
   const takes = inside === undefined ? found : (found.querySelector<HTMLElement>(inside) ?? found);
   landing.abort();
-  takes.focus({ preventScroll: true });
+  if (!opens) takes.focus({ preventScroll: true });
   showPart(found, takes);
   keepPartOnScreen(found, takes, SETTLING_FRAMES);
 }
@@ -138,19 +145,25 @@ export function useIssueKeymap(issueKey: string): void {
       keys,
       label,
       run: () => {
-        const landing =
-          part === undefined
-            ? undefined
-            : watch(
-                (into) =>
-                  into instanceof Element &&
-                  (into.matches("main") ||
-                    into.closest(PARTS[part]) !== null ||
-                    into.matches(FAILED_READ_RETRY))
-              );
-        navigate(path(issueKey, active));
-        if (part !== undefined && landing !== undefined)
-          requestAnimationFrame(() => reachPart(part, landing));
+        const to = path(issueKey, active);
+        if (part === undefined) {
+          navigate(to);
+          return;
+        }
+        const landing = watch(
+          (into) =>
+            into instanceof Element &&
+            (into.matches("main") ||
+              into.closest(PARTS[part]) !== null ||
+              into.matches(FAILED_READ_RETRY))
+        );
+        const opens = to === presetPath(issueKey, "conversation") && drawn(OUTLINE) === null;
+        // The outline's opening gives way to a focus that stands on a control.
+        if (opens && document.activeElement instanceof HTMLElement) {
+          blurForKeptSlot(document.activeElement);
+        }
+        navigate(to);
+        requestAnimationFrame(() => reachPart(part, landing, opens));
       },
     }))
   );
