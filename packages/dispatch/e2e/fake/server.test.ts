@@ -712,7 +712,9 @@ test("the shell scenario's Inbox gives each item its issue's labels and the conv
   const scenario = shellScenario();
   const running = fake(scenario.endpoints, scenario.world);
   const [release, review] = scenario.world.agentSessions;
-  type Items = { items: { labels: string[]; thread: { kind: string; subject: string } }[] };
+  type Scope = { question_document: string | null };
+  type Thread = Scope & { kind: string; reply: Scope; subject: string };
+  type Items = { items: { labels: string[]; thread: Thread }[] };
   const inbox = async (query: string) =>
     (await (await fetch(`${running.url}/api/v2/me/inbox${query}`)).json()) as Items;
   const messages = async (session: string | undefined) =>
@@ -731,6 +733,16 @@ test("the shell scenario's Inbox gives each item its issue's labels and the conv
     ["ask", "Wait for the mirror restart, or restart it now?", ["ops"]],
     ["ask", "Which wording should the search timeout notice use?", ["Frontend"]],
   ]);
+  const [lease, mirror, search] = scenario.world.issues.map((issue) => issue.spec?.id ?? "no spec");
+  expect(own.items.map(({ thread }) => thread.question_document)).toEqual([
+    lease ?? "no issue",
+    null,
+    mirror ?? "no issue",
+    search ?? "no issue",
+  ]);
+  expect(own.items.map(({ thread }) => thread.reply.question_document)).toEqual(
+    own.items.map(({ thread }) => thread.question_document)
+  );
   expect(everyone).toEqual(own);
   expect(me).toEqual(own);
   expect(one.status).toBe(501);

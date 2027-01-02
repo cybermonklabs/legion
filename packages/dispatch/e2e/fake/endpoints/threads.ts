@@ -131,13 +131,14 @@ function row(
     ({ at, author }) => !isOwnWrite(author, login) && compareTimestamps(at, through) > 0
   ).length;
   const firstLine = previewLine(last.body);
+  const specId = thread.issue.spec?.id ?? null;
   return {
     ask_type: "question",
     issue: { key: thread.issue.key, title: thread.issue.title },
     kind: "ask",
     priority_from: null,
     project: thread.issue.project,
-    question_document: null,
+    question_document: specId,
     read_through: through,
     ref: `/issues/${thread.issue.key}/asks/${thread.id}`,
     reply: {
@@ -147,7 +148,7 @@ function row(
       ...(trees ? { first_line_tree: tree(firstLine) } : {}),
       id: last.id,
       kind: last.kind,
-      question_document: null,
+      question_document: specId,
     },
     resolved_priority: null,
     root_author: actor(thread.author),
