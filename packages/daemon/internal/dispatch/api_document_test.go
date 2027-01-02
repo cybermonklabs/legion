@@ -15,12 +15,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
-var apiDocumentFiles = []string{
-	"../../../contracts/generated/dispatch-api-v2/openapi.json",
-	"../../../contracts/generated/dispatch-api-internal/openapi.json",
-}
+var apiDocumentNames = []string{"v2", "internal"}
 
 type apiDocument struct {
 	paths   map[string]map[string]*apiOperation
@@ -103,10 +102,11 @@ func (t *apiTypes) UnmarshalJSON(raw []byte) error {
 func readAPIDocument(t *testing.T) *apiDocument {
 	t.Helper()
 	document := &apiDocument{paths: map[string]map[string]*apiOperation{}, schemas: map[string]*apiSchema{}}
-	for _, file := range apiDocumentFiles {
-		raw, err := os.ReadFile(file)
+	for _, name := range apiDocumentNames {
+		file := "../../../contracts/generated/dispatch-api-" + name + "/openapi.json"
+		raw, err := readDispatchDocument(file, name)
 		if err != nil {
-			t.Fatalf("read Dispatch's document, which `bun run gen:api` in packages/contracts writes: %v", err)
+			t.Fatalf("read or render Dispatch's %s document: %v", name, err)
 		}
 		var read struct {
 			Paths      map[string]json.RawMessage `json:"paths"`
@@ -121,6 +121,13 @@ func readAPIDocument(t *testing.T) *apiDocument {
 		readEach(t, file, read.Components.Schemas, document.schemas, sameButForRecipients)
 	}
 	return document
+}
+
+func readDispatchDocument(file, name string) ([]byte, error) {
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return os.ReadFile(file)
+	}
+	return testbuild.DispatchDocument(name)
 }
 
 // sameButForRecipients compares what the two documents state of one answer. Only the public document has

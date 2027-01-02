@@ -239,6 +239,23 @@ func Runfile(root, relative string) (string, error) {
 	return binary, nil
 }
 
+var dispatchDocuments sync.Map
+
+// DispatchDocument renders Dispatch's OpenAPI document name (v2 or internal) from the Envoy module
+// of this checkout, as `bun run gen:api` in packages/contracts does, once per test binary. A test
+// outside Bazel reads it, so it checks this revision's document and never a copy an earlier build
+// left in packages/contracts/generated.
+func DispatchDocument(name string) ([]byte, error) {
+	render, _ := dispatchDocuments.LoadOrStore(name, sync.OnceValues(func() ([]byte, error) {
+		module, err := envoyModule()
+		if err != nil {
+			return nil, err
+		}
+		return testgo.Output(exec.Command("go", "run", "-C", module, dispatchCommand, "openapi", "--document", name, "--out", "-"))
+	}))
+	return render.(func() ([]byte, error))()
+}
+
 func buildDir() (string, error) {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()

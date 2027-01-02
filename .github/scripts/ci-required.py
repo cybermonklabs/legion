@@ -253,8 +253,9 @@ API_DOCUMENT = re.compile(r'packages/contracts/scripts/gen-api\.ts')
 API_TARGETS = ('//packages/contracts:api_documents', '//packages/contracts:api_generated')
 API_LABELS = f'({"|".join(API_TARGETS)})'
 API_ROUTES = (*(f':(glob){tree}/**/route_*.go' for tree in (API, DISPATCH_MODULE + '/api')),
-              ':(glob,exclude)**/*_test.go')
-ROUTE_FIELD = re.compile(r'\b(?:Method|Pattern|Versions): *[^,}\n]+')
+              API + '/internal_mounts.go', ':(glob,exclude)**/*_test.go')
+ROUTE_FIELD = re.compile(r'\b(?:Method|Pattern|Versions): *(?:"[^"\n]*"|[^,}\n"])+')
+INTERNAL_MOUNTS = re.compile(r'func internalMounts\(\) \[\]InternalMount \{\s*return \[\]InternalMount\{([^}]*)\}')
 API_DOCUMENT_READERS = {
     ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
     ENVOY + '/cmd/merge-bot-check': {'merge-bot-check_test'},
@@ -661,9 +662,15 @@ def routes_removed(base, head):
     files = [row.split()[2:] for row in rows]
     edited = [(old, new) for old, new, status in files if status == 'M']
     texts = blob_texts({blob for pair in edited for blob in pair})
-    operations = {blob: set(ROUTE_FIELD.findall(text)) for blob, text in texts.items()}
+    operations = {blob: set(ROUTE_FIELD.findall(text)) | {'mount ' + name for name in mounted(text)}
+                  for blob, text in texts.items()}
     return any(status == 'D' for *_, status in files) or any(
         not operations[old] <= operations[new] for old, new in edited)
+
+
+def mounted(text):
+    """The mounts that internalMounts lists in text, a file of package api: calls no row declares."""
+    return {name for listed in INTERNAL_MOUNTS.findall(text) for name in re.findall(r'\w+', listed)}
 
 
 def root_module(paths):

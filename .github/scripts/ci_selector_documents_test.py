@@ -176,6 +176,29 @@ class ApiDocumentTest(RequiredFixture):
             with self.subTest(change=change), contextlib.chdir(self.root):
                 self.assertEqual(change.startswith(('went', 'got')), routes_removed(self.base, head))
 
+    def test_a_mount_that_leaves_the_list_or_a_pattern_that_changes_after_a_parameter_is_a_removed_route(self):
+        routes_removed = runpy.run_path(str(SCRIPT))['routes_removed']
+        mounts = 'packages/envoy/internal/dispatch/api/internal_mounts.go'
+        mounted = ('var RUMForward = InternalMount{\n\tMethod:      http.MethodPost,\n'
+                   '\tPattern:     core.InternalPrefix + "/rum/forward",\n\tDescription: "old",\n}\n\n'
+                   'func internalMounts() []InternalMount { return []InternalMount{RUMForward} }\n')
+        results = self.api + '/route_api_v1_issues_{key}_results+get.go'
+        row = 'Method: http.MethodGet, Pattern: "/issues/{key}/results", Versions: routing.OnlyV1,\n'
+        self.write(mounts, mounted)
+        self.write(results, row)
+        self.base = self.commit()
+        for change, path, text, removed in (
+            ('a mount leaves the list', mounts, mounted.replace('{RUMForward}', '{}'), True),
+            ('the mounts file goes', mounts, None, True),
+            ('a mount gets another pattern', mounts, mounted.replace('/rum/forward', '/rum/sent'), True),
+            ('a pattern changes after its parameter', results, row.replace('/results', '/checks'), True),
+            ('a mount joins the list', mounts, mounted.replace('{RUMForward}', '{RUMForward, Other}'), False),
+            ("a mount's description changes", mounts, mounted.replace('"old"', '"new"'), False),
+            ('a row after its parameter is edited', results, row + 'Description: "new",\n', False),
+        ):
+            with self.subTest(change=change), contextlib.chdir(self.root):
+                self.assertEqual(removed, routes_removed(self.base, self.change(path, text)))
+
     def test_the_packages_that_name_the_documents_are_those_of_the_head(self):
         before, after = '//packages/envoy-client:before_test', '//packages/pi-legion:after_test'
         self.write('rules.json', json.dumps({

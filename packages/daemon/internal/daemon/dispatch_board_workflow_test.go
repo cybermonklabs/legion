@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -233,9 +234,13 @@ type workflowContract struct {
 func newWorkflowContract(t *testing.T) *workflowContract {
 	t.Helper()
 	path := filepath.Join("..", "..", "..", "contracts", "generated", "dispatch-api-v2", "openapi.json")
-	raw, err := os.ReadFile(path)
+	read := func() ([]byte, error) { return testbuild.DispatchDocument("v2") }
+	if os.Getenv("TEST_SRCDIR") != "" {
+		read = func() ([]byte, error) { return os.ReadFile(path) }
+	}
+	raw, err := read()
 	if err != nil {
-		t.Fatalf("read the contract, which `bun run gen:api` in packages/contracts writes: %v", err)
+		t.Fatalf("read or render the contract, Dispatch's v2 document: %v", err)
 	}
 	components, _ := decodeAnswer(t, raw)["components"].(map[string]any)
 	schemas, _ := components["schemas"].(map[string]any)

@@ -8,13 +8,33 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 // Compare the checker mirrors with the properties and required fields in Dispatch's schemas.
 
 // publishedDocument is Dispatch's /api/v2 OpenAPI document, which the build writes.
 const publishedDocument = "../../../contracts/generated/dispatch-api-v2/openapi.json"
+
+var publishedBytes = sync.OnceValues(func() ([]byte, error) {
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return os.ReadFile(publishedDocument)
+	}
+	files, err := app.RenderOpenAPI()
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		if file.Name == api.OpenAPIV2Document {
+			return file.Bytes, nil
+		}
+	}
+	return nil, fmt.Errorf("this build renders no %s document", api.OpenAPIV2Document)
+})
 
 func schemaProperties(schema publishedSchema) []string {
 	out := make([]string, 0, len(schema.Properties))
@@ -33,9 +53,9 @@ type publishedSchema struct {
 
 func readPublishedSchemas(t *testing.T) map[string]json.RawMessage {
 	t.Helper()
-	raw, err := os.ReadFile(publishedDocument)
+	raw, err := publishedBytes()
 	if err != nil {
-		t.Fatalf("Dispatch's published contract is the required-field source, and it is unreadable (`bun run gen:api` in packages/contracts writes it): %v", err)
+		t.Fatalf("Dispatch's published contract is the required-field source, and it could not be read or rendered: %v", err)
 	}
 	var document struct {
 		Components struct {

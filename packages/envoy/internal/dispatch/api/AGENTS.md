@@ -76,8 +76,8 @@ If the route that takes its place does not exist yet, your feature is its first 
    Callers act on the code of a refusal, so a shared one such as `core.ProjectMissingRefusal` is worth more to them than a new one.
    For a token that may do one thing and nothing else, look at `DeploysScope` in `api/delivery/route_api_v2_deploys+post.go`.
 
-2. **Write the published description:** `go run -tags testhooks ./cmd/dispatch openapi` in `packages/envoy`, and commit what it writes.
-   `bun run gen:api` in `packages/contracts` then gives the web page its types, which Git ignores.
+2. **Write the published description:** `bun run gen:api` in `packages/contracts` writes the OpenAPI documents into `packages/contracts/generated/`, and the web page's types from them.
+   Git ignores both; the Bazel build writes the documents that the tests read.
 
 3. **Let the tests tell you what is missing.**
    Several tests go over all routes and need an example of yours: a request that works, what each kind of caller gets, what somebody gets who may not see the project.
