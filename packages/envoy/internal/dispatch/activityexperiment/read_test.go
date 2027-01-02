@@ -560,7 +560,7 @@ func TestARefusedReadIsMadeAgainInHalvesOnWholeHours(t *testing.T) {
 	offHour := readOf(t, fix, database, request)
 	offHour.Request.Window = activity.Window{From: fix.Now.Add(-6*hour + 10*time.Minute), To: fix.Now.Add(-5*hour + 20*time.Minute)}
 	split = &fixtureStore{t: t, fix: fix, limit: hour}
-	if _, err := Reader(split)(context.Background(), offHour); err != nil {
+	if _, err := Reader(split, nil)(context.Background(), offHour); err != nil {
 		t.Fatal(err)
 	}
 	windows = nil
@@ -582,7 +582,7 @@ func TestARefusedReadIsMadeAgainInHalvesOnWholeHours(t *testing.T) {
 }
 
 // TestTheTelemetryStoreSplitsOnlyOnItsReadLimits holds the store's read limits to ClickHouse's
-// row, time, memory, byte and row-or-byte limit codes, wrapped or not.
+// row, time, memory, byte and row-or-byte limit codes, each wrapped in another error.
 func TestTheTelemetryStoreSplitsOnlyOnItsReadLimits(t *testing.T) {
 	for _, code := range []int{158, 159, 241, 307, 396} {
 		if err := fmt.Errorf("reading the hour rows: %w", &telemetry.Error{Status: 500, Code: code}); !(telemetryStore{}).IsReadLimit(err) {
