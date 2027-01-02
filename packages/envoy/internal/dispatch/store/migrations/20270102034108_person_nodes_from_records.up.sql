@@ -185,13 +185,6 @@ create constraint trigger person_nodes_note_published_inserted
   when (new.published_destinations <> '{}')
   execute function public.person_nodes_note_published();
 
-create constraint trigger person_nodes_note_published_updated
-  after update of published_destinations on public.event_delivery_state
-  deferrable initially deferred
-  for each row
-  when (new.published_destinations is distinct from old.published_destinations)
-  execute function public.person_nodes_note_published();
-
 create constraint trigger person_nodes_note_attempt_inserted
   after insert on public.comment_deliveries
   deferrable initially deferred
