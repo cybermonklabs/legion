@@ -152,8 +152,7 @@ func TestACodexPaneOfALauncherWithoutASecretsBrokerPresentsTheTokenOfItsFile(t *
 	})
 	spec := f.spec(t, claim.RoleReviewer)
 	spec.Backend, spec.AgentProgram, spec.Generation = runtime.BackendCodex, shimwire.AgentProgramCodex, 3
-	var start shimwire.LauncherStart
-	loc, err := f.launchPane(ctx, spec, &start)
+	loc, err := f.launchPane(ctx, spec, &paneOrder{})
 	if err != nil {
 		t.Fatal(err)
 	}

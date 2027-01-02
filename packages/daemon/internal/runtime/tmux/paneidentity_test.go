@@ -539,10 +539,10 @@ func TestALauncherPaneSignsInWithAKeyOfItsLaunchUnderTheConversationOfItsAgent(t
 			case shimwire.AgentProgramCodex:
 				spec.Backend = runtime.BackendCodex
 			}
-			var start shimwire.LauncherStart
-			loc, err := f.launchPane(ctx, spec, &start)
-			if err != nil || start.Agent == nil {
-				t.Fatalf("launchPane = %v, order %+v; want a launcher pane with the order of its agent", err, start.Agent)
+			var order paneOrder
+			loc, err := f.launchPane(ctx, spec, &order)
+			if err != nil || order.start.Agent == nil {
+				t.Fatalf("launchPane = %v, order %+v; want a launcher pane with the order of its agent", err, order.start.Agent)
 			}
 			pairs := f.pairs(t)
 			for name, want := range map[string]string{
@@ -638,8 +638,7 @@ func TestEachLaunchOfALauncherPaneHasAKeyOfItsOwn(t *testing.T) {
 	f, _ := brokerPaneRuntime(t, b, url, nil)
 	spec := f.spec(t, claim.RoleTester)
 	spec.AgentProgram, spec.Generation = shimwire.AgentProgramOhMyPi, 3
-	var start shimwire.LauncherStart
-	first, err := f.launchPane(ctx, spec, &start)
+	first, err := f.launchPane(ctx, spec, &paneOrder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +654,7 @@ func TestEachLaunchOfALauncherPaneHasAKeyOfItsOwn(t *testing.T) {
 	}
 	f.argvs = nil
 	spec.Generation = 4
-	next, err := f.launchPane(ctx, spec, &start)
+	next, err := f.launchPane(ctx, spec, &paneOrder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -726,7 +725,7 @@ func TestABootLearnsThePaneRegistrarOrLeavesItToTheFirstLaunch(t *testing.T) {
 		t.Helper()
 		spec := f.spec(t, claim.RoleTester)
 		spec.AgentProgram, spec.Generation = shimwire.AgentProgramOhMyPi, 3
-		if _, err := f.launchPane(context.Background(), spec, &shimwire.LauncherStart{}); err != nil {
+		if _, err := f.launchPane(context.Background(), spec, &paneOrder{}); err != nil {
 			t.Fatalf("launchPane: %v", err)
 		}
 		if registrar, _ := pairValue(f.pairs(t), paneRegistrarVar); registrar != "system:serviceaccount:legion:box" {
@@ -1010,7 +1009,7 @@ func TestAKnownClaimWhosePaneEndedIsNotRegisteredAgain(t *testing.T) {
 			if tc.program == "" {
 				loc, err = first.Spawn(ctx, spec)
 			} else {
-				loc, err = first.launchPane(ctx, spec, &shimwire.LauncherStart{})
+				loc, err = first.launchPane(ctx, spec, &paneOrder{})
 			}
 			if err != nil {
 				t.Fatalf("the launch: %v", err)

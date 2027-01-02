@@ -1696,7 +1696,7 @@ Codex reads the key of the model gateway from `LEGION_CODEX_TOKEN_FILE`, and its
 Codex also loads the skills in `.agents/skills` of the home of the panes' user.
 Under `dispatch_token_broker` with a secrets broker, the pane signs in with the key of its launch, as every launcher pane does (above), and the daemon registers the conversation that the launcher opened; without one, the agent and the launcher present the token of `dispatch_token_file`.
 Messages, and the notice that a task waits, reach such a role only through Envoy's own program beside it, so its pane needs all that [the next section](#a-role-on-oh-my-pi-run-by-the-pods-launcher) names for that program.
-Without one of these the role starts and hears of no task.
+Without one of these the daemon does not start the role, and the failure of its claim names them.
 A conversation that the daemon's own bridge to Codex began does not move: the role starts a new one and is told so.
 Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with a kept volume.
 An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.
@@ -1739,7 +1739,7 @@ Oh My Pi's Envoy plugin gets `ENVOY_INBOUND=off`.
 Claude Code gets no plugin of Envoy's (`claude-envoy`): no plugin directory and no `legion` tool server, as in a pod.
 It sends with the commands `envoy` and `dispatch`, and the launcher adds their directory at the end of the agent's `PATH` where `PATH` does not hold it.
 Its skills for Dispatch and Envoy then come from the role files that `activate-role` installs, as in a pod, so take the role files from the worker image of the same release.
-Where one of them is missing, the plugin of Oh My Pi or Claude Code takes the messages as before, a role on Codex gets none, and the launcher's log says why when the program is not beside `legion`.
+Where one of them is missing, the plugin of Oh My Pi or Claude Code takes the messages as before, a role on Codex does not start, and the launcher's log says why when the program is not beside `legion`.
 The release archive holds neither `envoy-agent` nor the `envoy` command that its messages tell the agent to answer with: put both beside `legion`, from the worker image (`/opt/legion/bin/`) of the same release or from `go build` in `packages/envoy` (`./cmd/envoy-agent` and `./cmd/envoy`).
 For Claude Code, put `dispatch` beside them too, from the same image or from `./cmd/dispatch` there.
 The program joins the agent on a socket in the launcher's own private directory.

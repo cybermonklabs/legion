@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ func TestAPaneWithItsOwnLoginRunsEnvoysProgramBesideItsAgent(t *testing.T) {
 		env                        map[string]string
 		envoyProgram, envoyCommand bool
 		want                       []string
+		refused                    bool
 	}{
 		{name: "Oh My Pi", program: omp, role: claim.RoleImplementer, env: login, envoyProgram: true,
 			want: []string{"/opt/tools/envoy-agent", "-role", "c-1", "-title", "LEG-7 implementer"}},
@@ -57,6 +59,9 @@ func TestAPaneWithItsOwnLoginRunsEnvoysProgramBesideItsAgent(t *testing.T) {
 		{name: "a hub without the broker's login", program: omp, role: claim.RoleImplementer, env: without("NATS_AUTH"), envoyProgram: true, envoyCommand: true},
 		{name: "the native path", program: omp, role: claim.RoleImplementer, env: with("ENVOY_NATIVE_NATS_URL", "nats://native.example:4222"), envoyProgram: true, envoyCommand: true},
 		{name: "no hub", program: omp, role: claim.RoleImplementer, env: without("ENVOY_NATS_URL"), envoyProgram: true, envoyCommand: true},
+		{name: "Codex beside a launcher that cannot run the program", program: codex, role: claim.RoleImplementer, env: login, refused: true},
+		{name: "Codex without a login of the pane", program: codex, role: claim.RoleImplementer, env: without(cipherclient.BrokerURLVar), envoyProgram: true, envoyCommand: true, refused: true},
+		{name: "Codex at a hub without the broker's login", program: codex, role: claim.RoleImplementer, env: without("NATS_AUTH"), envoyProgram: true, envoyCommand: true, refused: true},
 		{name: "no Envoy", program: omp, role: claim.RoleImplementer, env: without("ENVOY_URL"), envoyProgram: true, envoyCommand: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +77,16 @@ func TestAPaneWithItsOwnLoginRunsEnvoysProgramBesideItsAgent(t *testing.T) {
 			order := paneOrder{start: shimwire.LauncherStart{Env: []string{"XDG_STATE_HOME=/state"},
 				Agent: &shimwire.LauncherAgentOrder{Program: tc.program}}}
 			order.envoyAgent = r.envoyAgent(spec, pairs)
-			command := order.command(tc.envoyProgram, tc.envoyCommand)
+			command, err := order.command(tc.envoyProgram, tc.envoyCommand)
+			if tc.refused {
+				if !errors.Is(err, errCodexMessages) {
+					t.Errorf("the start of Codex without Envoy's program gives %v, want %v", err, errCodexMessages)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tc.want == nil {
 				if len(command.Agent.Beside) != 0 || shimwire.EnvValue(command.Env, "ENVOY_INBOUND") != "" {
 					t.Errorf("the start runs %q beside the agent with %q, want neither the program nor ENVOY_INBOUND", command.Agent.Beside, command.Env)
@@ -141,12 +155,20 @@ func TestAClaudeCodePaneWithEnvoysProgramHasNoPluginOfEnvoys(t *testing.T) {
 		}
 		return names
 	}
-	beside := order.command(true, true).Agent
+	with, err := order.command(true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside := with.Agent
 	if len(beside.PluginDirs) != 0 || len(beside.ToolServers) != 0 || len(beside.Beside) != 1 {
 		t.Errorf("Claude Code beside Envoy's program gets the plugins %q and the tool servers %q, and runs %q beside it; want no plugin, no tool server and the program",
 			beside.PluginDirs, servers(beside), beside.Beside)
 	}
-	own := order.command(true, false).Agent
+	without, err := order.command(true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := without.Agent
 	if !slices.Equal(own.PluginDirs, []string{plugin}) || !slices.Equal(servers(own), []string{ClaudeMCPServer}) || len(own.Beside) != 0 {
 		t.Errorf("Claude Code without the commands gets the plugins %q and the tool servers %q, and runs %q beside it; want its plugin %s and the tool server %s alone",
 			own.PluginDirs, servers(own), own.Beside, plugin, ClaudeMCPServer)
