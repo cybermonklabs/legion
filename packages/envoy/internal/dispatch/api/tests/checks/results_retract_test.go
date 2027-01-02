@@ -222,7 +222,7 @@ func TestResultRetractionIsTakenOnAClosedIssueAndForAnAfterMergeCheck(t *testing
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks)
 	beforeMerge := apitest.RecordResultAsSession(t, handler, issue.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 
-	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, owner, map[string]any{"status": "done"}, "alice")
+	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, "alice")
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close the issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}

@@ -642,7 +642,7 @@ func TestCloseWhileResultsReadsFillTheirLimit(t *testing.T) {
 	for range reads {
 		testwait.Receive(t, "a display read reached the held comparison", r.entered)
 	}
-	closes := apitest.StartJSONRequest(t, ctx, r.handler, http.MethodPatch, path, map[string]any{"status": "done"})
+	closes := apitest.StartJSONRequest(t, ctx, r.handler, http.MethodPatch, "/api/v2/issues/"+r.issue, map[string]any{"status": "done"})
 	response := testwait.Receive(t, "close before releasing the display comparisons", closes)
 	for _, read := range reads {
 		select {

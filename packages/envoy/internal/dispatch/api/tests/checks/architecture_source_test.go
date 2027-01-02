@@ -50,11 +50,11 @@ const (
 
 func syncSources(t *testing.T, handler http.Handler, project string) []apitest.ArchitectureSourceResponse {
 	t.Helper()
-	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/architecture-sources/sync", nil, "alice")
+	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/"+project+"/architecture-syncs", nil, "alice")
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync %s sources: status=%d body=%s", project, synced.Code, synced.Body.String())
 	}
-	return apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, synced)
+	return apitest.DecodeStrict[core.PageForTest[apitest.ArchitectureSourceResponse]](t, synced).Items
 }
 
 func sourceID(t *testing.T, database *store.Store, project, repo string) int64 {
@@ -195,9 +195,9 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 		}
 	}
 	requireSourceEvent(t, database, "settings.architecture_source.updated-writer.json", listedSource(t, handler, "CORE", "architecture-sources", "acme/infra"), false)
-	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "alice")
+	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/CORE/architecture-syncs", nil, "alice")
 	apitest.RequireTaken(t, "sync CORE's sources", synced, http.StatusOK)
-	if sources := apitest.DecodeStrict[[]model.ArchitectureSource](t, synced); len(sources) != 2 {
+	if sources := apitest.DecodeStrict[core.PageForTest[model.ArchitectureSource]](t, synced).Items; len(sources) != 2 {
 		t.Fatalf("the sync answered the sources %+v, want CORE's two", sources)
 	}
 	issue := apitest.CreateComponentIssue(t, handler, "Both sources", nil, map[string]any{"mode": "explicit", "ids": []string{"api", "deploy"}})
@@ -319,17 +319,17 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	if got, want := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, one).String(), "CORE legion/arch@main enabled=true commit="+apitest.ShaArch+" error=- components=2"; got != want {
 		t.Fatalf("agent synced legion/arch = %s, want %s", got, want)
 	}
-	every := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "agent-token")
+	every := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/projects/CORE/architecture-syncs", nil, "agent-token")
 	if every.Code != http.StatusOK {
 		t.Fatalf("agent sync every source: status=%d body=%s", every.Code, every.Body.String())
 	}
-	if got, want := apitest.SourceStrings(apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, every)), []string{
+	if got, want := apitest.SourceStrings(apitest.DecodeStrict[core.PageForTest[apitest.ArchitectureSourceResponse]](t, every).Items), []string{
 		"CORE legion/arch@main enabled=true commit=" + apitest.ShaArch + " error=- components=2",
 		"CORE acme/infra@main enabled=true commit=" + apitest.ShaInfra + " error=- components=1",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("agent synced sources = %q, want %q", got, want)
 	}
-	if tree := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture", nil, "agent-token"); tree.Code != http.StatusOK {
+	if tree := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/architecture", nil, "agent-token"); tree.Code != http.StatusOK {
 		t.Fatalf("agent tree: status=%d body=%s", tree.Code, tree.Body.String())
 	}
 	removed := apitest.AgentRequest(t, handler, http.MethodDelete, apitest.SourcePath("CORE", "acme/infra"), map[string]any{
@@ -745,7 +745,7 @@ func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
 		request.Header["Cookie"] = signIn["Cookie"]
 		return request
 	}
-	if created := apitest.ServedBy(handler, asPerson(http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "CORE"})); created.Code != http.StatusCreated {
+	if created := apitest.ServedBy(handler, asPerson(http.MethodPost, "/api/v2/projects", map[string]string{"key": "CORE", "name": "CORE"})); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body)
 	}
 	if saved := apitest.ServedBy(handler, asPerson(http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"})); saved.Code != http.StatusOK {
@@ -777,7 +777,7 @@ func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
 		t.Fatalf("sign the first caller out: %v", err)
 	}
 	fakeClock.Advance(apitest.RevokedWithin)
-	if next := apitest.ServedBy(handler, asPerson(http.MethodGet, "/api/v1/whoami", nil)); next.Code != http.StatusUnauthorized {
+	if next := apitest.ServedBy(handler, asPerson(http.MethodGet, "/api/v2/me", nil)); next.Code != http.StatusUnauthorized {
 		t.Fatalf("the signed-out caller's next request: status=%d body=%s, want 401", next.Code, next.Body)
 	}
 	close(release)
@@ -915,10 +915,13 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "CORE")
-	for _, target := range []string{"/api/v1/projects/CORE/architecture-sources/sync", "/api/v1/projects/NOPE/architecture-sources/sync"} {
-		missing := apitest.DispatchRequest(t, handler, http.MethodPost, target, nil, "alice")
-		if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != "SOURCE_NOT_FOUND" {
-			t.Fatalf("POST %s without a source: status=%d body=%s", target, missing.Code, missing.Body.String())
+	for _, refused := range []struct{ target, code string }{
+		{"/api/v2/projects/CORE/architecture-syncs", "SOURCE_NOT_FOUND"},
+		{"/api/v2/projects/NOPE/architecture-syncs", "PROJECT_NOT_FOUND"},
+	} {
+		missing := apitest.DispatchRequest(t, handler, http.MethodPost, refused.target, nil, "alice")
+		if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != refused.code {
+			t.Fatalf("POST %s without a source: status=%d body=%s, want 404 %s", refused.target, missing.Code, missing.Body.String(), refused.code)
 		}
 	}
 
@@ -959,7 +962,7 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 				failing.Files = map[string]string{"broken.md": "---\ntitle: Broken\nparent: nowhere\n---\nBroken.\n"}
 			}
 			fake.HeadReads = nil
-			synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "alice")
+			synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/CORE/architecture-syncs", nil, "alice")
 			if synced.Code != http.StatusOK {
 				t.Fatalf("sync every source: status=%d body=%s", synced.Code, synced.Body.String())
 			}
@@ -972,7 +975,7 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 			} else {
 				want[1] = tc.want
 			}
-			rows := apitest.DecodeStrict[[]apitest.ArchitectureSourceResponse](t, synced)
+			rows := apitest.DecodeStrict[core.PageForTest[apitest.ArchitectureSourceResponse]](t, synced).Items
 			if got := apitest.SourceStrings(rows); !reflect.DeepEqual(got, want) {
 				t.Fatalf("sync every source = %q, want %q", got, want)
 			}

@@ -43,7 +43,7 @@ func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T
 	}{
 		{"the stored answer of the Envoy listener", "dispatch: routes read unknown",
 			storeAListenerAnswerForARoutedIssue, plantFailedRead("route_roster", "left join route_roster r on true"),
-			http.MethodGet, "/api/v1/issues/LOGR-1", nil,
+			http.MethodGet, "/api/v2/issues/LOGR-1?include=reach", nil,
 			http.StatusOK, `"route_status":"unknown"`},
 		{"the file of a snippet", "dispatch: the file of a GitHub snippet could not be read",
 			nil, failGitHub(snippetRoute, http.StatusServiceUnavailable),
@@ -131,7 +131,7 @@ func storeAListenerAnswerForARoutedIssue(t *testing.T, rig failedReadRig) {
 	t.Helper()
 	apitest.WantStatus(t, "route the issue", apitest.DispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+rig.issue,
 		map[string]string{"route": "role:sre"}, "alice"), http.StatusOK)
-	apitest.WantStatus(t, "read the routed issue", apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue, nil, "alice"), http.StatusOK)
+	apitest.WantStatus(t, "read the routed issue", apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"?include=reach", nil, "alice"), http.StatusOK)
 }
 
 func linkAnExpiredGitHubToken(t *testing.T, rig failedReadRig) {

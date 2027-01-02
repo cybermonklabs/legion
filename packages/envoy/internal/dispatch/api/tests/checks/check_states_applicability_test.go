@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -466,10 +465,7 @@ func TestTheSettlerRepairsLinkedPullMembershipAfterAnOlderPublish(t *testing.T) 
 	rig.Exec(t, `update issues set repo = null where key = $1`, parent)
 	oldPublish("the parent's repository is cleared", own, admitted)
 
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": linkedProject, "name": "Linked project"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project %s: status=%d body=%s", linkedProject, response.Code, response.Body.String())
-	}
+	apitest.CreateTestProject(t, rig.Handler, linkedProject)
 	testserver.SetDefaultRepository(t, rig.Handler, linkedProject, linked)
 	rig.Exec(t, `alter table issues disable trigger issues_key_has_project_prefix`)
 	rig.Exec(t, `update issues set project_key = $2 where key = $1`, rig.Issue, linkedProject)
