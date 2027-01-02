@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -62,6 +63,7 @@ const (
 	relaySocketReasonSlowConsumer      = "slow_consumer"
 	relaySocketReasonStopping          = "listener_stopping"
 	relaySocketReasonTextOnly          = "text_frames_only"
+	relaySocketReasonPathElsewhere     = "path_elsewhere"
 )
 
 const (
@@ -91,6 +93,7 @@ type relaySockets struct {
 	repositories              *edgeRepositories
 	entries                   *storedEntries
 	records                   *censusRecords
+	delivery                  *sessionDelivery
 	laneRefused               *metrics.Counter
 	upgrader                  websocket.Upgrader
 	relaySocketCheckEvery     time.Duration
@@ -178,6 +181,11 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if !slices.Contains(websocket.Subprotocols(r), relaySubprotocol) {
 		writeJSONError(w, http.StatusBadRequest, "the relay socket speaks the subprotocol "+relaySubprotocol)
+		return
+	}
+	if asked := askedBy(caller, true, session); s.delivery.askSide(r.Context(), session, &asked.told).Side == sessionpath.NotOld {
+		refusal := asked.refusal(session, errServedElsewhere)
+		writeJSON(w, refusal.status, refusal.answer())
 		return
 	}
 	socket := &relaySocket{
@@ -908,6 +916,9 @@ func (socket *relaySocket) verdict() (code int, reason string) {
 			return relaySocketCloseRefused, relaySocketReasonMembershipHeld
 		}
 		if sameRelayCaller(caller, socket.admitted) {
+			if asked := askedBy(caller, true, socket.session); socket.sockets.delivery.lastSide(socket.session, &asked.told).Side == sessionpath.NotOld {
+				return websocket.CloseTryAgainLater, relaySocketReasonPathElsewhere
+			}
 			return 0, ""
 		}
 		why = "the broker's answer names another caller than the socket was opened as"

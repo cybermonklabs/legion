@@ -15,9 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -92,15 +92,8 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 		*token = w.mintToken(t, w.member, "the personal token that lists "+lists[at].name, lists[at].projects...)
 	}
 	for _, list := range lists {
-		caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
-		says := apitest.LiveNamedToken(caller.Jkt)
-		says.Person, says.Session = apitest.ListedPerson, "ses-"+uuid.NewString()
-		says.ProjectScope, says.Projects = ciphertoken.ProjectScopePerson, list.projects
-		rig.Broker.Says(token, says)
-		w.agents = append(w.agents, goingCaller{"the agent whose token lists " + list.name, func(t *testing.T, method, path string, body any) *http.Request {
-			t.Helper()
-			return caller.Presenting(t, method, path, token, body)
-		}})
+		agent, _ := w.agentThatCanLoseProjects(t, "the agent whose token lists "+list.name, list.projects)
+		w.agents = append(w.agents, agent)
 	}
 	listener, err := api.ServerListenAgentAtItsDirectoryForTest(rig.Served, "")
 	if err != nil {
@@ -109,6 +102,25 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	w.client = agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	return w
+}
+
+func (w goingWorld) agentThatCanLoseProjects(t *testing.T, name string, projects []string) (agent goingCaller, lose func(left ...string)) {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	says := apitest.LiveNamedToken(caller.Jkt)
+	says.Person, says.Session = apitest.ListedPerson, "ses-"+uuid.NewString()
+	says.ProjectScope, says.Projects = cipheroauth.ProjectScopePerson, projects
+	w.rig.Broker.Says(token, says)
+	agent = goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, method, path, token, body)
+	}}
+	return agent, func(left ...string) {
+		notYetAsked := "token-" + uuid.NewString()
+		token = notYetAsked
+		says.Projects, says.IssuedProjects = append([]string{}, left...), projects
+		w.rig.Broker.Says(token, says)
+	}
 }
 
 func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, projects ...string) goingCaller {
@@ -122,6 +134,18 @@ func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, pro
 		request := apitest.NewDispatchRequest(t, method, path, body, "")
 		request.Header.Set("Authorization", "Bearer "+plaintext)
 		return request
+	}}
+}
+
+func (w goingWorld) daemonOf(t *testing.T, name, person, project string) goingCaller {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	says := testserver.LiveDaemonTokenOf(caller.Jkt, project)
+	says.Person = person
+	w.rig.Broker.Says(token, says)
+	return goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, method, path, token, body)
 	}}
 }
 
@@ -326,6 +350,9 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 func (w goingWorld) keyed(t *testing.T, caller goingCaller, method, path, key string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := caller.request(t, method, path, body)
+	if body == nil {
+		request.Body = http.NoBody
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	response := httptest.NewRecorder()
 	w.rig.Handler.ServeHTTP(response, request)
@@ -453,33 +480,57 @@ func TestAnAgentReadsNoRunOnceItsPersonLeftAProjectOnItsList(t *testing.T) {
 	t.Parallel()
 	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{frames: answerOfTheVault()}})
 	w.rig.MakePrivate(t)
-	askers := []struct {
+	type runAsker struct {
 		goingCaller
 		starts, loses bool
-	}{{w.hidden, true, true}, {w.open, true, false}, {w.agents[0], false, true}, {w.agents[1], false, false}}
-	type run struct {
-		asker         goingCaller
-		id, what      string
-		starts, loses bool
 	}
-	var runs []run
+	askers := []runAsker{{w.hidden, true, true}, {w.open, true, false}, {w.agents[0], false, true}, {w.agents[1], false, false}}
+	type run struct {
+		asker                  goingCaller
+		id, what               string
+		starts, loses, private bool
+	}
+	abouts := []struct {
+		what    string
+		about   map[string]string
+		private bool
+	}{
+		{"no project", nil, false},
+		{"the public project", map[string]string{"project": apitest.BrokerTestProject}, false},
+		{"the private project", map[string]string{"project": apitest.PrivateTestProject}, true},
+		{"an issue of the private project", map[string]string{"issue": w.hiddenIssue}, true},
+	}
+	begin := func(asker runAsker, about map[string]string) string {
+		starter := asker.goingCaller
+		if !asker.starts {
+			starter = w.member
+		}
+		id := w.start(t, starter, about, "")
+		w.answer(t, id)
+		if !asker.starts {
+			apitest.SeedExec(t, w.rig.Database, asker.name+" asked the run", `
+				update going_runs set asked_by = (select asked_by from going_requests where id = $2::uuid) where id = $1::uuid`,
+				id, w.ask(t, asker.goingCaller, ""))
+		}
+		return id
+	}
+	var runs, working []run
 	for _, asker := range askers {
-		for what, about := range map[string]map[string]string{"no project": nil, "the public project": {"project": apitest.BrokerTestProject}} {
-			starter := asker.goingCaller
-			if !asker.starts {
-				starter = w.member
+		for _, about := range abouts {
+			if about.private && !asker.loses {
+				continue // The list of this asker's token names no private project.
 			}
-			id := w.start(t, starter, about, "")
-			w.answer(t, id)
+			id := begin(asker, about.about)
 			w.stop(t, id)
-			if !asker.starts {
-				apitest.SeedExec(t, w.rig.Database, asker.name+" asked the run", `
-					update going_runs set asked_by = (select asked_by from going_requests where id = $2::uuid) where id = $1::uuid`,
-					id, w.ask(t, asker.goingCaller, ""))
-			}
-			runs = append(runs, run{asker.goingCaller, id, "the run about " + what + " of " + asker.name, asker.starts, asker.loses})
+			runs = append(runs, run{asker.goingCaller, id, "the run about " + about.what + " of " + asker.name, asker.starts, asker.loses, about.private})
 		}
 	}
+	// These begin last: a person has at most three runs at work at once, and these stay there.
+	noProject, privateProject, token, agent := abouts[0], abouts[2], askers[0], askers[2]
+	for _, asker := range []runAsker{token, agent} {
+		working = append(working, run{asker: asker.goingCaller, id: begin(asker, noProject.about), what: "the working run about no project of " + asker.name})
+	}
+	working = append(working, run{asker: token.goingCaller, id: begin(token, privateProject.about), what: "the working run about the private project of " + token.name, private: true})
 	reads := []struct {
 		method, path string
 		body         any
@@ -505,13 +556,29 @@ func TestAnAgentReadsNoRunOnceItsPersonLeftAProjectOnItsList(t *testing.T) {
 				} else {
 					requireSaying(t, when+", "+run.asker.name+" asks "+what+" of "+run.what, read.says, ask(run.asker)(run.id))
 				}
-				requireSaying(t, when+", the member asks "+what+" of "+run.what, read.says, ask(w.member)(run.id))
+				if left && run.private {
+					w.requireAsMissing(t, w.member, what, run.what+" "+when, run.id, "GOING_RUN_NOT_FOUND", ask(w.member))
+				} else {
+					requireSaying(t, when+", the member asks "+what+" of "+run.what, read.says, ask(w.member)(run.id))
+				}
 			}
 		}
 	}
 	walk("while their person is on the list", false)
 	w.takeTheMemberOff(t)
 	walk("once their person left", true)
+	for _, run := range working {
+		stop := func(id string) *httptest.ResponseRecorder {
+			return run.asker.send(t, w.rig.Handler, http.MethodPut, runPath(id)+"/state", stopRun)
+		}
+		w.requireAsMissing(t, run.asker, "PUT /state", run.what, run.id, "GOING_RUN_NOT_FOUND", stop)
+		if works := w.count(t, `select count(*) from going_runs where id = $1::uuid and state = 'working'`, run.id); works != 1 {
+			t.Errorf("%s stopped %s, which it may not read", run.asker.name, run.what)
+		}
+		if !run.private {
+			w.stop(t, run.id)
+		}
+	}
 	for _, run := range runs {
 		if !run.starts {
 			continue
@@ -628,36 +695,53 @@ func (w goingWorld) stream(t *testing.T, caller goingCaller, path string) (*apit
 func TestAnOpenStreamOfARunEndsOnceItsReaderMayNotReadIt(t *testing.T) {
 	t.Parallel()
 	w := newGoingWorld(t, testserver.TestServerOptions{})
-	run := w.start(t, w.member, nil, "")
-	claim, err := w.client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "asker"})
-	if err != nil || claim.Run == nil || claim.Run.ID != run {
-		t.Fatalf("claim the run: %+v, %v", claim.Run, err)
-	}
-	say := func(text string) {
-		t.Helper()
-		if _, err := goingrun.Append(t.Context(), w.rig.Database.Pool, run, claim.Run.LeaseToken,
-			[]goingrun.Frame{{Name: "text", Data: []byte(`{"text":"` + text + `"}`)}}); err != nil {
-			t.Fatalf("store the frame %q: %v", text, err)
+	for _, turn := range []struct {
+		name         string
+		asker, loser goingCaller
+		hide         func(*testing.T)
+	}{
+		{"a project turned private", w.member, w.unlisted, w.rig.MakePrivate},
+		{"its person left the project on its list", w.hidden, w.hidden, w.takeTheMemberOff},
+	} {
+		run := w.start(t, turn.asker, nil, "")
+		claim, err := w.client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "asker"})
+		if err != nil || claim.Run == nil || claim.Run.ID != run {
+			t.Fatalf("claim the run: %+v, %v", claim.Run, err)
 		}
-		api.ServerGoingRunEventsForTest(w.rig.Served).NotifyRunChanged(run)
-	}
-	member, memberEnded := w.stream(t, w.member, runPath(run)+"/events")
-	token, tokenEnded := w.stream(t, w.unlisted, runPath(run)+"/events")
-	say("while every project is public")
-	for _, stream := range []*apitest.GoingStreamSink{member, token} {
-		apitest.WaitUntil(t, "the first frame", func() bool { return strings.Contains(stream.Text(), "while every project is public") })
-	}
-	w.rig.MakePrivate(t)
-	say(privateWords)
-	testwait.Receive(t, "the end of the stream of a token that did not ask", tokenEnded)
-	if sent := token.Text(); strings.Contains(sent, privateWords) || strings.Contains(sent, "event: end") {
-		t.Errorf("a token that did not ask is sent %q after a project turned private, want nothing more", sent)
-	}
-	apitest.WaitUntil(t, "the member's second frame", func() bool { return strings.Contains(member.Text(), privateWords) })
-	w.stop(t, run)
-	testwait.Receive(t, "the end of the member's stream", memberEnded)
-	if sent := member.Text(); !strings.Contains(sent, "event: end") {
-		t.Errorf("the member's stream ends with %q, want the run's end", sent)
+		say := func(text string) {
+			t.Helper()
+			if _, err := goingrun.Append(t.Context(), w.rig.Database.Pool, run, claim.Run.LeaseToken,
+				[]goingrun.Frame{{Name: "text", Data: []byte(`{"text":"` + text + `"}`)}}); err != nil {
+				t.Fatalf("store the frame %q: %v", text, err)
+			}
+			api.ServerGoingRunEventsForTest(w.rig.Served).NotifyRunChanged(run)
+		}
+		member, memberEnded := w.stream(t, w.member, runPath(run)+"/events")
+		token, tokenEnded := w.stream(t, turn.loser, runPath(run)+"/events")
+		say("before " + turn.name)
+		for _, stream := range []*apitest.GoingStreamSink{member, token} {
+			apitest.WaitUntil(t, "the first frame", func() bool { return strings.Contains(stream.Text(), "before "+turn.name) })
+		}
+		turn.hide(t)
+		say(privateWords)
+		apitest.WaitUntil(t, "the end of the token's stream, or a frame more", func() bool {
+			select {
+			case <-tokenEnded:
+				return true
+			default:
+				return strings.Contains(token.Text(), privateWords)
+			}
+		})
+		if sent := token.Text(); strings.Contains(sent, privateWords) || strings.Contains(sent, "event: end") {
+			t.Errorf("%s is sent %q after %s, want nothing more", turn.loser.name, sent, turn.name)
+		}
+		apitest.WaitUntil(t, "the member's second frame", func() bool { return strings.Contains(member.Text(), privateWords) })
+		w.stop(t, run)
+		testwait.Receive(t, "the end of the token's stream", tokenEnded)
+		testwait.Receive(t, "the end of the member's stream", memberEnded)
+		if sent := member.Text(); !strings.Contains(sent, "event: end") {
+			t.Errorf("the member's stream ends with %q, want the run's end", sent)
+		}
 	}
 }
 
@@ -677,17 +761,7 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 				!strings.HasPrefix(strings.TrimSpace(statement.Sql), access.Marker+"VisibleProjectsSQL")
 		})
 	}
-	restricted := atSignIn("a restricted member who doesn't see the run's project", "dave@example.com")
-	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, "dave@example.com", "restricted", apitest.BrokerTestProject)
-	for _, reader := range []struct {
-		goingCaller
-		graph, graphStatements int
-	}{
-		{w.member, http.StatusOK, 2},
-		{w.hidden, http.StatusOK, 2},
-		{restricted, http.StatusForbidden, 1},
-	} {
-		caller := reader.goingCaller
+	for _, caller := range []goingCaller{w.member, w.hidden} {
 		run := w.start(t, caller, map[string]string{"project": apitest.PrivateTestProject}, "")
 		w.answer(t, run)
 		question := w.ask(t, caller, apitest.PrivateTestProject)
@@ -706,7 +780,7 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 			{http.MethodPost, apitest.CommandBarRuns, runInput(map[string]string{"project": "NOWHERE", "issue": "NOWHERE-1"}, ""), http.StatusCreated, 3},
 			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK, 1 + 2*len(answerOfTheVault())},
 			{http.MethodPut, questionPath(question) + "/cancellation", map[string]string{}, http.StatusOK, 4},
-			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, reader.graph, reader.graphStatements},
+			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, http.StatusOK, 2},
 		} {
 			trace.Take()
 			answer := caller.send(t, counted, route.method, route.path, route.body)

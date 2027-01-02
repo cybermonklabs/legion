@@ -472,6 +472,8 @@ func TestLoadRefusesNull(t *testing.T) {
 		{`{"envoy": {"url": null}}`, "envoy.url: Expected string"},
 		{`{"envoy": {"natsUrls": null}}`, "envoy.natsUrls: Expected string array"},
 		{`{"envoy": {"natsUrls": [null]}}`, "envoy.natsUrls.0: must not be empty"},
+		{`{"envoy": {"nativeNatsUrls": null}}`, "envoy.nativeNatsUrls: Expected string array"},
+		{`{"envoy": {"nativeNatsUrls": [null]}}`, "envoy.nativeNatsUrls.0: must not be empty"},
 		{`{"envoy": {"token": null}}`, "envoy.token: Expected string"},
 		{`{"envoy": {"natsSeed": null}}`, "envoy.natsSeed: Expected string"},
 	} {
@@ -498,6 +500,7 @@ func TestLoadAcceptsEveryEnvoyKey(t *testing.T) {
 			"enabled": true,
 			"url": "http://127.0.0.1:9020",
 			"natsUrls": ["nats://envoy-nats.internal.example:4222"],
+			"nativeNatsUrls": ["wss://envoy-native.internal.example"],
 			"token": "envoy-token",
 			"natsSeed": "!secrets get NATS_NKEY_SEED",
 			"natsAuth": "broker",

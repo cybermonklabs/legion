@@ -149,7 +149,7 @@ var recordWatchWrite = `
 	` + recordedPullRequestOwed("$5::boolean")
 
 func recordedPullRequestOwed(gate string) string {
-	return `select check_states_owe_pull_request(owed.repo, owed.number) from (
+	return `select check_states_owe_ci_pull_request(owed.repo, owed.number) from (
 		select $1::text as repo, $2::integer as number where ` + gate + `
 		union all
 		select h.repo, h.number from pull_request_heads h

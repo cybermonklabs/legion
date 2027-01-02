@@ -1,6 +1,6 @@
 --- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
 +++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
-@@ -146,7 +146,7 @@
+@@ -151,7 +151,7 @@
  	case !natsgrant.SessionToken(request.SessionID):
  		return unknown()
  	}
@@ -8,4 +8,4 @@
 +	if refusal := blankSenderRefusal(""); refusal != "" {
  		return "", nil, errBadEndpointRequest(refusal)
  	}
- 	if request.Project != nil {
+ 	msgID := bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))

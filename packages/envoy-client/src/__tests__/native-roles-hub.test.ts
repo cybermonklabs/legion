@@ -51,7 +51,7 @@ ${userOf(contextOf(FIRST), grants, { session: SESSION, context: contextOf(FIRST)
 ${userOf(contextOf(LATER), grants, { session: SESSION, context: contextOf(LATER) })}
 ] }`;
 
-describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over three NATS servers", () => {
+describe.skipIf(process.env["LEGION_E2E"] !== "1")("role mail over three NATS servers", () => {
   const directory = useNatsServerDirectory();
   let cluster: NatsCluster;
   let mail: RoleMail | undefined;

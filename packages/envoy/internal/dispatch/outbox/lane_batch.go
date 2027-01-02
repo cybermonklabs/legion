@@ -31,7 +31,7 @@ func (d Deps) laneWindow() int {
 
 // batchable reports whether s may go in a fast batch: a plain publish - no role forward, no delivery
 // intent, no copy decided behind a mention, no copy that nobody could judge (unjudged) - that waits
-// for no topic send still open (after).
+// for no send of another chain still open (chainSend.awaited).
 //
 // A send whose event an earlier pass or holder may have sent when the pass read it (priorSends) goes
 // alone: on a stream with more than one copy a fast batch counts as stored a message whose earlier
@@ -40,7 +40,7 @@ func (d Deps) laneWindow() int {
 func (s *chainSend) batchable() bool {
 	if s.dest.forward != nil || s.dest.intent != nil || s.dest.postIntentComment != "" || s.dest.unjudged != nil ||
 		s.dest.messageReplyID != "" || s.dest.controllerReplySession != "" || s.dest.architectReoffer != nil ||
-		(s.after != nil && !s.after.passed()) || s.event.mayBeSent {
+		s.awaited() != nil || s.event.mayBeSent {
 		return false
 	}
 	item := s.envelope()
@@ -182,6 +182,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	}
 	for i, send := range run[:cut] {
 		send.answer, send.batched, send.published = sends.Answers[i], true, plainSendKind(send.dest.subject)
+		send.busAnswer = send.answer
 	}
 	return true, pending
 }

@@ -276,7 +276,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			t.Fatalf("the relay that cannot record its send answered %v, want the record's failure", err)
 		}
 		rig.Exec(t, `drop trigger refuse_the_record on delivery_intents`)
-		neverAnswered("25 hours", "24 hours")(t, rig, post)
+		neverAnswered("75 hours", "73 hours")(t, rig, post)
 	}
 	const (
 		sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
@@ -295,6 +295,9 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		{name: "kept, and forwarded without an answer", arrange: keptUntilItsEnd(true),
 			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
+		{name: "never tried", arrange: pastTheLimit(0, ""),
+			want: "Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
+				"it could not be sent within 72 hours of its write. " + sendAgain},
 		{name: "never tried routine delivery", arrange: func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
 			if post.Kind == listenerwire.DispatchPostMessage {
 				rig.Exec(t, `update message_deliveries set requested_by = '{"kind":"system","id":"dispatch"}' where message_id = $1`, post.ID)
@@ -304,15 +307,15 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			pastTheLimit(0, "")(t, rig, post)
 		}, want: "Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
 			"it could not be sent within 24 hours of its write. " + sendAgain},
-		{name: "first tried in its first day, and never answered", arrange: neverAnswered("25 hours", "24 hours"),
+		{name: "first tried in its first day, and never answered", arrange: neverAnswered("75 hours", "73 hours"),
 			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no try was answered within 24 hours of its write. " + lookFirst},
+				"no try was answered within 72 hours of its first try. " + lookFirst},
 		{name: "a failed try, then one whose record was lost", arrange: lostAfterAFailedTry,
 			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no try was answered within 24 hours of its write. " + lookFirst},
-		{name: "first tried after its first day, and never answered", arrange: neverAnswered("73 hours", "40 hours"),
+				"no try was answered within 72 hours of its first try. " + lookFirst},
+		{name: "first tried after its first day, and never answered", arrange: neverAnswered("106 hours", "73 hours"),
 			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no try was answered within 72 hours of its write. " + lookFirst},
+				"no try was answered within 72 hours of its first try. " + lookFirst},
 		{name: "a controller's first try with no answer beyond the duplicate window", role: controllerRole, arrange: neverAnswered("110 hours", "75 hours"), wantState: model.IntentPending},
 		{name: "tried by a build that did not record when", arrange: pastTheLimit(3, "envoy listener: no answer"),
 			want: "Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
@@ -471,8 +474,8 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 	}{
 		{"the last answer is a refusal", func(_ *testing.T, _ *store.Store, refuses *atomic.Bool, _ string) { refuses.Store(true) }},
 		{"the limit ends it", func(t *testing.T, database *store.Store, _ *atomic.Bool, post string) {
-			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set created_at = created_at - interval '25 hours', first_tried_at = first_tried_at - interval '25 hours' where post_id = $1`, post); err != nil {
-				t.Fatalf("put the post's commit back: %v", err)
+			if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = now() - interval '73 hours' where post_id = $1`, post); err != nil {
+				t.Fatalf("put the post's first try back: %v", err)
 			}
 		}},
 	} {
@@ -486,7 +489,7 @@ func TestAListenersReceiptTimeoutIsKeptForARolesPost(t *testing.T) {
 						holds(roleHolder, "steer")(w, r)
 					case refuses.Load():
 						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(`{"error":"session ` + roleHolder + ` (Holder) does not advertise steer"}`))
+						_, _ = w.Write([]byte(`{"error":"session ` + roleHolder + ` does not advertise steer"}`))
 					default:
 						_, _ = io.Copy(io.Discard, r.Body)
 						<-r.Context().Done()

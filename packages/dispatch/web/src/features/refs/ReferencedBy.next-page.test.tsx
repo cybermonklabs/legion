@@ -59,6 +59,27 @@ for (const form of FORMS) {
   });
 }
 
+for (const form of FORMS) {
+  test(`${form.name}: a press that finds no new row and ends the list moves the focus to its last row`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads(comments(1, 21));
+    openList(form, reads);
+    await waitFor(() => expect(rows()).toHaveLength(20));
+
+    reads.rows = comments(1, 20);
+    await user.click(controlOf(form));
+    if (form.page) {
+      await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+      await waitFor(() => expect(controlOf(form)).not.toHaveAttribute("aria-disabled"));
+      expect(document.activeElement).toBe(controlOf(form));
+      await user.click(controlOf(form));
+    }
+    await waitFor(() => expect(control(form)).toBeNull());
+    expect(rows()).toHaveLength(20);
+    expect(document.activeElement).toBe(linkOfRow(19) ?? null);
+  });
+}
+
 for (const dialog of [false, true]) {
   for (const form of FORMS) {
     const surface = `${form.name}${dialog ? " in a dialog" : ""}`;
@@ -304,7 +325,7 @@ for (const form of FORMS) {
 }
 
 for (const form of FORMS) {
-  test(`${form.name}: a shifted page counts only unique drawn rows as shown and the next press focuses its first new row`, async () => {
+  test(`${form.name}: a press whose page repeats a row reads on to the rows it asked for, and the next press focuses its first new row`, async () => {
     const user = userEvent.setup();
     const before = [notesBlock("b1"), ...comments(1, 44)];
     const reads = stubReads(before);
@@ -315,11 +336,12 @@ for (const form of FORMS) {
 
     reads.rows = [notesBlock("b0"), ...before];
     await user.click(controlOf(form));
-    await waitFor(() => expect(rows()).toHaveLength(39));
-    if (form.page) expect(controlOf(form).textContent).toBe(showMoreName(6));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    expect(reads.offsets()).toEqual([0, 20, 40]);
+    if (form.page) expect(controlOf(form).textContent).toBe(showMoreName(5));
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(45));
-    expect(document.activeElement).toBe(linkOfRow(39) ?? null);
+    expect(document.activeElement).toBe(linkOfRow(40) ?? null);
     expect(reads.offsets()).toEqual([0, 20, 40]);
     expect(control(form)).toBeNull();
   });

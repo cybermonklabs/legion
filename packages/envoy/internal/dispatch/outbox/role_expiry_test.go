@@ -1,11 +1,7 @@
 package outbox
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,7 +42,7 @@ func withMessageIDKey(t *testing.T) envoybustest.ConnectOption {
 
 func keyedClient(t *testing.T, url string) *envoybustest.Client {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{url}, withMessageIDKey(t))
+	client, err := envoybustest.Connect([]string{url}, withMessageIDKey(t), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect a client that holds the message id key: %v", err)
 	}
@@ -58,13 +54,7 @@ func holdKeptID(t *testing.T, client *envoybustest.Client, subject string, item 
 	t.Helper()
 	msgID := envoybustest.KeptMsgID(envoybustest.MsgIDKey(item).String(), strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix))
 	if keyed {
-		named, err := json.Marshal([2]string{"envelope", msgID})
-		if err != nil {
-			t.Fatal(err)
-		}
-		mac := hmac.New(sha256.New, bytes.Repeat([]byte{0x19}, sha256.Size))
-		mac.Write(named)
-		msgID = "envoy.storage.v1." + hex.EncodeToString(mac.Sum(nil))
+		msgID = envoybustest.StorageMsgID(msgID)
 	}
 	data, err := json.Marshal(item)
 	if err != nil {
@@ -1009,7 +999,7 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update events set published_destinations = array_append(published_destinations, $2) where id = $1
+		update event_delivery_state set published_destinations = array_append(published_destinations, $2) where id = $1
 	`, event.ID, contracts.RoleTopicPrefix+invalid); err != nil {
 		t.Fatalf("name the invalid role's topic among event %d's destinations: %v", event.ID, err)
 	}

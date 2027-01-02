@@ -401,13 +401,13 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	t.Parallel()
-	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution}
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindRoleFailure}
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove,
 		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn,
+		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn, OutboxKindOutstandingDeliveryCheckRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent, OutboxKindGoalCheckDue, OutboxKindSelectedClaimRefresh)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
@@ -491,6 +491,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindPlanRecord:               "",
 		OutboxKindAttestationRecord:        "",
 		OutboxKindTaskLaunchExecution:      "",
+		OutboxKindRoleFailure:              "",
 		OutboxKindDesignChanges:            "",
 		OutboxKindStateChange:              "",
 		OutboxKindStateAdmission:           "",
@@ -502,6 +503,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindGoalCheckDue:             "every row",
 		OutboxKindCoreOutage:               "",
 		OutboxKindCorePoint:                "",
+
+		OutboxKindOutstandingDeliveryCheckRead: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
@@ -764,6 +767,12 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "the words of a start that name a session", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Session: "ses_implementer", Text: "Thanks."}, reason: "carry no session and no decision of their own"},
 		{name: "the words of a start that carry a decision", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Thanks.",
 			Decision: &AgentMessageDecision{ID: "dispatch:34"}}, reason: "carry no session and no decision of their own"},
+		{name: "a start's message with a text and its start", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Thanks.",
+			Of: &StartOf{Agent: "legion-legion-legion-208-implementer"}}, reason: "only a start's message without a text names the start"},
+		{name: "a start's message whose start names no agent", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Of: &StartOf{}},
+			reason: "and the agent of that start"},
+		{name: "a message for a released agent that names a start", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer",
+			Of: &StartOf{Agent: "legion-legion-legion-208-implementer"}}, reason: "only a start's message without a text names the start"},
 		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
 		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
 		{name: "a state change of a one-letter project", payload: stateChange("L", "run", phaseMoved), reason: `the project "L", which is no bare Dispatch project key`},
@@ -1120,6 +1129,11 @@ func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
 		{name: "the words of a start, for the session its claim runs",
 			payload: `{"role":"architect","claim":"legion-legion-legion-208-architect","session":"","start":true,"text":"Your wait ended by answer."}`,
 			want:    AgentMessage{Role: claim.RoleArchitect, Claim: "legion-legion-legion-208-architect", Start: true, Text: "Your wait ended by answer."}},
+		{name: "a start whose text is not written yet",
+			payload: `{"role":"architect","session":"","start":true,"text":"","of":{"agent":"legion-legion-legion-208-architect","news":true,` +
+				`"request":{"op":"start","tree":"LEGION-208","role":"architect","generation":3,"news":true}}}`,
+			want: AgentMessage{Role: claim.RoleArchitect, Start: true, Of: &StartOf{Agent: "legion-legion-legion-208-architect", News: true,
+				Request: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, News: true}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := OutboxRow{ID: 71, Kind: OutboxKindAgentMessage, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
@@ -1660,6 +1674,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "Check c-input names branch legion/LEGION-208. Task source uses that branch and does not merge separately."},
 		{Kind: GoalCheckNotice, Role: claim.RoleArchitect, GoalCheck: &NoticeGoalCheck{Opening: "LEGION-208:3:1000000"}},
 		{Kind: TreeStalledNotice, Role: claim.RoleArchitect, Reason: "LEGION-208 has stopped. The tree has been quiet for 7.0 hours."},
+		{Kind: ProductionVerificationEndedNotice, Role: claim.RoleArchitect,
+			Reason: "acme/widgets#42 at c0de still needs a passing result for merge-smoke."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
 		{Kind: VolumeNearFullNotice, Role: claim.RoleArchitect,

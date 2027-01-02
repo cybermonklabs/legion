@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
@@ -203,6 +205,11 @@ type cachedToken struct {
 	granted     TokenGrants
 }
 
+type tokenMintResult struct {
+	token      cachedToken
+	needsGrant bool
+}
+
 type mintedToken struct {
 	installation int64
 	expires      time.Time
@@ -253,9 +260,11 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			return zero, err
 		}
 		led := false
+		attempt := store.RoomAttemptFrom(ctx)
 		source := githubrate.WithCallerSource(ctx)
 		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
 			led = true
+			defer attempt.StartRead()()
 			if value, ok := c.fresh(key); ok {
 				return value, nil
 			}
@@ -564,6 +573,7 @@ type Client struct {
 
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
+	tokenMints        singleflight.Group
 	installationOf    map[string]mintedToken
 	holds             map[holdView]*rememberedHold
 	repositories      *ttlCache[string, int64]
@@ -1293,7 +1303,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	target := c.base + "/graphql"
 	ctx, retainAnswer := c.rate.GraphQLBufferedReceipt(ctx)
 	sending, notes := githubreads.Hold(ctx)
-	body, status, header, err := c.send(sending, installation, target, c.bearer(as), payload, limit, &times)
+	body, status, header, err := c.send(sending, installation, scopes, target, c.bearer(as), payload, limit, &times)
 	retainAnswer(body, err == nil)
 	if err != nil {
 		if limited, secondary := c.cutOffGraphQLLimit(status, header, body); limited != nil {
@@ -1436,14 +1446,76 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if ok && c.now().Before(cached.expires.Add(-tokenExpirySlack)) {
 		return cached, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return cachedToken{}, err
+	}
+	ctx, cancel := c.sharedFetchContext(ctx, 2)
+	defer cancel()
 	jwt, err := c.appJWT()
 	if err != nil {
 		return cachedToken{}, err
 	}
-	installationGranted, err := c.installationGrant(ctx, installationID, jwt)
-	if err != nil {
-		return cachedToken{}, err
+	installationGranted, prepared := c.grants.fresh(installationID)
+	key := strconv.FormatInt(installationID, 10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return cachedToken{}, err
+		}
+		leaderStarted := make(chan struct{})
+		results := c.tokenMints.DoChan(key, func() (any, error) {
+			close(leaderStarted)
+			if cached, ok := c.cachedInstallationToken(installationID); ok {
+				return tokenMintResult{token: cached}, nil
+			}
+			if !prepared {
+				return tokenMintResult{needsGrant: true}, nil
+			}
+			minted, err := c.mintToken(ctx, installationID, jwt, installationGranted)
+			return tokenMintResult{token: minted}, err
+		})
+		var result singleflight.Result
+		select {
+		case result = <-results:
+		case <-ctx.Done():
+			select {
+			case <-leaderStarted:
+				// A GitHub refusal still needs to reach its caller after the ledger records it.
+				result = <-results
+			default:
+				return cachedToken{}, ctx.Err()
+			}
+		}
+		if result.Err == nil {
+			mint := result.Val.(tokenMintResult)
+			if !mint.needsGrant {
+				return mint.token, nil
+			}
+			if !prepared {
+				installationGranted, err = c.installationGrant(ctx, installationID, jwt)
+				if err != nil {
+					return cachedToken{}, err
+				}
+				prepared = true
+			}
+			continue
+		}
+		select {
+		case <-leaderStarted:
+			return cachedToken{}, result.Err
+		default:
+		}
 	}
+}
+
+// cachedInstallationToken answers the token cached for installationID while it is still fresh.
+func (c *Client) cachedInstallationToken(installationID int64) (cachedToken, bool) {
+	c.mu.Lock()
+	cached, ok := c.tokens[installationID]
+	c.mu.Unlock()
+	return cached, ok && c.now().Before(cached.expires.Add(-tokenExpirySlack))
+}
+
+func (c *Client) mintToken(ctx context.Context, installationID int64, jwt string, installationGranted map[string]string) (cachedToken, error) {
 	asked := make(map[string]string, len(readPermissions))
 	for permission := range readPermissions {
 		if access := installationGranted[permission]; access == "read" || access == "write" {
@@ -1654,6 +1726,66 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound ma
 	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
 }
 
+// RateReading gives a GET /rate_limit reading of installation id's counter of resource to the
+// client's Counter (githubrate.Counter.ObserveReading), whose count enters the Counter's live
+// observations even at 0 used. A client without a Counter keeps nothing.
+func (c *Client) RateReading(installationID int64, resource string, bucket githubrate.Bucket) {
+	if c == nil || c.rate == nil {
+		return
+	}
+	c.rate.ObserveReading(strconv.FormatInt(installationID, 10), resource, bucket)
+}
+
+// RateAdmit admits one wire attempt of the CI repair against installation id's counter of
+// resource on the client's Counter (githubrate.Counter.Admit): under the Counter's lock it compares
+// the highest live count and the repair's charges with ceiling, and charges an admitted attempt to
+// the Ticket it answers. A client without a Counter admits nothing and answers NeedProbe.
+func (c *Client) RateAdmit(installationID int64, resource string, ceiling func(githubrate.Window) int, freshFor time.Duration,
+	probed bool) (*githubrate.Ticket, githubrate.AdmitResult) {
+	if c == nil || c.rate == nil {
+		return nil, githubrate.AdmitResult{Verdict: githubrate.NeedProbe}
+	}
+	return c.rate.Admit(strconv.FormatInt(installationID, 10), resource, ceiling, freshFor, probed)
+}
+
+// RateRepairCount answers installation id's highest live count of resource and the CI repair's
+// open and pending charges of that counter, the sum RateAdmit compares, without charging anything
+// (githubrate.Counter.RepairCount). ok is false where no count is live or the client has no Counter.
+func (c *Client) RateRepairCount(installationID int64, resource string) (w githubrate.Window, charges int64, ok bool) {
+	if c == nil || c.rate == nil {
+		return githubrate.Window{}, 0, false
+	}
+	return c.rate.RepairCount(strconv.FormatInt(installationID, 10), resource)
+}
+
+// ReadRateLimit asks GitHub for installation id's REST core and GraphQL counters with the
+// installation's own token (GET /rate_limit, which GitHub charges to neither), gives both to the
+// client's Counter (RateReading), and returns them as GitHub named them, each with GitHub's reset.
+// A reading whose reset conflicts with the window the Counter holds leaves that window as it was
+// and still enters the Counter's live observations, which RateAdmit compares.
+func (c *Client) ReadRateLimit(ctx context.Context, installationID int64) (core, graphql githubrate.Bucket, err error) {
+	if c == nil {
+		return core, graphql, ErrNoAppKey
+	}
+	token, err := c.Token(ctx, installationID)
+	if err != nil {
+		return core, graphql, fmt.Errorf("mint a token of installation %d: %w", installationID, err)
+	}
+	body, status, header, err := c.Read(ctx, token, "/rate_limit")
+	if err == nil {
+		err = CheckResponse(status, header, body)
+	}
+	if err != nil {
+		return core, graphql, fmt.Errorf("GET /rate_limit of installation %d: %w", installationID, err)
+	}
+	if core, graphql, err = githubrate.RateLimitBuckets(body); err != nil {
+		return core, graphql, err
+	}
+	c.RateReading(installationID, githubrate.Core, core)
+	c.RateReading(installationID, githubrate.GraphQL, graphql)
+	return core, graphql, nil
+}
+
 // AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
 // caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
 // the whole process's. It is empty, never nil, for a client built without a Counter.
@@ -1699,17 +1831,29 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	})
 }
 
-func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
+func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
 	if held, _ := c.heldLimit(ctx, scope, true); held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
 	}
-	if err := githubreads.Spend(ctx); err != nil {
-		return nil, 0, nil, err
+	held := func() error {
+		if held := c.heldGraphQL(ctx, graphQLScopes); held != nil {
+			noteFailure(ctx, held)
+			c.countRefused(ctx, held.Scope, "Bearer "+token, githubrate.GraphQL)
+			return held
+		}
+		if held, _ := c.heldLimit(ctx, scope, true); held != nil {
+			noteFailure(ctx, held)
+			c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
+			return held
+		}
+		return nil
 	}
 	const method = http.MethodPost
-	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+	var admitted atomic.Bool
+	sendCtx := context.WithValue(context.WithValue(ctx, admittedKey{}, &admitted), graphQLHeldKey{}, held)
+	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), sendCtx, c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
@@ -1721,14 +1865,15 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err := bounded.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	githubreads.NoteSent(ctx)
-	times.Sent = true
 	began := c.RateLimitClock.Now()
 	response, err := c.http.Do(request)
+	times.Sent = admitted.Load()
 	if err != nil {
 		times.GitHub = c.RateLimitClock.Now().Sub(began)
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
-		noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
+		if times.Sent {
+			noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
+		}
 		return nil, 0, nil, err
 	}
 	defer response.Body.Close()
@@ -2105,12 +2250,34 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 	for _, file := range listing.Files {
 		content, err := c.blob(ctx, token, repoBase, file.Path, file.SHA)
 		if err != nil {
-			return nil, err
+			return nil, &FileError{path: file.Path, err: err}
 		}
 		files[file.Name] = content
 	}
 	return files, nil
 }
+
+// FileError is why DirFiles could not read one file. Its text can name the file.
+type FileError struct {
+	path string
+	err  error
+}
+
+func (e *FileError) Error() string { return e.err.Error() }
+
+func (e *FileError) Unwrap() error { return e.err }
+
+// Unnamed is e with a text that does not name its file, for a line of the log. The refusal of a file
+// past the size limit still names it, so a caller logs that one by its class.
+func (e *FileError) Unnamed() error { return &unnamedFileError{e} }
+
+type unnamedFileError struct{ *FileError }
+
+func (e *unnamedFileError) Error() string {
+	return strings.ReplaceAll(e.err.Error(), inBrackets(e.path), "")
+}
+
+func inBrackets(path string) string { return " (" + ShownBody(path) + ")" }
 
 func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([]byte, error) {
 	target := repoBase + "/git/blobs/" + url.PathEscape(sha)
@@ -2119,16 +2286,16 @@ func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s (%s): %s", ShownBody(target), ShownBody(path), StatusText(status, body)))
+		return nil, githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s%s: %s", ShownBody(target), inBrackets(path), StatusText(status, body)))
 	}
 	var payload struct {
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("decode blob %s (%s): %w", ShownBody(sha), ShownBody(path), ShownErr(err))
+		return nil, fmt.Errorf("decode blob %s%s: %w", ShownBody(sha), inBrackets(path), ShownErr(err))
 	}
-	return decodeContent(fmt.Sprintf("blob %s (%s)", ShownBody(sha), ShownBody(path)), path, payload.Encoding, payload.Content)
+	return decodeContent("blob "+ShownBody(sha)+inBrackets(path), path, payload.Encoding, payload.Content)
 }
 
 func decodeContent(what, path, encoding, content string) ([]byte, error) {

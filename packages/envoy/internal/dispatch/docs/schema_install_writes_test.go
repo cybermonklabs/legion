@@ -54,14 +54,16 @@ func TestANamedVersionAfterAnEditsAnchorRefreshAcrossAnInstallStoresTheInstalled
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testing.T) {
 	useCalloutKindUncreatable(t)
-	service, id := newResidentReadService(t, calloutsDocument)
+	service, id := newResidentReadService(t, "Outside paragraph.\n\nLast paragraph.\n")
+	placeUploadAnchors(t, service, id, []uploadAnchor{{MarkComment, "Outside paragraph."}})
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
+	base := liveDocumentToken(t, service, id)
 	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	uploaded := strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1)
 	var answered string
 	if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-		stored, err := service.ReplaceText(ctx, id, uploaded, reuseAgent, nil)
+		stored, err := service.ReplaceText(ctx, id, uploaded, reuseAgent, base)
 		if err != nil {
 			return err
 		}
@@ -77,6 +79,10 @@ func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testi
 	}
 	if stored := latestVersionMarkdown(t, service, id); stored != answered {
 		t.Errorf("the version queued after the upload holds %q, want the %q the upload answered", stored, answered)
+	}
+	number := latestVersionNumber(t, service, id)
+	if stored, held := versionTokens(t, service, id, number); stored != held {
+		t.Errorf("version %d holds the token %q, want the one of the document at that version, %s", number, stored, held)
 	}
 }
 
@@ -125,7 +131,7 @@ func TestARebuildAcrossAWaitingTypesInstallStatesNoRemovalItsFirstRunStaged(t *t
 				t.Fatal(err)
 			}
 			const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
-			issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?"))
+			issue := newSpecIssue(t, head+specAskBlock("q-gone", "Which store holds the corpus?"))
 			ask := issue.answer(issue.spec, "q-gone", "The database we run.")
 			reconcileBlockIndex(t, issue.service, "")
 			var waiting int
@@ -276,6 +282,16 @@ func TestANamedVersionAcrossAWaitingTypesInstallJudgesTheRoomsRemovalsInItsStep(
 	}
 }
 
+func renderedLive(ctx context.Context, t *testing.T, tx pgx.Tx, service *Service, id string) (renderedTree, error) {
+	t.Helper()
+	render := func() (renderedTree, error) {
+		return renderStorable(ctx, tx, id, func() (*pmdoc.Node, error) { return liveTree(t, service, id), nil })
+	}
+	rendered, err := render()
+	rendered.again = render
+	return rendered, err
+}
+
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -306,12 +322,11 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
 	var made stagedVersion
 	if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		tree := liveTree(t, service, id)
-		markdown, offsets, err := renderTreeWithOffsets(tree)
+		rendered, err := renderedLive(ctx, t, tx, service, id)
 		if err != nil {
 			return err
 		}
-		made, err = service.stageVersion(ctx, id, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil)
+		made, err = service.stageVersion(ctx, id, rendered, nil)
 		if err != nil {
 			return err
 		}
@@ -325,8 +340,8 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the checked version after the next install: %v", err)
 	}
-	if checks != 2 || made.since != pmdoc.SchemaVersion() || made.stamp.Token != nil || made.stamp.Renderer == nil {
-		t.Fatalf("the version step made since %d, stamp %+v after %d checks, want the minimum of the kind that its text names, and the renderer with no token, after two checks", made.since, made.stamp, checks)
+	if checks != 2 || made.since != pmdoc.SchemaVersion() || made.stamp.Token == nil || made.stamp.Renderer == nil {
+		t.Fatalf("the version step made since %d, stamp %+v after %d checks, want the minimum of the kind that its text names, and a token with the renderer, after two checks", made.since, made.stamp, checks)
 	}
 	var declared int
 	var token *string
@@ -337,13 +352,13 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	`, id).Scan(&declared, &token, &renderer); err != nil {
 		t.Fatalf("read the stored version's checked metadata: %v", err)
 	}
-	if declared != made.since || token != nil || renderer == nil || *renderer != *made.stamp.Renderer {
+	if declared != made.since || token == nil || *token != *made.stamp.Token || renderer == nil || *renderer != *made.stamp.Renderer {
 		t.Errorf("the version stored since %d, token %v, renderer %v, want checked since %d and stamp %+v", declared, token, renderer, made.since, made.stamp)
 	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
+func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	agent := model.Actor{Kind: "session", ID: "session-overtaken-removal"}
@@ -358,29 +373,33 @@ func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			useCalloutKindUncreatable(t)
-			issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+			issue := newSpecIssue(t, head+specAskBlock("q-own", "Which store holds the corpus?"))
 			ask := issue.answer(issue.spec, "q-own", "The database we run.")
 			if row.browser {
 				browserReplaceText(t, issue.service, issue.spec, head, alice)
 			}
+			base := liveDocumentToken(t, issue.service, issue.spec)
 			checks := 0
+			var leave context.CancelFunc
 			issue.service.OnWriteSchemaCheckForTest(func() {
 				checks++
 				switch checks {
 				case 1:
 					installRespellingSchema(t)
 				case 2:
-					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
-						t.Errorf("install the first schema again: %v", err)
-					}
+					installEarlierSchemaAgain(t)
+					leave()
 				}
 			})
 			testcleanup.Add(t, func() { issue.service.OnWriteSchemaCheckForTest(nil) })
 			var between time.Time
 			if err := joinedWrite(issue.service, func(ctx context.Context) error {
 				upload := strings.Replace(head, "holds the corpus", "holds the whole corpus", 1)
-				if _, err := issue.service.ReplaceText(ctx, issue.spec, upload, row.actor, nil); !errors.Is(err, ErrSchemaChangedDuringWrite) || checks != 2 {
-					t.Fatalf("the upload two installs overtook answered %v after %d checks, want %v after 2", err, checks, ErrSchemaChangedDuringWrite)
+				uploading, end := context.WithCancel(ctx)
+				defer end()
+				leave = end
+				if _, err := issue.service.ReplaceText(uploading, issue.spec, upload, row.actor, base); !errors.Is(err, context.Canceled) || checks != 2 {
+					t.Fatalf("the upload whose caller left in its second overtaken run answered %v after %d checks, want %v after 2", err, checks, context.Canceled)
 				}
 				between = time.Now()
 				if _, err := issue.service.ApplyOps(ctx, issue.spec, []model.EditOp{{Op: "replace", Find: "The store holds the corpus.", With: "The store holds the whole corpus."}}, alice, nil); err != nil {
@@ -398,7 +417,7 @@ func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("the write: %v", err)
 			}
-			held := heldRemovalsOf(t, issue, ask)
+			held := heldRemovalsOf(t, issue.database, ask)
 			if !row.stated {
 				if len(held) != 0 {
 					t.Errorf("the ask %s holds the removals %+v, want none: only the overtaken upload dropped it", ask, held)

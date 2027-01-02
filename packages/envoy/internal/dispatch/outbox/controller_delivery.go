@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,13 @@ import (
 
 func routineOutboxKey(key string) string {
 	return model.OwedRoutineTargetPrefix + key
+}
+
+// deliberateOutboxKey is the key of the deliberate sends to whom the routine key names
+// (routineOutboxKey), ok false where key is no routine key. A routine send waits for the owner's
+// earlier deliberate send to that key, and no deliberate send waits for a routine one (planChains).
+func deliberateOutboxKey(key string) (string, bool) {
+	return strings.CutPrefix(key, model.OwedRoutineTargetPrefix)
 }
 
 func outboxSubjectKey(key string) string {

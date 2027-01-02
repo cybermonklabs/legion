@@ -23,9 +23,8 @@ through a personal agent token.
 The project page has these tabs.
 
 - **Issues** shows the project's issues as a List or a Board.
+  The List has a view of the open issues and a view of the done ones.
 - **Documents** holds documents that belong to the project. Pick or drop a file here to upload it.
-- **Finished** lists closed, completed issues with their recorded plan selections, elapsed time,
-  attempts, failures, fixes and ratings.
 - **Architecture** shows the project's components and how much tracked work each has. The tab
   appears when you add an architecture source in **Settings → Architecture sources**.
 - **Access** shows who can see the project.
@@ -146,12 +145,10 @@ gets one more comment that lists those changes.
 The **List** and **Board** buttons switch between two views of the same issues. Press `v` to
 toggle. Dispatch remembers your choice.
 
-The **List** is a sortable table, initially ordered by **Queue**, with Done excluded.
+The **List** opens on the open issues: a sortable table, initially ordered by **Queue**, with Done excluded.
 Queue numbers are the waiting order of Todo issues labelled `legion`, using the Board's rank order.
 Click a column heading to sort; hold Shift to add another sort column.
-Use **Group by** for status, priority, epic, assignee, created by, claimed by, or an age band.
-An epic is an open root issue labelled `epic`.
-It is an ordinary row of the table — searchable, filterable, selectable, editable — except while you group by epic, where it is its group's linked heading rather than a row inside it.
+Use **Group by** for status, priority, assignee, created by, claimed by, or an age band.
 
 The table scrolls vertically and horizontally inside its own box.
 Its header stays visible. On phones Select, Key and Title stay pinned within 85% of the box, so a title reads as words; Priority and the other columns scroll sideways.
@@ -168,7 +165,7 @@ Open issues load first; Done loads when the Status filter includes it or is clea
 The open rows and filters stay usable while Done loads, or if that read fails; **Retry** asks again.
 Until Done has loaded, its filter option says so instead of claiming there are no closed issues.
 **Clear filters** also clears Needs you and Unread.
-Tick rows to open a floating action bar: **Start next**, **Move to epic…**, **Take out of epic**, or **New epic from these**.
+Tick rows to open a floating action bar with **Start next** and **Clear selection**.
 Press `x` to select or deselect the row your keys are on; the search bar then acts on what you have selected, and leaving the table clears it.
 An issue the table stops listing drops out of the selection, so a row listed again comes back unselected.
 On phones the bar stays in one horizontally scrollable row above the project content, so it cannot cover the table or pager.
@@ -176,22 +173,8 @@ On phones the bar stays in one horizontally scrollable row above the project con
 Start next moves queued selections ahead of the rest of Legion's waiting line, keeping their queue order.
 Each rank change waits for the previous one. A refusal stops the later changes, and the notice identifies every issue that did not move up.
 Selecting every queued row says they already start next rather than doing nothing.
-An epic group's **Epic actions** can rename it, merge its open work into another epic and close it with a reason, or start all its queued issues next, including those hidden by filters.
-Merge moves open direct children and open descendants reached through only closed intermediates. It posts the reason and closes the source only after every move succeeds; otherwise the source stays open and the notice identifies the failed moves.
-Closed issues keep their original parent and history.
-Move, Take out and New epic skip selected closed issues and report how many were skipped; New epic requires at least one open selection.
-Move and Merge put no open issue under a closed epic.
-When the epic is done, the table asks first. **Reopen it too** moves the epic to In progress, and Dispatch moves each closed issue above it in a listed project to In progress too; then the table makes the move.
-The question lists each change it makes, and says of each issue above the epic that it stands above it, since the table may not show that issue. **Cancel** changes nothing.
-The table does not ask to reopen an open epic or an epic it has just created.
-**Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
-If the source epic is still open, the table asks Dispatch whether it can close before Merge or Finish moves any issues.
-If its checks prevent that close, the table shows Dispatch's reason and sends no changes.
-Naming and renaming an epic happen in a dialog in the page, like creating an issue.
-If a new epic may duplicate another issue, **Create anyway** is an explicit choice.
-If Dispatch created the epic but lost its answer, the table says so and leaves the selected issues in place rather than guessing the new epic's key.
-Independent bulk changes register together and finish independently, at most eight requests at a time. Each refused request stays in the shell's pending-writes indicator and has its own **Retry**; it does not hold the others.
-Reload restores requests already registered. New epic registers its parent changes only after the create answers; merge registers its reason and close only after its moves succeed.
+A refused change stays in the shell's pending-writes indicator and has its own **Retry**.
+When Start next stops before its end, by a refusal or a reload, the table names its issues and offers **Finish**, which sends the changes that are left, and **Dismiss**.
 
 Changes made in another tab or by another person appear live without reloading.
 Selection and the row being read stay in place when a live update inserts rows above it.
@@ -204,6 +187,33 @@ A move can place an issue between issues of any project you may see, with
 `GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
 ![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
+
+### Open and Done
+
+Two tabs stand above the List: **Open** and **Done**, each with its count of issues.
+The count of the view on screen follows its filters.
+The address of Done is `/projects/<KEY>/issues?view=done`, and a link to `/projects/<KEY>/finished` opens it too.
+Done is always a table.
+Pick **Board**, or press `v`, to leave it for the Board.
+
+Done lists the project's done issues, the one closed last first.
+It shows what Legion recorded for each issue:
+
+- **Plan**: whose plan it is, its number of tasks, and the number of runs when there were several.
+  Press it to read each plan with its source, run and version, and each task with its steps.
+- **Duration**: the time from the first start to the last end, or `n/a` when Dispatch does not know both.
+- **Attempts**, **Failures** and **Fixes**: how many of each the issue had.
+- **Rating**: each rating out of 5 with its reason.
+  Press it to read the whole.
+
+Those columns do not sort or filter the table.
+The others do, as in the open view.
+The filter on **Closed** keeps the issues closed in the last 1, 7, 28 or 90 days, or between two days in UTC.
+The open view has the **Closed** column too, hidden until you show it in **Columns**.
+
+Done has no status strip, no checkboxes and no bulk actions, and shows at most 250 rows per page.
+It keeps its own column widths, order and visibility.
+While a new version of Dispatch goes out, Done can list the issues before it can show what Legion recorded for them.
 
 ### Moving cards
 
@@ -318,7 +328,7 @@ Title instead takes a typed, case-insensitive text filter.
 Values selected in one column match any of them, except Labels, which uses all-of matching: an issue must carry every picked label, compared case-insensitively in both List and Board.
 Different columns narrow one another.
 Each option count applies the search and every other column's filter, not its own column's picks.
-The **Search issues** box matches every word across keys, titles, epics, assignees, creators, claim holders and labels.
+The **Search issues** box matches every word across keys, titles, assignees, creators, claim holders and labels.
 A word of five or more characters can be one edit away.
 
 The Board keeps the **Filter** strip: Labels requires every selected label, and Search matches keys and titles.
@@ -355,7 +365,7 @@ shows that issue and offers **Create anyway**. A new issue opens as soon as it i
 
 ## The issue page
 
-![An issue page: the header, the Spec view of its Conversation with the document, and the margin](/legion/media/dispatch/issue-spec.png)
+![An issue page: the header, the Spec tab with the document, and the margin](/legion/media/dispatch/issue-spec.png)
 
 ### The header
 
@@ -373,10 +383,20 @@ too narrow, a whole group moves to the next line:
 Choose the title, or press `e`, to edit it. A title shows in full, wrapped at any width, rather
 than cut off after two lines. A list that still clamps a title shows the whole of it on hover.
 
+On the new issue page (**New issue page**, under **Preview** in Settings), the header's first line
+holds the path to the issue (its project, its parent with the parent's title, and its key),
+**Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent**, **Agents following**
+and **Copy reference**. The whole title follows. The next line holds the status as its icon, the
+priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
+Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
+above the title. When you scroll past the title, the first line shows the key and the title in
+place of the path. Except on a phone, the **Details** panel opens below the first line, so its
+controls stay in reach.
+
 **Details** opens the issue's other properties, each a name and a value with the control that
 changes it. It stays open or closed as you left it, on every issue, in this browser:
 
-- **Advances**: the priorities the issue serves.
+- **Advances**: the priorities the issue serves. A limited member sees none.
 - **Opened by**: who opened the issue.
 - **Message route**: where new asks, comments and messages on the issue go, with a line under it
   that says what the route is for.
@@ -470,6 +490,22 @@ longer see the issue. The first try may have been saved then, so the corner list
 some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
 refusal shown after a lost answer reads that way.
 
+The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
+**Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
+is refused, both keep the reason until you choose **Discard** or a **Retry** succeeds. A new answer,
+approval, hand-on or snooze takes the place of a refused one too. A refused change of an answer that
+was saved before, or a refused request for changes on a document, stays, since its line alone still
+has its words.
+
+Both offer **Retry** after a refusal as long as Dispatch can take the same change later. For example,
+a refusal because the issue is closed keeps it, since the issue can be reopened. They offer none where
+only a different change can succeed: the question is already answered or was edited since, the time of
+a snooze has passed, the text is too large, or a spec does not have the form it needs. A change that
+replaces a version, such as an edit of a comment or an upload whose page you have left, can also be
+refused because that version is no longer the current one. Its line in the corner then has only
+**Discard**: read what is there now, then make the change again. If Dispatch could not read the
+document that an upload would replace, nothing was uploaded, and **Retry** reads the document again.
+
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
 ignored.
@@ -486,9 +522,11 @@ stop working at once.
 
 ### The tabs
 
-- **Conversation** holds the issue's whole conversation. The buttons **All**, **Spec**,
-  **Verification**, **Plan** and **Decisions** above it each show one part of it
-  ([The views of the Conversation](#the-views-of-the-conversation)).
+The tabs stand in one row. Where they do not all fit, as on a phone, the row scrolls sideways.
+
+- **Conversation** holds the issue's whole conversation. **Spec**, **Verification**, **Decisions**
+  and **Plan** each show one part of it
+  ([Conversation, Spec, Verification, Plan and Decisions](#conversation-spec-verification-plan-and-decisions)).
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
   done, and its latest activity.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
@@ -507,18 +545,16 @@ stop working at once.
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
   yet.**
 
-Press `t` and then `c`, `h`, `a`, `v`, or `o` to switch to Conversation, Children, Artifacts,
-Activity, or Collaborators.
+Press `t` and then `c`, `s`, `k`, `d`, `p`, `h`, `a`, `v`, or `o` to switch to Conversation, Spec,
+Verification, Decisions, Plan, Children, Artifacts, Activity, or Collaborators. `t e` opens Plan
+too.
 
-### The views of the Conversation
+### Conversation, Spec, Verification, Plan and Decisions
 
-Each button above the Conversation opens a view with an address of its own: **All** opens
-`/issues/<key>/conversation`, and **Spec**, **Verification**, **Plan** and **Decisions** open
-`/issues/<key>/spec`, `/issues/<key>/verification`, `/issues/<key>/plan` and
-`/issues/<key>/decisions`. The Conversation tab stays selected in every view. Choose the open view
-again, or the Conversation tab, to return to **All**.
+Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/issues/<key>/spec`,
+`/issues/<key>/verification`, `/issues/<key>/plan` and `/issues/<key>/decisions`.
 
-- **All** is the issue's conversations, one card each: every ask with its replies and its answer,
+- **Conversation** is the issue's conversations, one card each: every ask with its replies and its answer,
   every comment thread with its replies, every message thread with its replies. The conversation
   with the newest reply is at the top, so a thread rises when someone answers it, and the whole
   list is there however old a conversation is. **All**, **Open** and **Closed** filter it: an ask
@@ -610,20 +646,18 @@ again, or the Conversation tab, to return to **All**.
   document of the issue, and yours is a question you answered. Each decision links the spec
   blocks it shaped.
 
-Press `t` and then `s`, `k`, `p`, or `d` to open Spec, Verification, Plan, or Decisions from any
-tab. `t e` opens Plan too, and `t c` opens All.
-
-The issue's own address, `/issues/<key>`, opens the Spec view. Where the Conversation draws the
+The issue's own address, `/issues/<key>`, opens the Spec tab. Where the Conversation draws the
 issue's conversation tree and neither the spec nor the Verification document holds words yet, it
-opens All instead. A link to a comment, an ask or a block of the spec still opens the Spec view.
+opens Conversation instead. A link to a comment, an ask or a block of the spec still opens the Spec
+tab.
 
 Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
 list the requirements, checks and answered questions of the tree first. A written document stands
 below them, and the open questions stand below the answered ones.
 
-An issue with no Verification document, or no plan document, shows in that view the
+An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
-Verification view shows the tree instead: the checks are written there, under their requirements.
+Verification tab shows the tree instead: the checks are written there, under their requirements.
 
 ### Writing in the Conversation
 
@@ -652,6 +686,14 @@ A failed mention offers no **Retry** once a later attempt was sent.
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
+
+In a document, select text and choose **Quote reply**.
+Press `q` when reading, or `Ctrl+Alt+Q` (`⌘+Option+Q` on a Mac) when editing.
+On an issue, the conversation composer gets the quote and a link back to the document.
+On a live project document, a selection within one block can start an anchored comment in the margin.
+A selection across blocks starts a document comment with a link to the first selected block.
+In a document that you can edit or comment on, a drag from one table cell to another selects the cells, and selected cells offer no **Quote reply**.
+A saved project version starts a document comment with a link to the saved block.
 
 Paste or drop a picture into the box to show it inline, or any other file to attach it.
 

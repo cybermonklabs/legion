@@ -14,19 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: core.CallerRule{Kind: core.CallerTaskExecutionDaemonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: routing.Caller{Kind: routing.CallerTaskExecutionDaemon}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies " +
 			"the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. " +
 			"Repeating the same observation succeeds; replacing it is refused.",
-		Handler: (&Server{Server: s}).putTaskLaunchExecution, Resource: "launch-execution", Kind: core.KindSingletonForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.LaunchExecution{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.LaunchExecutionReceipt{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:launch-execution",
+		Handler: (&Server{Server: s}).putTaskLaunchExecution, Resource: "launch-execution", Kind: routing.KindSingleton,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: report.LaunchExecution{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.LaunchExecutionReceipt{}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, NoRequestKey: true, NoCommand: "program-only:launch-execution",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
 			legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal},
@@ -79,11 +80,18 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			echo.At = echo.At.UTC().Truncate(time.Microsecond)
 			receipt.ScopeEnd = &echo
 		}
+		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
+		actor := model.Actor{Kind: "system", ID: "legion-launch-execution"}
+		if input.EndedAt != nil || input.ScopeEnd != nil {
+			released, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, actor)
+			if err != nil {
+				return nil, err
+			}
+			write.events = append(write.events, released...)
+		}
 		if !changed {
 			return receipt, nil
 		}
-		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
-		actor := model.Actor{Kind: "system", ID: "legion-launch-execution"}
 		event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
 			core.IssueOwner(write.Issue).Event(actor), actor, report.TaskChanged{Task: task}))
 		if err != nil {

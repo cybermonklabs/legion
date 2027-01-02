@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -42,13 +44,10 @@ func TestTheArchitectHearsOnceOfALaunchThatDispatchRefuses(t *testing.T) {
 	for range 2 {
 		rig := newNoticeRigOf(t)
 		rig.authority.err = forbiddenLaunch
-		row := startTaskLaunchRow(rig.token, startTaskSession, startTaskGeneration)
-		agent := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, rig.authority)
-		rig.notices.refusals = agent.runs.refusals
-		agent.runs.refusals.tell = noticeKeeper(st)
+		rig.notices.refusals = newTaskwayRuns().refusals
+		rig.notices.refusals.tell = noticeKeeper(st)
 		rig.passes(time.Minute)
 		toldOfTheLaunch(t, st, startTaskIssue, "implementer", startTaskAttempt)
-		agent.ask(t, startTaskGeneration, startTaskSession)
 		rig.passes(10 * time.Minute)
 		toldOfTheLaunch(t, st, startTaskIssue, "implementer")
 	}
@@ -258,6 +257,20 @@ func TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused(t *tes
 	}
 }
 
+func TestATaskIsReadAgainUntilItsStartWaitsForNoReportOfTheRunBefore(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	p.rt.ScriptSpawn(fake.SpawnResult{Err: runtime.ErrReportsWait}, fake.SpawnResult{Err: runtime.ErrReportsWait})
+	if err := p.deliver(); err != nil {
+		t.Fatalf("a start that waits for a report ended as a failed launch: %v", err)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	p.nextPacedRead(p.dispatch.asked())
+	if calls, launch := p.rt.CallsOf("Spawn"), p.launch(); len(calls) != 3 || launch.Launch != 1 || launch.ProcessGeneration == 0 || p.w.taskIssues.owesRetry() {
+		t.Fatalf("after two starts that waited for a report: %d starts and the launch %+v, want a third start that gives launch 1 its process", len(calls), launch)
+	}
+}
+
 func TestARefusalLastsAcrossTheLongestWaitBetweenTwoReadings(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -269,14 +282,14 @@ func TestARefusalLastsAcrossTheLongestWaitBetweenTwoReadings(t *testing.T) {
 		role := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
 		launch := startTaskLaunchRow(role, startTaskSession, startTaskGeneration)
 		wait := productionRepositoryReads().retry.Max
-		for since := time.Duration(0); since <= reportUnansweredAfter+wait; since += wait {
+		for since := time.Duration(0); since <= refusalLastsAfter+wait; since += wait {
 			if err := refusals.refused(t.Context(), role, launch, staleLaunch); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(wait)
 		}
 		if told != 1 {
-			t.Fatalf("Dispatch refused the launch every %s for over %s, and the architect got %d notices, want one", wait, reportUnansweredAfter, told)
+			t.Fatalf("Dispatch refused the launch every %s for over %s, and the architect got %d notices, want one", wait, refusalLastsAfter, told)
 		}
 	})
 }

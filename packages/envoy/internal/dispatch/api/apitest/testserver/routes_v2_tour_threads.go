@@ -3,8 +3,11 @@
 package testserver
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() { addTourSteps("threads", threadsTourSteps) }
@@ -29,8 +34,8 @@ func threadsTourSteps() []TourStep {
 			return TourRequest{Path: map[string]string{param: object(t, tour)}, Query: query, Body: body, As: as}
 		}
 	}
-	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
-	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
+	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.CommentIssue(t)) }
+	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.CommentIssue(t)) }
 	targeted := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.Issue(t)) }
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
 	threadFollower := func(session func() string) func(*testing.T, *RouteTour) TourRequest {
@@ -63,13 +68,13 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Status: http.StatusOK,
-			Setup:   on("id", func(t *testing.T, tour *RouteTour) string { return tour.EditedComment(t, tour.Issue(t)) }, nil, nil, alice),
+			Setup:   on("id", func(t *testing.T, tour *RouteTour) string { return tour.EditedComment(t, tour.CommentIssue(t)) }, nil, nil, alice),
 			Missing: commentMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Name: "a deleted comment's, from an after", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				id := tour.EditedComment(t, tour.Issue(t))
+				id := tour.EditedComment(t, tour.CommentIssue(t))
 				if deleted := apitest.DispatchRequest(t, tour.Handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice"); deleted.Code != http.StatusOK {
 					t.Fatalf("delete comment: %d %s", deleted.Code, deleted.Body.String())
 				}
@@ -93,7 +98,12 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodDelete, Pattern: "/comments/{id}/followers/{session_id}", Status: http.StatusNoContent,
-			Setup:   threadFollower(func() string { return apitest.TourSession }),
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				request := threadFollower(func() string { return apitest.TourSession })(t, tour)
+				apitest.WantStatus(t, "follow the thread that the step leaves", apitest.DispatchRequest(t, tour.Handler, http.MethodPut,
+					"/api/v2/comments/"+request.Path["id"]+"/followers/"+request.Path["session_id"], nil, "alice"), http.StatusOK)
+				return request
+			},
 			Missing: commentMissing,
 		},
 		{
@@ -120,7 +130,7 @@ func threadsTourSteps() []TourStep {
 			Missing: commentMissing,
 		},
 		commentState("resolved", comment, map[string]any{"state": "resolved"}),
-		commentState("open", func(t *testing.T, tour *RouteTour) string { return tour.ResolvedComment(t, tour.Issue(t)) },
+		commentState("open", func(t *testing.T, tour *RouteTour) string { return tour.ResolvedComment(t, tour.CommentIssue(t)) },
 			map[string]any{"state": "open"}),
 		commentState("accepted", func(t *testing.T, tour *RouteTour) string { return tour.Suggestion(t, tour.Issue(t), true) },
 			map[string]any{"state": "accepted"}),
@@ -265,6 +275,15 @@ func threadsTourSteps() []TourStep {
 			Setup: on("key", issueKey, nil, map[string]any{
 				"body": "A search with no configured destination.", "session": "",
 			}, alice),
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/search-intake", Name: "to the configured session", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				readySearchIntake(t, tour, apitest.TourRecipient)
+				return TourRequest{Path: map[string]string{"key": tour.Issue(t).Key},
+					Body: map[string]any{"body": "A search the tour captures.", "session": apitest.TourRecipient}, As: alice}
+			},
 			Missing: issueMissing,
 		},
 		{
@@ -474,4 +493,36 @@ func (tour *RouteTour) editedMessage(t *testing.T, issue apitest.TourIssue) stri
 		t.Fatalf("edit message: %d %s", edited.Code, edited.Body.String())
 	}
 	return id
+}
+
+// readySearchIntake makes session the search capture's destination until the step ends, and waits
+// until a relay beside the tour that reads search intakes holds the outbox, as the write requires.
+func readySearchIntake(t *testing.T, tour *RouteTour, session string) {
+	t.Helper()
+	var existed bool
+	var before string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `
+		select exists (select 1 from new_issue_settings), coalesce((select session from new_issue_settings), '')`).Scan(&existed, &before); err != nil {
+		t.Fatalf("read the search intake session: %v", err)
+	}
+	apitest.SeedExec(t, tour.Database, "configure the search intake session", `
+		insert into new_issue_settings (label, session, updated_by) values ('', $1, '{}')
+		on conflict (singleton) do update set session = excluded.session`, session)
+	testcleanup.Add(t, func() {
+		restore, args := `delete from new_issue_settings`, []any{}
+		if existed {
+			restore, args = `update new_issue_settings set session = $1`, []any{before}
+		}
+		if _, err := tour.Database.Pool.Exec(context.Background(), restore, args...); err != nil {
+			t.Errorf("restore the search intake session: %v", err)
+		}
+	})
+	EnsureRelayBeside(t, tour.Database)
+	testwait.Until(t, "a relay that reads search intakes to hold the outbox", func() (string, bool) {
+		var token string
+		err := tour.Database.Pool.QueryRow(t.Context(), `
+			select coalesce((select token from duty_holds where name = 'dispatch-outbox' and expires_at > now()), '')`).Scan(&token)
+		reads := err == nil && strings.HasPrefix(token, model.SearchIntakeRelayTokenPrefix)
+		return fmt.Sprintf("held by a search intake reader: %t (%v)", reads, err), reads
+	})
 }

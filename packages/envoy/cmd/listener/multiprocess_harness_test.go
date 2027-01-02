@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -93,7 +94,7 @@ func mpStartPodAt(t *testing.T, binary, natsURL, dial, instance string, env ...s
 	return pod
 }
 
-func mpReceiveConnection(instance string) string { return "envoy-listener " + instance }
+func mpReceiveConnection(instance string) string { return listenerConnectionName(instance, noSettings) }
 
 const mpSessionConsumerConnection = "envoy-session-consumers"
 
@@ -110,6 +111,7 @@ func mpStartNATS(t *testing.T, grant func(testing.TB, string) testnats.Grant) (*
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant(t, mpMachine)})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	makeLastSeenBucket(t, granted.AdminURL, lastSeenMaxAge)
 	mpSeeds.Store(granted.AdminURL, seed)
 	t.Cleanup(func() { mpSeeds.Delete(granted.AdminURL) })
 	return granted.Server, granted.AdminURL
@@ -166,8 +168,12 @@ type mpAnswer struct {
 }
 
 func (p *mpPod) call(method, path, body string) mpAnswer {
+	return p.callWithin(context.Background(), method, path, body)
+}
+
+func (p *mpPod) callWithin(ctx context.Context, method, path, body string) mpAnswer {
 	start := time.Now()
-	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(p.port)+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(p.port)+path, strings.NewReader(body))
 	if err != nil {
 		return mpAnswer{err: err}
 	}
@@ -185,7 +191,11 @@ func (p *mpPod) call(method, path, body string) mpAnswer {
 }
 
 func (p *mpPod) health() (int, listenerwire.Health) {
-	answer := p.call(http.MethodGet, "/healthz", "")
+	return p.healthWithin(context.Background())
+}
+
+func (p *mpPod) healthWithin(ctx context.Context) (int, listenerwire.Health) {
+	answer := p.callWithin(ctx, http.MethodGet, "/healthz", "")
 	if answer.err != nil {
 		return 0, listenerwire.Health{}
 	}
@@ -195,7 +205,11 @@ func (p *mpPod) health() (int, listenerwire.Health) {
 }
 
 func (p *mpPod) active() bool {
-	status, body := p.health()
+	return p.activeWithin(context.Background())
+}
+
+func (p *mpPod) activeWithin(ctx context.Context) bool {
+	status, body := p.healthWithin(ctx)
 	return status == http.StatusOK && body.Status == listenerwire.HealthHealthy && (body.Role == listenerwire.RoleActive || body.Role == "")
 }
 
@@ -312,6 +326,8 @@ type mpNATSSession struct {
 
 	mu            sync.Mutex
 	holds         map[string]chan struct{}
+	gates         map[string]mpFrameGate
+	receipts      map[string]mpFrameGate
 	failing       map[string]bool
 	failed        map[string]int
 	firstRelay    map[string]string
@@ -321,6 +337,8 @@ type mpNATSSession struct {
 	resumes       map[string]listenerwire.SubscribeResume
 	gaps          map[string][]listenerwire.GapKey
 	unexpected    []string
+	withheld      map[string]chan struct{}
+	stopping      chan struct{}
 }
 
 type mpFrameSplit struct {
@@ -331,15 +349,16 @@ type mpFrameSplit struct {
 
 func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 	t.Helper()
-	serving := &mpNATSSession{journal: mpJournalOf(t), holds: map[string]chan struct{}{}, failing: map[string]bool{}, failed: map[string]int{},
+	serving := &mpNATSSession{journal: mpJournalOf(t), holds: map[string]chan struct{}{}, gates: map[string]mpFrameGate{}, receipts: map[string]mpFrameGate{}, failing: map[string]bool{}, failed: map[string]int{},
 		firstRelay: map[string]string{}, refusingFirst: map[string]bool{}, splits: map[string]*mpFrameSplit{}, before: map[string]func(){},
-		resumes: map[string]listenerwire.SubscribeResume{}, gaps: map[string][]listenerwire.GapKey{}}
+		resumes: map[string]listenerwire.SubscribeResume{}, gaps: map[string][]listenerwire.GapKey{}, withheld: map[string]chan struct{}{}, stopping: make(chan struct{})}
 	conn, err := natsgo.Connect(uri, natsgo.Name("mp-sessions"))
 	if err != nil {
 		t.Fatalf("connect the row's sessions to NATS: %v", err)
 	}
 	serving.conn = conn
 	t.Cleanup(conn.Close)
+	t.Cleanup(func() { close(serving.stopping) })
 	if _, err := conn.Subscribe(bus.DeliverSubject("*"), serving.receive); err != nil {
 		t.Fatalf("subscribe the row's sessions to their relay subjects: %v", err)
 	}
@@ -392,6 +411,12 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	s.mu.Lock()
 	held, hold := s.holds[sessionID]
 	delete(s.holds, sessionID)
+	gate, gated := s.gates[sessionID]
+	delete(s.gates, sessionID)
+	receipt, received := s.receipts[sessionID]
+	delete(s.receipts, sessionID)
+	withheld, withholding := s.withheld[sessionID]
+	delete(s.withheld, sessionID)
 	failing := s.failing[sessionID] || (s.refusingFirst[sessionID] && relay == first)
 	if failing && !hold {
 		s.failed[sessionID]++
@@ -403,6 +428,35 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 		delete(s.before, sessionID)
 	}
 	s.mu.Unlock()
+	if withholding {
+		s.reply(msg, bus.RelayReplyReceived)
+		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: time.Now(), answer: mpFrameHeld})
+		close(withheld)
+		return
+	}
+	if received {
+		s.reply(msg, bus.RelayReplyReceived)
+		close(receipt.arrived)
+		select {
+		case <-receipt.release:
+		case <-s.stopping:
+			return
+		}
+		s.reply(msg, bus.RelayReplyDone)
+		seq := s.answeredDone(sessionID, msg.Header)
+		taken := time.Now()
+		s.took(sessionID, event, seq, taken)
+		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken})
+		return
+	}
+	if gated {
+		close(gate.arrived)
+		select {
+		case <-gate.release:
+		case <-s.stopping:
+			return
+		}
+	}
 	if hold {
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: time.Now(), answer: mpFrameHeld})
 		close(held)
@@ -495,10 +549,39 @@ func (s *mpNATSSession) beforeAnswer(sessionID string, f func()) {
 	s.before[sessionID] = f
 }
 
+func (s *mpNATSSession) withhold(sessionID string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	arrived := make(chan struct{})
+	s.withheld[sessionID] = arrived
+	return arrived
+}
+
 func (s *mpNATSSession) reply(msg *natsgo.Msg, word string) {
 	if err := s.conn.Publish(msg.Reply, []byte(word)); err == nil {
 		_ = s.conn.Flush()
 	}
+}
+
+type mpFrameGate struct {
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (s *mpNATSSession) gate(sessionID string) (arrived <-chan struct{}, release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := mpFrameGate{arrived: make(chan struct{}), release: make(chan struct{})}
+	s.gates[sessionID] = g
+	return g.arrived, sync.OnceFunc(func() { close(g.release) })
+}
+
+func (s *mpNATSSession) receiveThenGate(sessionID string) (arrived <-chan struct{}, release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := mpFrameGate{arrived: make(chan struct{}), release: make(chan struct{})}
+	s.receipts[sessionID] = g
+	return g.arrived, sync.OnceFunc(func() { close(g.release) })
 }
 
 func (s *mpNATSSession) hold(sessionID string) <-chan struct{} {
@@ -586,22 +669,6 @@ func (s *mpNATSSession) requireOnceFor(t *testing.T, messages []mpMessage, windo
 		t.Fatalf("%d of %d messages were not delivered exactly once during the %s observation: %v", len(wrong), len(messages), window, wrong)
 	}
 }
-
-func (s *mpNATSSession) requireOnceUnlessResent(t *testing.T, messages []mpMessage, pods ...*mpPod) {
-	t.Helper()
-	outputs := make([]string, len(pods))
-	for index, pod := range pods {
-		outputs[index] = pod.Output.String()
-	}
-	wrong, resent := s.notOnceUnlessResent(messages, outputs...)
-	if len(wrong) > 0 {
-		t.Fatalf("%d of %d messages were not delivered exactly once, nor twice after their relay logged a resend: %v", len(wrong), len(messages), wrong)
-	}
-	if len(resent) > 0 {
-		t.Logf("%d of %d messages came twice, each after its relay logged a resend: %v", len(resent), len(messages), resent)
-	}
-}
-
 func (s *mpNATSSession) requireAtMostTwice(t *testing.T, m mpMessage, why string) int {
 	t.Helper()
 	took := s.counts()[m.event]

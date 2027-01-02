@@ -1,11 +1,20 @@
 import {
   type CompactRowProps,
   Row,
-  type RowKind,
   type RowMark,
   type RowStatusState,
 } from "@legion/design/compositions";
-import { Kind, Link, Person, Priority, Status, Time } from "@legion/design/forms";
+import {
+  Kind,
+  type KindValue,
+  Link,
+  Person,
+  PersonAvatar,
+  Priority,
+  Status,
+  shortDay,
+  Time,
+} from "@legion/design/forms";
 import { Button, TooltipsOff } from "@legion/design/ui";
 import { type MouseEvent, type ReactNode, useId, useRef, useState } from "react";
 
@@ -22,17 +31,40 @@ const STATUSES = [
   "retro",
   "done",
 ] as const;
-const KINDS: readonly RowKind[] = [
-  { kind: "question", word: "Question" },
-  { kind: "decision", word: "Decision" },
-  { kind: "approval", word: "Approval" },
-  { kind: "thread", word: "Thread" },
-  { kind: "message", word: "Message" },
-  { kind: "requirement", word: "Requirement" },
-  { kind: "check", word: "Check" },
-  { kind: "document", word: "Document" },
-  { kind: "file", word: "File" },
+const KINDS: readonly KindValue[] = [
+  { kind: "question", word: "question" },
+  { kind: "decision", word: "decision" },
+  { kind: "requirement", word: "statement" },
+  { kind: "check", word: "check" },
+  { kind: "result", word: "result" },
+  { kind: "plan-task", word: "plan task" },
+  { kind: "plan-role", word: "plan role" },
+  { kind: "child-issue", word: "child issue" },
+  { kind: "comment", word: "comment" },
+  { kind: "message", word: "message" },
+  { kind: "reading", word: "reading" },
+  { kind: "callout", word: "note" },
+  { kind: "component", word: "component" },
+  { kind: "conclusion", word: "conclusion" },
+  { kind: "document", word: "document" },
+  { kind: "handoff", word: "handoff" },
+  { kind: "image", word: "image" },
+  { kind: "issue", word: "issue" },
+  { kind: "approval", word: "approval" },
+  { kind: "thread", word: "thread" },
+  { kind: "file", word: "file" },
+  { kind: "agent", word: "agent" },
 ];
+const BADGE_NAMES = [
+  "🚦 Blue",
+  "e\u0301 Kim",
+  "Ada Kim",
+  "Mirror Watcher",
+  "Window Warden",
+  "Lease index",
+  "Mona Reyes",
+  "W\u030Aide W\u030Aater",
+] as const;
 const STATES = [
   ["Idle", "idle"],
   ["Pending", "pending"],
@@ -349,7 +381,40 @@ export function Page() {
           ))}
         </div>
         {/* design-allow handHeader: a gallery of the forms side by side, not a card's byline */}
+        <div
+          className="flex flex-wrap items-baseline gap-4 text-xs text-page-quiet"
+          data-testid="signed-forms"
+        >
+          <Kind quiet value={{ kind: "question", word: "quiet question" }} />
+          <TooltipsOff>
+            <Person mark="sign" value={{ kind: "person", name: "Ada Kim" }} />
+            <Person mark="sign" value={{ kind: "person", name: "Robin Diaz", reader: true }} />
+            <Person mark="sign" value={{ kind: "agent", name: "Planner" }} />
+            <Person mark="sign" value={{ kind: "unknown" }} />
+          </TooltipsOff>
+          <Time value={{ relative: shortDay(AGE.dateTime), dateTime: AGE.dateTime }} />
+        </div>
         <div className="flex flex-wrap items-center gap-4">
+          <PersonAvatar value={{ kind: "person", name: "Ada Kim-Williams" }} />
+          <PersonAvatar solid value={{ kind: "person", name: "Ada" }} />
+          <PersonAvatar value={{ kind: "agent" }} />
+          <PersonAvatar size="medium" value={{ kind: "agent", name: "Planner" }} />
+          <PersonAvatar size="large" value={{ kind: "person", name: "Ada Kim-Williams" }} />
+        </div>
+        <div className="flex flex-wrap items-center gap-4" data-testid="badge-letters">
+          {BADGE_NAMES.flatMap((name) =>
+            (["agent", "person"] as const).flatMap((kind) =>
+              (["small", "medium"] as const).map((size) => (
+                <PersonAvatar key={`${name}-${kind}-${size}`} size={size} value={{ kind, name }} />
+              ))
+            )
+          )}
+        </div>
+        {/* design-allow handHeader: a gallery of the forms side by side, not a card's byline */}
+        <div
+          className="flex flex-wrap items-center gap-4 text-xs text-text-muted"
+          data-testid="badged-authors"
+        >
           <Person value={{ kind: "person", name: "Ada Kim-Williams", href: "#row" }} />
           <Person
             value={{

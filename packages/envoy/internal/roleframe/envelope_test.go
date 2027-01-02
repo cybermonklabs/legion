@@ -19,7 +19,10 @@ func filledEnvelope(t *testing.T) (contracts.Envelope, []byte, map[string]json.R
 		MentionDedupeKeys: map[string]string{"ses_reader": "mention-key"}, Role: "INFRA.reviewer", PayloadSummary: "summary", PayloadRef: "ref",
 		Payload: "text", TraceID: "trace", Sender: &contracts.EnvelopeSender{SessionID: "ses_source"}, InReplyTo: "earlier", Supersedes: "old",
 		Urgency: "high", ExpectsReply: contracts.ExpectsReplyNone, GithubEvent: "push", GithubBody: "body",
-		GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{BodyBytes: 1, Event: "push"},
+		GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{BodyBytes: 1, Event: "push"}, ControllerDelivery: contracts.ControllerDeliveryRoutine,
+	}
+	if err := json.Unmarshal([]byte("true"), &item.DispatchDeliberate); err != nil {
+		t.Fatal(err)
 	}
 	data, err := json.Marshal(item)
 	if err != nil {

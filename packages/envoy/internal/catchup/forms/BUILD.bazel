@@ -3,8 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "forms",
     srcs = [
+        "handled.go",
+        "handover.go",
         "list.go",
+        "move_end.go",
         "record.go",
+        "replaced.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/catchup/forms",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -23,8 +27,12 @@ go_test(
     name = "forms_test",
     size = "small",
     srcs = [
+        "handled_test.go",
+        "handover_test.go",
         "list_test.go",
+        "move_end_test.go",
         "record_test.go",
+        "replaced_test.go",
     ],
     data = glob(["testdata/**"]),
     deps = [

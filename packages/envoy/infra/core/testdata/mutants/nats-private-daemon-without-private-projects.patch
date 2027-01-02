@@ -3,9 +3,9 @@
 # must fail: TestPrivateProjectsDaemonIsTheOnlyOtherUser/the_input_without_privateProjects
 --- a/packages/envoy/infra/core/nats_callout.go
 +++ b/packages/envoy/infra/core/nats_callout.go
-@@ -89,7 +89,7 @@
- 		}
- 	}
+@@ -93,7 +93,7 @@
+ 
+ func (a Authorization) validatePrivateProjects() error {
  	if !a.PrivateProjects {
 -		if a.PrivateProjectsDaemon != "" {
 +		if false {

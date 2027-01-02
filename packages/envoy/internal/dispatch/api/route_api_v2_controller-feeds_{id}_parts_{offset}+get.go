@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:     &core.IdRoute{Reason: "the numeric id of the exact controller feed event"},
 		Refusals: []apicode.Refusal{
 			core.PositionRefusal,
-			{Condition: apicode.ControllerFeedPartUnavailable, Code: apicode.NotFound},
+			{Condition: apicode.ThingMissing, Code: apicode.NotFound},
 		},
 	}
 })

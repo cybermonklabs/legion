@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -60,9 +61,17 @@ type Options struct {
 	WithoutCI, KeepSchema bool
 	NotificationLanes     []string
 	Replicas              int
+	Logger                *slog.Logger
 	// Migrations is the number of migrations the schema holds. A Start of the two replicas needs it:
 	// MigrateSchema checks that the first migration after a reset applied that many.
 	Migrations int
+
+	// OwnDDLWait makes MigrateSchema, on a store of two replicas, wait for the other replica and
+	// for the hosts of an ON CLUSTER statement itself (replicatedDDL) in place of ClickHouse's
+	// distributed DDL wait, which polls with a sleep of 50 ms more on each try. Without it,
+	// MigrateSchema sends each statement as production's telemetry.Migrate does, with ClickHouse's
+	// own wait.
+	OwnDDLWait bool
 
 	replicaNative [2]string
 	prebuilt      bool
@@ -110,10 +119,12 @@ type Store struct {
 	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
+	streams         testnatsstream.Settings
 	// reset holds whether Start dropped the store and no migration has run on it since.
 	reset bool
 	// migrations is Options.Migrations.
 	migrations int
+	ownDDLWait bool
 
 	heldSubjects map[string]bool
 	heldMessages map[heldMessageKey]bool
@@ -178,7 +189,9 @@ func Start(t testing.TB, options Options) *Store {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings, options.NotificationLanes...)
+	streams := streamSettings
+	streams.Logger = options.Logger
+	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streams, options.NotificationLanes...)
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
@@ -214,7 +227,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait, streams: streams}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -461,7 +474,7 @@ func migrateRelease(ctx context.Context, client *telemetry.Client, holds func(pg
 
 func (s *Store) ProvisionCI(t testing.TB) {
 	t.Helper()
-	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings); err != nil {
+	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, s.streams); err != nil {
 		t.Fatalf("provision the CI stream on %s: %v", s.NATSURL, err)
 	}
 	s.durables[testnatsstream.CIStream] = testnatsstream.CIDurable
@@ -544,11 +557,13 @@ func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "sto
 // DropConnections readies a graceful stop of the store's server name that should not wait out idle
 // connections; StopServer drops none. A graceful stop waits for every open connection, up to
 // shutdown_wait_unfinished, and an idle HTTP keep-alive one ends only at keep_alive_timeout, 30
-// seconds: the test's client holds one, and so does the other replica's pool once a part fetch
-// from name ends. So each other running server drops its connection cache until it holds no fetch
-// and no HTTP session, and the test closes its idle connections. The drop takes at most
-// keep_alive_timeout in all; past that, or when a server does not answer it, it logs that and
-// returns, and the stop that follows waits for the connections.
+// seconds. The other replica's pool holds one once a part fetch from name ends. So does
+// http.DefaultTransport once a request through it reached name, as the /ping with which StartServer
+// waits for a server it started again does. So each other running server drops its connection cache
+// until it holds no fetch and no HTTP session, and the test closes the idle connections of
+// http.DefaultTransport, which http.DefaultClient uses. The drop takes at most keep_alive_timeout in
+// all; past that, or when a server does not answer it, it logs that and returns, and the stop that
+// follows waits for the connections.
 func (s *Store) DropConnections(t testing.TB, name string) {
 	t.Helper()
 	s.acted(t, name)
@@ -699,6 +714,26 @@ func (s *Store) Migrate(t testing.TB) []int {
 	return applied
 }
 
+// MigrateSchema applies the event store's migrations as the schema login, with telemetry.Migrate.
+// Each statement keeps ClickHouse's own wait for every replica, as in production, unless the store
+// was started with Options.OwnDDLWait. For a statement that adds an entry to the log of the
+// Replicated database events, and for an ON CLUSTER statement, ClickHouse waits for every replica
+// or host by polling with a sleep of 50 ms more on each try, so it answers about 50 ms after the
+// last of them applied the statement, on each of some 470 statements. With OwnDDLWait the
+// statements therefore go through replicatedDDL, a proxy (ProxyStatements) that sends each to the
+// first replica with distributed_ddl_task_timeout = 0, after it checked that each other replica
+// holds the events database at the first replica's path in Keeper. A statement with no ON
+// CLUSTER, which is one in which the word CLUSTER does not appear or one that ClickHouse's own
+// parser, through formatQuerySingleLine, finds no ON CLUSTER in, the first replica applies before
+// it answers; the proxy then runs SYSTEM SYNC DATABASE REPLICA events on each other replica, which
+// returns once that replica applied the last entry of the database's log. An ON CLUSTER statement
+// ClickHouse puts in its distributed DDL queue and answers at once; the proxy then waits until each
+// host the statement's entry names wrote the status 0 in that entry's finished node, which is the
+// record ClickHouse's own wait reads for it. Each wait ends, as ClickHouse's does, after the schema
+// login's distributed_ddl_task_timeout, and a statement that a replica or host does not reach, or
+// that a host records as failed, fails. A statement the parser refuses goes to ClickHouse
+// unchanged and keeps its own wait and the errors of its hosts. OwnDDLWait on a store with no
+// other replica fails.
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
 	live := s.reset && s.managedReplicas && len(s.down) == 0
@@ -710,7 +745,11 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 		}
 		mark = s.markServers(t)
 	}
-	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), Unlocked)
+	client := s.Client(Schema)
+	if s.ownDDLWait {
+		client = s.replicatedDDL(t)
+	}
+	applied, err := telemetry.Migrate(t.Context(), client, Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}

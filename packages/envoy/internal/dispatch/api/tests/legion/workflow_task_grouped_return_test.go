@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -32,6 +32,7 @@ import (
 // naming it. In either report order the first failure holds the work in one round of both checks;
 // the second report settles the round, and the work returns once with both reports.
 func TestTwoUnnamedCheckFailuresReturnTheSoleAttestedAttemptOnceInEitherOrder(t *testing.T) {
+	t.Parallel()
 	const head = apitest.TaskWorkflowHead
 	for _, testerFirst := range []bool{true, false} {
 		name := "reviewer_first"
@@ -39,6 +40,7 @@ func TestTwoUnnamedCheckFailuresReturnTheSoleAttestedAttemptOnceInEitherOrder(t 
 			name = "tester_first"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"},
 				map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
@@ -58,14 +60,14 @@ func TestTwoUnnamedCheckFailuresReturnTheSoleAttestedAttemptOnceInEitherOrder(t 
 				}
 			}
 
-			ciPending := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "no_result", CiCase: "not_completed", Version: 1})
-			proof := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
+			ciPending := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "no_result", CiCase: "not_completed", Version: 1})
+			proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
 			f.PublishAt(t, head, nil, ciPending, proof)
 			var testReceipt, reviewReceipt report.Receipt
 			reportTest := func() {
 				testReceipt = f.ReportFor(t, test, testBinding, tester,
 					report.Facts{Summary: "The test fails the pinned work", Commit: head, Body: `{"finding":"test"}`})
-				(*apiMoveDelivery.CheckStateAtReasonForTest(&proof)) = "fail"
+				(*apidelivery.CheckStateAtReasonForTest(&proof)) = "fail"
 				f.PublishAt(t, head, nil, ciPending, proof)
 				f.RequireStoredDecision(t, testReceipt.ID, "fail")
 			}
@@ -124,6 +126,7 @@ func TestTwoUnnamedCheckFailuresReturnTheSoleAttestedAttemptOnceInEitherOrder(t 
 // of B combine through W into one round, so neither A nor B returns while W or S is still open. After
 // S settles, A and B each return once with the reports that failed them, and unnamed C does not return.
 func TestOverlappingFailureGroupsCombineThroughTheSharedCheck(t *testing.T) {
+	t.Parallel()
 	const head = apitest.TaskWorkflowHead
 	check := func(id string, attests ...string) map[string]any {
 		return map[string]any{"id": id, "role": "reviewer", "attests": attests}
@@ -215,6 +218,7 @@ func TestOverlappingFailureGroupsCombineThroughTheSharedCheck(t *testing.T) {
 // A CI repair is running when a test and a review of the same work fail it. Each finding goes to the
 // repair agent's session once while the repair runs, and neither opens another return.
 func TestTheRunningCIFixReceivesBothManualFindingsWithoutAnotherReturn(t *testing.T) {
+	t.Parallel()
 	const head = apitest.TaskWorkflowHead
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer"},

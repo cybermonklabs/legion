@@ -15,6 +15,4 @@ func (*searchTestHooks) AfterSearchScan(displaymodel.SearchResponse) {}
 
 func (*searchTestHooks) BeforeCrossProjectReadForAPI(context.Context) error { return nil }
 
-func (*searchTestHooks) BeforeHedgedKeywordRead(ctx context.Context) context.Context { return ctx }
-
-func (*searchTestHooks) KeepsLosingKeywordRead() bool { return false }
+func (*searchTestHooks) AfterQueryEmbedding() {}

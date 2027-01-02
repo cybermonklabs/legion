@@ -141,7 +141,7 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 	}
 }
 
-func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database *store.Store, write func()) {
+func withEmbeddingsGraphsBuiltAfter(t testing.TB, ctx context.Context, database *store.Store, write func()) {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname, pg_get_indexdef(c.oid)
@@ -187,14 +187,14 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 	}
 }
 
-func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.Store, action string, triggers ...string) {
+func setTableTriggers(t testing.TB, ctx context.Context, database *store.Store, table, action string, triggers ...string) {
 	t.Helper()
 	actions := make([]string, len(triggers))
 	for at, trigger := range triggers {
 		actions[at] = action + " trigger " + trigger
 	}
-	if _, err := database.Pool.Exec(ctx, "alter table public.embeddings "+strings.Join(actions, ", ")); err != nil {
-		t.Fatalf("%s the triggers %s of embeddings: %v", action, strings.Join(triggers, ", "), err)
+	if _, err := database.Pool.Exec(ctx, "alter table public."+table+" "+strings.Join(actions, ", ")); err != nil {
+		t.Fatalf("%s the triggers %s of %s: %v", action, strings.Join(triggers, ", "), table, err)
 	}
 }
 

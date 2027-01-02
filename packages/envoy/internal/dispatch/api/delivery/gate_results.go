@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -30,7 +30,7 @@ import (
 // positional acceptance and the applicable Verification checks. It also records
 // a proven forward-merge carry for a standing task receipt.
 type GateReader struct {
-	S          *apiMoveCore.Server `json:"-" dispatch:"private"`
+	S          *core.Server `json:"-" dispatch:"private"`
 	worker     *conflicts.Client
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken
@@ -81,6 +81,7 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // that write commits makes Dispatch decide again.
 // An error leaves the bot without results.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
+	ctx = g.S.Deps.WorkflowContext(store.WithBackgroundPass(ctx))
 	return restartOnNewOwners(func() (mergebot.IssueResults, error) {
 		return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (mergebot.IssueResults, error) {
 			return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)
@@ -239,22 +240,11 @@ func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHea
 	return heads, nil
 }
 
-// awaitsManualResults reports whether the decision carries the producer's receipt to head, a head
-// the producer did not report, and every check that fails there is a before_merge check that CI
-// does not prove and that holds no result at head. After a merge of the base, such a check needs a
-// new result or a carry that its decider records (R41: the merger when it made the merge, else the
-// tester, else the reviewer); Dispatch counts no earlier head's pass by itself. The carry of the
-// receipt rests on its own proof (MergeEvidence: the acceptance carry and the conflict worker's
-// read), and the merger's readiness needs it (pullHoldsReport), so the gate records it while the
-// check waits, and the merger gets its task. A joined approval recorded there before, when the
-// check passed, is withdrawn and the carry kept (withdrawJoinedApprovalKeepingCarry). A failure, a
-// check CI proves, or a missing task step is no such wait.
 func awaitsManualResults(evidence taskGateResult, head string, checks []displaymodel.CheckBlock, applicable, failing []string) bool {
-	if len(evidence.carried) == 0 || !evidence.accepted || len(failing) == 0 ||
+	if len(evidence.carried) == 0 || !evidence.accepted || len(evidence.failing) != 0 || len(failing) == 0 ||
 		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
 		return false
 	}
-	waiting := make(map[string]bool)
 	for _, check := range checks {
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) ||
 			check.PassStands.Answer == model.PassStandsYes {
@@ -262,12 +252,6 @@ func awaitsManualResults(evidence taskGateResult, head string, checks []displaym
 		}
 		if check.CICheck != "" || check.PassStands.Answer != model.PassStandsNo ||
 			check.PassStands.Reason != model.PassStandsReasonNoResult {
-			return false
-		}
-		waiting[check.BlockID] = true
-	}
-	for _, name := range failing {
-		if !waiting[name] {
 			return false
 		}
 	}
@@ -498,6 +482,18 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			results.Failing = append(results.Failing, check.BlockID)
 			continue
 		}
+		_, readable := checkapply.RepoScope(check.CIRepo)
+		if Target, test, ok := docs.StagingTargetSelector(check.CICheck); ok {
+			if readable {
+				results.GroupTargets = append(results.GroupTargets, mergebot.GroupTargetCheck{
+					ID: check.BlockID, Target: Target, Test: test,
+				})
+			} else {
+				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
+			}
+			results.Failing = append(results.Failing, check.BlockID)
+			continue
+		}
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
@@ -514,7 +510,6 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 					results.NotCompletedRuns = append(results.NotCompletedRuns, run)
 				}
 			}
-			_, readable := checkapply.RepoScope(check.CIRepo)
 			if !readable {
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}
@@ -539,12 +534,6 @@ func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
 }
 
-// withoutManualChecks drops from the interim waiver (NoBranchNoResult) each check that CI does
-// not run. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, a merge of the base leaves such a check
-// with no result at the merge commit until its decider records a result or a carry there (R41),
-// so the waiver would let that head merge undecided: the setting ends the waiver for these checks.
-// A CI check whose ci-ok run proves no check keeps its waiver; the setting does not change how CI
-// results count.
 func withoutManualChecks(checks []displaymodel.CheckBlock, waived []string) []string {
 	return slices.DeleteFunc(slices.Clone(waived), func(id string) bool {
 		at := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == id })

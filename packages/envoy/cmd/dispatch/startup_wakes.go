@@ -3,18 +3,19 @@ package main
 import (
 	"log/slog"
 
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -22,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
@@ -35,6 +35,9 @@ func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
 	appCfg, mergeWindow, boot, runner := state.appCfg, state.mergeWindow, state.boot, &state.runner
 	listenerHub := state.listenerHub
+	live := state.broker.Delivery()
+	listenerHub.Handle(events.CommitStampsChannel, live.Heard)
+	listenerHub.OnConnected(live.Listening)
 	wakeFor := func(id jobID, channel string) <-chan struct{} {
 		if runner.allows(id) {
 			return listenerHub.Wake(channel)
@@ -48,15 +51,13 @@ func (state *startupState) configureWakes() {
 	}
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
-	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
-	checkStatesWake := wakeFor(jobCheckStates, apiMoveDelivery.CheckStatesOwedChannel)
-	factsEventsWake := wakeFor(jobLegionFacts, events.EventsChannel)
-	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
-	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
-	var factsWorkflow *legionfacts.WorkflowSignals
-	if runner.allows(jobLegionFacts) {
-		factsWorkflow = legionfacts.ListenForWorkflow(listenerHub)
+	var leftBlockIndexes *docs.LeftBlockIndexes
+	if runner.allows(jobBlockIndexReconciliation) {
+		leftBlockIndexes = docs.NewLeftBlockIndexes()
+		listenerHub.Handle(docs.BlockIndexOwedChannel, leftBlockIndexes.Notify)
 	}
+	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
+	checkStatesWake := wakeFor(jobCheckStates, apidelivery.CheckStatesOwedChannel)
 	var schemaWake <-chan struct{}
 	if runner.allows(jobSchemaInstaller) {
 		schemaWake = schemanodes.RegisterWake(listenerHub)
@@ -70,7 +71,7 @@ func (state *startupState) configureWakes() {
 	}
 	if appCfg != nil {
 		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
-		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, store.GitHubAuthorityChannel)
+		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, github.AuthorityChannel)
 	}
 	if state.boot.ClickHouse.Enabled() {
 		eventStoreWake = wakeFor(jobEventStoreMigrations, events.EventsChannel)
@@ -110,6 +111,10 @@ func (state *startupState) configureWakes() {
 		// kept for one release: file-search-roll-repair
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
 	}
+	var versionWordsWakes [search.VersionWordsBuilders]<-chan struct{}
+	for builder := range versionWordsWakes {
+		versionWordsWakes[builder] = wakeFor(jobVersionWords, events.SearchQueueChannel)
+	}
 	outboxEventsWake := wakeFor(jobOutboxPublisher, events.EventsChannel)
 	if runner.allows(jobEventWakes) {
 		state.configureLogWaker()
@@ -129,13 +134,10 @@ func (state *startupState) configureWakes() {
 		gitHubAuthority:        gitHubAuthorityWake,
 		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
+		leftBlockIndexes:       leftBlockIndexes,
 		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),
 		events:                 eventsWake,
 		checkStates:            checkStatesWake,
-		factsEvents:            factsEventsWake,
-		factsState:             factsStateWake,
-		factsChanges:           factsChangesWake,
-		factsWorkflow:          factsWorkflow,
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
 		mergeWindow:            mergeWindowWakes,
@@ -147,6 +149,7 @@ func (state *startupState) configureWakes() {
 		pushReleased:           pushReleased,
 		searchItemsQueue:       searchItemsQueueWake,
 		fileText:               fileTextWakes,
+		versionWords:           versionWordsWakes,
 		outboxEvents:           outboxEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
@@ -169,7 +172,7 @@ func (state *startupState) configureLogWaker() {
 		"Reads of how far the event log has come that failed. The process's readers of the log are woken by the next read that succeeds")
 	failures.Declare()
 	queueFailures := state.met.NewCounter(searchQueueWakeFailuresMetric,
-		"Reads of whether the search queue holds a row that failed. The process's readers of the queue are woken by the next event or the next read that succeeds")
+		"Reads of whether the search queue holds a row that failed. Each wakes the process's readers of the queue, which then look for themselves")
 	queueFailures.Declare()
 	waker := events.NewLogWaker(pool)
 	state.listenerHub.SignalOnly(events.EventsChannel)

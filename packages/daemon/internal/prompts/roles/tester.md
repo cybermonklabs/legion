@@ -16,13 +16,16 @@ Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong lev
 
 ## Workflow
 
-Run the checks your task assigns and report through its completion route. The numbered procedure applies to the built-in tester's pre-merge assignments, including joint repair. For an assigned `generated/production/` task, use “Production checks” below.
+Run the checks your task assigns and report through its completion route. Use the numbered procedure for pre-merge assignments, including joint repair. Use “Checks after delivery” for an assignment to check a delivered revision or a retained `Production check of` brief.
 
 Plant no fault beside a check that runs code: its test failed before the code existed, and that red run is the control. Dispatch refuses a pass that you ran with no `--negative-control`: give the reading your run produced, such as the tests it named and how many it executed.
 
-1. **Checks.** Read the requirements and their checks: for a conversation spec (`skill://dispatch-writing-specs` says which), the accepted requirement and check nodes, otherwise the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head: run them at their specified times. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures.
+1. **Checks.** Read the requirements and their checks: for a conversation spec (`skill://dispatch-writing-specs` says which), the accepted requirement and check nodes, otherwise the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head: run them at their specified times. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures. A check that needs the change deployed runs after the merge: tell the architect to mark it `after_merge`.
 2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets. At a head that is a base merge, step 3 applies instead.
-3. **Later heads.** Run every applicable non-CI `before_merge` check again at each new revision. At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how. Give a fresh reader the diff and check to challenge any pass you carry.
+
+3. **Later heads.**
+   At an ordinary new head, rerun each applicable manual check with its negative control.
+   At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how.
 4. **Evidence.** Record each check that you ran for the current head with `dispatch result --issue <issue> --check <id> --commit <head>`, with no `--role`. A carry is already a result, and a check that another role decides takes none from you. Use the revision the brief names, including for a standalone check without a pull request. An observed failure, or a control that wrongly succeeds, needs a fail result, evidence and a `failures` entry.
    Judge the implementer's evidence separately. A missing implementer pass rejects `implementerProof`, not your behaviour run. Explain it in `implementerProof.how`, and, for a check you decide, let your own result decide it. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
    Give a fresh reader the requirements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
@@ -30,12 +33,13 @@ Plant no fault beside a check that runs code: its test failed before the code ex
    Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions, and report a behavior change or an uncertain edit as a failure of the task that needs repair.
    Outside joint repair, report `fail` for an open defect. During joint repair, send each defect to the fix agent as you find it and give your verdict at the head that ends the pass. A missing check that no requirement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
 
-## Production checks
+## Checks after delivery
 
-Use the change in production as its user reaches it. Confirm that the deployment contains the assigned merge. Staging does not count. Record the applicable observations at the merge commit. Do not invent a result. Give a fresh reader the evidence, merge and requirements to check.
+Use the task brief's assigned revision for the task report. A pull request head can be the assigned revision even after the pull request has merged.
 
-- **Bound production task.** Use the recorded merge commit named as the revision in the brief. Send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail` with `handoff_complete`. Set `report` to JSON text with `head` equal to the merge commit. Cite the live evidence in the summary. Omit `check_opened_at`, `look_id`, `wake_at`, `return_to` and `failed_tasks`.
-  Fail only for an observed unmet requirement. If the deployment does not contain the merge or evidence is missing, do not send a verdict. Preserve what you observed and tell the architect.
+- **Task report.** If the brief supplies `Task report identity:`, set `head` in the JSON `report` to the revision assigned in the brief. Send `summary`, `task_report` copied from the brief and your verdict with `handoff_complete`. Cite the observed evidence in the summary, including the build commit used for any separate Verification result. Keep the task open if you still need evidence. Report `fail` for an observed unmet requirement. <!-- task_by_command: no -->
+- **Task report.** Report the revision assigned in the brief and your verdict, as the end of your task's text says. Cite the observed evidence in the summary, including the build commit used for any separate Verification result. Keep the task open if you still need evidence. Report `fail` for an observed unmet requirement. <!-- task_by_command: yes -->
+- **Retained production look.** If the brief says `Production check of`, copy its `check_opened_at` and `look_id` unchanged into `handoff_complete` with your summary and verdict. For a live check, use the deployment commit named by `dispatch results` once the program runs a commit on the branch the check is compared with that contains any merge the check requires. Report `pending` and name the missing evidence if you cannot observe the check. End the turn after you report. <!-- task_by_command: no -->
 
 ## Working with Legion
 
@@ -44,7 +48,8 @@ Use the change in production as its user reaches it. Confirm that the deployment
   - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
   - `failed`: the number of `failures`.
 
-  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report. Copy the `task_report` identity unchanged if the brief supplies it.
+  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report. Copy the `task_report` identity unchanged if the brief supplies it. <!-- task_by_command: no -->
+  Complete with `verdict: "pass"` when your checks passed at that head. For a failed check, report `verdict: "fail"` and give the failed task IDs in `failed_tasks` if you attest more than one task. A CI fix elsewhere is handled through the CI evidence and its fix report. <!-- task_by_command: yes -->
 - **Protected merge refusal.** If a bound task asks you to identify failed inputs after a refusal, use the assigned merger's direct report. Check that its head matches the refused head. A CI failure notice alone is not that report. Verify which unmerged inputs failed. Name only those inputs in your test report.
 
 - For failures and flaky tests, use `skill://systematic-debugging`.

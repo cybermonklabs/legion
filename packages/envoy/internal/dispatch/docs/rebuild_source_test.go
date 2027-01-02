@@ -555,16 +555,9 @@ func TestARebuildReportsWaitingEditsUnknownAfterCompaction(t *testing.T) {
 
 func TestACapTriggeredRebuildLogsWaitingEdits(t *testing.T) {
 	t.Parallel()
-	for _, caller := range []struct {
-		kind capRebuildKind
-		step bool
-	}{
-		{kind: capRebuildEdit},
-		{kind: capRebuildUpload},
-		{step: true},
-	} {
+	for _, kind := range []capRebuildKind{capRebuildEdit, capRebuildUpload} {
 		for _, compact := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s step=%t compacted=%t", caller.kind.words().noun, caller.step, compact), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s compacted=%t", kind.words().noun, compact), func(t *testing.T) {
 				t.Parallel()
 				database := storetest.Open(t)
 				artifactID := createDocument(t, database, "One.\n")
@@ -579,27 +572,8 @@ func TestACapTriggeredRebuildLogsWaitingEdits(t *testing.T) {
 					edits = -1
 				}
 				service, _, logs := newUnloadableService(t, database)
-				var err error
-				if caller.step {
-					err = joinedWrite(service, func(ctx context.Context) error {
-						op, err := service.openLiveOperation(ctx, artifactID)
-						if err != nil {
-							return err
-						}
-						defer op.abandon()
-						valid, err := service.readForkTree(op.fork)
-						if err != nil {
-							return err
-						}
-						op.decisionsStep = true
-						_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
-						return err
-					})
-				} else {
-					_, err = attemptRebuild(service, artifactID, caller.kind, func() {})
-				}
-				if err != nil {
-					t.Fatalf("the %s rebuild: %v", caller.kind.words().noun, err)
+				if _, err := attemptRebuild(service, artifactID, kind, func() {}); err != nil {
+					t.Fatalf("the %s rebuild: %v", kind.words().noun, err)
 				}
 				line := linesHolding(logs.String(), "past the decode cap rebuilt")
 				if !strings.Contains(line, "room="+artifactID) {

@@ -47,7 +47,7 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 		t.Fatalf("read the copy's question map: %v", err)
 	}
 	if meta.HasPendingCopies() {
-		meta, err = refs.QuestionMapCopies(ctx, service.store.Pool, model.Actor{}, meta)
+		meta, err = refs.QuestionMapCopies(ctx, service.store.Pool, *model.ServerViewer, model.Actor{}, meta)
 		if err != nil {
 			t.Fatalf("read the copy's source: %v", err)
 		}
@@ -58,7 +58,6 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

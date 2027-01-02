@@ -43,7 +43,7 @@
 // It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
 // CheckMoveBackSender a move-back request's decoded header against its raw length, and
 // ParseStoredHeaderBlock, CheckStoredHeaderBlock and CheckOperatorEndKey a block as a stream stores
-// it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder stops at a block's
+// it (bus.ReadExactValue reads one whole), since nats.go's decoder stops at a block's
 // first empty line, past which nats-server appends a direct get's headers.
 //
 // It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
@@ -61,8 +61,9 @@ import (
 )
 
 // IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
-// steer - which a frame's delivery.mode names and a session's capabilities declare. The listener
-// reads the modes that a session's record declares with it (DeclaresDeliveryMode).
+// steer - which a frame's delivery.mode names and a session's capabilities declare. Dispatch judges
+// the delivery that a message or a mention names with it, and the listener the modes that a session's
+// record declares (DeclaresDeliveryMode). native.DeliveryMode reads a frame's mode.
 // DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
 // for the TypeScript clients.
 func IsDeliveryMode(value string) bool {
@@ -164,6 +165,13 @@ const CodeControllerDeliveryUnavailable = "controller_delivery_unavailable"
 const CodeHolderConditionFailed = "holder_condition_failed"
 
 const CodeMalformedRecord = "malformed_record"
+
+// CodeStillRegistered is the code of the 409 a Dispatch-only stopped-move view
+// (StoppedMoveOwnerView, StoppedMoveRegistrationView) answers for a session the session bucket
+// still holds an entry for, live, unresponsive or gone but not yet removed: while the entry stays
+// there is no stopped record to read, and the same read can be answered once the listener removes
+// it. A 404 is a session with no stopped record.
+const CodeStillRegistered = "still_registered"
 
 const CodeRefilling = "refilling"
 
@@ -268,6 +276,17 @@ const (
 	// delivery class, so the listener published nothing of it. Dispatch sends it again with its
 	// class; a client that reads no code retries it as any other outage.
 	CodeControllerDeliveryClassRequired = "controller_delivery_class_required"
+	// CodePathElsewhere: the session moves to another path, or is on one, so this listener serves it
+	// nothing and stops what it ran for it.
+	CodePathElsewhere = "path_elsewhere"
+	// CodePathUnknown: which path serves the session is not known now, so the listener keeps what stands
+	// for the session and makes nothing new. The message says whether the record of the session's moves
+	// or the sign-in service's answer is missing.
+	CodePathUnknown = "path_unknown"
+	// CodeCheckWaitUnavailable: GET /v1/github/checks/wait could not set its write deadline, check
+	// the caller's authorization, establish the current CI attempt, or make, read or keep its check
+	// subscription, so it returned no settlement; the caller waits again.
+	CodeCheckWaitUnavailable = "check_wait_unavailable"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -319,6 +338,9 @@ var codes = map[string]struct{}{
 	CodeRelaySocketsFull:                {},
 	CodeBodyBudgetFull:                  {},
 	CodeControllerDeliveryClassRequired: {},
+	CodePathElsewhere:                   {},
+	CodePathUnknown:                     {},
+	CodeCheckWaitUnavailable:            {},
 }
 
 const (

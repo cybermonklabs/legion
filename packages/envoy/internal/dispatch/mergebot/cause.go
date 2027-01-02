@@ -6,6 +6,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 const (
@@ -46,12 +48,15 @@ func (e FailedTargetEvidence) Present() bool {
 	return e.File != nil || e.DecodeError != nil
 }
 
+// DecodeFailedTargets decodes a failed-target file. It first rewrites each NUL escape of a copy of
+// the file as U+FFFD (nuljson.WithoutNul), so that the file's text equals what BuildEvent.MarshalJSON
+// journals, and a group's failure compares equal to main's journaled failure with the same text.
 func DecodeFailedTargets(data []byte) FailedTargetEvidence {
 	if data == nil {
 		return FailedTargetEvidence{}
 	}
 	file := new(FailedTargetsFile)
-	if err := json.Unmarshal(data, file); err != nil {
+	if err := json.Unmarshal(nuljson.WithoutNul(slices.Clone(data)), file); err != nil {
 		return FailedTargetEvidence{DecodeError: err}
 	}
 	return FailedTargetEvidence{File: file}
@@ -226,6 +231,7 @@ type Cause struct {
 	Targets                 []CauseTarget
 	Cancelled               bool
 	BaseRuns                []BaseRun
+	BaseBuilds              []BuildRunRef
 	Omitted                 []OmittedTarget
 }
 
@@ -332,9 +338,11 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			}
 			if t.Status == "FAILED" && len(t.Records) > 0 {
 				known, refs := compareBaseFailure(t.Records, comparison[t.Label])
-				c.BaseRuns = append(c.BaseRuns, refs...)
+				runs, builds := splitBaseRefs(refs)
+				c.BaseRuns = append(c.BaseRuns, runs...)
+				c.BaseBuilds = append(c.BaseBuilds, builds...)
 				if known {
-					c.Omitted = append(c.Omitted, OmittedTarget{Job: job.Name, Label: t.Label, BaseRuns: refs})
+					c.Omitted = append(c.Omitted, OmittedTarget{Job: job.Name, Label: t.Label, BaseRuns: runs, BaseBuilds: builds})
 					omitted = true
 					continue
 				}
@@ -374,6 +382,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them", UnknownNamesOnlyMembers: true}
 	}
 	c.BaseRuns = uniqueBaseRuns(c.BaseRuns)
+	c.BaseBuilds = uniqueBaseBuilds(c.BaseBuilds)
 	return c
 }
 

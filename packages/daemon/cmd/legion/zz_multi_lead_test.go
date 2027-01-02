@@ -621,6 +621,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 				case body.output(fixtureWaitCall) != "":
 					item = fixtureAssistant("child did not finish")
 				case body.output(fixtureSpawnCall) != "":
+					t.Logf("%s: spawn_agent answered: %.1000s", name, body.output(fixtureSpawnCall))
 					item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 90000})
 				default:
 					item = body.delegationCall(fixtureSpawnCall, "spawn_agent", map[string]string{"message": "tv-child", "task_name": "fixture_child", "fork_turns": "none"})
@@ -650,7 +651,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		}))
 		defer model.Close()
 
-		install := runtime.CodexInstall{Binary: codex, Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
+		install := runtime.CodexInstall{Binary: codexWithoutProjectDocs(write, codex), Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
 		if err := install.Validate(); err != nil {
 			t.Fatal(err)
 		}

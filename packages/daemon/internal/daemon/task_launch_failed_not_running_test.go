@@ -16,10 +16,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// A launch whose process never registers fails. The daemon shows it as failed, and neither its
-// state view nor what it tells Dispatch counts it as a running agent or as an agent that got work.
+// A launch whose process never registers, or dies before that, fails. The daemon shows it as failed, and
+// neither its state view nor what it tells Dispatch counts it as a running agent or as an agent that got work.
 func TestAFailedTaskLaunchIsReportedNeitherRunningNorGivenWork(t *testing.T) {
 	t.Parallel()
+	t.Run("its process never registers", func(t *testing.T) {
+		t.Parallel()
+		failedTaskLaunch(t, supervise.CauseNeverRegistered)
+	})
+	t.Run("its process dies before it registers", func(t *testing.T) {
+		t.Parallel()
+		failedTaskLaunch(t, supervise.CauseDied)
+	})
+}
+
+func failedTaskLaunch(t *testing.T, cause supervise.FailureCause) {
+	t.Helper()
 	const task = "build"
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -54,11 +66,24 @@ func TestAFailedTaskLaunchIsReportedNeitherRunningNorGivenWork(t *testing.T) {
 		t.Fatalf("the runtime did not start the task's process: %+v, found %t, %v", launch, found, err)
 	}
 
-	rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Gone})
-	timeouts := rig.sup.deps.Timeouts
-	clock.advance(runtime.RegistrationDeadline(timeouts.Boot, timeouts.RegistrationIntervals, rig.rt.ProvisionBound()))
-	if n := clock.fireKind(supervise.TimerRegistration); n != 1 {
-		t.Fatalf("fired %d registration deadlines, want one", n)
+	if cause == supervise.CauseDied {
+		rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		m, unpin, found, err := rig.sup.MachineOf(ctx, launch.Claim)
+		if err != nil || !found {
+			t.Fatalf("load the launch's machine: found %t, %v", found, err)
+		}
+		defer unpin()
+		if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+			Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: clock.Now()}}); err != nil {
+			t.Fatalf("observe the death of the process: %v", err)
+		}
+	} else {
+		rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Gone})
+		timeouts := rig.sup.deps.Timeouts
+		clock.advance(runtime.RegistrationDeadline(timeouts.Boot, timeouts.RegistrationIntervals, rig.rt.ProvisionBound()))
+		if n := clock.fireKind(supervise.TimerRegistration); n != 1 {
+			t.Fatalf("fired %d registration deadlines, want one", n)
+		}
 	}
 	for range 2 {
 		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
@@ -67,12 +92,13 @@ func TestAFailedTaskLaunchIsReportedNeitherRunningNorGivenWork(t *testing.T) {
 	}
 
 	failed, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseNeverRegistered {
-		t.Fatalf("the unregistered launch left claim %+v (found %t, %v), want it exhausted as never registered", failed, found, err)
+	if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != cause || len(rig.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("the failed launch left claim %+v (found %t, %v) after %d starts, want it exhausted for %s after one", failed, found, err,
+			len(rig.rt.CallsOf("Spawn")), cause)
 	}
 	view := api.ClaimViewOf(failed)
 	if view.State != string(api.ClaimExhausted) || view.InTurn == nil || *view.InTurn || view.Session != "" ||
-		view.PendingTask != nil || view.LastTurnStart != nil || view.Failure == nil || view.Failure.Cause != supervise.CauseNeverRegistered {
+		view.PendingTask != nil || view.LastTurnStart != nil || view.Failure == nil || view.Failure.Cause != cause {
 		t.Fatalf("the daemon's state view of the failed launch = %+v, want it exhausted, in no turn, with no session, no pending task and its failure", view)
 	}
 	if failed.Pending != nil || !failed.LastTurnStart.IsZero() {

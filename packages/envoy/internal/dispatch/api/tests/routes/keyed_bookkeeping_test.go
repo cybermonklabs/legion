@@ -64,7 +64,7 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	stale := context.WithValue(ctx, core.RequestKeyClaimKeyForTest{}, original)
-	if err := core.BindRequestKeyRecoveryForTest(stale, tx, core.RunReportRecoveryForTest{Receipt: "old"}); !errors.Is(err, core.ErrRequestKeyTakenOverForTest) {
+	if err := core.RecoveryHandleBindForTest((core.RecoveryHandle[core.RunReportRecoveryForTest]{}), stale, tx, core.RunReportRecoveryForTest{Receipt: "old"}); !errors.Is(err, core.ErrRequestKeyTakenOverForTest) {
 		t.Fatalf("the expired claim bound the replacement key: %v", err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
@@ -190,6 +190,7 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 		t.Fatalf("%s returned before its backend queued behind the held key: answered=%t attempt=%d status=%d",
 			name, end.answered, core.RequestKeyClaimAttemptForTest(&end.claim), response.Code)
 	}
+	waited := pid()
 	if armed, arms := fake.Armed(), fake.Arms(); len(armed) != 1 || !armed[0].Equal(deadline) || arms != 1 {
 		t.Fatalf("%s: want one bookkeeping deadline armed on the server clock, at %s after one arm; it holds %v after %d arm(s)",
 			name, deadline.Format(time.RFC3339Nano), armed, arms)
@@ -214,8 +215,8 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 		operation.expired(t, end, response)
 	}
 	requireRequestKeyRow(t, database, before, name+" ended at its deadline with its key still held")
-	testwait.Until(t, fmt.Sprintf("backend %d of %s to leave the queue behind the held key", pid, name), func() (bool, bool) {
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+	testwait.Until(t, fmt.Sprintf("backend %d of %s to leave the queue behind the held key", waited, name), func() (bool, bool) {
+		queued, err := storetest.QueuedBehind(ctx, holder, waited)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

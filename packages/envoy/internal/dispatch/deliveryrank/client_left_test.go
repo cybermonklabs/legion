@@ -16,7 +16,7 @@ import (
 )
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
-func TestARankReadLogsItsFailureUnlessItsClientLeft(t *testing.T) {
+func TestARankReadLogsItsFailureUnlessItsRequestEnded(t *testing.T) {
 	db := storetest.Open(t)
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
@@ -40,8 +40,19 @@ func TestARankReadLogsItsFailureUnlessItsClientLeft(t *testing.T) {
 		t.Errorf("a read whose client left logged\n%s\nwant no ERROR line", lines)
 	}
 
-	stopped, stop := context.WithCancel(t.Context())
 	answered := make(chan error, 1)
+	bounded, reachDeadline := aborttest.WithReadDeadline(t.Context())
+	go func() { answered <- readOnceEnded(bounded) }()
+	testwait.Receive(t, "the bounded request's transaction to begin", begun)
+	reachDeadline()
+	if err := testwait.Receive(t, "the read that the read deadline ended", answered); !errors.Is(err, context.Canceled) {
+		t.Errorf("a read that the read deadline ended answered %v, want its cancellation", err)
+	}
+	if lines := logged.Lines("level=ERROR"); lines != "" {
+		t.Errorf("a read that the read deadline ended logged\n%s\nwant no ERROR line", lines)
+	}
+
+	stopped, stop := context.WithCancel(t.Context())
 	go func() { answered <- readOnceEnded(stopped) }()
 	testwait.Receive(t, "the server's own transaction to begin", begun)
 	stop()

@@ -454,10 +454,8 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const natsUrl = `nats://${natsHostPort}`;
     const monitor = `http://${addresses.monitor}`;
     options.signal?.throwIfAborted();
-    // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
     const seedFile = options.listenerEnv?.["NATS_NKEY_SEED_FILE"];
     const ciEvidence =
-      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
       options.listenerEnv?.["ENVOY_GITHUB_CI_COPIES"] === "on" ? ["-ci-evidence"] : [];
     const privateProjects =
       options.privateProjectsSynced === true ? ["-private-projects-synced"] : [];

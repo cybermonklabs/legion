@@ -56,9 +56,7 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	if err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	for _, event := range append(moved, finalized...) {
-		broker.Publish(event)
-	}
+	broker.Publish(append(moved, finalized...)...)
 	return writes.changed, nil
 }
 
@@ -137,7 +135,7 @@ type storedJudgement struct {
 // unknown (AttributionRuleVersion). The batch query reads that with the verdict, so that an id
 // recorded after it cannot give an old verdict the standing of one that knew both ids.
 func (j storedJudgement) keepsIssue() bool {
-	return j.unidentified && headInOwnRepository(j.repo, j.headRepository())
+	return j.unidentified && headInOwnRepository(j.repo, j.headRepository()) && !declaresIssue(j.picked)
 }
 
 type followedHead struct {
@@ -486,7 +484,8 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
 		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
 	}
-	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
+	// A receipt records an earlier write. The current classification can restore or update the row.
+	if _, err := claimEffect(ctx, tx, effectPullRequest); err != nil {
 		return false, err
 	}
 	orderedAt := mergeEventAt
@@ -512,7 +511,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		pr.IssueKey = headIssue
 		inputs := *pr.Attribution
 		inputs.pull = PullRequestKey{Repo: pr.Repo, Number: pr.Number}
-		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, inputs)
+		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.Repo, pr.URL, inputs)
 		if err != nil {
 			return false, err
 		}

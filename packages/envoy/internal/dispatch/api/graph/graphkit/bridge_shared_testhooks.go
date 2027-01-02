@@ -3,6 +3,8 @@
 package graphkit
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -25,8 +27,8 @@ const DuplicateNudgeScoreForTest = duplicateNudgeScore
 
 const DuplicateRefuseScoreForTest = duplicateRefuseScore
 
-func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnoteParse {
-	parse, err := footnoteParseOf(markdown, artifactID, ranged)
+func FootnoteParseOfForTest(ctx context.Context, markdown, artifactID string, ranged bool) footnoteParse {
+	parse, err := footnoteParseOf(ctx, markdown, artifactID, ranged)
 	if err != nil {
 		panic(err)
 	}
@@ -40,6 +42,8 @@ type GraphExcerptReadForTest = GraphExcerptRead
 var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
+
+const NearCopyRecordTimeoutForTest = NearCopyRecordTimeout
 
 func NewStoredEndForTest(f core.StoredEndFieldsForTest) *StoredEnd {
 	return &StoredEnd{Id: f.Id, Kind: f.Kind}

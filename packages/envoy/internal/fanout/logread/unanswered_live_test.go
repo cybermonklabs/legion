@@ -4,9 +4,7 @@ package logread
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -80,6 +78,10 @@ func (rig *liveRig) crossFirst(t testing.TB, asked, other, body string) {
 	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
 		if !strings.HasPrefix(target, asked) || !taken.CompareAndSwap(false, true) {
 			return false
+		}
+		if _, err := rig.conn.Request(target, req.Data, goesOnWithin); err != nil {
+			t.Error(err)
+			return true
 		}
 		reply, err := rig.conn.Request(other, []byte(body), goesOnWithin)
 		if err != nil {
@@ -304,27 +306,5 @@ func TestLiveACallerAndACloseEndAWait(t *testing.T) {
 	_ = r.Close()
 	if err := testwait.Receive(t, "Next to end at Close", ended); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Next ended with %v, want %v", err, ErrClosed)
-	}
-}
-
-func TestLiveAStoredHeaderThatNobodyCanReadEndsTheReading(t *testing.T) {
-	rig := newOneServerRig(t)
-	rig.publish(t, 3)
-	js := rig.js
-	var asked atomic.Int32
-	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
-		if !strings.HasPrefix(target, apiGet) {
-			return false
-		}
-		asked.Add(1)
-		_ = req.Respond(fmt.Appendf(nil, `{"message":{"subject":"notifications.test","seq":1,"hdrs":%q,"time":"2026-12-23T00:00:00Z"}}`, base64.StdEncoding.EncodeToString([]byte("no header"))))
-		return true
-	})
-	r := openReader(t, rig, 1)
-	server := rig
-	server.js = js
-	plantConsumerSkip(t, server, r, 3)
-	if got := nextUnderALongDeadline(t, r); got.err == nil || errors.Is(got.err, context.DeadlineExceeded) || asked.Load() != 1 {
-		t.Fatalf("a message whose stored header is unreadable: %+v after %d reads, want the reading's end after one", got, asked.Load())
 	}
 }

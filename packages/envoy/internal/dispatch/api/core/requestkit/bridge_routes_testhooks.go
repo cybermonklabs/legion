@@ -19,8 +19,6 @@ const AsOfMemberReadsRowForTest = AsOfMemberReadsRow
 
 const AsOfMemberReadsV2RowForTest = AsOfMemberReadsV2Row
 
-const AsOfUnsetForTest = AsOfUnset
-
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
 	W        io.Writer
@@ -41,7 +39,7 @@ var LinkSuccessorForTest = LinkSuccessor
 var MaskedBoundaryForTest = maskedBoundary
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
-	return &boundaryMask{boundary: f.Boundary, w: f.W}
+	return newBoundaryMask(f.W, string(f.Boundary))
 }
 
 var PreparedKeyedRequestCloseForTest = (*PreparedKeyedRequest).Close
