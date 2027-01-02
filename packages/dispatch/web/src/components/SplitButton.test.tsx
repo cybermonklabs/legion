@@ -95,6 +95,17 @@ test("the refused action fades as the shared button does, and the chevron stays 
   }
 });
 
+test("no line of the full colour stays around a refused action: the frame has no border", () => {
+  const view = render(<SplitButton actionRefusal="Write an answer first." groups={[]} />);
+  try {
+    const frame = view.container.querySelector("[data-control='split-button']");
+    expect(frame).not.toBeNull();
+    expect([...(frame?.classList ?? [])].filter((part) => /^border\b/.test(part))).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("the chevron opens the card's other actions in their groups, each item showing its key", async () => {
   const user = userEvent.setup();

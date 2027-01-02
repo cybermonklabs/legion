@@ -5,10 +5,8 @@ import {
   menuItemRefusedText,
   menuRule,
   pageHairBorder,
-  pageInkBorder,
   pagePaneBg,
   pagePaperBg,
-  splitButtonFrame,
   splitButtonRule,
 } from "../theme/classes";
 import {
@@ -31,7 +29,6 @@ const LABEL = "More actions";
 
 const ON_PAGE = {
   fill: pageInkFill,
-  frame: pageInkBorder,
   item: `${pageInkText} not-refused:hover:bg-page-mark focus-visible:bg-page-mark refused:cursor-default refused:text-page-quiet`,
   key: `${pagePaneBg} ${pageMutedText}`,
   menu: `${pageHairBorder} ${pagePaperBg}`,
@@ -53,11 +50,11 @@ function shownKey(hotkey: string): { shifted: boolean; named: string } {
     : { shifted: false, named: hotkey };
 }
 
-const HALF = "min-h-[42px]";
+const HALF = "min-h-11";
 
 const SIZES = {
   regular: { action: `${HALF} pr-3.5 pl-4 text-sm`, chevron: `${HALF} px-2.5` },
-  small: { action: "min-h-[26px] px-2 text-xs", chevron: "min-h-[26px] px-1" },
+  small: { action: "min-h-7 px-2 text-xs", chevron: "min-h-7 px-1" },
 } as const;
 const MENU_ITEMS = "[data-ask-menu] [role=menuitem]";
 const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
@@ -127,7 +124,6 @@ export function SplitButton({
   const isRefused = actionRefusal !== null;
   const cannotPress = isBusy || isRefused || actionHeld;
   const actionReasonId = isRefused ? (actionRefusalShownBy ?? ownActionReasonId) : undefined;
-  const frameLook = tooltips ? splitButtonFrame : ON_PAGE.frame;
   const ruleLook = tooltips ? splitButtonRule : ON_PAGE.rule;
   const fill = tooltips ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg}` : ON_PAGE.fill;
   const arrow = menuOpen ? "chevron-up" : "chevron-down";
@@ -146,7 +142,7 @@ export function SplitButton({
   } satisfies ComponentProps<"button"> & { "data-ask-menu-button": "" };
   return (
     <div
-      className={`relative inline-flex shrink-0 ${look === "card" ? "rounded-md" : "rounded-lg border shadow-xs"} ${action === undefined ? "" : frameLook}`}
+      className={`relative inline-flex shrink-0 ${look === "card" ? "rounded-md" : "rounded-lg shadow-xs"}`}
       data-control={CONTROL.splitButton}
       ref={groupRef}
     >
@@ -155,8 +151,7 @@ export function SplitButton({
           <Half
             aria-describedby={actionReasonId}
             aria-disabled={cannotPress ? true : undefined}
-            // biome-ignore lint/plugin/literal-style: main's page look of this half, kept as is, with its size from SIZES; the card look is the shared dsControlBox
-            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${SIZES[size].action} rounded-l-[7px]`} font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${fill}`}
+            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${SIZES[size].action} rounded-l-lg`} font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${fill}`}
             data-ask-action=""
             onClick={(event) => {
               close();
@@ -200,8 +195,7 @@ export function SplitButton({
           className={
             look === "card"
               ? `${dsControlBox} rounded-l-none ${fill}`
-              : // biome-ignore lint/plugin/literal-style: main's page look of the chevron half, kept as is; only the size moved to SIZES
-                `${SIZES[size].chevron} flex items-center rounded-r-[7px] ${fill}`
+              : `${SIZES[size].chevron} flex items-center rounded-r-lg ${fill}`
           }
           title={tooltips ? LABEL : undefined}
           type="button"

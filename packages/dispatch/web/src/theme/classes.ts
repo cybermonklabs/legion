@@ -503,7 +503,6 @@ registerText(
   THEME_COLORS["primary-hover"]
 );
 
-export const splitButtonFrame = "border-primary";
 export const splitButtonRule = "bg-split-button-rule";
 
 export const menuItemActiveBg = "not-refused:hover:bg-surface-muted focus-visible:bg-surface-muted";

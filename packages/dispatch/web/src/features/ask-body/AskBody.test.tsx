@@ -638,7 +638,7 @@ test("the outline frame draws the question as plain rows: no header, quiet optio
     expect(body.querySelector("[data-ask-header]")).toBe(null);
     expect(ship.className).toContain("size-3");
     expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(false);
-    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[26px]");
+    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-7");
   } finally {
     outline.unmount();
   }
@@ -649,7 +649,7 @@ test("the outline frame draws the question as plain rows: no header, quiet optio
     expect(body.querySelector("[data-ask-header]")).not.toBe(null);
     expect(ship.className).toContain("size-4");
     expect(body.querySelector("[data-ask-answer]")?.hasAttribute("data-design-focus")).toBe(true);
-    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-[42px]");
+    expect(body.querySelector("[data-ask-action]")?.className).toContain("min-h-11");
   } finally {
     block.unmount();
   }
