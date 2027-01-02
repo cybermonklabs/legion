@@ -108,6 +108,33 @@ func (c *lookedContext) Err() error {
 	return err
 }
 
+func TestARequestOnItsOwnReplyEndsWithItsConnectionsClose(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	service, conn := testnats.Connect(t, url), testnats.Connect(t, url)
+	t.Cleanup(service.Close)
+	t.Cleanup(conn.Close)
+	asked, err := service.SubscribeSync(ownReplySubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := askOnce(t.Context(), conn, TransferReplyPrefix, &nats.Msg{Subject: ownReplySubject})
+		ended <- err
+	}()
+	if _, err := asked.NextMsgWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if err := testwait.Receive(t, "the end of a request whose connection closed", ended); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Fatalf("the request whose connection closed = %v, want nats.ErrConnectionClosed", err)
+	}
+}
+
 // nats.go holds its connection lock through a reconnect's handshake, and a client holds its own while it waits for that
 // one.
 func TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld(t *testing.T) {
