@@ -21,7 +21,7 @@ func TestAnUploadedParagraphIsUnchangedWhereItHoldsWhatTheLiveOneReadsAs(t *test
 	address := "https://example.com/a"
 	link := pmdoc.Mark{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some(address)}}}
 	underscored := pmdoc.Mark{Type: "strong", Attrs: pmdoc.MarkAttrs{Core: pmdoc.StrongAttrs{Marker: pmdoc.Some("_")}}}
-	comment := pmdoc.Mark{Type: "comment", Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c1")}}}
+	comment := pmdoc.Mark{Type: "proofComment", Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c1")}}}
 	for _, test := range []struct {
 		name      string
 		live      *pmdoc.Node

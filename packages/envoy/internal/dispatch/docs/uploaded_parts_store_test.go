@@ -22,6 +22,7 @@ type uploadRig struct {
 	service   *Service
 	database  *store.Store
 	seeded    *pmdoc.Node
+	comments  []string
 	documents int
 }
 
@@ -39,6 +40,7 @@ func (r *uploadRig) stored(t *testing.T, markdown string, open bool) (artifactID
 	artifactID = createIssueDocument(t, r.database, r.documents, markdown)
 	seedServiceText(t, r.service, artifactID, markdown)
 	r.seeded = liveTree(t, r.service, artifactID)
+	r.comments = r.commented(t, artifactID)
 	settleCurrentGeneration(t, r.service, artifactID)
 	if !open {
 		closeDocumentRoom(t, r.service, artifactID)
@@ -46,11 +48,33 @@ func (r *uploadRig) stored(t *testing.T, markdown string, open bool) (artifactID
 	return artifactID
 }
 
+func (r *uploadRig) commented(t *testing.T, artifactID string) (comments []string) {
+	t.Helper()
+	var texts []string
+	for _, block := range everyTextblock(r.seeded) {
+		if pmdoc.MarkAllowedInTextblock(string(MarkComment), block.Node.Type) {
+			texts = append(texts, pmdoc.QuotableText(block.Node))
+		}
+	}
+	every := strings.Join(texts, "\n")
+	for index, text := range texts {
+		words := strings.Fields(text)
+		quote := strings.Join(words[:min(len(words), 2)], " ")
+		if quote != "" && strings.Count(every, quote) == 1 {
+			comments = append(comments, insertAnchoredCommentWithID(t, r.service, artifactID, uploadCommentID(1000*r.documents+index), quote))
+		}
+	}
+	return comments
+}
+
 func (r *uploadRig) upload(t *testing.T, stored, upload string, open bool, codec doctext.Codec) string {
 	t.Helper()
 	artifactID := r.stored(t, stored, open)
 	names := &uploadedBlocks{pairs: []string{"state:1}", "state:0}"}}
 	names.add(r.seeded)
+	for index, comment := range r.comments {
+		names.pairs = append(names.pairs, comment, fmt.Sprintf("comment-%d", index))
+	}
 	r.service.codec = codec
 	precondition, err := replacementPrecondition(t.Context(), r.service, artifactID)
 	if err != nil {
@@ -73,6 +97,7 @@ func (r *uploadRig) upload(t *testing.T, stored, upload string, open bool, codec
 	writeTree(&out, live, "stored ")
 	for _, read := range []string{
 		`select coalesce(jsonb_agg(to_jsonb(v) - '{id,artifact_id,created_at}'::text[] || jsonb_build_object('doc_update_row', v.doc_update_row is not null) order by v.number), '[]')::text from artifact_versions v where artifact_id = $1`,
+		`select coalesce(jsonb_agg(c.anchor - 'artifact_id' order by c.id), '[]')::text from comments c where c.anchor->>'artifact_id' = $1`,
 		`select coalesce(jsonb_agg(to_jsonb(k) - '{artifact_id,text_sha256}'::text[]), '[]')::text from document_version_totals k where artifact_id = $1`,
 		`select coalesce(jsonb_agg(to_jsonb(n) - '{artifact_id,due_at}'::text[]), '[]')::text from document_edit_notices n where artifact_id = $1`,
 	} {
