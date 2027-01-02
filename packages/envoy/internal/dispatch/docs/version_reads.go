@@ -235,18 +235,25 @@ func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID, markdown 
 	return !latest.holds(markdown), nil
 }
 
+const editedSinceNewestSQL = `exists (
+	select 1 from doc_updates edit
+	where edit.artifact_id = v.artifact_id and edit.content_changed and edit.version > v.doc_update_version)`
+
+func (s *Service) hasUnstoredEdits(artifactID string) bool {
+	live := s.srv.GetDoc(artifactID)
+	return live != nil && len(s.unstoredSnapshot(artifactID, live)) > 0
+}
+
 func (s *Service) editedSinceVersion(ctx context.Context, artifactID string) (bool, error) {
-	if live := s.srv.GetDoc(artifactID); live != nil && len(s.unstoredSnapshot(artifactID, live)) > 0 {
+	if s.hasUnstoredEdits(artifactID) {
 		return true, nil
 	}
 	var changed bool
 	if err := s.store.Pool.QueryRow(ctx, `
-		select exists(
-			select 1 from doc_updates
-			where artifact_id = $1 and content_changed and version > (
-				select doc_update_version from artifact_versions where artifact_id = $1 order by number desc limit 1
-			)
-		)
+		select coalesce((
+			select `+editedSinceNewestSQL+`
+			from artifact_versions v where v.artifact_id = $1 order by v.number desc limit 1
+		), false)
 	`, artifactID).Scan(&changed); err != nil {
 		return false, fmt.Errorf("check content updates since the latest version: %w", err)
 	}
