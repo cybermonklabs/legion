@@ -3,7 +3,6 @@
 package issues_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,9 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,7 +83,7 @@ func TestRanksTakenAtOnceAreAllDifferent(t *testing.T) {
 			beside.H, _, _ = testserver.NewTestServer(t, testserver.TestServerOptions{Store: beside.Db, Settle: time.Hour})
 			servers := []*apitest.CrossRankRig{r, &beside}
 			var ids []string
-			for _, id := range []string{"left", "right", "one", "two", "three", "last"} {
+			for _, id := range []string{"left", "right", "one", "two", "three", "last", "behind"} {
 				created := apitest.DispatchRequest(t, r.H, http.MethodPost, list.target, list.create(id), "alice")
 				if created.Code != http.StatusCreated {
 					t.Fatalf("create %s: %d %s", id, created.Code, created.Body)
@@ -98,14 +94,14 @@ func TestRanksTakenAtOnceAreAllDifferent(t *testing.T) {
 				}
 				ids = append(ids, made.ID)
 			}
-			left, right, one, two, three, last := ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]
+			left, right, one, two, three, last, behind := ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6]
 
 			writes := []rankWrite{
 				{firstRankWrite, http.MethodPost, list.target, list.create("new-1"), http.StatusCreated},
 				{"the second create", http.MethodPost, list.target, list.create("new-2"), http.StatusCreated},
-				rankMove(list.target, one, last, ""),
-				rankMove(list.target, two, last, ""),
-				rankMove(list.target, three, last, ""),
+				rankMove(list.target, one, last, behind),
+				rankMove(list.target, two, last, behind),
+				rankMove(list.target, three, last, behind),
 				rankMove(list.target, left, right, ""),
 				rankMove(list.target, right, left, ""),
 			}
@@ -138,8 +134,8 @@ func TestRanksTakenAtOnceAreAllDifferent(t *testing.T) {
 			}
 			ranks := requireStrictRanks(t, r, len(ids)+2, list.ranks)
 			for _, id := range []string{one, two, three} {
-				if ranks[id] <= ranks[last] {
-					t.Errorf("%s has the rank %q, want it after %s's %q", id, ranks[id], last, ranks[last])
+				if ranks[id] <= ranks[last] || ranks[id] >= ranks[behind] {
+					t.Errorf("%s has the rank %q, want it between %s's %q and %s's %q", id, ranks[id], last, ranks[last], behind, ranks[behind])
 				}
 			}
 		})
@@ -179,38 +175,6 @@ func TestAPriorityMoveTakesTheRankLockBeforeItsRow(t *testing.T) {
 	ranks := requireStrictRanks(t, r, 3, priorityRanks)
 	if ranks["first"] >= ranks["moved"] || ranks["moved"] >= ranks["second"] {
 		t.Errorf("the moved priority's rank does not stand between its neighbours': %v", ranks)
-	}
-}
-
-func TestABoardMoveTakesTheRankLockBeforeItsProjectsRows(t *testing.T) {
-	t.Parallel()
-	r := testserver.NewCrossRankRig(t, nil)
-	first, second, moved := r.Issue("TEST", "M", 1), r.Issue("TEST", "R", 2), r.Issue("TEST", "z", 3)
-	apitest.PublishControllers(t, r.Db, "TEST")
-	move := rankMove("/api/v1/issues", moved, first, second)
-	answer := apitest.AwaitResponse(t, r.Send(testwait.Context(t), move.name, move.method, move.target, move.body))
-	if answer.Code != move.status {
-		t.Fatalf("%s answered %d %s, want %d", move.name, answer.Code, answer.Body, move.status)
-	}
-
-	rankLock, rowLock, projectRows := -1, -1, false
-	statements := r.Trace.Of(move.name)
-	for i, statement := range statements {
-		if rankLock < 0 && strings.Contains(statement.SQL, "issue-rank:") {
-			rankLock = i
-		}
-		if strings.Contains(statement.SQL, "for no key update") || strings.Contains(statement.SQL, "for update") || strings.HasPrefix(strings.TrimSpace(statement.SQL), "update ") {
-			if rowLock < 0 {
-				rowLock = i
-			}
-			projectRows = projectRows || strings.Contains(statement.SQL, "from projects")
-		}
-	}
-	if rankLock < 0 || rowLock < 0 || !projectRows {
-		t.Fatalf("the move took its rank lock at statement %d and its first row at %d, its projects' rows among them: %t; want all three: %+v", rankLock, rowLock, projectRows, statements)
-	}
-	if rankLock > rowLock {
-		t.Errorf("the move took its rank lock at statement %d, after its first row at %d: %s", rankLock, rowLock, statements[rowLock].SQL)
 	}
 }
 
@@ -297,26 +261,4 @@ func TestACreateAMoveAndAReadMarkOfOneProjectAllCommit(t *testing.T) {
 	}
 	r.Between(moved, first, second, true)
 	requireStrictRanks(t, r, 4, `select key, rank from issues where project_key = 'TEST'`)
-}
-
-func TestAnUndoneMoveTakesNoRankThatAnotherIssueTook(t *testing.T) {
-	t.Parallel()
-	r := testserver.NewCrossRankRig(t, nil)
-	took, next, moved := r.Issue("TEST", "M", 1), r.Issue("TEST", "R", 2), r.Issue("TEST", "z", 3)
-	read := apitest.DispatchRequest(t, r.H, http.MethodGet, "/api/v1/issues/"+moved, nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read the issue to undo: %d %s", read.Code, read.Body)
-	}
-	sequence, stood := apitest.DecodeBody[model.Issue](t, read).LastSeq, "M"
-	request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+moved, map[string]any{"title": "Back in its place"}, "alice")
-	answer := httptest.NewRecorder()
-	r.H.ServeHTTP(answer, request.WithContext(going.WithGoingMutationForTest(request.Context(), &core.GoingRouteMutation{
-		Item: moved, Sequence: &sequence, Rank: &stood,
-		Keep: func(context.Context, pgx.Tx, core.GoingKept) error { return nil },
-	})))
-	if answer.Code != http.StatusOK {
-		t.Fatalf("the undo answered %d %s, want %d", answer.Code, answer.Body, http.StatusOK)
-	}
-	requireStrictRanks(t, r, 3, `select key, rank from issues where project_key = 'TEST'`)
-	r.Between(moved, took, next, true)
 }

@@ -31,7 +31,6 @@ A try never waits, so it adds no edge into what it took.
 A create and a board move only try the `issue-rank` key of each of their projects, after their last owner lock (`boardrank.Lock`).
 When another write holds such a key, they give every lock back, wait for the keys alone, keep them, and then only try their other locks.
 So they never wait for the key while they hold an owner lock, nor for an owner lock while they hold the key.
-They take it before the first row that they lock, the rows of the projects whose feeds they number among them.
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.

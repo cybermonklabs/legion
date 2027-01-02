@@ -61,19 +61,6 @@ func placeRun(ctx context.Context, tx pgx.Tx, self string, plan Plan) (Placed, e
 	return placed, nil
 }
 
-// Restore is the rank that puts the issue self of project back where rank stood: rank itself, or where
-// another issue of the project took that rank since, the place right after that issue.
-func Restore(ctx context.Context, tx pgx.Tx, project, self, stood string) (string, error) {
-	var taken bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where project_key = $1 and key <> $2 and rank = $3)`, project, self, stood).Scan(&taken); err != nil {
-		return "", fmt.Errorf("read whether another issue of project %s has the rank %q: %w", project, stood, err)
-	}
-	if !taken {
-		return stood, nil
-	}
-	return rank.Place(ctx, boardRanks{q: tx, self: self, project: project}, stood, "")
-}
-
 func WriteRun(ctx context.Context, tx pgx.Tx, rewritten []Position) error {
 	if len(rewritten) == 0 {
 		return nil

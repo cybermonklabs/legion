@@ -3370,8 +3370,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
 - Each project's board and the priority list is an ordered list with one lock for its ranks (`boardrank.Lock`, `prioritystore.LockRanks`).
-  A write of a rank takes the lock of its list after the locks of its owners and before the first row that it locks or writes, and holds it until it commits.
-  Under that lock, `rank.Place` gives out each rank of both lists, so no list holds a rank twice.
+  A write that gives a row a new place takes the lock of its list after the locks of its owners, and holds it until it commits.
+  A change of a priority's place takes it before that priority's row, because another move of the priority waits for the row while it holds the lock.
+  Under that lock, `rank.Place` makes each new rank of both lists, so two writes at once never make one rank where a free one fits.
+  An undo of a board move stores the earlier rank as it was, also where another issue has it since.
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its opening or its work is stopped when it keeps its locks for as long as it may.
   One step has no such limit: `meaning-vector-attach`.

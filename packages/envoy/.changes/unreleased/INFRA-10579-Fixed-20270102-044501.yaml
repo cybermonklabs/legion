@@ -1,8 +1,7 @@
 kind: Fixed
 body: |-
   A change of a priority's title and place no longer fails with a database deadlock beside a move of
-  the same priority. Undoing a move of an issue no longer gives two issues one rank where another
-  issue took the old place since: the issue then goes right after that one.
+  the same priority.
 time: 2027-01-02T04:45:01Z
 custom:
   Issue: INFRA-10579

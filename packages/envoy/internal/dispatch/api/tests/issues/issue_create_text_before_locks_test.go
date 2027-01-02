@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,10 +27,17 @@ const heldSpec = "# The held text\n\nIt is long to read.\n"
 
 type heldPreparation struct {
 	docs.API
+	prepared        func(markdown string)
 	reached, resume chan struct{}
 }
 
+func (held heldPreparation) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (docs.Stored, error) {
+	held.prepared(markdown)
+	return held.API.SeedText(ctx, artifactID, markdown, actor)
+}
+
 func (held heldPreparation) PrepareSeed(ctx context.Context, markdown string) (docs.PreparedSeed, error) {
+	held.prepared(markdown)
 	prepared, err := held.API.PrepareSeed(ctx, markdown)
 	if markdown == heldSpec {
 		held.reached <- struct{}{}
@@ -37,9 +46,9 @@ func (held heldPreparation) PrepareSeed(ctx context.Context, markdown string) (d
 	return prepared, err
 }
 
-func holdPreparation(t *testing.T, deps *core.Deps) (reached <-chan struct{}, resume func()) {
+func holdPreparation(t *testing.T, deps *core.Deps, prepared func(markdown string)) (reached <-chan struct{}, resume func()) {
 	t.Helper()
-	held := heldPreparation{API: deps.Docs, reached: make(chan struct{}, 1), resume: make(chan struct{})}
+	held := heldPreparation{API: deps.Docs, prepared: prepared, reached: make(chan struct{}, 1), resume: make(chan struct{})}
 	deps.Docs = held
 	resume = sync.OnceFunc(func() { close(held.resume) })
 	t.Cleanup(resume)
@@ -52,7 +61,9 @@ func TestANewIssueWaitsForNoOtherNewIssuesText(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "TEAM")
 	parent := apitest.CreatedIssue(t, "create the parent", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "TEAM", "title": "The parent"}, "alice"))
-	reached, resume := holdPreparation(t, api.ServerDepsForTest(served))
+	const quickSpec = "A short text.\n"
+	preparations := make(chan string, 8)
+	reached, resume := holdPreparation(t, api.ServerDepsForTest(served), func(markdown string) { preparations <- markdown })
 	create := func(title, spec string) <-chan *httptest.ResponseRecorder {
 		return apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": "TEAM", "title": title, "spec": spec, "parent": parent.Key, "force": true,
@@ -61,7 +72,7 @@ func TestANewIssueWaitsForNoOtherNewIssuesText(t *testing.T) {
 
 	slow := create("The issue with a long text", heldSpec)
 	testwait.Receive(t, "the first create to work on its text", reached)
-	quick := apitest.CreatedIssue(t, "create an issue while the first create works on its text", apitest.AwaitResponse(t, create("The other issue", "A short text.\n")))
+	quick := apitest.CreatedIssue(t, "create an issue while the first create works on its text", apitest.AwaitResponse(t, create("The other issue", quickSpec)))
 	resume()
 	held := apitest.CreatedIssue(t, "the create that worked on its text", apitest.AwaitResponse(t, slow))
 	if quick.Number != parent.Number+1 || held.Number != quick.Number+1 {
@@ -69,6 +80,14 @@ func TestANewIssueWaitsForNoOtherNewIssuesText(t *testing.T) {
 	}
 	if quick.Rank >= held.Rank {
 		t.Errorf("%s has rank %q and %s, stored after it, rank %q, want it at the end of the board", quick.Key, quick.Rank, held.Key, held.Rank)
+	}
+	close(preparations)
+	prepared := map[string]int{}
+	for markdown := range preparations {
+		prepared[markdown]++
+	}
+	if want := map[string]int{heldSpec: 1, quickSpec: 1}; !maps.Equal(prepared, want) {
+		t.Errorf("the creates prepared their texts %v times, want each once: %v", prepared, want)
 	}
 }
 
@@ -110,7 +129,7 @@ func TestACreateOfAP0IssueReadsTheProjectsControllerAgainAfterItsText(t *testing
 				fields = map[string]any{"spec": heldSpec, "parent": rig.Issue(t, project, "The parent", map[string]any{"priority": 0}).Key}
 			}
 			before := apitest.CountRows(t, rig.Database, `select count(*) from issues`)
-			reached, resume := holdPreparation(t, api.ServerDepsForTest(rig.Served))
+			reached, resume := holdPreparation(t, api.ServerDepsForTest(rig.Served), func(string) {})
 
 			request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/issues", controller, apitest.ControllerIssueBody(project, "A P0 issue", fields))
 			answered := make(chan *httptest.ResponseRecorder, 1)
@@ -143,7 +162,7 @@ func TestACreateUnderAP0IssueReadsTheProjectsProvenSessionsAgainAfterItsText(t *
 		}()
 		return answered
 	}
-	reached, resume := holdPreparation(t, api.ServerDepsForTest(rig.Served))
+	reached, resume := holdPreparation(t, api.ServerDepsForTest(rig.Served), func(string) {})
 	apitest.CreatedIssue(t, "create a child as the architect, on a claim", apitest.AwaitResponse(t, create("The first child", "A short text.\n")))
 
 	held := create("The second child", heldSpec)
