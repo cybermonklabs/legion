@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "agent_reply": {
+      "$ref": "#/components/schemas/MyReplyReply",
+      "description": "The newest readable, undeleted write by an agent session in the thread. Its kind is reply for a comment or message and ask for a question. Absent where the thread has no such write."
+    },
     "anchor": {
       "$ref": "#/components/schemas/Anchor"
     },
@@ -19,7 +23,7 @@
       "type": "string"
     },
     "check_in": {
-      "$ref": "#/components/schemas/CheckInRowMark",
+      "$ref": "#/components/schemas/CheckInRowMarkV2",
       "description": "The thread's check-in that is not removed, judged as GET /api/v2/issues/{key}?include=check_in judges it. Absent where the thread has none."
     },
     "deleted_at": {

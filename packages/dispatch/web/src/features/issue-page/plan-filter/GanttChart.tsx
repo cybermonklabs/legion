@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   type ReactNode,
   useCallback,
   useEffect,
@@ -10,6 +11,7 @@ import {
 
 import {
   pageFocusedRow,
+  pageFocusedRowName,
   pageGanttLink,
   pageGanttLinkFocused,
   pageGanttPlanned,
@@ -18,16 +20,24 @@ import {
   pageTimelineLate,
 } from "../../../theme/classes";
 import { pageInkText, pageLineBorder, pageQuietText } from "../../../theme/shell-classes";
-import { useReleaseFocus } from "../IssueTree";
-import { useRowOnScreen } from "../NodeRow";
-import { type OneLineBox, useOneLineBox } from "../one-line";
-import { pageChrome } from "../page-structure";
-import { CONTROL_LABELS } from "../page-words";
-import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks } from "./GanttTimeMarks";
+import { type OneLineBox, useOneLineBox } from "../one-line-box";
+import { pageChrome } from "../page-marks";
+import { useReleaseFocus } from "../release-focus";
+import { useRowOnScreen } from "../row-on-screen";
+import { AxisGrid, AxisHead, iso, PaneAxisHead, spanStyle, TimeMarks } from "./GanttTimeMarks";
 import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
+import { paneTicks } from "./gantt-lanes";
 import type { GanttArrow, GanttBars, GanttLayout } from "./gantt-rows";
-import { axisOf, type GanttAxis, type GanttTick, type WallClock, wallClock } from "./gantt-time";
+import {
+  axisOf,
+  type GanttAxis,
+  type GanttTick,
+  HOUR,
+  type WallClock,
+  wallClock,
+} from "./gantt-time";
 import type { GanttRow } from "./plan-order";
+import { PLAN_WORDS, TREE_LABEL } from "./plan-words";
 
 /**
  * The Gantt chart draws rows of its own type (`GanttRow`) on one time axis, as its caller lays
@@ -103,16 +113,22 @@ export function axisFor(
   axis: GanttAxis,
   { rem, width, widthOf }: OneLineBox,
   wordsOf: (tick: GanttTick) => string,
-  clock: WallClock
+  clock: WallClock,
+  pane = false
 ): GanttAxis {
   const { from, to } = axis;
-  return axisOf(
-    from,
-    to,
-    axisTicksFor(width, rem),
-    clock,
-    (tick) => ((widthOf(wordsOf(tick), 0.75) + rem / 4) / width) * (to - from)
-  );
+  const room = (tick: GanttTick) =>
+    ((widthOf(wordsOf(tick), 0.75) + rem / 4) / width) * (to - from);
+  // A pane's axis scrolls, so its ticks keep their spacing however long it is: at most one for
+  // each 2.5 rem and one for each day start on it, so a day of `PANE_DAY_LEAST` pixels has its tick
+  // where its words fit.
+  const most = pane
+    ? Math.min(Math.floor(width / (2.5 * rem)), Math.ceil((to - from) / DAY_MS) + 1)
+    : axisTicksFor(width, rem);
+  const laid = axisOf(from, to, most, clock, room);
+  // A tick's words end at its line, so a tick nearer the axis's start than its words are wide would
+  // have them cut at the chart's edge: it is left out.
+  return { ...laid, ticks: laid.ticks.filter((tick) => tick.at - from >= room(tick)) };
 }
 
 export type GanttPart =
@@ -132,6 +148,10 @@ export interface GanttChartProps {
   readonly heading: string;
   /** Whether the page takes Escape from a row before the chart is left. */
   readonly holdsEscape: boolean;
+  /** Whether the chart stands in a pane about 600 px wide, not across the page: each row is one
+   *  line, its name in a column a third of the pane wide that stays in place while the time
+   *  scrolls sideways under the head row's axis (`view`). */
+  readonly compact?: boolean | undefined;
   /** The row the address names while it is the chart's to put the focus on. */
   readonly land: string | undefined;
   /** The row whose details are open: its label is drawn whole, every other row's in two lines. */
@@ -151,6 +171,9 @@ export interface GanttChartProps {
   readonly nowWords?: string | undefined;
   /** The row the address names. */
   readonly reveal: string | undefined;
+  /** In a pane, how much of the axis's time the pane shows at once, in ms: a longer axis scrolls
+   *  sideways, and the chart opens with now a quarter of the way into the time shown. */
+  readonly view?: number | undefined;
   /** The marks a row's element spreads, by its key. */
   readonly rowMarks: (key: string) => Readonly<Record<string, string>>;
   /** Rows over the others, which no key reaches: each one's words and its track's own shapes. */
@@ -167,6 +190,38 @@ export interface GanttChartProps {
  *  `(max-width: 760px)` does (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`). */
 const CHART_COLUMNS =
   "grid min-w-0 grid-cols-[330px_minmax(0,1fr)] max-[1241px]:grid-cols-[260px_minmax(0,1fr)]";
+
+/** The chart's parts in a pane (`compact`), at every width. Each row is one line of two columns
+ *  (`--plan-cols`): its name, which stays at the pane's left while the time scrolls, and its
+ *  track. A row is 26 px tall, and 44 px at 760 px and below, where a finger presses it. */
+const PANE = {
+  /** The box that scrolls the time sideways. It takes no height of its own, so a wheel turned up
+   *  or down scrolls the pane around it. */
+  scroll: "overflow-x-auto overflow-y-hidden overscroll-x-contain",
+  columns: "grid min-w-0 grid-cols-(--plan-cols)",
+  row: "cursor-pointer border-t outline-none",
+  /** The name's cell: opaque, over the tracks that scroll under it. */
+  name: "sticky left-0 z-(--layer-rail-overlap) flex min-w-0 items-center py-1 pr-2",
+  track: "relative isolate min-h-[26px] min-w-0 max-[761px]:min-h-11",
+  /** The box the row's shapes are clipped to, around its bars: a page row draws them 14 px down
+   *  (3 px at 760 px and below), so the drawing starts 11 px above the box, and the box stands
+   *  where the bars come to the row's middle. */
+  clip: "absolute inset-x-0 top-[5px] h-[15px] overflow-clip max-[761px]:top-[13px] max-[761px]:h-5",
+  drawing: "absolute inset-x-0 -top-[11px] bottom-0 max-[761px]:top-0",
+  /** The row's facts: the caller places them on the track, after its bar's end. */
+  facts: "pointer-events-none absolute inset-0 text-xs",
+  /** The open row's details, under its line, as wide as the pane whatever the time's scroll. */
+  details: "sticky left-0 w-(--plan-view) max-w-full min-w-0 pr-2 pb-2 text-xs",
+} as const;
+
+/** Where the time shown opens in a pane: now this share of the way into it. */
+export const PANE_NOW_AT = 0.25;
+
+const DAY_MS = 24 * HOUR;
+
+/** The narrowest a day is drawn in a pane's chart, in pixels, on a phone too: the time it cannot
+ *  show at once scrolls in from the side. */
+export const PANE_DAY_LEAST = 48;
 
 const CAP = `text-xs font-semibold ${pageQuietText}`;
 
@@ -236,6 +291,7 @@ function pressesRow(target: EventTarget | null, before: string | undefined): boo
 
 export function GanttChart({
   children: draw,
+  compact = false,
   heading,
   holdsEscape,
   land,
@@ -251,9 +307,12 @@ export function GanttChart({
   rowMarks,
   strips = [],
   timeZone,
+  view,
 }: GanttChartProps): ReactNode {
   const chart = useRef<HTMLDivElement | null>(null);
   const axisColumn = useRef<HTMLDivElement | null>(null);
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const pane = usePaneColumns(scroller, compact, layout.axis, view);
   const places = useMemo(
     () =>
       layout.rows.map((line): DrawnPlace => ({ key: line.row.key, line, stands: line.row.key })),
@@ -349,7 +408,8 @@ export function GanttChart({
 
   useGanttKeys({ chart, holdsEscape, onEnterRow, places });
 
-  const { due, finish, now } = layout;
+  const { checked, due, finish, now } = layout;
+  const headLines = (finish === undefined ? 0 : 1) + (checked === undefined ? 0 : 1);
   const date = useMemo(
     () => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone }),
     [timeZone]
@@ -367,39 +427,94 @@ export function GanttChart({
   const box = useOneLineBox(axisColumn);
   const axis = useMemo(
     () =>
-      box === undefined ? layout.axis : axisFor(layout.axis, box, wordsOf, wallClock(timeZone)),
-    [box, layout.axis, timeZone, wordsOf]
+      box === undefined
+        ? layout.axis
+        : axisFor(layout.axis, box, wordsOf, wallClock(timeZone), compact),
+    [box, compact, layout.axis, timeZone, wordsOf]
   );
   const active = pointed ?? focused;
-  return (
-    <div
-      className={`relative min-w-0 rounded-lg border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
-      data-plan-chart=""
-      ref={chart}
-    >
+  // In a pane the due mark's words stand only once the issue is late; the ticks leave room for
+  // them and for "Now".
+  const dueLate = due !== undefined && (now >= due || finish?.late === true);
+  const ticks = useMemo(
+    () =>
+      compact && box !== undefined
+        ? paneTicks(axis, box, wordsOf, [
+            [now, nowWords ?? PLAN_WORDS.now],
+            ...(due === undefined || !dueLate
+              ? []
+              : [[due, `${PLAN_WORDS.due} ${dueDate}`] as const]),
+          ])
+        : axis.ticks,
+    [axis, box, compact, due, dueDate, dueLate, now, nowWords, wordsOf]
+  );
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!compact || element === null || pane.placed.current || pane.time === undefined) return;
+    if (box === undefined) return;
+    pane.placed.current = true;
+    const { shown, width } = pane.time;
+    const span = layout.axis.to - layout.axis.from;
+    const place = (at: number) => (span <= 0 ? 0 : ((at - layout.axis.from) / span) * width);
+    // The words of a passed due day end at its line, left of "Now": the first place keeps them in
+    // view even where that puts now a little right of its quarter.
+    const dueWords =
+      due === undefined || !dueLate || due >= now || dueDate === undefined
+        ? undefined
+        : box.widthOf(`${PLAN_WORDS.due} ${dueDate}`, 0.75, 600) + box.rem / 4;
+    element.scrollLeft = paneFirstScroll(
+      place(now),
+      shown,
+      due === undefined || dueWords === undefined ? undefined : { at: place(due), words: dueWords }
+    );
+  }, [box, compact, due, dueDate, dueLate, layout.axis, now, pane]);
+  const body = (
+    <>
       {/* The head row's columns are the rows' heading and the axis: the axis is drawn in a cell
           of its own, as tall as the row, which holds it as a row's track holds its own, so every
-          line of the axis stands inside the time's column. */}
-      <div
-        className={`${CHART_COLUMNS} ${finish === undefined ? "min-h-14" : "min-h-[4.75rem]"} items-center max-[761px]:hidden`}
-        data-plan-head=""
-      >
-        <span className={`px-3 ${CAP}`} {...pageChrome}>
-          {heading}
-        </span>
-        <div className="relative min-w-0 self-stretch" ref={axisColumn}>
-          <AxisHead
-            axis={axis}
-            due={due}
-            dueDate={dueDate}
-            finish={finish}
-            now={now}
-            nowWords={nowWords}
-            onShowAll={onShowAll}
-            wordsOf={wordsOf}
-          />
+          line of the axis stands inside the time's column. In a pane (`compact`) the heading's
+          cell is empty and stays in place, and the axis is one line of days and "Now". */}
+      {compact ? (
+        <div className={`${PANE.columns} min-h-6`} data-plan-head="">
+          <span aria-hidden="true" className={`${PANE.name} ${pagePaperBg}`} />
+          <div className="relative min-w-0 text-xs" ref={axisColumn}>
+            <PaneAxisHead
+              axis={axis}
+              checked={checked}
+              due={due}
+              dueDate={dueDate}
+              dueLate={dueLate}
+              finish={finish}
+              now={now}
+              nowWords={nowWords}
+              ticks={ticks}
+              wordsOf={wordsOf}
+            />
+          </div>
         </div>
-      </div>
+      ) : (
+        <div
+          className={`${CHART_COLUMNS} ${headLines === 0 ? "min-h-14" : headLines === 1 ? "min-h-[4.75rem]" : "min-h-[6rem]"} items-center max-[761px]:hidden`}
+          data-plan-head=""
+        >
+          <span className={`px-3 ${CAP}`} {...pageChrome}>
+            {heading}
+          </span>
+          <div className="relative min-w-0 self-stretch" ref={axisColumn}>
+            <AxisHead
+              axis={axis}
+              checked={checked}
+              due={due}
+              dueDate={dueDate}
+              finish={finish}
+              now={now}
+              nowWords={nowWords}
+              onShowAll={onShowAll}
+              wordsOf={wordsOf}
+            />
+          </div>
+        </div>
+      )}
       {strips.map((strip, index) => (
         <div
           className={`${CHART_COLUMNS} items-stretch border-t max-[761px]:flex max-[761px]:flex-col max-[761px]:items-stretch max-[761px]:border-0 ${pageLineBorder}`}
@@ -415,6 +530,8 @@ export function GanttChart({
             <TimeMarks
               axis={axis}
               band={index === 0}
+              checked={checked}
+              checkedBand={false}
               due={due}
               dueDate={dueDate}
               finish={finish}
@@ -423,11 +540,14 @@ export function GanttChart({
           </div>
         </div>
       ))}
-      <div aria-label={CONTROL_LABELS.tree} className="min-w-0" onBlur={blur} role="tree">
+      <div aria-label={TREE_LABEL} className="min-w-0" onBlur={blur} role="tree">
         {places.map((place, index) => (
           <BarRow
             axis={axis}
-            band={strips.length === 0 && index === 0}
+            band={!compact && strips.length === 0 && index === 0}
+            checked={checked}
+            checkedBand={!compact && index === 0}
+            compact={compact}
             bars={place.line}
             due={due}
             dueDate={dueDate}
@@ -473,8 +593,96 @@ export function GanttChart({
           );
         })}
       </svg>
+    </>
+  );
+  return compact ? (
+    <div className={`relative min-w-0 ${pagePaperBg}`} data-plan-chart="" data-plan-compact="">
+      <div className={PANE.scroll} data-plan-scroll="" ref={scroller}>
+        <div className="relative" ref={chart} style={pane.style}>
+          {body}
+        </div>
+      </div>
+    </div>
+  ) : (
+    <div
+      className={`relative min-w-0 rounded-lg border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
+      data-plan-chart=""
+      ref={chart}
+    >
+      {body}
     </div>
   );
+}
+
+/** The width in pixels of a pane's time column `shown` pixels wide on screen, for an axis of
+ *  `span` ms of which the pane would show `view` at once: never narrower than the column, and
+ *  never less than `PANE_DAY_LEAST` pixels a day, so a far finish scrolls in rather than
+ *  squeezing the bars near now. */
+export function paneTimeWidth(shown: number, span: number, view: number | undefined): number {
+  const scale =
+    view === undefined || view <= 0 ? 0 : Math.max(shown / view, PANE_DAY_LEAST / DAY_MS);
+  return Math.max(shown, Math.round(span * scale));
+}
+
+/** Where a pane's time first scrolls to, in pixels: now (`nowAt`) a quarter of the `shown`
+ *  column in, or further left where the words of a passed due day, which end at its line
+ *  (`due.at`), would start before the column. */
+export function paneFirstScroll(
+  nowAt: number,
+  shown: number,
+  due: { readonly at: number; readonly words: number } | undefined
+): number {
+  const dueRoom = due === undefined ? Number.POSITIVE_INFINITY : due.at - due.words;
+  return Math.max(0, Math.min(nowAt - PANE_NOW_AT * shown, dueRoom));
+}
+
+/** The columns of a chart in a pane, from the width of its scroll box: the names take a third of
+ *  it, and the time the rest, or as much more as the axis holds past the time the pane shows at
+ *  once (`view`). Until the box has a width, the columns share it by CSS alone. `placed` holds
+ *  whether the time has been scrolled to now, which it is once. */
+interface PaneColumns {
+  readonly placed: { current: boolean };
+  readonly style: CSSProperties;
+  readonly time: { readonly shown: number; readonly width: number } | undefined;
+}
+
+function usePaneColumns(
+  scroller: { readonly current: HTMLDivElement | null },
+  compact: boolean,
+  axis: GanttAxis,
+  view: number | undefined
+): PaneColumns {
+  const [width, setWidth] = useState<number | undefined>(undefined);
+  const placed = useRef(false);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!compact || element === null) return;
+    const measure = () => setWidth(element.clientWidth || undefined);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(measure);
+    seen.observe(element);
+    return () => seen.disconnect();
+  }, [compact, scroller]);
+  return useMemo((): PaneColumns => {
+    if (width === undefined) {
+      const style: CSSProperties & Record<`--${string}`, string> = {
+        "--plan-cols": "minmax(0,1fr) minmax(0,2fr)",
+        "--plan-view": "100%",
+      };
+      return { placed, style, time: undefined };
+    }
+    const name = Math.round(width / 3);
+    const shown = width - name;
+    const span = axis.to - axis.from;
+    const time = paneTimeWidth(shown, span, view);
+    const style: CSSProperties & Record<`--${string}`, string> = {
+      "--plan-cols": `${name}px ${time}px`,
+      "--plan-view": `${width}px`,
+      width: name + time,
+    };
+    return { placed, style, time: { shown, width: time } };
+  }, [axis.from, axis.to, view, width]);
 }
 
 const HEADING_ROW =
@@ -514,6 +722,9 @@ function BarRow({
   axis,
   band,
   bars,
+  checked,
+  checkedBand,
+  compact,
   children: draw,
   due,
   dueDate,
@@ -530,6 +741,9 @@ function BarRow({
   axis: GanttAxis;
   band: boolean;
   bars: GanttBars;
+  checked: GanttLayout["checked"];
+  checkedBand: boolean;
+  compact: boolean;
   children: GanttChartProps["children"];
   due: number | undefined;
   dueDate: string | undefined;
@@ -553,16 +767,51 @@ function BarRow({
   const plannedStyle = planned === undefined ? undefined : spanStyle(axis, planned);
   const details = draw({ kind: "details", row });
   const nameId = `plan-row-${encodeURIComponent(row.key)}`;
+  const grid = <AxisGrid axis={axis} strong={summary !== undefined} />;
+  const shapes = (
+    <>
+      {planned === undefined || plannedStyle === undefined ? null : (
+        <span
+          aria-hidden="true"
+          className={`absolute top-[14px] block h-2.5 rounded-xs ${
+            late ? pageTimelineLate : `border-[1.5px] border-solid ${pageGanttPlanned}`
+          } max-[761px]:top-1`}
+          data-from={iso(planned.from)}
+          data-plan-bar={row.key}
+          {...(late ? { "data-plan-late": "" } : {})}
+          data-to={iso(planned.to)}
+          style={plannedStyle}
+        />
+      )}
+      {draw({ kind: "track", row })}
+    </>
+  );
+  const timeMarks = (
+    <TimeMarks
+      axis={axis}
+      band={band}
+      checked={checked}
+      checkedBand={checkedBand}
+      due={due}
+      dueDate={dueDate}
+      finish={finish}
+      now={now}
+    />
+  );
   return (
     <div
       aria-labelledby={`${nameId}-words ${nameId}-facts`}
       aria-level={member === undefined ? 1 : 2}
-      className={`${CHART_COLUMNS} ${
-        heading
-          ? HEADING_ROW
-          : `${CARD_ROW} ${CARD_PLACE[summary === "open" ? "head" : (member ?? "alone")]}`
-      } ${focused ? pageFocusedRow : summary === undefined ? "" : "bg-page-mark"} ${
-        summary === undefined ? pageLineBorder : pageHairBorder
+      className={`${
+        compact
+          ? `${PANE.columns} ${PANE.row}`
+          : `${CHART_COLUMNS} ${
+              heading
+                ? HEADING_ROW
+                : `${CARD_ROW} ${CARD_PLACE[summary === "open" ? "head" : (member ?? "alone")]}`
+            }`
+      } ${focused ? pageFocusedRow : summary === undefined || compact ? "" : "bg-page-mark"} ${
+        summary === undefined || compact ? pageLineBorder : pageHairBorder
       }`}
       {...marks}
       data-plan-member={member}
@@ -602,63 +851,80 @@ function BarRow({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <div
-        className={`min-w-0 py-2 pr-3 ${member === undefined ? "pl-3" : "pl-8"} max-[761px]:contents`}
-      >
-        <p
-          className={`text-sm leading-prose break-words ${pageInkText} ${open ? "" : "line-clamp-2"} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full ${step}`}
-          data-node-words=""
-          id={`${nameId}-words`}
-        >
-          {draw({ kind: "label", row })}
-        </p>
-        <div
-          className={`mt-px min-w-0 text-xs ${pageQuietText} max-[761px]:basis-full ${step}`}
-          data-plan-facts=""
-          id={`${nameId}-facts`}
-        >
-          {draw({ kind: "facts", row })}
-        </div>
-        {details === null || details === undefined ? null : (
+      {compact ? (
+        <>
           <div
-            className={`mt-1 min-w-0 text-xs max-[761px]:basis-full ${step}`}
-            data-plan-details=""
+            className={`${PANE.name} ${member === undefined ? "pl-1" : "pl-6"} ${
+              focused ? pageFocusedRowName : pagePaperBg
+            }`}
           >
-            {details}
+            <p
+              className={`min-w-0 flex-1 text-xs ${pageInkText} ${open ? "break-words" : "truncate"}`}
+              data-node-words=""
+              id={`${nameId}-words`}
+            >
+              {draw({ kind: "label", row })}
+            </p>
           </div>
-        )}
-      </div>
-      {heading ? null : (
-        <div
-          className={`relative min-h-[54px] min-w-0 overflow-x-clip max-[761px]:-order-1 max-[761px]:my-1 max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-md ${
-            summary === undefined ? "max-[761px]:bg-page-mark" : "max-[761px]:bg-page-paper"
-          }`}
-          data-plan-track=""
-        >
-          <AxisGrid axis={axis} strong={summary !== undefined} />
-          {planned === undefined || plannedStyle === undefined ? null : (
-            <span
-              aria-hidden="true"
-              className={`absolute top-[14px] block h-2.5 rounded-xs ${
-                late ? pageTimelineLate : `border-[1.5px] border-solid ${pageGanttPlanned}`
-              } max-[761px]:top-1`}
-              data-from={iso(planned.from)}
-              data-plan-bar={row.key}
-              {...(late ? { "data-plan-late": "" } : {})}
-              data-to={iso(planned.to)}
-              style={plannedStyle}
-            />
+          <div className={PANE.track} data-plan-track="">
+            {grid}
+            <div className={PANE.clip}>
+              <div className={PANE.drawing}>{shapes}</div>
+            </div>
+            {timeMarks}
+            <div className={PANE.facts} data-plan-facts="" id={`${nameId}-facts`}>
+              {draw({ kind: "facts", row })}
+            </div>
+          </div>
+          {details === null || details === undefined ? null : (
+            <div className="col-span-2 min-w-0">
+              <div className={PANE.details} data-plan-details="">
+                {details}
+              </div>
+            </div>
           )}
-          {draw({ kind: "track", row })}
-          <TimeMarks
-            axis={axis}
-            band={band}
-            due={due}
-            dueDate={dueDate}
-            finish={finish}
-            now={now}
-          />
-        </div>
+        </>
+      ) : (
+        <>
+          <div
+            className={`min-w-0 py-2 pr-3 ${member === undefined ? "pl-3" : "pl-8"} max-[761px]:contents`}
+          >
+            <p
+              className={`text-sm leading-prose break-words ${pageInkText} ${open ? "" : "line-clamp-2"} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full ${step}`}
+              data-node-words=""
+              id={`${nameId}-words`}
+            >
+              {draw({ kind: "label", row })}
+            </p>
+            <div
+              className={`mt-px min-w-0 text-xs ${pageQuietText} max-[761px]:basis-full ${step}`}
+              data-plan-facts=""
+              id={`${nameId}-facts`}
+            >
+              {draw({ kind: "facts", row })}
+            </div>
+            {details === null || details === undefined ? null : (
+              <div
+                className={`mt-1 min-w-0 text-xs max-[761px]:basis-full ${step}`}
+                data-plan-details=""
+              >
+                {details}
+              </div>
+            )}
+          </div>
+          {heading ? null : (
+            <div
+              className={`relative min-w-0 overflow-x-clip min-h-[54px] max-[761px]:-order-1 max-[761px]:my-1 max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-md ${
+                summary === undefined ? "max-[761px]:bg-page-mark" : "max-[761px]:bg-page-paper"
+              }`}
+              data-plan-track=""
+            >
+              {grid}
+              {shapes}
+              {timeMarks}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

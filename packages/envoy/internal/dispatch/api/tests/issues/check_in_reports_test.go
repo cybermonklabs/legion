@@ -902,3 +902,195 @@ func TestACheckInQuestionKeepsALongReplyWholeAndSaysWhereItCutsALongerOne(t *tes
 		t.Fatalf("the report form gives the longer reply as %q, want at most 2,000 characters of it, then that it is cut, with the link %s", text, link)
 	}
 }
+
+func checkInInboxFlag(t *testing.T, f checkInFixture, thread, comment string, want bool) {
+	t.Helper()
+	response := f.send(t, http.MethodGet, "/api/v2/me/inbox?check_ins=true&issue="+f.Issue, nil, "alice")
+	requireStatus(t, "read the check-in Inbox row", response, http.StatusOK, "")
+	page := apitest.DecodeBody[struct {
+		Items []struct {
+			Thread struct {
+				ID    string `json:"thread_id"`
+				Agent *struct {
+					ID string `json:"id"`
+				} `json:"agent_reply"`
+				CheckIn *struct {
+					FromYou *bool `json:"from_you"`
+				} `json:"check_in"`
+			} `json:"thread"`
+		} `json:"items"`
+	}](t, response)
+	for _, item := range page.Items {
+		row := item.Thread
+		if row.ID != thread {
+			continue
+		}
+		if row.Agent == nil || row.Agent.ID != comment {
+			t.Errorf("agent_reply = %+v, want comment %s", row.Agent, comment)
+		}
+		if row.CheckIn == nil || row.CheckIn.FromYou == nil {
+			t.Fatal("check-in row omits from_you")
+		}
+		if *row.CheckIn.FromYou != want {
+			t.Errorf("from_you = %t, want %t for comment %s", *row.CheckIn.FromYou, want, comment)
+		}
+		return
+	}
+	t.Fatalf("no row for check-in thread %s in %s", thread, response.Body)
+}
+
+func TestInboxFlagFollowsReportAfterShorteningInterval(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here.")
+	response := f.setCheckIn(t, f.Issue, map[string]any{
+		"thread_id": thread, "session_id": apitest.AnswersSession, "interval_hours": 24,
+	}, "alice")
+	requireStatus(t, "turn on a daily check-in", response, http.StatusOK, "")
+	checkIn := checkInOf(t, response)
+	initial := reportFields("The approval is pending.")
+	initial.FromYou = []string{"Approve the rollout."}
+	older := f.reported(t, "write the daily report", checkIn.ID, initial)
+	checkInInboxFlag(t, f, thread, older.ID, true)
+	var last string
+	for range 8 {
+		f.clock.Set(f.clock.Now().Add(time.Second))
+		last = f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+			"body":     "**Unexpected:** This is still a plain update.\n\n**From you:** Nothing.",
+			"reply_to": thread,
+		}, apitest.AnswersSession)
+	}
+	checkInInboxFlag(t, f, thread, last, true)
+
+	f.clock.Set(f.clock.Now().Add(time.Minute))
+	response = f.setCheckIn(t, f.Issue, map[string]any{"interval_hours": 1}, "alice")
+	requireStatus(t, "change the check-in to hourly", response, http.StatusOK, "")
+	next := reportFields("The rollout is complete.")
+	next.FromYou = nil
+	newest := f.reported(t, "write the hourly report", checkIn.ID, next)
+	if !newest.CheckInReport.DueAt.Before(older.CheckInReport.DueAt) {
+		t.Fatal("the new report's due time should precede the old one's")
+	}
+	checkInInboxFlag(t, f, thread, newest.ID, false)
+
+	for _, body := range []string{
+		"Still watching the rollout.",
+		"**Unexpected:** Still watching the rollout.\n\n**From you:** Nothing.",
+	} {
+		response = f.send(t, http.MethodPatch, "/api/v2/comments/"+newest.ID,
+			map[string]any{"body": body}, apitest.AnswersSession)
+		requireStatus(t, "edit the hourly report into an update without a valid form", response, http.StatusOK, "")
+		read := f.send(t, http.MethodGet, "/api/v2/comments/"+newest.ID, nil, "alice")
+		requireStatus(t, "read the edited update", read, http.StatusOK, "")
+		mark := apitest.DecodeBody[reportAnswer](t, read).CheckInReport
+		if mark == nil || mark.CheckInID != checkIn.ID || mark.Fields != nil {
+			t.Fatalf("want the original check-in mark and no report fields for %q, got %+v", body, mark)
+		}
+		checkInInboxFlag(t, f, thread, newest.ID, true)
+	}
+}
+
+func TestInboxFlagReadsTheFormInAnOrdinaryComment(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here.")
+	f.turnOn(t, thread, apitest.AnswersSession, "alice")
+	fields := reportFields("The approval is pending.")
+	fields.FromYou = []string{"Approve the rollout."}
+	post := func(body string) string {
+		t.Helper()
+		return f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+			"body": body, "reply_to": thread,
+		}, apitest.AnswersSession)
+	}
+	report := post(checkinreport.Text(f.Issue, fields, nil))
+	checkInInboxFlag(t, f, thread, report, true)
+	f.clock.Set(f.clock.Now().Add(time.Second))
+	reply := post("I am still watching the rollout.")
+	checkInInboxFlag(t, f, thread, reply, true)
+	for range 8 {
+		f.clock.Set(f.clock.Now().Add(time.Second))
+		reply = post("Doing well on the integration.")
+	}
+	checkInInboxFlag(t, f, thread, reply, true)
+	f.clock.Set(f.clock.Now().Add(time.Second))
+	refused := post("**Unexpected:** This is a plain update.\n\n**From you:** Nothing.")
+	checkInInboxFlag(t, f, thread, refused, true)
+	f.clock.Set(f.clock.Now().Add(time.Second))
+	replaced := post("## Finished\nThe rollout went ahead.\n\n## From you\nNothing now.")
+	checkInInboxFlag(t, f, thread, replaced, false)
+}
+
+func TestInboxFlagFollowsTheAgentReplyWhenReportTimesTie(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here.")
+	f.turnOn(t, thread, apitest.AnswersSession, "alice")
+	fields := reportFields("The same overall line.")
+	fields.FromYou = nil
+	body := checkinreport.Text(f.Issue, fields, nil)
+	post := func() string {
+		t.Helper()
+		return f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+			"body": body, "reply_to": thread,
+		}, apitest.AnswersSession)
+	}
+	left, right := post(), post()
+	newest, older := max(left, right), min(left, right)
+	apitest.SeedExec(t, f.Database, "give both reports the same creation time",
+		`update comments set created_at = (select created_at from comments where id = $1::uuid) where id = $2::uuid`, newest, older)
+	fields.FromYou = []string{"Approve the rollout."}
+	requireStatus(t, "edit the report with the greater ID", f.send(t, http.MethodPatch, "/api/v2/comments/"+newest,
+		map[string]any{"body": checkinreport.Text(f.Issue, fields, nil)}, apitest.AnswersSession), http.StatusOK, "")
+	checkInInboxFlag(t, f, thread, newest, true)
+}
+
+func TestHeadingShapedOrdinaryUpdatesDoNotDisplaceTheNewestUnmarkedReport(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here.")
+	checkIn := f.turnOn(t, thread, apitest.AnswersSession, "alice")
+	cleared := reportFields("No decision yet.")
+	cleared.FromYou = nil
+	older := f.reported(t, "post an older marked report without an action", checkIn.ID, cleared)
+	checkInInboxFlag(t, f, thread, older.ID, false)
+	post := func(body string) string {
+		t.Helper()
+		f.clock.Set(f.clock.Now().Add(time.Second))
+		return f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+			"body": body, "reply_to": thread,
+		}, apitest.AnswersSession)
+	}
+	fields := reportFields("The approval is pending.")
+	fields.FromYou = []string{"Approve the rollout."}
+	const update = "**Notes:** Still watching the rollout.\n\n**From you:** Nothing."
+	if _, parsed := checkinreport.CommentFromYou(update); parsed {
+		t.Fatal("the ordinary update must not be recognized as a report")
+	}
+	report := post(checkinreport.Text(f.Issue, fields, nil))
+	checkInInboxFlag(t, f, thread, report, true)
+	for range 7 {
+		report = post(update)
+	}
+	checkInInboxFlag(t, f, thread, report, true)
+	eighth := post(update)
+	read := f.send(t, http.MethodGet, "/api/v1/comments/"+thread, nil, "alice")
+	requireStatus(t, "open the same thread", read, http.StatusOK, "")
+	if !strings.Contains(read.Body.String(), "Approve the rollout.") {
+		t.Fatal("the readable thread no longer contains the unchanged form")
+	}
+	checkInInboxFlag(t, f, thread, eighth, true)
+	latest := eighth
+	for range 12 {
+		latest = post(update)
+	}
+	checkInInboxFlag(t, f, thread, latest, true)
+
+	cleared.Overall = "The rollout is complete."
+	latest = post(checkinreport.Text(f.Issue, cleared, nil))
+	checkInInboxFlag(t, f, thread, latest, false)
+	for range 9 {
+		latest = post(update)
+	}
+	checkInInboxFlag(t, f, thread, latest, false)
+}

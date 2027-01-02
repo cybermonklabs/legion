@@ -3,6 +3,8 @@
 package inbox_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -28,6 +32,7 @@ type checkInInboxRowMark struct {
 	State     string            `json:"state"`
 	NextDueAt *time.Time        `json:"next_due_at"`
 	Mark      model.CheckInMark `json:"mark"`
+	FromYou   *bool             `json:"from_you"`
 }
 
 func (m checkInInboxRowMark) String() string {
@@ -45,6 +50,16 @@ type checkInInboxThread struct {
 	DismissedAt *time.Time            `json:"dismissed_at"`
 	Issue       *struct{ Key string } `json:"issue"`
 	CheckIn     *checkInInboxRowMark  `json:"check_in"`
+	Reply       checkInInboxReply     `json:"reply"`
+	AgentReply  *checkInInboxReply    `json:"agent_reply"`
+}
+
+type checkInInboxReply struct {
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"`
+	Author        model.Actor     `json:"author"`
+	FirstLine     string          `json:"first_line"`
+	FirstLineTree json.RawMessage `json:"first_line_tree"`
 }
 
 type checkInInboxAnswer struct {
@@ -281,6 +296,482 @@ func TestTheCheckInsFilterListsTheThreadsWithACheckInThatThePersonTakesPartIn(t 
 			t.Fatalf("the dismissed thread's row has no dismissed_at: %+v", rows[dismissed])
 		}
 	}
+}
+
+// TestAThreadRowCarriesTheNewestWriteOfAnAgentSession: after the session's two reports bob answers
+// in the check-in's thread, so the row's reply is bob's and its agent_reply is the second report.
+// A thread that no session wrote in has no agent_reply. Each read of thread rows says the same.
+func TestAThreadRowCarriesTheNewestWriteOfAnAgentSession(t *testing.T) {
+	t.Parallel()
+	f := newCheckInInbox(t)
+	issue := f.Issue
+	checked := f.thread(t, issue, "alice", "Report on the migration here.")
+	f.turnOn(t, issue, checked, apitest.AnswersSession, "alice")
+	plain := f.thread(t, issue, "alice", "Which index does the read use?")
+	f.post(t, issue, plain, "bob")
+	report := func(body string) string {
+		f.clock.Set(f.clock.Now().Add(time.Minute))
+		return f.Write(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body, "reply_to": checked}, apitest.AnswersSession)
+	}
+	report("The copy started.\nTwo tables are left.")
+	second := report("The copy is done.\nThe index is next.")
+	f.clock.Set(f.clock.Now().Add(time.Minute))
+	f.post(t, issue, checked, "bob")
+
+	check := func(read string, rows map[string]checkInInboxThread, body string) {
+		t.Helper()
+		row, listed := rows[checked]
+		if !listed {
+			t.Fatalf("%s lists no row of the check-in's thread %s: %s", read, checked, body)
+		}
+		if row.Reply.Author.Kind != "user" || row.Reply.FirstLine != "An update from bob." {
+			t.Errorf("%s gives the check-in's thread the reply %+v, want bob's", read, row.Reply)
+		}
+		if read == "GET /api/v1/me/replies" {
+			if row.AgentReply != nil || row.CheckIn == nil || row.CheckIn.FromYou != nil {
+				t.Errorf("v1 returned a v2 field in %s", body)
+			}
+			return
+		}
+		if agent := row.AgentReply; agent == nil || agent.ID != second || agent.Kind != "reply" ||
+			agent.Author.Kind != "session" || agent.Author.ID != apitest.AnswersSession || agent.FirstLine != "The copy is done." {
+			t.Errorf("%s gives the check-in's thread the agent_reply %+v, want the session's second report %s: %s", read, agent, second, body)
+		}
+		if row, listed := rows[plain]; !listed || row.AgentReply != nil {
+			t.Errorf("%s gives the thread that no session wrote in the row %+v (listed %t), want one with no agent_reply", read, row, listed)
+		}
+	}
+	answer, body := f.inbox(t, "alice", nil)
+	rows, _ := answer.threads()
+	check("GET /api/v2/me/inbox", rows, body)
+	for _, route := range threadReads {
+		rows, body := f.threadRows(t, route, "alice", "inbox")
+		check("GET "+route, rows, body)
+	}
+}
+
+func TestInboxReplyPreviewsWithholdHiddenDaemonID(t *testing.T) {
+	t.Parallel()
+	f := newCheckInInbox(t)
+	const private = "DAEMON"
+	apitest.CreateInteractionIssue(t, f.Handler, private, "Private work", "Its spec.")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, private)
+	thread := f.thread(t, f.Issue, checkInInboxOutsider, "Report here.")
+	const sentence = "The checks are ready."
+	comment := f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+		"reply_to": thread, "body": sentence,
+	}, apitest.AnswersSession)
+	daemon := "legion-daemon:" + private
+	apitest.SeedExec(t, f.Database, "give the visible reply its recorded daemon author",
+		`update comments
+		 set author = jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $3::text,
+		                                 'act', jsonb_build_object('session', $2::text))
+		 where id = $1::uuid`, comment, daemon, private)
+
+	handler := f.Handler
+	f.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Dispatch-Trees", "1")
+		handler.ServeHTTP(w, r)
+	})
+	check := func(route string, row checkInInboxThread, body string) {
+		t.Helper()
+		if strings.Contains(body, private) {
+			t.Errorf("%s names the hidden daemon's project", route)
+		}
+		if reply := row.Reply; reply.ID != comment || reply.Author.Kind != "system" || reply.Author.ID != "dispatch" ||
+			reply.FirstLine != sentence || len(reply.FirstLineTree) == 0 {
+			t.Fatalf("%s gives the outsider reply %+v, want the visible text and a system author", route, reply)
+		}
+		if route == "/api/v1/me/replies" {
+			if row.AgentReply != nil {
+				t.Errorf("v1 gives the outsider an agent_reply")
+			}
+			return
+		}
+		if agent := row.AgentReply; agent == nil || agent.ID != row.Reply.ID || agent.Author != row.Reply.Author ||
+			agent.FirstLine != row.Reply.FirstLine || !bytes.Equal(agent.FirstLineTree, row.Reply.FirstLineTree) {
+			t.Errorf("%s gives agent_reply %+v and reply %+v for the same post", route, agent, row.Reply)
+		}
+	}
+	page, body := f.inbox(t, checkInInboxOutsider, nil)
+	rows, _ := page.threads()
+	check("/api/v2/me/inbox", rows[thread], body)
+	for _, route := range threadReads {
+		rows, body := f.threadRows(t, route, checkInInboxOutsider, "inbox")
+		check(route, rows[thread], body)
+	}
+}
+
+func TestInboxAgentReplyLeavesOutAnUnreadablePost(t *testing.T) {
+	t.Parallel()
+	f := newCheckInInbox(t)
+	thread := f.thread(t, f.Issue, checkInInboxOutsider, "Report here.")
+	mark := f.turnOn(t, f.Issue, thread, apitest.AnswersSession, "alice")
+	visible := f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+		"reply_to": thread, "body": "The checks are ready.",
+	}, apitest.AnswersSession)
+	const private = "PRIVATE"
+	const hiddenLine = "A confidential rollout decision."
+	issue := apitest.CreateInteractionIssue(t, f.Handler, private, "Private work", "Its spec.").Key
+	privateThread := f.thread(t, issue, "alice", "Private report here.")
+	f.clock.Set(f.clock.Now().Add(time.Minute))
+	hidden := f.Write(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"reply_to": privateThread,
+		"body": checkinreport.Text(issue, checkinreport.Report{
+			Overall: hiddenLine, FromYou: []string{"Approve this rollout."},
+		}, nil),
+	}, apitest.AnswersSession)
+	apitest.SeedExec(t, f.Database, "plant a private report under the public check-in thread",
+		`update comments set reply_to = $2::uuid, check_in_id = $3::uuid, check_in_due_at = $4 where id = $1::uuid`,
+		hidden, thread, mark.ID, f.clock.Now())
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, private)
+
+	open := func(comment string, want int) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/comments/"+comment, nil, checkInInboxOutsider)
+		apitest.RequireGateStatus(t, response, want)
+	}
+	open(visible, http.StatusOK)
+	open(hidden, http.StatusNotFound)
+
+	handler := f.Handler
+	f.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Dispatch-Trees", "1")
+		handler.ServeHTTP(w, r)
+	})
+	check := func(route string, row checkInInboxThread, body string) {
+		t.Helper()
+		if row.AgentReply == nil || row.AgentReply.ID != visible || len(row.AgentReply.FirstLineTree) == 0 {
+			t.Errorf("%s agent_reply = %+v, want readable post %s with its tree", route, row.AgentReply, visible)
+		}
+		if row.CheckIn == nil || row.CheckIn.FromYou == nil || *row.CheckIn.FromYou {
+			t.Errorf("%s uses an unreadable post as the check-in's form", route)
+		}
+		if strings.Contains(body, hidden) || strings.Contains(body, hiddenLine) {
+			t.Errorf("%s shows the unreadable post's id or text", route)
+		}
+	}
+	page, body := f.inbox(t, checkInInboxOutsider, url.Values{"check_ins": {"true"}})
+	rows, _ := page.threads()
+	check("/api/v2/me/inbox", rows[thread], body)
+	rows, body = f.threadRows(t, "/api/v2/me/threads", checkInInboxOutsider, "inbox")
+	check("/api/v2/me/threads", rows[thread], body)
+}
+
+func TestInboxCheckInsSayWhetherTheLatestReportNeedsTheReader(t *testing.T) {
+	t.Parallel()
+	counter := &testserver.RoundTrips{}
+	options, _ := testserver.TracedIssueReadOptions(t, counter)
+	at := clocktest.New(checkInInboxStart)
+	options.Clock = at
+	f := checkInInbox{testserver.NewAnswersFixtureServing(t, options), at}
+	f.Credit(t, apitest.AnswersActor(apitest.AnswersSession))
+
+	read := func() (map[string]checkInInboxThread, int) {
+		t.Helper()
+		response := apitest.CountedGet(t, f.Handler, "/api/v2/me/inbox?check_ins=true")
+		apitest.RequireGateStatus(t, response, http.StatusOK)
+		rows, _ := apitest.DecodeBody[checkInInboxAnswer](t, response).threads()
+		trips, batched := counter.TakeBatched()
+		lookups := 0
+		for _, statement := range append(trips, batched...) {
+			lookups += strings.Count(statement, "as report_candidates")
+		}
+		return rows, lookups
+	}
+	comment := func(issue, thread, fromYou string) string {
+		t.Helper()
+		body := "The checks are ready.\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n" +
+			"**Blocked:** nothing\n\n**From you:** " + fromYou
+		if _, err := checkinreport.Parse(body); err != nil {
+			t.Fatalf("parse the test report: %v", err)
+		}
+		return f.Write(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			"reply_to": thread,
+			"body":     body,
+		}, apitest.AnswersSession)
+	}
+	report := func(issue, thread, checkIn, fromYou string, interval int) string {
+		t.Helper()
+		id := comment(issue, thread, fromYou)
+		f.clock.Set(f.clock.Now().Add(time.Second))
+		apitest.SeedExec(t, f.Database, "mark the comment as a report for its due time",
+			`update comments set check_in_id = $1::uuid, check_in_due_at = $2 where id = $3::uuid`,
+			checkIn, checkInInboxStart.Add(time.Duration(interval)*time.Hour), id)
+		return id
+	}
+
+	noReport := f.thread(t, f.Issue, "alice", "Report here.")
+	checkIn := f.turnOn(t, f.Issue, noReport, apitest.AnswersSession, "alice")
+	f.post(t, f.Issue, noReport, "bob")
+	_, oneLookup := read()
+	cases := []struct {
+		name, item string
+		want       bool
+	}{
+		{"A real item", "Approve the rollout.", true},
+		{"An empty item", "tbd", false},
+		{"Nothing now", "Nothing now.", false},
+		{"Nothing now with context", "Nothing now. I will ask for approval after the trial.", false},
+		{"Nothing now with an exclamation", "Nothing now! I will ask after the trial.", false},
+		{"Nothing now with a clause", "Nothing now; a merge will be needed later.", false},
+		{"An item after a placeholder", "\n\n- Nothing now.\n- Approve the rollout.", true},
+		{"A deleted newest report", "Approve the rollout.", true},
+		{"An ordinary reply after the report", "Approve the rollout.", true},
+		{"A newer report with an earlier due time", "Approve the rollout.", false},
+		{"The latest report clears an older request", "Nothing", false},
+	}
+	want := map[string]bool{noReport: false}
+	for _, test := range cases {
+		issue := f.otherIssue(t, test.name)
+		thread := f.thread(t, issue, "alice", "Report here.")
+		checkIn := f.turnOn(t, issue, thread, apitest.AnswersSession, "alice")
+		due := 2
+		if test.name == "The latest report clears an older request" {
+			report(issue, thread, checkIn.ID, "Approve the rollout.", 1)
+		}
+		report(issue, thread, checkIn.ID, test.item, due)
+		switch test.name {
+		case "A deleted newest report":
+			newest := report(issue, thread, checkIn.ID, "Nothing", due+1)
+			response := apitest.SessionRequest(t, f.Handler, http.MethodDelete, "/api/v2/comments/"+newest,
+				map[string]any{"actor": apitest.AnswersActor(apitest.AnswersSession)})
+			if response.Code != http.StatusOK {
+				t.Fatalf("delete the latest report: status=%d body=%s", response.Code, response.Body.String())
+			}
+		case "An ordinary reply after the report":
+			f.clock.Set(f.clock.Now().Add(time.Second))
+			f.post(t, issue, thread, apitest.AnswersSession)
+		case "A newer report with an earlier due time":
+			report(issue, thread, checkIn.ID, "Nothing", due-1)
+		}
+		want[thread] = test.want
+	}
+	rows, manyLookups := read()
+	if len(rows) != len(want) {
+		t.Fatalf("Inbox lists %d rows, want %d", len(rows), len(want))
+	}
+	if oneLookup != 1 || manyLookups != 1 {
+		t.Errorf("report lookups for one check-in: %d, for %d check-ins: %d, want one each",
+			oneLookup, len(rows), manyLookups)
+	}
+	assertFlags := func(route string, rows map[string]checkInInboxThread) {
+		t.Helper()
+		for id, expected := range want {
+			mark := rows[id].CheckIn
+			if route == "/api/v1/me/replies" {
+				if mark == nil || mark.FromYou != nil {
+					t.Errorf("v1 check-in %s gives the v2 field from_you or omits the standing", id)
+				}
+				continue
+			}
+			if mark == nil || mark.FromYou == nil {
+				t.Errorf("%s check-in %s omits from_you, want %t", route, id, expected)
+			} else if *mark.FromYou != expected {
+				t.Errorf("%s check-in %s: from_you = %t, want %t", route, id, *mark.FromYou, expected)
+			}
+		}
+	}
+	assertFlags("/api/v2/me/inbox", rows)
+	for _, route := range threadReads {
+		rows, _ := f.threadRows(t, route, "alice", "inbox")
+		assertFlags(route, rows)
+	}
+
+	for _, earlierReport := range []bool{false, true} {
+		issue := f.otherIssue(t, "Check-in with a full batch of ordinary updates")
+		thread := f.thread(t, issue, "alice", "Report here.")
+		f.turnOn(t, issue, thread, apitest.AnswersSession, "alice")
+		if earlierReport {
+			comment(issue, thread, "Approve the rollout.")
+		}
+		for range 8 {
+			f.clock.Set(f.clock.Now().Add(time.Second))
+			f.Write(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"reply_to": thread,
+				"body":     "**Notes:** Still watching.\n\n**From you:** Nothing.",
+			}, apitest.AnswersSession)
+		}
+		want[thread] = earlierReport
+	}
+	rows, fallbackLookups := read()
+	if fallbackLookups != manyLookups+1 {
+		t.Errorf("report lookups for two full batches: %d, want %d", fallbackLookups, manyLookups+1)
+	}
+	assertFlags("/api/v2/me/inbox", rows)
+	for _, route := range threadReads {
+		rows, _ := f.threadRows(t, route, "alice", "inbox")
+		assertFlags(route, rows)
+	}
+
+	hidden := report(f.Issue, noReport, checkIn.ID, "Approve the private rollout.", 3)
+	apitest.QmSetNodeVisibility(t, f.Database, graphstore.KindComment, hidden, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
+
+	visible, _ := f.inbox(t, "alice", url.Values{"check_ins": {"true"}, "issue": {f.Issue}})
+	visibleRows, _ := visible.threads()
+	if mark := visibleRows[noReport].CheckIn; mark == nil || mark.FromYou == nil || !*mark.FromYou {
+		t.Error("the reader with access to the report did not get from_you = true")
+	}
+	if agent := visibleRows[noReport].AgentReply; agent == nil || agent.ID != hidden {
+		t.Errorf("the reader with access gets agent_reply %+v, want the report", agent)
+	}
+	apitest.SeedExec(t, f.Database, "add the reader to the check-in's public thread",
+		`insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at)
+		 values (user_threads_login($1), $2::uuid, 'comment', $3, $4, now() - interval '1 day', now())`,
+		checkInInboxOutsider, noReport, f.project(t), f.Issue)
+	unseen, unseenBody := f.inbox(t, checkInInboxOutsider, url.Values{"check_ins": {"true"}, "issue": {f.Issue}})
+	unseenRows, _ := unseen.threads()
+	if mark := unseenRows[noReport].CheckIn; mark == nil || mark.FromYou == nil || *mark.FromYou {
+		t.Error("the reader without access to the report did not get from_you = false")
+	}
+	if unseenRows[noReport].AgentReply != nil || strings.Contains(unseenBody, "private rollout") {
+		t.Error("the reader without access got the hidden report preview")
+	}
+	for _, route := range threadReads {
+		rows, body := f.threadRows(t, route, checkInInboxOutsider, "inbox")
+		mark := rows[noReport].CheckIn
+		if mark == nil || route == "/api/v1/me/replies" && mark.FromYou != nil ||
+			route != "/api/v1/me/replies" && (mark.FromYou == nil || *mark.FromYou) {
+			t.Errorf("%s: the reader without access got the wrong check-in flag", route)
+		}
+		if rows[noReport].AgentReply != nil || strings.Contains(body, "private rollout") {
+			t.Errorf("%s: the reader without access got the hidden report preview", route)
+		}
+	}
+}
+
+func TestInboxCheckInFlagsFollowTheReadersLinkedAskStates(t *testing.T) {
+	t.Parallel()
+	counter := &testserver.RoundTrips{}
+	options, _ := testserver.TracedIssueReadOptions(t, counter)
+	at := clocktest.New(checkInInboxStart)
+	options.Clock = at
+	f := checkInInbox{testserver.NewAnswersFixtureServing(t, options), at}
+	f.Credit(t, apitest.AnswersActor(apitest.AnswersSession))
+	question := func(issue, words string) string {
+		return f.Write(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": words, "asked_of": "alice",
+			"options": []map[string]string{{"label": "Go ahead"}, {"label": "Wait"}},
+		}, apitest.AnswersSession)
+	}
+	answered := question(f.Issue, "Can the rollout go ahead?")
+	apitest.AnswerAskV2(t, f.Handler, answered, "alice", map[string]any{"selected": []string{"Go ahead"}})
+	resolved := question(f.Issue, "Is another note needed?")
+	apitest.DeclineAskV2(t, f.Handler, resolved, "alice")
+	open := question(f.Issue, "Who will review the rollout?")
+	link := func(issue, id string) string {
+		return "[the question](dispatch://" + issue + "/ask/" + id + ")"
+	}
+
+	const private = "HIDDEN"
+	hiddenIssue := apitest.CreateInteractionIssue(t, f.Handler, private, "Private review", "Its spec.").Key
+	hidden := question(hiddenIssue, "Can this review start?")
+	apitest.DeclineAskV2(t, f.Handler, hidden, "alice")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, private)
+	missing := "de9ea42f-26fe-474e-9591-dc86eb71d552"
+	for _, id := range []string{hidden, missing} {
+		answer := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/asks/"+id, nil, checkInInboxOutsider)
+		apitest.RequireGateStatus(t, answer, http.StatusNotFound)
+	}
+
+	read := func(login, target string) (map[string]checkInInboxThread, int) {
+		t.Helper()
+		handler := f.Handler
+		if login != "alice" {
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Set("X-Dispatch-User", login)
+				f.Handler.ServeHTTP(w, r)
+			})
+		}
+		answer := apitest.CountedGet(t, handler, target)
+		apitest.RequireGateStatus(t, answer, http.StatusOK)
+		trips, batch := counter.TakeBatched()
+		statements := len(batch)
+		for _, sql := range trips {
+			if !strings.HasPrefix(sql, "begin ") && !strings.HasPrefix(sql, "batch of ") &&
+				sql != "rollback" && sql != "commit" && sql != "select pg_export_snapshot()" {
+				statements++
+			}
+		}
+		if strings.HasPrefix(target, "/api/v2/me/inbox") {
+			rows, _ := apitest.DecodeBody[checkInInboxAnswer](t, answer).threads()
+			return rows, statements
+		}
+		page := apitest.DecodeBody[struct {
+			Rows  []checkInInboxThread `json:"rows"`
+			Items []checkInInboxThread `json:"items"`
+		}](t, answer)
+		rows := make(map[string]checkInInboxThread)
+		for _, row := range append(page.Rows, page.Items...) {
+			rows[row.ThreadID] = row
+		}
+		return rows, statements
+	}
+	seed := func(title, item string) string {
+		t.Helper()
+		issue := f.otherIssue(t, title)
+		thread := f.thread(t, issue, "alice", "Report on the rollout here.")
+		checkIn := f.turnOn(t, issue, thread, apitest.AnswersSession, "alice")
+		body := checkinreport.Text(issue, checkinreport.Report{
+			Overall: "The checks are ready.", FromYou: []string{item},
+		}, nil)
+		id := f.Write(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			"reply_to": thread, "body": body,
+		}, apitest.AnswersSession)
+		apitest.SeedExec(t, f.Database, "make this comment a report for the check-in",
+			`update comments set check_in_id = $1::uuid, check_in_due_at = $2 where id = $3::uuid`,
+			checkIn.ID, checkInInboxStart.Add(2*time.Hour), id)
+		return thread
+	}
+	assertFlag := func(route string, rows map[string]checkInInboxThread, id string, want bool) {
+		t.Helper()
+		mark := rows[id].CheckIn
+		if mark == nil || mark.FromYou == nil {
+			t.Errorf("%s omits from_you for %s, want %t", route, id, want)
+		} else if *mark.FromYou != want {
+			t.Errorf("%s from_you for %s = %t, want %t", route, id, *mark.FromYou, want)
+		}
+	}
+	unlinked := seed("One request without a link", "Approve the rollout.")
+	const target = "/api/v2/me/inbox?check_ins=true"
+	one, noLinks := read("alice", target)
+	assertFlag(target, one, unlinked, true)
+	ended := seed("Both asks ended", "Review "+link(f.Issue, answered)+" and "+link(f.Issue, resolved)+".")
+	_, oneLinked := read("alice", target)
+	mixed := seed("One ask is still open", "Review "+link(f.Issue, answered)+" and "+link(f.Issue, open)+".")
+	nothing := seed("Something may be asked later", "Nothing now. I will ask for approval after the trial.")
+	privateLink := seed("A link into a private project", "Review "+link(hiddenIssue, hidden)+".")
+	unknownLink := seed("A link to a missing question", "Review "+link(hiddenIssue, missing)+".")
+	for _, thread := range []string{privateLink, unknownLink} {
+		apitest.SeedExec(t, f.Database, "add a reader to the public check-in thread",
+			`insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at)
+			 select user_threads_login($1), thread_id, kind, project_key, issue_key, read_through, replied_at
+			 from user_threads where login = user_threads_login('alice') and thread_id = $2::uuid`,
+			checkInInboxOutsider, thread)
+	}
+	for _, route := range []string{target, "/api/v2/me/threads"} {
+		if route != target {
+			route += "?kind=reply&state=inbox"
+		}
+		rows, manyLinked := read("alice", route)
+		for id, want := range map[string]bool{
+			unlinked: true, ended: false, mixed: true, nothing: false, privateLink: false, unknownLink: true,
+		} {
+			assertFlag(route, rows, id, want)
+		}
+		if route == target {
+			t.Logf("Inbox SQL statements: no links=%d, one linked report=%d, many linked reports=%d", noLinks, oneLinked, manyLinked)
+			if oneLinked != noLinks+1 || manyLinked != oneLinked {
+				t.Errorf("want one extra statement for all links on each Inbox page")
+			}
+		}
+		unseen, _ := read(checkInInboxOutsider, route)
+		assertFlag(route, unseen, privateLink, true)
+		assertFlag(route, unseen, unknownLink, true)
+	}
+	apitest.DeclineAskV2(t, f.Handler, open, "alice")
+	after, _ := read("alice", target)
+	assertFlag(target, after, mixed, false)
 }
 
 // TestCheckInsOfAnIssueShowOnlyThreadsTheReaderSees: carol, who cannot see the private project

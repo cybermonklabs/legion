@@ -6133,6 +6133,24 @@ test("the page opens with the focus on the first open question that waits on the
   await waitFor(() => expect(focusedRow(view.container)).toBe("ask-mine"));
 });
 
+test("a pointer press on the outline itself does not start another opening", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const root = node({
+    children: [node({ id: "comment-1", text: "A row.", type: "comment" })],
+    id: KEY,
+    type: "issue",
+  });
+  const view = renderTree(root);
+  await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+
+  const outline = view.getByRole("tree", { name: CONTROL_LABELS.tree });
+  await user.click(outline);
+  await nextFrame();
+  expect(focusedRow(view.container)).toBeUndefined();
+  expect(outline).not.toHaveFocus();
+});
+
 test("the open question the page opens on is held on screen as the page grows, until the reader acts", async () => {
   setViewport(1440);
   const sizes = sizesByHand();
@@ -8575,6 +8593,11 @@ test("the outline says the issue holds nothing only once the reads its nodes com
         "the outline does not say the issue holds nothing once every read has answered empty"
       ).toContain(EMPTY_STATE_LINES.conversation)
     );
+    await nextFrame();
+    expect(
+      view.getByText(EMPTY_STATE_LINES.conversation),
+      "the empty message took the focus on a page that nobody opened with the chord"
+    ).not.toHaveFocus();
   } finally {
     comments.mockRestore();
     names.mockRestore();

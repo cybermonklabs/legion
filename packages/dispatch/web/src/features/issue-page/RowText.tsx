@@ -21,6 +21,7 @@ import { blockTextScope, type TaskCommentScope } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { useFollowInPlace } from "../refs/useFollowInPlace";
+import { withoutDirectiveLines } from "./directive-lines";
 import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
@@ -166,12 +167,6 @@ function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
 const ROW_CHIP = "data-row-chip";
 
 const POST_DELETED = "data-post-deleted";
-
-const DIRECTIVE_LINE = /^[ \t]*:{3,}(?:[a-z_][^\n]*)?[ \t]*$\n?/gmu;
-
-export function withoutDirectiveLines(text: string): string {
-  return text.includes(":::") ? text.replace(DIRECTIVE_LINE, "") : text;
-}
 
 function dropDirectiveLines(root: HTMLElement): void {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

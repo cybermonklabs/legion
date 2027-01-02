@@ -62,7 +62,7 @@ func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
 			t.Fatalf("page %d answers %v, want %v in dismissal order (ties by id)", number, got, want[start:end])
 		}
 		if len(page.Items) > 0 {
-			query = dismissedNarrowingPage + "&before=" + url.QueryEscape(inbox.MyRepliesCursorOfForTest(page.Items[len(page.Items)-1]))
+			query = dismissedNarrowingPage + "&before=" + url.QueryEscape(inbox.MyRepliesCursorOfForTest(page.Items[len(page.Items)-1].MyReplyRowFields))
 		}
 	}
 

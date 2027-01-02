@@ -1,4 +1,5 @@
-import type { CheckInRowMark, CheckInMark as Mark } from "@legion/contracts/dispatch-api-v2";
+import type { CheckInRowMark } from "@legion/contracts";
+import type { CheckInMark as Mark } from "@legion/contracts/dispatch-api-v2";
 import type { ReactNode } from "react";
 
 import { useRelativeTimeTick } from "../../../components/list/age";

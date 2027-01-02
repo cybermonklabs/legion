@@ -83,6 +83,9 @@ import { TIMELINE_WORDS } from "./timeline-words";
 export interface Frame {
   readonly axis: GanttAxis;
   readonly closed: boolean;
+  /** Whether the chart stands in a pane (`Timeline`'s `compact`): a row's label keeps to one line
+   *  and its facts are one short word at the line's end. */
+  readonly compact?: boolean;
   readonly cut: number | undefined;
   readonly day: (at: number) => string;
   readonly finish: { readonly at: number; readonly late: boolean } | undefined;
@@ -858,7 +861,8 @@ export function taskParts({
   });
   const href = child === undefined ? undefined : childIssueHref(child.key);
   const title = child === undefined ? name?.name : child.title;
-  const titleLook = `font-semibold ${
+  // In a pane a row's name is in the axis's small type, at its normal weight.
+  const titleLook = `${frame.compact === true ? "" : "font-semibold"} ${
     quiet ? "text-page-quiet" : frame.cut !== undefined && changed ? "text-page-step" : ""
   }`;
   const label = (

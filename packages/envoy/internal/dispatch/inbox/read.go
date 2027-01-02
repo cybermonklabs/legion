@@ -94,7 +94,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		threadPage, err = readHalf(importCtx, importer, threads)
+		threadPage, err = readThreadHalf(importCtx, importer, threads, r)
 		return err
 	}, func(context.Context) error {
 		var err error
@@ -103,7 +103,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		if importState.CompareAndSwap(importPending, importDropped) {
 			dropImporter()
 			if err == nil {
-				threadPage, err = readHalf(exportCtx, exporter, threads)
+				threadPage, err = readThreadHalf(exportCtx, exporter, threads, r)
 			}
 		}
 		endReadOnly(exportCtx, exporter)
@@ -436,6 +436,13 @@ func ofIndex(index map[string]int, what string, set func(int, Record)) func(stri
 
 // text is the record's field at, counted from the end where negative, as text.
 func (record Record) text(at int) (string, error) {
+	var value string
+	err := record.field(at, &value)
+	return value, err
+}
+
+// field reads one field of the record, with negative indices counted from the end.
+func (record Record) field(at int, dest any) error {
 	scanner := pgtype.NewCompositeBinaryScanner(record.types, record.raw)
 	if at < 0 {
 		at += scanner.FieldCount()
@@ -444,14 +451,10 @@ func (record Record) text(at int) (string, error) {
 		if index != at {
 			continue
 		}
-		var value string
-		if err := record.types.Scan(scanner.OID(), pgtype.BinaryFormatCode, scanner.Bytes(), &value); err != nil {
-			return "", fmt.Errorf("read field %d of a record as its key: %w", at, err)
-		}
-		return value, nil
+		return record.types.Scan(scanner.OID(), pgtype.BinaryFormatCode, scanner.Bytes(), dest)
 	}
 	if err := scanner.Err(); err != nil {
-		return "", err
+		return err
 	}
-	return "", fmt.Errorf("a record has no field %d to key it by", at)
+	return fmt.Errorf("a record has no field %d", at)
 }

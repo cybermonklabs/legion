@@ -15,6 +15,7 @@ import {
   CONTROL_LABELS,
   DASHBOARD_WORDS,
   DECLARED_WORDS,
+  EMPTY_STATE_LINES,
   GLYPH_NAMES,
   GLYPH_TOKENS,
   NODE_TYPE_NAMES,
@@ -2749,6 +2750,26 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
       "Keys did not leave the focus on the outline's tab-stop row"
     ).toBeFocused();
   });
+});
+
+test("the Conversation chord gives an empty issue a readable focus target and can leave it again", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "An issue with no discussion" });
+  await withIssuePage(page.context(), "alice");
+  await gotoIssue(page, `/issues/${key}`);
+  await expect(page.locator("[data-dashboard]")).toBeVisible();
+  await focusThePage(page);
+
+  await pressChord(page, "t", "c");
+  await expect(page).toHaveURL(presetPath(key, "conversation"));
+  const empty = page.getByText(EMPTY_STATE_LINES.conversation, { exact: true });
+  await expect(empty).toBeFocused();
+  await expect(outlineRows(page)).toHaveCount(0);
+
+  await pressChord(page, "t", "w");
+  await expect(page.locator("[data-dashboard]")).toBeVisible();
 });
 
 // SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for

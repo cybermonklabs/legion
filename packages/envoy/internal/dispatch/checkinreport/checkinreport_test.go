@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var hostile = []string{
@@ -581,5 +582,32 @@ func TestWordsIsALineWithoutItsLinks(t *testing.T) {
 	}
 	if shown := linesOf(doc)[0]; shown != checkinreport.Words(line) {
 		t.Fatalf("the page shows %q, Words says %q", shown, checkinreport.Words(line))
+	}
+}
+
+func TestReaderItemsMatchTheInboxPane(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/from-you-needs-reader.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name        string            `json:"name"`
+		Item        string            `json:"item"`
+		Asks        map[string]string `json:"asks"`
+		NeedsReader bool              `json:"needs_reader"`
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range cases {
+		t.Run(test.Name, func(t *testing.T) {
+			report := checkinreport.Report{FromYou: []string{test.Item}}
+			items := report.ReaderItems(text.Origins{})
+			if got := items.NeedsReader(test.Asks); got != test.NeedsReader {
+				t.Errorf("from %q with states %v, needs reader = %v, want %v (linked questions %v)",
+					test.Item, test.Asks, got, test.NeedsReader, items)
+			}
+		})
 	}
 }

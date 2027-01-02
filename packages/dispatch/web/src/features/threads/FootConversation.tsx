@@ -22,7 +22,12 @@ import { DeletedBody } from "../refs/PostMarks";
 import { PlainText } from "../refs/plain-text";
 import type { PostDeletion } from "../refs/post-marks";
 import { EMPTY_CUT } from "../refs/task-comments";
-import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
+import {
+  CONVERSATION_WORD,
+  conversationOpens,
+  openRepliesCap,
+  repliesWords,
+} from "./foot-conversation";
 import { useFootReplySent } from "./held-foot-context";
 import { typingIn, useRepliesPlace } from "./replies-place";
 import { useRepliesChoice } from "./reply-choices";
@@ -151,6 +156,7 @@ export function FootConversation({
   children,
   count,
   newest,
+  newestAbove = false,
   order,
   threadId,
   unread,
@@ -158,6 +164,9 @@ export function FootConversation({
   children: ReactNode;
   count: number;
   newest: FootReply;
+  /** The newest reply stands whole above the conversation, as a check-in's report does: closed,
+   *  the conversation then names itself and its count, not that reply a second time. */
+  newestAbove?: boolean;
   order: ThreadOrder;
   threadId: string;
   unread: boolean;
@@ -217,6 +226,10 @@ export function FootConversation({
             {open ? (
               <span className={`min-w-0 flex-1 truncate text-xs font-medium ${pageMutedText}`}>
                 {repliesWords(count)}
+              </span>
+            ) : newestAbove ? (
+              <span className="min-w-0 flex-1 truncate font-medium" data-foot-line-text="">
+                {CONVERSATION_WORD}
               </span>
             ) : (
               <span className="min-w-0 flex-1 truncate" data-foot-line-text="">

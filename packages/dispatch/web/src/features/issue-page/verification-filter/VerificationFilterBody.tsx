@@ -68,7 +68,7 @@ import {
 import { EDITED_MARKS } from "../RowLabel";
 import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { moveToRow } from "../useTreeKeymap";
+import { moveToRow } from "../tree-entry";
 import {
   type CheckReading,
   STATEMENT_STATES,

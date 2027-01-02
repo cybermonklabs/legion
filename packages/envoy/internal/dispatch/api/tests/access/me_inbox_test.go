@@ -385,7 +385,9 @@ func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 	for index := range total {
 		body.Items = append(body.Items, inbox.MeInboxEntryForTest{
 			Kind: "thread", Type: "thread", At: "2026-12-18T00:00:00Z",
-			Thread:       &displaymodel.MyReplyRow{ThreadID: strconv.Itoa(index), Subject: "a <b> & \"c\" \u2028 " + strconv.Itoa(index)},
+			Thread: &displaymodel.MyReplyRowV2{MyReplyRowFields: displaymodel.MyReplyRowFields{
+				ThreadID: strconv.Itoa(index), Subject: "a <b> & \"c\" \u2028 ",
+			}},
 			PriorityRank: map[bool]*inbox.MeInboxPriorityRankForTest{true: {ID: "p", Name: "P", Rank: "a0"}}[index%3 == 0],
 		})
 	}

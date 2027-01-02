@@ -317,7 +317,7 @@ func TestADismissedPagePassesOverAnAgentConversationItsCallerCannotRead(t *testi
 		page := apitest.DecodeBody[apiinbox.MyThreadsV2ForTest](t, response)
 		rows := make([]displaymodel.MyReplyRow, len(page.Items))
 		for index, item := range page.Items {
-			rows[index] = item.MyReplyRow
+			rows[index] = item.MyReplyRowV2.V1()
 		}
 		return threadsOf(rows), page.Total
 	}

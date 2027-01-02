@@ -158,7 +158,7 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		}
 		apiinbox.AnswerReplyForTest(&row.Reply, ask, apitest.TestOrigins)
 	}
-	return row
+	return row.V1()
 }
 
 func requireMentionNewest(t *testing.T, surface string, row displaymodel.MyReplyRow, thread, kind, line, author string, at time.Time, unreadCount int) {

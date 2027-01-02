@@ -11,7 +11,9 @@ import { issue } from "../../margin/margin-fixture";
 import { writesOf } from "../../writes/useWrites";
 import { HeadMenuSectionContext } from "../head-acts";
 import { AskMoreMenu } from "../head-more";
-import { CheckInMoreSection } from "./CheckInMoreSection";
+import { CheckInSchedule } from "./CheckInFoot";
+import { CheckInMoreSection, createAct } from "./CheckInMoreSection";
+import { markTurnedOn } from "./turned-on";
 
 const checkIn = {
   id: "check-in-1",
@@ -206,4 +208,29 @@ test("a check-in move that fails says so in More, where the arrow keys and r rea
     view.unmount();
     client.clear();
   }
+});
+
+test("turning a check-in on names no prompt, and its question opens once with the words Dispatch stored, for the reader to change", async () => {
+  expect(createAct("comment-1", "planner", 2).change).toEqual({
+    interval_hours: 2,
+    session_id: "planner",
+    thread_id: "comment-1",
+  });
+
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const schedule = () => (
+    <QueryClientProvider client={client}>
+      <CheckInSchedule checkIn={checkIn as never} issueKey={issue.key} />
+    </QueryClientProvider>
+  );
+  markTurnedOn("comment-1");
+  const first = render(schedule());
+  const question = await screen.findByRole("textbox", { name: "Question" });
+  expect((question as HTMLTextAreaElement).value).toBe("What is ready to ship?");
+  first.unmount();
+
+  render(schedule());
+  await act(async () => {});
+  expect(screen.queryByRole("textbox", { name: "Question" })).toBeNull();
 });

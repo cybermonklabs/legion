@@ -86,13 +86,37 @@ export function HeldFoot({
   return createPortal(footBox, slot);
 }
 
-export function HeldFootBox({ children }: { children: ReactNode }): ReactNode {
+export function HeldFootBox({
+  children,
+  compact = false,
+}: {
+  children: ReactNode;
+  compact?: boolean;
+}): ReactNode {
   const inFoot = useInHeldFoot();
   if (!inFoot || children === null || children === undefined) return children;
   return (
     <div
-      className="px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)]"
+      className={`px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)] ${
+        compact
+          ? "[&:has(textarea:placeholder-shown)_[data-held-foot-send-row]>p]:hidden [&:not(:focus-within):has(textarea:placeholder-shown)]:py-2 [&:not(:focus-within):has(textarea:placeholder-shown)_[data-held-foot-send-row]]:hidden [&:not(:focus-within):has(textarea:placeholder-shown)_textarea]:min-h-9"
+          : ""
+      }`}
       data-held-foot-box=""
+    >
+      {children}
+    </div>
+  );
+}
+
+/** The foot's conversation line and its reply field (`HeldFootBox`) on one row, the field first,
+ *  while nobody types in the field and the conversation is shut; one above the other once the
+ *  field has the focus or words, or the conversation is open. */
+export function HeldFootRow({ children }: { children: ReactNode }): ReactNode {
+  return (
+    <div
+      className="flex flex-col [&:not(:has([data-foot-conversation=open],[data-held-foot-box]:focus-within,textarea:not(:placeholder-shown)))]:flex-row-reverse [&:not(:has([data-foot-conversation=open],[data-held-foot-box]:focus-within,textarea:not(:placeholder-shown)))]:items-center [&>[data-held-foot-box]]:min-w-0 [&>[data-held-foot-box]]:flex-1"
+      data-held-foot-row=""
     >
       {children}
     </div>
