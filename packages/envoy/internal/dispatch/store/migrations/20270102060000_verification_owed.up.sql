@@ -47,6 +47,17 @@ create index verification_decisions_pull_head_issue on verification_decisions (l
 create index verification_decisions_pull on verification_decisions (lower(repo), number, revision desc);
 create index verification_decisions_head on verification_decisions (lower(repo), head_sha, revision desc);
 
+-- The read login reads both tables whole: neither holds a secret.
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (id, issue_key, due_at, failures, app_id) on verification_owed to dispatch_reader;
+    grant select (revision, repo, number, head_sha, issue_key, pass, legion_pr, counted, missing, decided_at)
+      on verification_decisions to dispatch_reader;
+  end if;
+end
+$$;
+
 -- A stored decision stands as it was written.
 create function verification_decisions_append_only() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$
