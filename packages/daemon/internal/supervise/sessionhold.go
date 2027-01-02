@@ -149,7 +149,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 		c.Abandoned.Released, released.Abandoned = m.deps.Clock.Now(), a.Session
 	}
 	if err = m.withheld(); err == nil {
-		releasing, cancel := m.bounded(ctx)
+		releasing, cancel := m.bounded(m.withOwedTaskStartRefusal(ctx))
 		var over bool
 		released.Freed, over, err = m.deps.Store.ReleaseHolds(releasing, c, free)
 		cancel()
@@ -165,7 +165,7 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 		return ReleasedNames{}, m.writeFailed("ReleaseHolds", err)
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowState = c.State
+	m.rowWritten(c.State)
 	m.claim.Abandoned.Released = c.Abandoned.Released
 	m.settleOwedWrite(ctx, "ReleaseHolds")
 	m.recorded(ctx, nil)

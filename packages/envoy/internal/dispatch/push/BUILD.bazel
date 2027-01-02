@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/dispatch/push/webpush",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -46,6 +47,7 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -62,6 +64,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",

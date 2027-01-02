@@ -46,6 +46,9 @@ fi
 if [ "$FAKE_BROKER" = no-reply ]; then
   exec env -u "$name" "$variable=xoxb-granted" "$@" < /dev/null
 fi
+if [ "$FAKE_BROKER" = trailing-space ]; then
+  exec env -u "$name" "$variable=xoxb-granted " "$@"
+fi
 exec env -u "$name" "$variable=xoxb-granted" "$@"
 `;
 
@@ -157,12 +160,12 @@ function brokerEnvironment(mode: string, slackURL: string, secretName: string | 
   chmodSync(client, 0o755);
   const args = path.join(dir, "args");
   const env: Record<string, string> = {
-    PATH: `${dir}${path.delimiter}${process.env.PATH ?? ""}`,
+    PATH: `${dir}${path.delimiter}${process.env["PATH"] ?? ""}`,
     FAKE_ARGS: args,
     FAKE_BROKER: mode,
     SLACK_POST_API_URL: slackURL,
   };
-  if (secretName !== null) env.SLACK_POST_SECRET_NAME = secretName;
+  if (secretName !== null) env["SLACK_POST_SECRET_NAME"] = secretName;
   return { args, env };
 }
 
@@ -847,6 +850,125 @@ describe("postSlackReply", () => {
       const { env } = brokerEnvironment("granted", slack.url);
       expect(await outcome(env)).toBe(`Slack refused chat.postMessage: ${code}`);
     }
+  });
+
+  describe("the airlock's said field does not split a surrogate pair or leak a token fragment", () => {
+    test("an airlock body with an astral character at the 600-unit boundary is clipped without splitting the pair", async () => {
+      const body = `${"a".repeat(599)}${String.fromCodePoint(0x1f600)}z`;
+      const slack = reflectingSlack(
+        () =>
+          new Response(body, {
+            status: 403,
+            headers: {
+              "Cipher-Proxy-Code": "TEST_UNICODE",
+              "Cipher-Proxy-Forwarded": "false",
+            },
+          })
+      );
+      const { env } = brokerEnvironment("granted", slack.url);
+
+      const said = await outcome(env);
+      expect(said).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(said).toContain("TEST_UNICODE");
+      expect(said).toContain("a".repeat(599));
+      expect(said).not.toContain(String.fromCodePoint(0x1f600));
+    });
+
+    test("a token that straddles the 600-unit boundary is fully masked before clipping", async () => {
+      const token = "xoxb-granted";
+      const pad = "a".repeat(590);
+      const body = `${pad}${token}tail`;
+      const slack = reflectingSlack(
+        () =>
+          new Response(body, {
+            status: 403,
+            headers: {
+              "Cipher-Proxy-Code": "TOKEN_LEAK",
+              "Cipher-Proxy-Forwarded": "false",
+            },
+          })
+      );
+      const { env } = brokerEnvironment("granted", slack.url);
+
+      const said = await outcome(env);
+      expect(said).not.toContain(token);
+      expect(said).not.toContain(token.slice(0, 6));
+      expect(said).toContain("[redacted]");
+      expect(said).toContain("TOKEN_LEAK");
+    });
+
+    test("trim and first-line selection are unchanged after token masking", async () => {
+      const firstLine = "first line here";
+      const body = `  ${firstLine}\nsecond line  `;
+      const slack = reflectingSlack(
+        () =>
+          new Response(body, {
+            status: 403,
+            headers: {
+              "Cipher-Proxy-Code": "TRIM_TEST",
+              "Cipher-Proxy-Forwarded": "false",
+            },
+          })
+      );
+      const { env } = brokerEnvironment("granted", slack.url);
+
+      const said = await outcome(env);
+      expect(said).toContain(`TRIM_TEST: ${firstLine}`);
+      expect(said).not.toContain("second line");
+    });
+
+    test("a trimmed token masks even when the stored value has trailing whitespace", async () => {
+      const body = `prefix xoxb-granted!suffix`;
+      const slack = reflectingSlack(
+        () =>
+          new Response(body, {
+            status: 403,
+            headers: { "Cipher-Proxy-Code": "TRIMMED_TOKEN", "Cipher-Proxy-Forwarded": "false" },
+          })
+      );
+      const { env } = brokerEnvironment("trailing-space", slack.url);
+      const said = await outcome(env);
+      expect(said).not.toContain("xoxb-granted");
+      expect(said).toContain("[redacted]");
+      expect(said).toContain("TRIMMED_TOKEN");
+    });
+
+    test("a partial token fragment moved into view by masking is itself masked", async () => {
+      const token = "xoxb-granted";
+      const piece = token.slice(0, 8);
+      const filler = "Z".repeat(9);
+      const body = `${"a".repeat(580)}${token}${filler}${piece}VISIBLE`;
+      const slack = reflectingSlack(
+        () =>
+          new Response(body, {
+            status: 403,
+            headers: { "Cipher-Proxy-Code": "PARTIAL_MOVED", "Cipher-Proxy-Forwarded": "false" },
+          })
+      );
+      const { env } = brokerEnvironment("granted", slack.url);
+      const said = await outcome(env);
+      expect(said).not.toContain(token);
+      expect(said).not.toContain(piece);
+      expect(said).toContain("[redacted]");
+      expect(said).toContain(filler + "[");
+      expect(said).toContain("PARTIAL_MOVED");
+    });
+
+    test("a character beside a masked fragment stays intact", async () => {
+      const body = `${"xoxb-granted".slice(0, 8)}${String.fromCodePoint(0x1f600)}rest`;
+      const slack = reflectingSlack(
+        () =>
+          new Response(body, {
+            status: 403,
+            headers: { "Cipher-Proxy-Code": "PAIR_AT_EDGE", "Cipher-Proxy-Forwarded": "false" },
+          })
+      );
+      const { env } = brokerEnvironment("granted", slack.url);
+      const said = await outcome(env);
+      expect(said).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(said).toContain(`[redacted]${String.fromCodePoint(0x1f600)}rest`);
+      expect(said).toContain("PAIR_AT_EDGE");
+    });
   });
 });
 

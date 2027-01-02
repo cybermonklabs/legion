@@ -178,9 +178,6 @@ const (
 )
 
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
-	if strings.HasPrefix(subject, contracts.PrivatePrefix) || bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) {
-		return durableAcknowledge, 0
-	}
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return durableDeliver, 0
 	}
@@ -207,8 +204,7 @@ func followedTopicNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject strin
 			interval = cfg.now().Truncate(followedWakeInterval)
 			overlapsPrivate = bus.OverlapsPrivateStreamSubject(subject)
 		}
-		key := followedWakeKey{session: sessionID, subject: subject}
-		return followedWakeOwed(cfg, interval, key, overlapsPrivate)
+		return followedWakeOwed(cfg, interval, followedWakeKeyOf(cfg, sessionID, subject), overlapsPrivate)
 	}
 	if cfg.edge == nil && cfg.registry.AnyStopped(subject, wakeOwed) {
 		return durableDeliver, 0
@@ -242,6 +238,8 @@ func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID stri
 	reads := func() bool { return readsSessionConsumers(cfg) }
 	left := session.LeavesAgentMessage(cfg.machineID, &interest, recorded, reads)
 	switch {
+	case recorded && !left && cfg.edge == nil && entry.ServedElsewhere():
+		return durableDeliver, 0
 	case recorded && !left && entry.ConsumerHoldsStored(storedSeq) && reads():
 		return durableHoldForConsumer, 0
 	case recorded:

@@ -47,6 +47,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
+	owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
+	if err != nil || owned {
+		return err
+	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}

@@ -3,6 +3,7 @@
  *  report the browser sends to the policy's `report-uri`.
  */
 
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 
@@ -18,7 +19,12 @@ import { type KnownReport, knownReports } from "./csp-known-reports";
 import { documentEditor } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { listedRequests, reviewedRoutes, waitForRouteSettled } from "./review-routes";
+import {
+  issueFileVideoRoute,
+  listedRequests,
+  reviewedRoutes,
+  waitForRouteSettled,
+} from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { expect, type Locator, type Page, test } from "./test";
 import { throwawayCertificate } from "./throwaway-certificate";
@@ -104,7 +110,10 @@ for (const route of reviewedRoutes) {
   test(`${route.name} raises no CSP violation the known reports do not name`, async ({
     browser,
   }) => {
-    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    const seed = await seedReviewRoutes({
+      boundMs: expectTimeout,
+      includeVideo: route === issueFileVideoRoute,
+    });
     await withAlice(browser, async (page) => {
       await page.addInitScript(recordViolations);
       await page.goto(route.path(seed));
@@ -131,6 +140,351 @@ for (const route of reviewedRoutes) {
     });
   });
 }
+
+// SLOW(>=2s): seeds the review corpus and plays the clip under the server policy and on a control page.
+test("the video view holds under the enforced page policy", async ({ browser }) => {
+  expect(new URL(baseUrl).hostname, "the media policy probe needs a loopback Dispatch server").toBe(
+    "127.0.0.1"
+  );
+  const route = issueFileVideoRoute;
+  const seed = await seedReviewRoutes({ boundMs: expectTimeout, includeVideo: true });
+  const alice = await asUser(browser, "alice", { ignoreHTTPSErrors: true });
+  try {
+    const page = await alice.newPage();
+    await page.addInitScript(recordViolations);
+    const response = await page.goto(route.path(seed));
+    const policy = response?.headers()["content-security-policy"];
+    expect(policy, "the file page carries no enforced policy").toBeDefined();
+    await waitForRouteSettled(page, route, listedRequests(page));
+    const video = page.locator("video");
+    await expect(video).toHaveAttribute("src", /^blob:/);
+    await video.evaluate(async (video: HTMLVideoElement) => {
+      video.muted = true;
+      await video.play();
+    });
+    await expect
+      .poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime))
+      .toBeGreaterThan(0.1);
+    const violations = await page.evaluate(() => window.__cspViolations);
+    expect(Array.isArray(violations)).toBe(true);
+    expect(violations).toEqual([]);
+    await expectWithheldMedia(page);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function tryVideoSource(page: Page, src: string): Promise<number | null> {
+  return page.evaluate(async (src) => {
+    const video = document.createElement("video");
+    video.muted = true;
+    document.body.append(video);
+    try {
+      video.src = src;
+      await video.play();
+      return null;
+    } catch (error) {
+      if (video.error === null) throw error;
+      return video.error.code;
+    } finally {
+      video.remove();
+    }
+  }, src);
+}
+
+async function expectWithheldMedia(page: Page): Promise<void> {
+  const clip = await readFile(new URL("./fixtures/file-kinds/clip.webm", import.meta.url));
+  const host = "127.0.0.1";
+  let mediaRequests = 0;
+  const outside = createServer(throwawayCertificate([host]), (request, response) => {
+    if (request.url !== "/clip.webm") {
+      response.writeHead(404).end();
+      return;
+    }
+    mediaRequests += 1;
+    response
+      .writeHead(200, {
+        "cache-control": "no-store",
+        "content-length": clip.length,
+        "content-type": "video/webm",
+      })
+      .end(clip);
+  });
+  const listening = Promise.withResolvers<void>();
+  outside.once("error", listening.reject);
+  outside.listen(0, host, listening.resolve);
+  await listening.promise;
+  try {
+    const origin = `https://${host}:${(outside.address() as AddressInfo).port}`;
+    expect(origin).not.toBe(new URL(page.url()).origin);
+    const sources = [
+      { blocked: origin, name: "cross-origin URL", src: `${origin}/clip.webm` },
+      {
+        blocked: "data",
+        name: "data URL",
+        src: `data:video/webm;base64,${clip.toString("base64")}`,
+      },
+    ];
+    const control = await page.context().newPage();
+    try {
+      await control.setContent("<!doctype html><title>Media source control</title>");
+      for (const { name, src } of sources) {
+        expect(await tryVideoSource(control, src), `${name} plays outside the policy`).toBeNull();
+      }
+    } finally {
+      await control.close();
+    }
+    const requestsBefore = mediaRequests;
+    expect(requestsBefore, "the control browser reached the loopback media server").toBeGreaterThan(
+      0
+    );
+
+    for (const { blocked, name, src } of sources) {
+      expect(await tryVideoSource(page, src), `the page refuses playback from the ${name}`).toBe(4);
+      await expect
+        .poll(
+          async () =>
+            (await violationsOf(page)).map((violation) => ({
+              ...violation,
+              blocked: blockedOrigin(violation.blocked),
+            })),
+          { message: `the enforced media-src directive reports the ${name} sink` }
+        )
+        .toContainEqual({ blocked, directive: "media-src", disposition: "enforce" });
+    }
+    expect(mediaRequests, "the enforced page did not contact the loopback media server").toBe(
+      requestsBefore
+    );
+  } finally {
+    outside.closeAllConnections();
+    outside.close();
+  }
+}
+
+// SLOW(>=2s): navigates an isolated control and the app, then probes both responses.
+test("the app refuses a new base, a same-origin object, and an off-origin form", async ({
+  page,
+}) => {
+  const controlAddress = new URL("/csp-document-control", baseUrl).href;
+  const objectAddress = new URL("/csp-object-probe", baseUrl).href;
+  const form = new URL("/csp-form-probe", baseUrl);
+  form.hostname = "localhost";
+  const formAddress = form.href;
+  expect(form.origin).not.toBe(new URL(baseUrl).origin);
+
+  const objects: string[] = [];
+  const submissions: string[] = [];
+  const context = page.context();
+  await context.route(controlAddress, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>Policy control</title>",
+    })
+  );
+  await context.route(objectAddress, (route) => {
+    objects.push(route.request().method());
+    return route.fulfill({ contentType: "text/html", body: "<p>Synthetic object</p>" });
+  });
+  await context.route(formAddress, (route) => {
+    submissions.push(route.request().method());
+    return route.fulfill({ contentType: "text/html", body: "<p>Synthetic form answer</p>" });
+  });
+
+  const addCanaries = (target: Page) =>
+    target.evaluate(
+      ({ objectAddress, formAddress }) => {
+        const base = document.createElement("base");
+        base.href = formAddress;
+        document.head.append(base);
+        const object = document.createElement("object");
+        object.type = "text/html";
+        object.data = objectAddress;
+        document.body.append(object);
+        const form = document.createElement("form");
+        form.action = formAddress;
+        form.method = "post";
+        const submit = document.createElement("button");
+        submit.textContent = "Submit policy probe";
+        form.append(submit);
+        document.body.append(form);
+      },
+      { objectAddress, formAddress }
+    );
+
+  const control = await context.newPage();
+  try {
+    await control.goto(controlAddress);
+    await addCanaries(control);
+    expect(await control.evaluate(() => document.baseURI)).toBe(formAddress);
+    await expect.poll(() => objects).toEqual(["GET"]);
+    await control.getByRole("button", { name: "Submit policy probe" }).click();
+    await expect.poll(() => submissions).toEqual(["POST"]);
+  } finally {
+    await control.close();
+  }
+
+  await page.addInitScript(recordViolations);
+  await page.goto("/");
+  const originalBase = await page.evaluate(() => document.baseURI);
+  await addCanaries(page);
+  await page.getByRole("button", { name: "Submit policy probe" }).click({ noWaitAfter: true });
+  await expect
+    .poll(async () =>
+      (await violationsOf(page))
+        .filter(({ disposition }) => disposition === "enforce")
+        .map(({ directive }) => directive)
+    )
+    .toEqual(expect.arrayContaining(["base-uri", "object-src", "form-action"]));
+  expect(await page.evaluate(() => document.baseURI)).toBe(originalBase);
+  expect(objects).toEqual(["GET"]);
+  expect(submissions).toEqual(["POST"]);
+});
+
+// SLOW(>=2s): navigates an isolated control and the app, then probes both responses.
+test("the app keeps fetches, fonts, stylesheets, and child frames on its origin", async ({
+  page,
+}) => {
+  const controlAddress = new URL("/csp-resource-control", baseUrl).href;
+  const outside = new URL("/csp-resource/", baseUrl);
+  outside.hostname = outside.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  expect(outside.origin).not.toBe(new URL(baseUrl).origin);
+  const context = page.context();
+  const requests: string[] = [];
+  await context.route(controlAddress, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<!doctype html><title>Policy control</title>",
+    })
+  );
+  await context.route(`${outside.href}**`, (route) => {
+    const name = new URL(route.request().url()).pathname.split("/").at(-1) ?? "";
+    requests.push(name);
+    const stylesheet = name === "outside.css";
+    return route.fulfill({
+      contentType: stylesheet ? "text/css" : "text/plain",
+      headers: { "access-control-allow-origin": "*", "cache-control": "no-store" },
+      body: stylesheet ? "#outside-style { --from-outside: present }" : "synthetic resource",
+    });
+  });
+  const tryResources = (target: Page) =>
+    target.evaluate((address) => {
+      const at = (path: string) => new URL(path, address).href;
+      const marker = document.createElement("div");
+      marker.id = "outside-style";
+      marker.setAttribute("style", "--from-inline: present");
+      document.body.append(marker);
+      const sheet = document.createElement("link");
+      sheet.rel = "stylesheet";
+      sheet.href = at("outside.css");
+      document.head.append(sheet);
+      const frame = document.createElement("iframe");
+      frame.src = at("frame");
+      document.body.append(frame);
+      void new FontFace("OutsidePolicyProbe", `url("${at("font")}")`).load().catch(() => {});
+      void fetch(at("fetch")).catch(() => {});
+    }, outside.href);
+  const style = (target: Page, name: string) =>
+    target
+      .locator("#outside-style")
+      .evaluate(
+        (element, property) => getComputedStyle(element).getPropertyValue(property).trim(),
+        name
+      );
+
+  const control = await context.newPage();
+  try {
+    await control.goto(controlAddress);
+    await tryResources(control);
+    await expect
+      .poll(() => [...requests].sort())
+      .toEqual(["fetch", "font", "frame", "outside.css"]);
+    await expect.poll(() => style(control, "--from-outside")).toBe("present");
+  } finally {
+    await control.close();
+  }
+
+  await page.addInitScript(recordViolations);
+  await page.goto("/");
+  await tryResources(page);
+  await expect
+    .poll(async () =>
+      (await violationsOf(page))
+        .filter(
+          ({ blocked, disposition }) =>
+            blockedOrigin(blocked) === outside.origin && disposition === "enforce"
+        )
+        .map(({ directive }) => directive)
+    )
+    .toEqual(expect.arrayContaining(["connect-src", "font-src", "frame-src", "style-src-elem"]));
+  expect(requests.sort()).toEqual(["fetch", "font", "frame", "outside.css"]);
+  expect(await style(page, "--from-outside")).toBe("");
+  expect(await style(page, "--from-inline")).toBe("present");
+});
+
+// SLOW(>=2s): navigates to the app and starts workers from two separately served routes.
+test("a built worker can compile WebAssembly while the service worker route cannot", async ({
+  page,
+}) => {
+  const source = `
+    (async () => {
+      const canRun = async (run) => {
+        try {
+          await run();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      self.postMessage({
+        wasm: await canRun(() => WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))),
+        javascript: await canRun(() => Function("return true")()),
+      });
+    })();
+  `;
+  const origin = new URL(baseUrl).origin;
+  await page.route(
+    (url) => url.origin === origin && url.searchParams.get("worker-policy-probe") === "1",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      const policy = response.headers()["content-security-policy"];
+      const type = response.headers()["content-type"];
+      if (!policy || !type) {
+        throw new Error(`worker response lacks browser headers: ${response.url()}`);
+      }
+      await route.fulfill({
+        status: response.status(),
+        headers: { "content-security-policy": policy, "content-type": type },
+        body: source,
+      });
+    }
+  );
+  await page.goto("/");
+  const script = await page.locator('script[type="module"][src]').first().getAttribute("src");
+  if (script === null) throw new Error("the app page supplied no module script");
+  for (const [path, wasm] of [
+    [script, true],
+    ["/sw.js", false],
+  ] as const) {
+    const address = new URL(path, page.url());
+    expect(address.origin).toBe(origin);
+    address.searchParams.set("worker-policy-probe", "1");
+    const answer = await page.evaluate((url) => {
+      const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+      const worker = new Worker(url);
+      worker.onmessage = ({ data }) => {
+        worker.terminate();
+        resolve(data);
+      };
+      worker.onerror = (error) => {
+        worker.terminate();
+        reject(new Error(error.message));
+      };
+      return promise;
+    }, address.href);
+    expect(answer).toEqual({ wasm, javascript: false });
+  }
+});
 
 test.afterAll(() => {
   const stale = knownReports
@@ -311,7 +665,7 @@ test("an upload that a browser stored as JavaScript runs neither as a script nor
     contentType: "text/javascript",
     name: "stored.js",
   });
-  const address = `${dashboardOrigin}/api/v1/artifacts/${upload.id}/versions/1`;
+  const address = `${dashboardOrigin}/api/v2/artifacts/${upload.id}/versions/1`;
   await page.route(address, (route) =>
     route.fulfill({ body: source, contentType: "text/javascript" })
   );

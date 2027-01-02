@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -64,7 +66,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			r.sup.deps.SessionLost = func(c supervise.Claim, _ supervise.SessionLoss, detail string) {
 				loss <- replacementNotice{c.Token, c.Abandoned.Session, c.Generation, detail}
 			}
-			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+			_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,7 +76,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 				t.Fatal(err)
 			}
 			prior, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project,
-				Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer,
+				Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer,
 				State: supervise.StateQueued})
 			if err != nil {
 				t.Fatal(err)
@@ -268,7 +270,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model}}}
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +279,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue,
-		Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,6 +361,258 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 		t.Fatalf("poll changed the existing session or started a process: claim %+v, prompts %d, spawns %d, resumes %d",
 			got, len(conn.Prompts()), len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume")))
 	}
+}
+
+func TestALaunchWhoseConfirmedSessionTheDaemonDidNotRecordResumesThatSession(t *testing.T) {
+	t.Parallel()
+	testRetryAfterLostTaskConfirmation(t, lostConfirmationRetry{})
+}
+
+func TestFreshRetryAfterLostTaskConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		lostConfirmationRetry
+	}{
+		{name: "fresh retry with a recorded session", lostConfirmationRetry: lostConfirmationRetry{retry: true, fresh: true, recorded: true}},
+		{name: "fresh retry after the worker dies", lostConfirmationRetry: lostConfirmationRetry{retry: true, fresh: true}},
+		{name: "plain retry after the worker dies", lostConfirmationRetry: lostConfirmationRetry{retry: true}},
+		{name: "fresh retry refused while the worker lives", lostConfirmationRetry: lostConfirmationRetry{retry: true, fresh: true, alive: true}},
+		{name: "fresh retry already saved when the daemon restarts", lostConfirmationRetry: lostConfirmationRetry{retry: true, fresh: true, restart: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testRetryAfterLostTaskConfirmation(t, tc.lostConfirmationRetry)
+		})
+	}
+}
+
+type lostConfirmationRetry struct {
+	retry, fresh, alive, recorded, restart bool
+}
+
+func testRetryAfterLostTaskConfirmation(t *testing.T, tc lostConfirmationRetry) {
+	t.Helper()
+	const model, repo, agent, task = "test-provider/model", "acme/widgets", "same-worker", "next"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model}}}
+	if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue,
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := fake.NewConn()
+	r.conns.Register(worker, conn)
+	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
+	prior := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
+	if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: prior, Placement: place}), supervise.RequestSpawn{Claim: worker}); err != nil {
+		t.Fatal(err)
+	}
+	r.sayReady(worker, m)
+	if err := m.Handle(ctx, supervise.StreamAnswered{Claim: worker, Generation: m.Claim().Generation, Model: model}); err != nil {
+		t.Fatal(err)
+	}
+	held := m.Claim()
+	previous := recordReadyTaskLaunch(t, st, held, prior, &place)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{next, previous}}
+	client := &lostTaskConfirmation{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
+	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
+	ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), trees: st, project: r.project, log: quietLogger(), now: time.Now}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob, log: quietLogger()}
+
+	prompts := len(conn.Prompts())
+	lost := w.launchSelectedTask(ctx, snapshot, slot)
+	testwait.Returns(t, "the launch whose answer was lost to settle", m.Wait)
+	saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if !errors.Is(lost, io.ErrUnexpectedEOF) || err != nil || !found || saved.Launch != 1 || saved.Session != "" || saved.ProcessGeneration != 0 ||
+		client.binding.BindingID != saved.BindingID || client.binding.Session != held.Session || len(conn.Prompts()) != prompts {
+		t.Fatalf("lost answer: %v, local launch %+v (found %t, %v), Dispatch binding %+v, new prompts %d",
+			lost, saved, found, err, client.binding, len(conn.Prompts())-prompts)
+	}
+	if !tc.alive {
+		r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		if _, err := endClaim(ctx, m, supervise.RequestEnd{Claim: worker, Reason: "the worker ends after the lost answer"}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Returns(t, "the end to settle", m.Wait)
+		if c := m.Claim(); c.State != supervise.StateQueued || c.Locator != nil || !c.HoldsSession(held.Session) {
+			t.Fatalf("after the end the worker is %s with locator %v and session %q, want it queued with no process and session %q", c.State, c.Locator, c.Session, held.Session)
+		}
+	}
+	if tc.recorded {
+		if err := st.RecordTaskSession(ctx, saved, held.Session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tc.retry {
+		c := m.Claim()
+		issues, err := st.TaskRetryIssues(ctx, c.Token)
+		if err != nil || !slices.Contains(issues, snapshot.Issue) || c.Pending != nil {
+			t.Fatalf("retry discovery: issues %v, pending %v, error %v; want its issue with no bound delivery", issues, c.Pending, err)
+		}
+		if tc.alive {
+			err := m.Handle(ctx, supervise.RequestAskedRetry{Claim: worker, FreshSession: true, By: supervise.AskedByOperator})
+			var refused *supervise.RefusedError
+			if !errors.As(err, &refused) {
+				t.Fatalf("fresh retry of the live worker answered %v, want a refusal", err)
+			}
+		} else {
+			retry := supervise.TaskRetry{Generation: c.Generation, StoppedRow: c.StoppedStartRow, Stopped: c.StopHolds(),
+				Fresh: tc.fresh, By: supervise.AskedByOperator}
+			if err := m.CheckTaskRetry(ctx, retry); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.PrepareTaskRetry(ctx, retry); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stored, found, err := st.ReadClaim(ctx, worker)
+		if err != nil || !found {
+			t.Fatalf("read the worker after retry: found %t, %v", found, err)
+		}
+		if tc.fresh && !tc.alive {
+			if stored.State != supervise.StateQueued || stored.Locator != nil || stored.Session != "" || stored.Abandoned.Session != held.Session {
+				t.Fatalf("fresh retry of the dead worker did not save the abandoned session: %+v", stored)
+			}
+		} else if !stored.HoldsSession(held.Session) || stored.Abandoned.Session != "" ||
+			tc.alive && (stored.Locator == nil || stored.Generation != held.Generation) {
+			t.Fatalf("the retry changed the kept session or process: %+v", stored)
+		}
+		if tc.restart {
+			loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker,
+				Incarnation: runtime.SandboxIncarnation("prepared-pod", stored.Generation),
+				Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "prepared", PodUID: "prepared-pod",
+					Container: runtime.IssuePodContainer, Generation: stored.Generation}}
+			if err := st.BindPreparedTaskPod(ctx, saved, loc); err != nil {
+				t.Fatal(err)
+			}
+			releaseTaskBindingAsV51(t, st, stored, saved)
+			abandoned := saved
+			abandoned.Session = stored.Abandoned.Session
+			if err := st.EndLostTaskSession(ctx, abandoned, stored.Abandoned.At); !errors.Is(err, store.ErrTaskCustodyChanged) {
+				t.Fatalf("retiring the confirmed session with an unproved prepared start returned %v", err)
+			}
+			prepared, err := st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+			if err != nil || prepared.ProcessGeneration != 0 || prepared.PreparedPod == nil || prepared.EndedAt != nil {
+				t.Fatalf("the rollback receipt was lost: launch %+v, error %v", prepared, err)
+			}
+			if err := st.ClearUnstartedTaskProcess(ctx, prepared, stored.Generation); err != nil {
+				t.Fatal(err)
+			}
+			r.sup.stop()
+			r = newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model}}}
+			if _, err := r.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
+				t.Fatal(err)
+			}
+			var restored bool
+			m, restored = r.sup.Machine(worker)
+			if !restored {
+				t.Fatal("the new daemon did not load the worker saved by the old daemon")
+			}
+			w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob, log: quietLogger()}
+			ob.supervisor = r.sup
+		}
+	}
+
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{
+		Number: 1, BindingID: client.binding.BindingID, Session: client.binding.Session, Agent: agent, Placement: &place,
+	}}
+	spawns, resumes := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Resume"))
+	for range 4 {
+		if !tc.alive {
+			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		}
+		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Returns(t, "the pass to settle", m.Wait)
+		snapshot.Attempts[0].Launches[0].Retired = client.retirements > 0
+	}
+	newSpawns, newResumes := r.rt.CallsOf("Spawn")[spawns:], r.rt.CallsOf("Resume")[resumes:]
+	bound, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err != nil || !found {
+		t.Fatalf("read the launch after four passes: found %t, %v", found, err)
+	}
+	switch {
+	case tc.alive:
+		if client.retirements != 0 || len(newSpawns) != 0 || len(newResumes) != 0 || bound.EndedAt != nil ||
+			bound.BindingID != saved.BindingID || bound.ProcessGeneration != held.Generation || !m.Claim().HoldsSession(held.Session) {
+			t.Fatalf("the refused retry changed the live launch: retired %d, spawned %d, resumed %d, launch %+v",
+				client.retirements, len(newSpawns), len(newResumes), bound)
+		}
+	case tc.fresh:
+		if client.retirements != 1 || len(newSpawns) != 1 || len(newResumes) != 0 ||
+			bound.Launch != 2 || bound.BindingID == saved.BindingID || bound.ProcessGeneration != held.Generation+1 {
+			t.Fatalf("after a fresh retry and four passes: retired %d, spawned %d, resumed %d; launch %d generation %d session %q ended %v; want one retirement and one fresh start",
+				client.retirements, len(newSpawns), len(newResumes), bound.Launch, bound.ProcessGeneration, bound.Session, bound.EndedAt)
+		}
+		ended, err := st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+		if err != nil || ended.EndedAt == nil || ended.Session != held.Session || ended.BindingID != saved.BindingID {
+			t.Fatalf("the original launch was not durably ended with the abandoned session: %+v, %v", ended, err)
+		}
+	default:
+		if client.retirements != 0 || len(newSpawns) != 0 || len(newResumes) != 1 || bound.Launch != 1 ||
+			bound.BindingID != saved.BindingID || bound.Session != held.Session || bound.ProcessGeneration != held.Generation+1 ||
+			bound.ProcessGeneration != m.Claim().Generation {
+			t.Fatalf("after four passes, retired %d, spawned %d, resumed %d, with launch %+v; want one resume of %q on the original binding",
+				client.retirements, len(newSpawns), len(newResumes), bound, held.Session)
+		}
+		if resumed := cmp.Or(newResumes[0].Spec.ResumeSessionID, newResumes[0].Spec.ResumeSession); resumed != held.Session {
+			t.Fatalf("resumed %q, want %q", resumed, held.Session)
+		}
+	}
+}
+
+type lostTaskConfirmation struct {
+	taskConfirmationTestClient
+	dispatch.RunReports
+	binding     report.Binding
+	retirements int
+}
+
+func (c *lostTaskConfirmation) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	if number == 2 && c.retirements == 1 && binding.Session == "" && binding.BindingID != c.binding.BindingID {
+		return c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, 1, binding)
+	}
+	if c.binding.BindingID != "" && (binding.BindingID != c.binding.BindingID || binding.Session != c.binding.Session) {
+		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
+	}
+	confirmed, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err == nil && c.binding.BindingID == "" {
+		c.binding = binding
+		return report.Confirmation{}, io.ErrUnexpectedEOF
+	}
+	return confirmed, err
+}
+
+func (c *lostTaskConfirmation) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if issue != custodyTestIssue || attempt != custodyTestAttempt || number != 1 {
+		return report.Retirement{}, &dispatch.Error{Status: http.StatusConflict}
+	}
+	c.retirements++
+	return report.Retirement{}, nil
 }
 
 func recordReadyTaskLaunch(t *testing.T, st *store.Store, worker supervise.Claim, definition dispatch.WorkflowTask, placement *report.Placement) dispatch.WorkflowAttempt {

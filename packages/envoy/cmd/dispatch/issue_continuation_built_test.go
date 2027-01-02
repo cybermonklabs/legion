@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -247,7 +245,7 @@ func builtTotalText(total *int) string {
 // envoy-dispatch built from this tree (cmdtest.Build), running with a 1 s maintenance sweep interval
 // against AccessTree, arrangeChangedAfterPages's padding, project WALK (arrangeWalkProject) and a
 // listener that lists one claiming session live. It proves opt-in behaviour, single-page no-write,
-// cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP, and whole-list continued
+// cut-token 400 AS_OF_NOT_SERVED through a stub broker with DPoP, and whole-list continued
 // walks under concurrent HTTP writers, each compared with the same filters' list read whole just
 // before its first page: the plain list in each sort, each filter of the two lists, and the
 // Board's filters in sort=status and sort=rank, roots=true as a reader who may not read the parent
@@ -262,8 +260,7 @@ func builtTotalText(total *int) string {
 // of expired rows, access loss between pages, and the changed_after rel="next" cursor link. When
 // ISSUE_CONTINUATION_CAPTURE_DIR is set, it also captures the load client and judge fixtures there.
 // Parts 2 and 3 take the walks of the lists between them, each on a server and a database of its
-// own, so that none holds Bazel's 60 s case cap; this one takes everything else. Every walk stays
-// inside WALK, so those two parts write no padding.
+// own, so that none holds Bazel's 60 s case cap; this one takes everything else.
 func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T) {
 	t.Parallel()
 	v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t, 0)
@@ -313,17 +310,8 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		captureFile(t, stem+".headers.json", append(encodedHeaders, '\n'))
 	}
 
-	database := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-	if err != nil {
-		t.Fatalf("seed AccessTree: %v", err)
-	}
-	var changedRows builtChangedAfterRows
-	var horizon int64
-	if part == 0 {
-		changedRows = arrangeChangedAfterPages(t, database)
-		horizon = changedRows.ids[changedRows.padding[len(changedRows.padding)-1]]
-	}
+	database, corpus, changedRows := openIssueListCorpus(t)
+	horizon := changedRows.ids[changedRows.padding[len(changedRows.padding)-1]]
 	if len(corpus.Priorities) == 0 {
 		t.Fatal("AccessTree names no priority for WALK's issues to advance")
 	}
@@ -439,7 +427,7 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		}
 	})
 
-	once("a cut token is refused 403 AS_OF_TOKEN_NOT_SERVED on first and later pages of both routes", func(t *testing.T) {
+	once("a cut token is refused 400 AS_OF_NOT_SERVED on first and later pages of both routes", func(t *testing.T) {
 		whoami := sendBroker(t, "/api/v1/whoami")
 		if whoami.status != http.StatusOK || !strings.Contains(string(whoami.body), cutAt.Format(time.RFC3339)) {
 			t.Fatalf("cut token whoami control: %s, want 200 naming %s", whoami, cutAt.Format(time.RFC3339))
@@ -455,8 +443,8 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 
 			before := continuationTablesDigest(t, database)
 			firstRefused := sendBroker(t, firstPath)
-			if firstRefused.status != http.StatusForbidden || firstRefused.code() != apicode.AsOfTokenNotServed.Name() {
-				t.Fatalf("cut token on %s: %s, want 403 %s", firstPath, firstRefused, apicode.AsOfTokenNotServed.Name())
+			if firstRefused.status != http.StatusBadRequest || firstRefused.code() != apicode.AsOfNotServed.Name() || !strings.Contains(string(firstRefused.body), `"continuation: `) {
+				t.Fatalf("cut token on %s: %s, want 400 %s that names continuation", firstPath, firstRefused, apicode.AsOfNotServed.Name())
 			}
 			if after := continuationTablesDigest(t, database); after != before {
 				t.Fatalf("cut token on %s wrote to the continuation tables", firstPath)
@@ -468,8 +456,8 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 
 			beforeLater := continuationTablesDigest(t, database)
 			laterRefused := sendBroker(t, laterTarget)
-			if laterRefused.status != http.StatusForbidden || laterRefused.code() != apicode.AsOfTokenNotServed.Name() {
-				t.Fatalf("cut token on %s: %s, want 403 %s", laterTarget, laterRefused, apicode.AsOfTokenNotServed.Name())
+			if laterRefused.status != http.StatusBadRequest || laterRefused.code() != apicode.AsOfNotServed.Name() || !strings.Contains(string(laterRefused.body), `"page_token: `) {
+				t.Fatalf("cut token on %s: %s, want 400 %s that names page_token", laterTarget, laterRefused, apicode.AsOfNotServed.Name())
 			}
 			if afterLater := continuationTablesDigest(t, database); afterLater != beforeLater {
 				t.Fatalf("cut token on %s wrote to the continuation tables", laterTarget)

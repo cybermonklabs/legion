@@ -22,7 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,8 +40,8 @@ const (
 
 func e4StartRun(t *testing.T, mux http.Handler, db *store.Store, login string) string {
 	t.Helper()
-	res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{
-		Words: e4PlanWords, Context: &api.GoingContextInputForTest{Path: e4PlanPath, Block: e4PlanBlock},
+	res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{
+		Words: e4PlanWords, Context: &going.GoingContextInputForTest{Path: e4PlanPath, Block: e4PlanBlock},
 	}, login)
 	if res.Code != http.StatusCreated {
 		t.Fatalf("create run as %s: %d %s", login, res.Code, res.Body)
@@ -346,19 +347,22 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 		t.Errorf("socket replay disclosed the existing private blocker %s: %s", hidden, saved.Body)
 	}
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
-	reopened := apitest.DispatchRequest(t, mux, http.MethodGet, apitest.CommandBarRuns+"/"+id+"/plan", nil, "bob")
-	var savedPlan struct {
-		Plan int
-		Rows []struct{ Before, After json.RawMessage }
+	e4RequireRunHidden(t, mux, id, "bob", hidden)
+
+	keepPlanWithNeeds(t, db, id)
+	saved = read()
+	var needs struct {
+		Rows []struct {
+			Now struct {
+				Needs     []string
+				BlockedBy []string `json:"blocked_by"`
+			}
+		}
 	}
-	if reopened.Code != http.StatusOK || json.Unmarshal(reopened.Body.Bytes(), &savedPlan) != nil || savedPlan.Plan != 1 || len(savedPlan.Rows) != 1 {
-		t.Fatalf("opening the saved plan after access changed: %d %s", reopened.Code, reopened.Body)
+	if err := json.Unmarshal(saved.Body, &needs); err != nil || len(needs.Rows) != 1 ||
+		!slices.Equal(needs.Rows[0].Now.Needs, []string{kept}) || needs.Rows[0].Now.BlockedBy != nil || strings.Contains(string(saved.Body), hidden) {
+		t.Errorf("the replay of a plan kept with needs must use that name and leave out the private blocker %s: %s, %v", hidden, saved.Body, err)
 	}
-	if strings.Contains(reopened.Body.String(), hidden) {
-		t.Errorf("opening the saved plan disclosed the private blocker %s: %s", hidden, reopened.Body)
-	}
-	e4RequireBlockers(t, "reopened before", savedPlan.Rows[0].Before, kept)
-	e4RequireBlockers(t, "reopened after", savedPlan.Rows[0].After, kept, added)
 
 	req.Step++
 	reply := read()
@@ -371,7 +375,18 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	}
 	e4RequireBlockers(t, "socket now", plan.Rows[0].Now, kept)
 
-	path := apitest.CommandBarRuns + "/" + id
+	e4RequireRunHidden(t, mux, id, "bob", hidden)
+
+	later := e4StartRun(t, mux, db, "bob")
+	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "e4-plan-store"})
+	if err != nil || claim.Run == nil || claim.Run.ID != later {
+		t.Fatalf("lease = %+v, %v; want run %s", claim.Run, err, later)
+	}
+	req.Run, req.LeaseToken, req.Step = later, claim.Run.LeaseToken, 1
+	if again := read(); strings.Contains(string(again.Body), hidden) {
+		t.Errorf("a later run's socket disclosed the private blocker %s: %s", hidden, again.Body)
+	}
+	path := apitest.CommandBarRuns + "/" + later
 	get := apitest.DispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
 	if get.Code != http.StatusOK {
 		t.Fatalf("owner plan GET: %d %s", get.Code, get.Body)
@@ -379,13 +394,13 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	for _, response := range []struct {
 		surface string
 		body    []byte
-	}{{"plan GET", get.Body.Bytes()}, {"run GET", e4RunView(t, mux, id, "bob")}} {
+	}{{"plan GET", get.Body.Bytes()}, {"run GET", e4RunView(t, mux, later, "bob")}} {
 		var view struct {
 			Plan int
 			Rows []struct{ Before, After json.RawMessage }
 		}
-		if err := json.Unmarshal(response.body, &view); err != nil || view.Plan != 2 || len(view.Rows) != 1 {
-			t.Errorf("%s must return one row of plan 2: %s, %v", response.surface, response.body, err)
+		if err := json.Unmarshal(response.body, &view); err != nil || view.Plan != 1 || len(view.Rows) != 1 {
+			t.Errorf("%s must return one row of plan 1: %s, %v", response.surface, response.body, err)
 			continue
 		}
 		if strings.Contains(string(response.body), hidden) {
@@ -393,6 +408,25 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 		}
 		e4RequireBlockers(t, response.surface+" before", view.Rows[0].Before, kept)
 		e4RequireBlockers(t, response.surface+" after", view.Rows[0].After, kept, added)
+	}
+	keepPlanWithNeeds(t, db, later)
+	get = apitest.DispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
+	var renamed struct {
+		Rows []struct {
+			Fields                   []string
+			Arguments, Before, After struct {
+				Needs     []string
+				BlockedBy []string `json:"blocked_by"`
+			}
+		}
+	}
+	if get.Code != http.StatusOK || json.Unmarshal(get.Body.Bytes(), &renamed) != nil || len(renamed.Rows) != 1 {
+		t.Fatalf("opening a plan kept with needs: %d %s", get.Code, get.Body)
+	}
+	if row := renamed.Rows[0]; !slices.Equal(row.Fields, []string{"needs"}) || !slices.Equal(row.Arguments.Needs, []string{added}) ||
+		!slices.Equal(row.Before.Needs, []string{kept}) || !slices.Equal(row.After.Needs, []string{kept, added}) ||
+		row.Arguments.BlockedBy != nil || row.Before.BlockedBy != nil || row.After.BlockedBy != nil {
+		t.Errorf("a plan kept with needs must be answered under that name: %s", get.Body)
 	}
 	var before, after, arguments []byte
 	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after', change->'arguments'
@@ -402,6 +436,14 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	e4RequireBlockers(t, "stored before", before, kept)
 	e4RequireBlockers(t, "stored after", after, kept, added)
 	e4RequireBlockers(t, "stored delta arguments, not the visible replacement list", arguments, added)
+}
+
+func keepPlanWithNeeds(t *testing.T, db *store.Store, run string) {
+	t.Helper()
+	apitest.SeedExec(t, db, "keep the plan with needs", `update going_plan_rows
+		set change = replace(change::text, '"blocked_by"', '"needs"')::json,
+			shown = replace(shown::text, '"blocked_by"', '"needs"')::json
+		where run_id = $1::uuid`, run)
 }
 
 func e4RequireBlockers(t *testing.T, surface string, value json.RawMessage, want ...string) {
@@ -417,6 +459,17 @@ func e4RequireBlockers(t *testing.T, surface string, value json.RawMessage, want
 	slices.Sort(want)
 	if !slices.Equal(fields.Blockers, want) {
 		t.Errorf("%s blockers = %v, want %v", surface, fields.Blockers, want)
+	}
+}
+
+func e4RequireRunHidden(t *testing.T, mux http.Handler, id, login, hidden string) {
+	t.Helper()
+	for _, path := range []string{"", "/plan"} {
+		answer := apitest.DispatchRequest(t, mux, http.MethodGet, apitest.CommandBarRuns+"/"+id+path, nil, login)
+		if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusNotFound || code != apicode.GoingRunNotFound.Name() ||
+			strings.Contains(answer.Body.String(), hidden) {
+			t.Errorf("%s reads %s%s: %d %s, want 404 %s without %s", login, id, path, answer.Code, answer.Body, apicode.GoingRunNotFound.Name(), hidden)
+		}
 	}
 }
 
@@ -532,14 +585,7 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	replay, err = client.Call(ctx, req)
 	e4RequirePlanRefusal(t, replay, err, apicode.AgentCallRefused.FrameName(), "")
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
-	path := apitest.CommandBarRuns + "/" + id
-	hiddenPlan := apitest.DispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
-	if hiddenPlan.Code != http.StatusNotFound || strings.Contains(hiddenPlan.Body.String(), issue) {
-		t.Errorf("owner read disclosed the saved plan's inaccessible target: %d %s", hiddenPlan.Code, hiddenPlan.Body)
-	}
-	if raw := e4RunView(t, mux, id, "bob"); len(raw) != 0 && string(raw) != "null" {
-		t.Errorf("owner run disclosed a plan with an inaccessible target: %s", raw)
-	}
+	e4RequireRunHidden(t, mux, id, "bob", issue)
 }
 
 func e4RequirePlanRefusal(t *testing.T, reply agentwire.CallAnswer, err error, code, reason string) {
@@ -664,8 +710,8 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 	t.Parallel()
 	for _, tc := range []struct{ name, reason string }{
 		{"live control", ""},
-		{"generation revoked", core.GoingGrantSessionEndedForTest},
-		{"cookie grant expired", core.GoingGrantSignInExpiredForTest},
+		{"generation revoked", going.GoingGrantSessionEndedForTest},
+		{"cookie grant expired", going.GoingGrantSignInExpiredForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -698,7 +744,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			})
 			first := testserver.CreateTestIssue(t, asAlice, "OPEN", "First public issue")
 			second := testserver.CreateProjectIssue(t, asAlice, "OPEN", "Second public issue", "")
-			created := apitest.DispatchRequest(t, asAlice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: e4PlanWords}, "")
+			created := apitest.DispatchRequest(t, asAlice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: e4PlanWords}, "")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("create run with Alice's sign-in: %d %s", created.Code, created.Body)
 			}
@@ -711,7 +757,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			apitest.SeedExec(t, db, "keep the lease live throughout the sign-in case",
 				`update going_runs set lease_ends_at=clock_timestamp()+interval '5 minutes' where id=$1`, id)
 			var expiry time.Time
-			if tc.reason == core.GoingGrantSignInExpiredForTest {
+			if tc.reason == going.GoingGrantSignInExpiredForTest {
 				err := db.Pool.QueryRow(ctx, `update going_run_grants set expires_at=$2
 					where run_id=$1 and kind='sign_in' returning expires_at`, id, time.Now().Add(15*time.Second)).Scan(&expiry)
 				if err != nil {
@@ -740,7 +786,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			}
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 			switch tc.reason {
-			case core.GoingGrantSessionEndedForTest:
+			case going.GoingGrantSessionEndedForTest:
 				if err := sessions.RevokeSessions(ctx, login); err != nil {
 					t.Fatal(err)
 				}
@@ -748,7 +794,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 				if err != nil || !found || current == generation {
 					t.Fatalf("session generation did not change: before=%d after=%d found=%t err=%v", generation, current, found, err)
 				}
-			case core.GoingGrantSignInExpiredForTest:
+			case going.GoingGrantSignInExpiredForTest:
 				if !time.Now().Before(expiry) {
 					t.Fatal("cookie grant already expired when the membership hold was observed")
 				}
@@ -1012,7 +1058,7 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(158804)`); err != nil {
 				t.Fatal(err)
 			}
-			holderPID := holder.Conn().PgConn().PID()
+			holderPID := store.ConnForTest(holder).PgConn().PID()
 
 			client, req := testserver.E4Lease(t, served, id)
 			req.Proposal = &agentwire.PlanProposal{Summary: "Store two pending rows", Changes: []agentwire.PlanChange{

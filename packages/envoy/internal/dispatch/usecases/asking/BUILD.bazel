@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "approval.go",
         "asks.go",
+        "comparing.go",
         "endings.go",
         "followers.go",
         "issue.go",
@@ -25,6 +26,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/compare",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
@@ -33,6 +35,7 @@ go_library(
         "//packages/envoy/internal/dispatch/inbox/threads",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/threadpage",
         "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",

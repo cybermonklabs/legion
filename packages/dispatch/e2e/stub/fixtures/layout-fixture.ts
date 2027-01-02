@@ -16,10 +16,10 @@ import {
   getEndpoint,
   UnmodelledQuery,
   UnmodelledRequest,
-} from "./endpoint";
-import { shellEndpoints } from "./endpoints/shell";
+} from "../../fake/endpoint";
+import { shellEndpoints } from "../../fake/endpoints/shell";
+import type { Project, World } from "../../fake/world";
 import { fixtured } from "./fixtured";
-import type { Project, World } from "./world";
 
 interface LayoutInput {
   readonly project: Project;
@@ -146,7 +146,7 @@ function openedIssue(given: LayoutInput, issueKey: string, world: World) {
     title: given.issue.title,
     updated_at: world.at,
     verification_artifact_id: "",
-  } satisfies IssueEventPayload;
+  } satisfies IssueEventPayload & Result<"/api/v2/issues/{key}", "get">;
 }
 
 function issueRecord(given: LayoutInput, issueKey: string, world: World): IssueDetails {
@@ -322,10 +322,30 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
     },
     fixedRead(`${issuePath}/handoffs`, [] satisfies Result<"/api/v1/issues/{key}/handoffs", "get">),
     fixedRead(`${issuePath}/messages`, [] satisfies Result<"/api/v1/issues/{key}/messages", "get">),
-    fixedRead(
-      `${issuePath}/subscribers`,
-      [] satisfies Result<"/api/v1/issues/{key}/subscribers", "get">
-    ),
+    {
+      answer: (world, ask) => {
+        if (!matchesQuery(ask, { exclude: "artifacts", include: "check_in" })) {
+          throw new UnmodelledQuery("expected the issue's check-in part without artifacts");
+        }
+        return answers({
+          ...openedIssue(given, issueKey, world),
+          check_in: null,
+        } satisfies Result<"/api/v2/issues/{key}", "get">);
+      },
+      method: "GET",
+      path: `/api/v2/issues/${encodeURIComponent(issueKey)}`,
+      queries: ["exclude", "include"],
+    },
+    {
+      answer: () =>
+        answers({ items: [], limit: 200, offset: 0, total: 0 } satisfies Result<
+          "/api/v2/issues/{key}/subscribers",
+          "get"
+        >),
+      method: "GET",
+      path: `/api/v2/issues/${encodeURIComponent(issueKey)}/subscribers`,
+      queries: ["limit", "offset", "sort"],
+    },
     fixedRead(
       `/api/v1/projects/${encodeURIComponent(given.project.key)}/architecture-sources`,
       [] satisfies Result<"/api/v1/projects/{key}/architecture-sources", "get">
@@ -351,11 +371,10 @@ const layoutShellPaths: Record<string, true> = {
   "/api/v1/credential-requests": true,
   "/api/v1/issues": true,
   "/api/v1/me/agents/state": true,
-  "/api/v1/me/asks/waiting-count": true,
   "/api/v1/me/replies": true,
-  "/api/v1/priorities": true,
   "/api/v1/projects": true,
   "/api/v2/me/inbox": true,
+  "/api/v2/priorities": true,
   "/auth/whoami": true,
 };
 

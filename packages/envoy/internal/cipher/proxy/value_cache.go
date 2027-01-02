@@ -24,9 +24,9 @@ import (
 )
 
 // valueUnusedFor is how long a grant's entry stays on this pod with no request and no watch read
-// for carried calls taking it (valuesFor): one hour. A grant that lasts until its session ends
-// holds its values here only while something uses them, and its first request after the hour
-// reads them again, which costs that request one run of the release checks.
+// for carried calls taking it (valuesFor, carriedValues): one hour. A grant that lasts until its
+// session ends holds its values here only while something uses them, and its first request after
+// the hour reads them again, which costs that request one run of the release checks.
 const valueUnusedFor = time.Hour
 
 // NewValueEntries registers broker_airlock_value_entries on r, the gauge Options.ValueEntries
@@ -81,6 +81,10 @@ type grantValues struct {
 	// names, which is what makes the next request read again - a read that began before a
 	// drop landed included, since such an answer is its own request's and no later one's.
 	drops, keptAt uint64
+	// watched is the moment the watch of carried calls last checked the grant with no value read
+	// and found it still releasing the values held (carriedValues), and zero where it has not since
+	// those values were read. It serves the watch alone: no request spends values by it.
+	watched time.Time
 	// gone is whether the entry has left the cache. Its values are cleared then, and keep holds
 	// no answer in it after: a read that ran across the leaving answers its own request alone.
 	gone bool
@@ -126,21 +130,80 @@ type grantValues struct {
 func (g *grantValues) held(now time.Time, version string, keep bool) (map[string]requests.AirlockSecret, uint64, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.values == nil {
+	if !g.usableLocked(now, version, keep) {
 		return nil, g.drops, false
+	}
+	return g.values, g.drops, true
+}
+
+// usableLocked is whether the values held may be used at now under version, the live policy
+// version, by the rules held states. It is read under g.mu.
+func (g *grantValues) usableLocked(now time.Time, version string, keep bool) bool {
+	if g.values == nil {
+		return false
 	}
 	if keep {
-		return g.values, g.drops, true
+		return true
 	}
 	if g.keptAt != g.drops || g.version != version {
-		return nil, g.drops, false
+		return false
 	}
 	for _, secret := range g.values {
 		if nearExpiry(secret.Expires, now) || (secret.Expires.IsZero() && !g.minted && !now.Before(g.readAt.Add(storedRecheck))) {
-			return nil, g.drops, false
+			return false
 		}
 	}
-	return g.values, g.drops, true
+	return true
+}
+
+// watchRead is what one read of the watch of carried calls makes of a grant's entry (forWatch).
+type watchRead int
+
+const (
+	// watchHeld: the values held serve the watch's read as they are.
+	watchHeld watchRead = iota
+	// watchCheck: the values held are spent by their time alone, and the watch checks the grant
+	// with no value read (GrantSource.AirlockCheck) before it reads on from them.
+	watchCheck
+	// watchValues: nothing the entry holds serves the watch, which reads the grant's values as a
+	// request does (valuesFor).
+	watchValues
+)
+
+// forWatch is what the watch of carried calls makes of the entry at now under version, the live
+// policy version, with the values held and the drop count it read them at. Values held may serve it
+// where a request may spend them (held), and where they were read under version with no name of the
+// grant dropped since, and are spent only by a time limit - a minted value within mintAgainBefore
+// of its expiry or past it, a stored value storedRecheck after its read - while the watch's last
+// check of the grant (watched) is less than storedRecheck old. Such values with no check that recent
+// answer watchCheck. Anything else - nothing held, a policy version that has moved, a name dropped -
+// answers watchValues.
+func (g *grantValues) forWatch(now time.Time, version string, keep bool) (map[string]requests.AirlockSecret, uint64, watchRead) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch {
+	case g.usableLocked(now, version, keep):
+		return g.values, g.drops, watchHeld
+	case g.values == nil || g.keptAt != g.drops || g.version != version:
+		return nil, g.drops, watchValues
+	case !g.watched.IsZero() && now.Before(g.watched.Add(storedRecheck)):
+		return g.values, g.drops, watchHeld
+	}
+	return g.values, g.drops, watchCheck
+}
+
+// checkedAt records that the watch's check of the grant, which began at drops and ran under
+// version, found it still releasing the values held at now, where those are still the values it
+// checked: held, read under version, with no name dropped since the check began. It answers whether
+// it recorded it.
+func (g *grantValues) checkedAt(now time.Time, version string, drops uint64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.values == nil || g.version != version || g.keptAt != g.drops || g.drops != drops {
+		return false
+	}
+	g.watched = now
+	return true
 }
 
 // hasValues reports whether the entry holds a value generation now: a read kept values in it and
@@ -168,6 +231,7 @@ func (c *valueCache) keep(g *grantValues, values map[string]requests.AirlockSecr
 	defer c.mu.Unlock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.watched = time.Time{}
 	if g.gone || g.drops != drops {
 		return
 	}
@@ -186,6 +250,7 @@ func (c *valueCache) forget(g *grantValues) {
 	defer c.mu.Unlock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.watched = time.Time{}
 	if g.values != nil {
 		c.count--
 		c.entries.Set(c.count)
@@ -564,10 +629,12 @@ func (x *valueIndex) Pop() any {
 // asks, and the answer kept in the grant's entry for every later connection and request of that
 // grant until something ends it - the reread of one of its names, a policy version that has moved
 // since the read, or a minted value coming within mintAgainBefore of its expiry - or the entry
-// leaves the cache (valueCache). A read that replaces values the entry held begins the entry's
-// next generation (advance). Requests of the grant that arrive while a read runs wait for it
-// and answer from what it kept, so concurrent first uses cost one read and one mint of each name.
-// Each call is a use of the entry, which keeps it from leaving for valueUnusedFor.
+// leaves the cache (valueCache). The read of a request after a minted value's margin is the
+// release that mints the value's next token; the watch of carried calls mints none (carriedValues).
+// A read that replaces values the entry held begins the entry's next generation (advance).
+// Requests of the grant that arrive while a read runs wait for it and answer from what it kept, so
+// concurrent first uses cost one read and one mint of each name. Each call is a use of the entry,
+// which keeps it from leaving for valueUnusedFor.
 func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection) (map[string]requests.AirlockSecret, error) {
 	// Read before the cache's lock is taken, so that a clock that panics leaves no lock of the
 	// cache held.
@@ -609,6 +676,62 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 	// would otherwise mark this answer as made under a policy it was not.
 	s.values.keep(held, values, readVersion, drops, now, grant.Minted)
 	return values, nil
+}
+
+// carriedValues is the values of grant for one read of the watch of carried calls (readValues).
+// Values held that a request may spend serve it as they serve a request (valuesFor). Values held
+// that are spent by their time alone - a minted value within mintAgainBefore of its expiry or past
+// it, a stored value storedRecheck after its read - are checked and not read: the watch runs the
+// release checks with no value read (GrantSource.AirlockCheck), which mints nothing, and on a pass
+// under the version those values were read under it reads on from them, and checks again
+// storedRecheck later (grantValues.forWatch). They stay spent for requests, so the next request
+// that needs a value reads it, and mints it where it is minted, as valuesFor reads. A check that
+// fails answers its error, for the watch to decide on (readValues), and leaves the values
+// held and the last check where they are: the watch's next read checks the grant again, where a
+// values read would mint the scope's next token for no request, and a request reads the values for
+// itself whatever the entry holds. A check under another version, and everything else the values
+// held do not serve - nothing held, a policy version that has moved, a name dropped since the read
+// - read the grant's values as a request does (valuesFor). Each call is a use of the entry, as
+// valuesFor's is.
+func (s *Server) carriedValues(ctx context.Context, grant requests.AirlockConnection) (map[string]requests.AirlockSecret, error) {
+	// Read before the cache's lock is taken, as valuesFor reads it.
+	now := s.clock.Now()
+	held := s.values.take(grant, now)
+	if values, _, fresh := held.held(now, s.grants.PolicyVersion(), s.keepValues); fresh {
+		return values, nil
+	}
+	if values, served, err := s.watchCheck(ctx, grant, held); served {
+		return values, err
+	}
+	return s.valuesFor(ctx, grant)
+}
+
+// watchCheck is what carriedValues makes of held under its single-flight lock, and whether that
+// serves the watch's read: the values held where they serve it as they are (forWatch), the values
+// held where a check of the grant passes under the version they were read under, and the check's
+// error where it fails. It serves nothing where the values held need a read of the grant's values.
+// The lock is released before that read, which takes it again (valuesFor).
+func (s *Server) watchCheck(ctx context.Context, grant requests.AirlockConnection, held *grantValues) (map[string]requests.AirlockSecret, bool, error) {
+	held.read.Lock()
+	defer held.read.Unlock()
+	// Both read again, as valuesFor reads them: a read this one waited for can have run under a
+	// newer policy version than carriedValues read.
+	now, version := s.clock.Now(), s.grants.PolicyVersion()
+	values, drops, read := held.forWatch(now, version, s.keepValues)
+	switch read {
+	case watchHeld:
+		return values, true, nil
+	case watchValues:
+		return nil, false, nil
+	}
+	checked, err := s.grants.AirlockCheck(ctx, grant.GrantID)
+	if err != nil {
+		return nil, true, err
+	}
+	if !held.checkedAt(now, checked, drops) {
+		return nil, false, nil
+	}
+	return values, true, nil
 }
 
 // DropName drops name's value from every grant this pod holds values for, leaving the rest of

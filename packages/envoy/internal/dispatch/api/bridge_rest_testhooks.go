@@ -4,201 +4,49 @@ package api
 
 import (
 	"context"
+	apicontext "context"
 	"net/http"
+	apihttp "net/http"
 	"time"
 
-	pgx "github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/envoy/internal/contracts"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apirequestkit "github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-func AnswerHoldingsIdsForTest(v *answerHoldings) []string { return v.ids }
-
-var AnswerHoldingsOfForTest = answerHoldingsOf
-
-func AnswerHoldingsVersionDocumentsForTest(v *answerHoldings) []string { return v.versionDocuments }
-
-func AnswerHoldingsVersionNumbersForTest(v *answerHoldings) []int64 { return v.versionNumbers }
-
-var AtCallStepForTest = atCallStep
-
 type AskKitFieldsForTest struct {
 	Server *server
 }
 
-var BeginSuggestionPageForTest = beginSuggestionPage
-
-type BodyKindForTest = bodyKind
-
-var BoundIssueReadAtCutForTest = boundIssueReadAtCut
-
 var BoundedTransactionForTest = core.BoundedTransaction
 
-type CallerWriterForTest = callerWriter
-
-var CliBindingStepsForTest = cliBindingSteps
-
-var CommandCallOfForTest = commandCallOf
-
-var CommandCallTextForTest = (*commandCall).text
-
-var CommitUnderBoundForTest = commitUnderBound
-
-var CompressAnswersForTest = compressAnswers
-
-type CompressingWriterForTest = compressingWriter
-
-var ConversationVisibilityForTest = conversationVisibility
-
-type CreatedProjectForTest = createdProject
-
-type DashboardBuildsForTest = dashboardBuilds
-
-var DecodeDelegatedBodyForTest = decodeDelegatedBody
-
-type DefinitionAnswerReadForTest = definitionAnswerRead
-
-const DefinitionClaimWaitForTest = definitionClaimWait
-
-const DefaultCredentialCheckForTest = defaultCredentialCheck
-
-var DeniedStepForTest = deniedStep
-
-var DispatchLinkForTest = dispatchLink
-
-type DrainedBodyFieldsForTest struct {
-	Ended bool
-}
-
-type DrainingWriterFieldsForTest struct {
-	ResponseWriter http.ResponseWriter
-	Body           *drainedBody
-}
-
-var EncodeOpenAPISpecForTest = encodeOpenAPISpec
-
-var ErrSweepCutoffForTest = errSweepCutoff
-
-const EventFeedRouteForTest = eventFeedRoute
-
-var FindEndUnderIssueForTest = findEndUnderIssue
-
-const GapRouteNotChosenForTest = gapRouteNotChosen
-
-var GraphExcerptBlockTextsForTest = graphExcerptBlockTexts
-
-type GraphExcerptTextsForTest = graphExcerptTexts
-
-func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
-
-func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
-
-const GoingRunCallerCheckForTest = goingRunCallerCheck
-
-const GoingRunStreamIdleForTest = goingRunStreamIdle
-
-const GoingStoppedByPersonForTest = goingStoppedByPerson
-
-const IndexBuildOverdueLineForTest = indexBuildOverdueLine
-
-const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
-
-const IndexRetirementFailedLineForTest = indexRetirementFailedLine
-
-const IndexRetirementHeldLineForTest = indexRetirementHeldLine
-
-const IndexesRetiredLineForTest = indexesRetiredLine
-
-func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { return v.body }
-
-type InvocationRefusalWriterForTest = invocationRefusalWriter
-
-func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
-
-const InvocationStateAnsweredForTest = invocationStateAnswered
-
-const InvocationStateCommittedForTest = invocationStateCommitted
-
-const InvocationStateInFlightForTest = invocationStateInFlight
-
-const InvocationStateRecoveredForTest = invocationStateRecovered
-
-const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
-
-func LayerJudgementAtCallForTest(v *layerJudgement) *core.RuleAtCall { return v.atCall }
-
-func LayerJudgementMarkedForTest(v *layerJudgement) context.Context { return v.marked }
-
-func LayerJudgementUnreadInHandlerForTest(v *layerJudgement) bool { return v.unreadInHandler }
-
-func LayerJudgementUnreadableForTest(v *layerJudgement) bool { return v.unreadable }
-
-var ListIssueRootMessagesQueryForTest = listIssueRootMessagesQuery
-
-const ListenerNotConfiguredTextForTest = listenerNotConfiguredText
+var EncodeOpenAPIForTest = encodeOpenAPI
 
 var LiveSocketPathForTest = liveSocketPath
 
-var LockCommentAttemptTxForTest = lockCommentAttemptTx
-
-var LockDeliveredMessageForTest = lockDeliveredMessage
-
-var LockRemovedDocumentForTest = lockRemovedDocument
-
-var LockInboxAgentRootsForTest = lockInboxAgentRoots
-
-var LockInboxAgentThreadsForTest = lockInboxAgentThreads
-
-var LockInboxThreadsForTest = lockInboxThreads
-
-var LockMessageAttemptTxForTest = lockMessageAttemptTx
-
-var LockReplyParentMessageForTest = lockReplyParentMessage
-
-var LockSessionMovesForTest = lockSessionMoves
-
-var LockWithdrawnMessagesForTest = lockWithdrawnMessages
-
-var MessageThreadPageQueryForTest = messageThreadPageQuery
-
-func NewAskKitForTest(f AskKitFieldsForTest) *core.AskKit {
-	return &core.AskKit{Server: f.Server.Server}
-}
-
-func NewDrainedBodyForTest(f DrainedBodyFieldsForTest) *drainedBody {
-	return &drainedBody{ended: f.Ended}
-}
-
-func NewDrainingWriterForTest(f DrainingWriterFieldsForTest) *drainingWriter {
-	return &drainingWriter{ResponseWriter: f.ResponseWriter, body: f.Body}
-}
-
-func NewPendingMessageDeliveryForTest(f PendingMessageDeliveryFieldsForTest) *pendingMessageDelivery {
-	return &pendingMessageDelivery{resolved: f.Resolved}
-}
-
-func NewPreparedPullBasisForTest(f PreparedPullBasisFieldsForTest) *preparedPullBasis {
-	return &preparedPullBasis{heads: f.Heads}
-}
-
-func NewPreparedPullObservationForTest(f PreparedPullObservationFieldsForTest) *preparedPullObservation {
-	return &preparedPullObservation{preparedPull: f.PreparedPull}
-}
-
-func NewSendOutcomeForTest(f SendOutcomeFieldsForTest) *sendOutcome {
-	return &sendOutcome{envelopeID: f.EnvelopeID, queued: f.Queued}
-}
-
-func NewSettlementTxForTest(f SettlementTxFieldsForTest) *settlementTx {
-	return &settlementTx{Tx: f.Tx, cutoff: f.Cutoff}
-}
-
-func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter {
-	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
+func NewAskKitForTest(f AskKitFieldsForTest) *asks.AskKit {
+	return &asks.AskKit{Server: f.Server.Server}
 }
 
 func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
@@ -207,214 +55,198 @@ func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanou
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
 
-var PathObjectOfForTest = pathObjectOf
-
-type PendingMessageDeliveryFieldsForTest struct {
-	Resolved ResolvedMention
-}
-
-func PlannedStepValuesForTest(v *plannedStep) core.StepPath { return v.values }
-
-var PreparedPullBasisConflictsWithRecordedForTest = preparedPullBasis.conflictsWithRecorded
-
-type PreparedPullBasisFieldsForTest struct {
-	Heads []delivery.AttributedHead
-}
-
-type PreparedPullCheckInputForTest = preparedPullCheckInput
-
-var PreparedPullCheckInputValidateForTest = preparedPullCheckInput.validate
-
-var PreparedPullCommitForTest = preparedPullCommit
-
-type PreparedPullObservationFieldsForTest struct {
-	PreparedPull preparedPull
-}
-
-func PreparedPullObservationPreparedPullForTest(v *preparedPullObservation) preparedPull {
-	return v.preparedPull
-}
-
-func PreparedPullObservationUpdatedAtForTest(v *preparedPullObservation) time.Time {
-	return v.updatedAt
-}
-
-var PushWaitingIDsForTest = pushWaitingIDs
-
-func QueryKeyUnknownErrorDeclaredForTest(v *queryKeyUnknownError) []string { return v.declared }
-
-type QueryKeyUnknownErrorForTest = queryKeyUnknownError
-
-func QueryKeyUnknownErrorKeyForTest(v *queryKeyUnknownError) string { return v.key }
-
-var ReadPreparedOpenPullForTest = readPreparedOpenPull
-
-const ReasonInputRefusedForTest = reasonInputRefused
-
-const ReasonTargetNotReadableForTest = reasonTargetNotReadable
-
-var ReceiptErrorForTest = receiptError
-
-type RequestPartForTest = requestPart
-
-type ResolvedCheckForTest = resolvedCheck
-
-var RouteFromPolicyForTest = routeFromPolicy
-
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 
 func RouteLayerWrapForTest(v *routeLayer) func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc {
 	return v.wrap
 }
 
-var RunIndexRetirementOnForTest = runIndexRetirementOn
-
-type SendOutcomeFieldsForTest struct {
-	EnvelopeID *string
-	Queued     bool
-}
-
 var ServerAsOfGateForTest = (*server).asOfGate
 
-var ServerAskRewriteRefusalForTest = (*server).askRewriteRefusal
+var ServerAskRewriteRefusalForTest = func(s *server, err error) string { return apiasks.Of(s.Server).AskRewriteRefusal(err) }
 
 var ServerBearerSessionActorForTest = (*server).BearerSessionActor
 
-var ServerCallerPrincipalForTest = (*server).callerPrincipal
+var ServerCallerPrincipalForTest = func(s *server, arg0 *apihttp.Request) (string, error) {
+	return (&conversations.Server{Server: s.Server}).CallerPrincipal(arg0)
+}
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
-	return v.CallerProject
+	return func(r *http.Request) (string, bool, error) {
+		tie, err := v.CallerProject(r)
+		return tie.Key(), tie.Tied(), err
+	}
 }
 
 func ServerCallerSessionFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
 	return v.CallerSession
 }
 
-var ServerClaimSideQuestionForTest = (*server).claimSideQuestion
+var ServerClaimSideQuestionForTest = func(s *server, ctx context.Context, id string) (graphkit.SideQuestionClaim, error) {
+	return graphkit.Of(s.Server).ClaimSideQuestion(ctx, id)
+}
 
-var ServerGateApproveOnlyAskAnswerForTest = (*server).gateApproveOnlyAskAnswer
+var ServerGateApproveOnlyAskAnswerForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apirequestkit.Of(s.Server).GateApproveOnlyAskAnswer(route, next)
+}
 
-var ServerGateApproveOnlyStatesForTest = (*server).gateApproveOnlyStates
+var ServerGateApproveOnlyStatesForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apirequestkit.Of(s.Server).GateApproveOnlyStates(route, next)
+}
 
-var ServerGateCredentialCreationStatesForTest = (*server).gateCredentialCreationStates
+var ServerGateCredentialCreationStatesForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apirequestkit.Of(s.Server).GateCredentialCreationStates(route, next)
+}
 
-var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
+var ServerGateDelegatedWriteForTest = func(s *server, route apicore.ApiRoute, decoder *usecases.V2Decoder, next apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return usecases.Of(s.Server).GateDelegatedWrite(route, decoder, next)
+}
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
 func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
 
-var ServerHoldToSightClassForTest = (*server).holdToSightClass
+var ServerHoldToSightClassForTest = func(s *server, arg0 apicore.ApiRoute, arg1 apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return (&apiaccess.Server{Server: s.Server}).HoldToSightClass(arg0, arg1)
+}
 
 var ServerHoldToSightForTest = (*server).holdToSight
 
-var ServerIssueEventBasisForTest = (*server).issueEventBasis
+var ServerIssueEventBasisForTest = func(s *server, arg0 apicontext.Context, arg1 string, arg2 []any) (apiissues.EventFeedBasis, error) {
+	return (&apiissues.Server{Server: s.Server}).IssueEventBasis(arg0, arg1, arg2)
+}
 
-var ServerJudgeSightForTest = (*server).judgeSight
+var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
+}
 
-var ServerKeptRoleHolderForTest = (*server).keptRoleHolder
+var ServerJudgeStepTargetsForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return usecases.Of(s.Server).JudgeStepTargets(ctx, q, caller, step, arg4)
+}
 
-var ServerKeyLeaseForTest = (*server).keyLease
+var ServerKeptRoleHolderForTest = func(s *server, arg0 apicontext.Context, arg1 string) (conversations.KeptRoleReplier, error) {
+	return (&conversations.Server{Server: s.Server}).KeptRoleHolder(arg0, arg1)
+}
 
-var ServerLookUpRoleHolderReplyForTest = (*server).lookUpRoleHolderReply
+var ServerKeyLeaseForTest = func(s *server) time.Duration { return apirequestkit.Of(s.Server).KeyLease() }
 
-var ServerModelAidRecordForTest = (*server).ModelAidRecord
+var ServerLateBodyAskForTest = func(s *server, r *apihttp.Request) func() error { return apirequestkit.Of(s.Server).LateBodyAsk(r) }
 
-var ServerQueueForUnknownSessionForTest = (*server).queueForUnknownSession
+var ServerLookUpRoleHolderReplyForTest = func(s *server, arg0 apicontext.Context, arg1 string, arg2 *string, arg3 model.Actor, arg4 string) (conversations.RoleHolderReply, error) {
+	return (&conversations.Server{Server: s.Server}).LookUpRoleHolderReply(arg0, arg1, arg2, arg3, arg4)
+}
 
-var ServerReadIssuePartsForTest = (*server).readIssueParts
+var ServerModelAidRecordForTest = func(s *server, aid string, run string, started time.Time, calls []reviewer.Call) modelrun.Record {
+	return conversationkit.Of(s.Server).ModelAidRecord(aid, run, started, calls)
+}
+
+var ServerQueueForUnknownSessionForTest = func(s *server, arg0 apicontext.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string, arg6 time.Time) (conversations.SendOutcome, error) {
+	return (&conversations.Server{Server: s.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
+}
+
+var ServerReadIssuePartsForTest = func(s *server, arg0 apicontext.Context, arg1 model.Actor, arg2 string, arg3 apiissues.IssueReadParts) (apiissues.IssueRead, error) {
+	return (&apiissues.Server{Server: s.Server}).ReadIssueParts(arg0, arg1, arg2, arg3)
+}
 
 var ServerRefuseKeyedForTest = (*server).RefuseKeyed
 
 var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessCommentAfterDecoder
 
-var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
-
-var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
-
-var ServerRequireCIAbsenceForTest = (*server).requireCIAbsence
-
-var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
-
-var ServerResolverOfForTest = (*server).resolverOf
-
-var ServerResumeDefinitionForTest = (*server).resumeDefinition
-
-var ServerResumeSideQuestionForTest = (*server).resumeSideQuestion
-
-var ServerSecondProjectResolverForForTest = (*server).secondProjectResolverFor
-
-var ServerSettleLapsedSideQuestionsForTest = (*server).settleLapsedSideQuestions
-
-var ServerSettleSideQuestionForTest = (*server).settleSideQuestion
-
-func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
-	return v.SignInRequired
+var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 *apicore.StatusChangeRecovery) {
+	(&apiissues.Server{Server: s.Server}).RefuseStatusChangeKey(arg0, arg1, arg2, arg3)
 }
 
-var ServerSocketCheckRefusalForTest = (*server).socketCheckRefusal
+var ServerRefusesSessionOtherThanProvedForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, method string, pattern string, addressed string) bool {
+	return apirequestkit.Of(s.Server).RefusesSessionOtherThanProved(w, r, method, pattern, addressed)
+}
 
-var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
+var ServerRequireCIAbsenceForTest = func(s *server, arg0 apicontext.Context, arg1 apiissues.ResolvedCheck, arg2 checkkit.CheckStateSubject) error {
+	return (&apiissues.Server{Server: s.Server}).RequireCIAbsence(arg0, arg1, arg2)
+}
+
+var ServerResolveIDPrefixesForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return apirequestkit.Of(s.Server).ResolveIDPrefixes(route, handler)
+}
+
+var ServerResolverOfForTest = func(s *server, of routing.ProjectPath) (apicore.ProjectResolver, bool) {
+	return usecases.Of(s.Server).ResolverOf(of)
+}
+
+var ServerResumeDefinitionForTest = func(s *server, ctx context.Context, id string, person string) error {
+	return graphkit.Of(s.Server).ResumeDefinition(ctx, id, person)
+}
+
+var ServerResumeSideQuestionForTest = func(s *server, ctx context.Context, sending context.Context, id string) error {
+	return graphkit.Of(s.Server).ResumeSideQuestion(ctx, sending, id)
+}
+
+var ServerSecondProjectResolverForForTest = func(s *server, route apicore.ApiRoute) apicore.ProjectResolver {
+	return usecases.Of(s.Server).SecondProjectResolverFor(route)
+}
+
+var ServerSettleLapsedSideQuestionsForTest = func(s *server, arg0 apicontext.Context) error {
+	return (&graph.Server{Server: s.Server}).SettleLapsedSideQuestions(arg0)
+}
+
+var ServerSettleSideQuestionForTest = func(s *server, claim graphkit.SideQuestionClaim, sent bool) error {
+	return graphkit.Of(s.Server).SettleSideQuestion(claim, sent)
+}
+
+func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
+	return apiaccess.Of(v.Server).SignInRequired
+}
+
+var ServerSocketCheckRefusalForTest = func(s *server, arg0 *apihttp.Request, arg1 error) error {
+	return (&apiaccess.Server{Server: s.Server}).SocketCheckRefusal(arg0, arg1)
+}
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
+var ServerTrackWriteCredentialForTest = func(s *server, next apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return usecases.Of(s.Server).TrackWriteCredential(next)
+}
+
 var ServerVerifyRefusalForTest = (*server).VerifyRefusal
 
-var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
+var ServerWithDocumentWriterForTest = func(s *server, w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	return documentkit.Of(s.Server).WithDocumentWriter(w, r)
+}
 
-var ServerWithinProjectScopeForTest = (*server).withinProjectScope
+var ServerWithResolvedCallerForTest = (*server).WithResolvedCaller
 
-var ServerWithinReviewLimitForTest = (*server).withinReviewLimit
+var ServerWithWriteCredentialCheckForTest = func(s *server, next apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return usecases.Of(s.Server).WithWriteCredentialCheck(next)
+}
+
+var ServerWithinProjectScopeForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return usecases.Of(s.Server).WithinProjectScope(route, handler)
+}
+
+var ServerWithinReviewLimitForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 func(apicontext.Context) error) error {
+	return (&apigoing.Server{Server: s.Server}).WithinReviewLimit(arg0, arg1, arg2)
+}
 
 var ServerWriteAuthenticationErrorForTest = (*server).WriteAuthenticationError
 
-var ServerWriteBrokerLookupErrorForTest = (*server).writeBrokerLookupError
-
-var ServerWriteRoundTripForTest = (*server).WriteRoundTrip
-
-var ServerWriteStatusChangeRefusalForTest = (*server).writeStatusChangeRefusal
-
-var ServerWriteTextRefusalForTest = (*server).WriteTextRefusal
-
-var ServerWriteV2DecodeErrorForTest = (*server).writeV2DecodeError
-
-const SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
-
-const SettleUnsentSideQuestionSetForTest = settleUnsentSideQuestionSet
-
-var SettlementBoundHitForTest = settlementBoundHit
-
-var SettlementTxBeforeForTest = (*settlementTx).before
-
-type SettlementTxFieldsForTest struct {
-	Tx     pgx.Tx
-	Cutoff sweepCutoff
+var ServerWriteBrokerLookupErrorForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error) {
+	(&apiaccess.Server{Server: s.Server}).WriteBrokerLookupError(arg0, arg1, arg2)
 }
 
-func SideQuestionClaimAtForTest(v *sideQuestionClaim) *time.Time { return &v.at }
-
-type SideQuestionClaimForTest = sideQuestionClaim
-
-func SideQuestionClaimIdForTest(v *sideQuestionClaim) string { return v.id }
-
-func SideQuestionClaimQuestionForTest(v *sideQuestionClaim) string { return v.question }
-
-func SideQuestionClaimWriterForTest(v *sideQuestionClaim) string { return v.writer }
-
-const SideQuestionPollForTest = sideQuestionPoll
-
-type StoreAttributeReadForTest = storeAttributeRead
-
-type SuccessorWriterFieldsForTest struct {
-	ResponseWriter http.ResponseWriter
-	Linked         bool
+var ServerWriteRoundTripForTest = func(s *server, w http.ResponseWriter, r *http.Request, stored string, err error) {
+	graph.Of(s.Server).WriteRoundTrip(w, r, stored, err)
 }
 
-const SuggestionPageStatementTimeoutForTest = suggestionPageStatementTimeout
+var ServerWriteStatusChangeRefusalForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 []apicore.StatusChangeEntry) {
+	(&apiissues.Server{Server: s.Server}).WriteStatusChangeRefusal(arg0, arg1, arg2, arg3)
+}
 
-var SweepPassErrorForTest = sweepPassError
+var ServerWriteTextRefusalForTest = func(s *server, w http.ResponseWriter, r *http.Request, refusal error) {
+	graph.Of(s.Server).WriteTextRefusal(w, r, refusal)
+}
 
-type TaggingWriterForTest = taggingWriter
+var ServerWriteV2DecodeErrorForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, err error) {
+	apirequestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
+}
 
 type TestHookFanoutFieldsForTest struct {
 	Lifetime context.Context
@@ -423,38 +255,8 @@ type TestHookFanoutFieldsForTest struct {
 	Waiting  map[string]*core.TestHookWait
 }
 
-var TestHookRoutesForTest = testHookRoutes
-
-type TypedWriterForTest = typedWriter
-
-var UnreadableTargetStepForTest = unreadableTargetStep
-
-var V2DecoderReadBodyForTest = (*v2Decoder).readBody
-
-var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
+func TestHookRoutesForTest(s *server, hook core.RouteDecl) []core.ApiRoute {
+	return requestkit.TestHookRoutes(hook, requestkit.V1Route(s.Server, hook))
+}
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
-
-const VerdictAllowedForTest = verdictAllowed
-
-const VerdictAtCallForTest = verdictAtCall
-
-const VerdictDeniedForTest = verdictDenied
-
-var WithSweepCutoffForTest = withSweepCutoff
-
-const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine
-
-const OwedIndexBuildWaitsLineForTest = owedIndexBuildWaitsLine
-
-const OwedIndexReadFailedLineForTest = owedIndexReadFailedLine
-
-var OwedIndexBuildReadsForTest = owedIndexBuildReads
-
-var RunIndexBuildOverdueCheckOnForTest = runIndexBuildOverdueCheckOn
-
-var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
-
-var WriteOverdueLinesForTest = writeOverdueLines
-
-var CollectMyReviewsForTest = collectMyReviews

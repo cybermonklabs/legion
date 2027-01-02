@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -52,9 +53,16 @@ func issueRoleRows() []storetest.CheckRow {
 }
 
 func resultRoleRows() []storetest.CheckRow {
-	accepted := true
-	return append(issueRoleRows(), storetest.CheckRow{
+	accepted, rule := true, time.Date(2026, 12, 2, 19, 20, 55, 0, time.UTC)
+	rows := append(issueRoleRows(), storetest.CheckRow{
 		Name: "''", Values: map[string]any{"role": ""}, Go: legionclaim.IsRole(""), Clause: &accepted,
+	})
+	for _, row := range rows {
+		row.Values["created_at"] = rule
+	}
+	return append(rows, storetest.CheckRow{
+		Name: "controller, on a result older than the rule", Values: map[string]any{"role": "controller", "created_at": rule.Add(-time.Second)},
+		Go: legionclaim.IsRole("controller"), Clause: &accepted,
 	})
 }
 
@@ -210,6 +218,7 @@ func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 		{"browser_principals_issuer_check", principalIssuerRows()},
 		{"browser_principals_subject_check", principalSubjectRows()},
 		{"github_connections_check1", principalRows()},
+		{"writing_check_events_outcome_check", storetest.StringCheckRows("outcome", func(outcome string) bool { return outcome != "unknown" }, "findings", store.WritingCheckRewriteRequested, "unknown")},
 	} {
 		t.Run(check.constraint, func(t *testing.T) {
 			storetest.HoldCheckRows(t, db, check.constraint, check.rows)
@@ -233,4 +242,36 @@ func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
 		{Name: "maximum", Values: map[string]any{"generation_submicro": int16(999)}, Go: true},
 		{Name: "above maximum", Values: map[string]any{"generation_submicro": int16(1000)}, Go: false},
 	})
+}
+
+func TestSessionMoveLegacyReceiptCheckBoundaries(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const source = "019a0000-1234-7000-8000-000000000001"
+	const destination = "019a0000-1234-7000-8000-000000000002"
+	stamp := time.Date(2026, 12, 21, 14, 25, 0, 0, time.UTC)
+	rows := []storetest.CheckRow{}
+	for _, tc := range []struct {
+		name                  string
+		source, consumed      any
+		principal, thumbprint any
+		want                  bool
+	}{
+		{name: "ordinary pending reservation", want: true},
+		{name: "ordinary assignment", consumed: stamp, want: true},
+		{name: "keyless legacy assignment", source: source, consumed: stamp, want: true},
+		{name: "keyed legacy assignment", source: source, consumed: stamp, principal: "service:legacy", thumbprint: "key", want: true},
+		{name: "legacy reservation", source: source},
+		{name: "source is the destination", source: destination, consumed: stamp},
+		{name: "key evidence on an ordinary assignment", consumed: stamp, principal: "service:legacy", thumbprint: "key"},
+		{name: "principal without a key", source: source, consumed: stamp, principal: "service:legacy"},
+		{name: "key without a principal", source: source, consumed: stamp, thumbprint: "key"},
+		{name: "principal with an empty key", source: source, consumed: stamp, principal: "service:legacy", thumbprint: ""},
+	} {
+		rows = append(rows, storetest.CheckRow{Name: tc.name, Values: map[string]any{
+			"sandbox_uid": destination, "legacy_source_sandbox_uid": tc.source, "consumed_at": tc.consumed,
+			"prior_registration_principal": tc.principal, "prior_registration_key_thumbprint": tc.thumbprint,
+		}, Go: tc.want})
+	}
+	storetest.HoldCheckRows(t, db, "session_moves_legacy_receipt_check", rows)
 }

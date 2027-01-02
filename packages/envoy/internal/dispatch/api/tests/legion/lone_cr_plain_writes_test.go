@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -159,7 +159,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	retractionReason := func(prefix string, status int) func(t *testing.T) {
 		return func(t *testing.T) {
-			result := recorded(t, record(t, "/api/v1", resultIssue(t), nil))
+			result := recorded(t, record(t, "/api/v2", resultIssue(t), nil))
 			answered(t, retract(t, prefix, result.ID), status, "retract the result")
 			retraction, held := apitest.StoredRetraction(t, database, result.ID)
 			if !held {
@@ -170,7 +170,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	retractionRetried := func(t *testing.T) {
 		key := resultIssue(t)
-		result := recorded(t, record(t, "/api/v1", key, nil))
+		result := recorded(t, record(t, "/api/v2", key, nil))
 		answered(t, retract(t, "/api/v2", result.ID), http.StatusOK, "retract the result")
 		apitest.SeedExec(t, database, "the retraction with a raw CR in its reason",
 			`update check_result_retractions set reason = $2 where result_id = $1`, result.ID, sent)
@@ -192,40 +192,44 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			`select attestation->'predicate'->>'observed' from spec_check_results where id = $1::uuid`, id)
 		requireLineFeeds(t, "what the job observed", observed, sent)
 	}
-	constraintReference := func(t *testing.T) {
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
-			"standard": "Every write is idempotent.", "reference": sent,
-		}, "write the standard"))
-		requireLineFeeds(t, "the constraint's reference", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeReference), sent)
-	}
-	constraintValue := func(t *testing.T) {
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
-			"measurement": "The p99 of a write.", "value": sent, "taken_where": again,
-		}, "write the measurement"))
-		requireLineFeeds(t, "the constraint's value", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeValue), sent)
-		requireLineFeeds(t, "where the constraint was taken", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeTakenWhere), again)
-	}
-	riskTexts := func(t *testing.T) {
-		premortem := apitest.DecodeBody[api.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", map[string]any{
-			"kind": graphstore.LensKindPreMortem, "on": rig.Spec,
-		}, "invoke the pre-mortem"))
-		risk := apitest.DecodeBody[api.RiskWrittenForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/risks", map[string]any{
-			"lens": premortem.Address, "heading": "Writes queue.", "early_warning": sent, "prevention": again,
-		}, "write the risk"))
-		requireLineFeeds(t, "the risk's early warning", attribute(t, graphstore.KindRisk, risk.ID, graphstore.AttributeEarlyWarning), sent)
-		requireLineFeeds(t, "the risk's prevention", attribute(t, graphstore.KindRisk, risk.ID, graphstore.AttributePrevention), again)
-	}
-	priorityWritten := func(prefix string) func(t *testing.T) {
+	constraintReference := func(prefix string) func(t *testing.T) {
 		return func(t *testing.T) {
-			title := "Plain\rfields, " + strings.TrimPrefix(prefix, "/api/")
-			id := idOf(t, post(t, prefix+"/priorities", map[string]any{"title": title, "owner": sent}, "create the priority"))
-			requireLineFeeds(t, "the written title", priorityAttribute(t, id, prioritystore.AttributeTitle), title)
-			requireLineFeeds(t, "the written owner", priorityAttribute(t, id, prioritystore.AttributeOwner), sent)
+			constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/constraints", map[string]any{
+				"standard": "Every write is idempotent.", "reference": sent,
+			}, "write the standard"))
+			requireLineFeeds(t, "the constraint's reference", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeReference), sent)
 		}
+	}
+	constraintValue := func(prefix string) func(t *testing.T) {
+		return func(t *testing.T) {
+			constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/constraints", map[string]any{
+				"measurement": "The p99 of a write.", "value": sent, "taken_where": again,
+			}, "write the measurement"))
+			requireLineFeeds(t, "the constraint's value", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeValue), sent)
+			requireLineFeeds(t, "where the constraint was taken", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeTakenWhere), again)
+		}
+	}
+	riskTexts := func(prefix string) func(t *testing.T) {
+		return func(t *testing.T) {
+			premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v2/issues/"+rig.Issue+"/lenses", map[string]any{
+				"kind": graphstore.LensKindPreMortem, "on": rig.Spec,
+			}, "invoke the pre-mortem"))
+			risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/risks", map[string]any{
+				"lens": premortem.Address, "heading": "Writes queue.", "early_warning": sent, "prevention": again,
+			}, "write the risk"))
+			requireLineFeeds(t, "the risk's early warning", attribute(t, graphstore.KindRisk, risk.ID, graphstore.AttributeEarlyWarning), sent)
+			requireLineFeeds(t, "the risk's prevention", attribute(t, graphstore.KindRisk, risk.ID, graphstore.AttributePrevention), again)
+		}
+	}
+	priorityWritten := func(t *testing.T) {
+		const title = "Plain\rfields"
+		id := idOf(t, post(t, "/api/v2/priorities", map[string]any{"title": title, "owner": sent}, "create the priority"))
+		requireLineFeeds(t, "the written title", priorityAttribute(t, id, prioritystore.AttributeTitle), title)
+		requireLineFeeds(t, "the written owner", priorityAttribute(t, id, prioritystore.AttributeOwner), sent)
 	}
 	priorityEdited := func(prefix string) func(t *testing.T) {
 		return func(t *testing.T) {
-			id := idOf(t, post(t, prefix+"/priorities", map[string]any{
+			id := idOf(t, post(t, "/api/v2/priorities", map[string]any{
 				"title": "Edited plain fields, " + strings.TrimPrefix(prefix, "/api/"),
 			}, "create the priority"))
 			patch(t, prefix+"/priorities/"+id, map[string]any{"title": again, "owner": more}, "edit the title and the owner")
@@ -235,7 +239,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	priorityExpectedTitle := func(t *testing.T) {
 		const held = "Held\rtitle."
-		id := idOf(t, post(t, "/api/v1/priorities", map[string]any{"title": "Expected over a stored CR"}, "create the priority"))
+		id := idOf(t, post(t, "/api/v2/priorities", map[string]any{"title": "Expected over a stored CR"}, "create the priority"))
 		apitest.SeedExec(t, database, "the priority's title with a raw CR",
 			`update priority_nodes set attributes = attributes || jsonb_build_object('title', $2::text) where kind = $3 and id = $1`,
 			id, held, prioritystore.KindPriority)
@@ -286,11 +290,13 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		{"PUT /api/v2/results/{id}/state retracted: reason", retractionReason("/api/v2", http.StatusOK)},
 		{"PUT /api/v2/results/{id}/state retracted again over a reason stored with a raw CR: no change", retractionRetried},
 		{"POST /api/v1/projects/{key}/results: observed", specObserved},
-		{"POST /api/v1/issues/{key}/constraints: reference", constraintReference},
-		{"POST /api/v1/issues/{key}/constraints: value and taken_where", constraintValue},
-		{"POST /api/v1/issues/{key}/risks: early_warning and prevention", riskTexts},
-		{"POST /api/v1/priorities: title and owner", priorityWritten("/api/v1")},
-		{"POST /api/v2/priorities: title and owner", priorityWritten("/api/v2")},
+		{"POST /api/v1/issues/{key}/constraints: reference", constraintReference("/api/v1")},
+		{"POST /api/v2/issues/{key}/constraints: reference", constraintReference("/api/v2")},
+		{"POST /api/v1/issues/{key}/constraints: value and taken_where", constraintValue("/api/v1")},
+		{"POST /api/v2/issues/{key}/constraints: value and taken_where", constraintValue("/api/v2")},
+		{"POST /api/v1/issues/{key}/risks: early_warning and prevention", riskTexts("/api/v1")},
+		{"POST /api/v2/issues/{key}/risks: early_warning and prevention", riskTexts("/api/v2")},
+		{"POST /api/v2/priorities: title and owner", priorityWritten},
 		{"PATCH /api/v1/priorities/{id}: title and owner", priorityEdited("/api/v1")},
 		{"PATCH /api/v2/priorities/{id}: title and owner", priorityEdited("/api/v2")},
 		{"PATCH /api/v1/priorities/{id}: expected.title over a title stored with a raw CR", priorityExpectedTitle},
@@ -330,7 +336,7 @@ func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testi
 				delete(body, "role")
 				response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/results", body, "alice")
 				if !entry.taken {
-					apitest.ExpectRefusal(t, "the existing screenshot check", response, http.StatusBadRequest, apicode.ResultInput.Name(), "names no image document")
+					apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.ResultInput.Name(), "names no image document")
 					if apitest.CountRows(t, database, `select count(*) from check_results where issue_key = $1`, key) != before ||
 						apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 and type = 'result.recorded'`, key) != events {
 						t.Fatal("an invalid screenshot stored a result or event")

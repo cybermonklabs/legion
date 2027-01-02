@@ -16,6 +16,15 @@ type RoleMessage struct {
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
 
+type TaskCheckFailure struct {
+	Repository string `json:"repository"`
+	Pull       int    `json:"pull"`
+	Head       string `json:"head"`
+	Check      string `json:"check,omitempty"`
+	Task       string `json:"task,omitempty"`
+	Attempt    string `json:"attempt,omitempty"`
+}
+
 type ConflictDelivery struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
@@ -80,15 +89,21 @@ func (p HookPrompt) Message(issue string) string {
 		p.Hook, issue, p.From, p.To, p.Prompt, p.Count, counts, pull)
 }
 
-func (p HookPrompt) Undelivered(why string) string {
-	return fmt.Sprintf("Legion hook %s fired at %d moves back: %s to %s. Its prompt for that round was not delivered, because %s. The prompt told the %s: %q",
-		p.Hook, p.Count, p.From, p.To, why, p.Role, p.Prompt)
+// Undelivered names, for the comment on the issue, a prompt that ended. unknown says that an attempt of it got no
+// decision, so that its words can have reached a session.
+func (p HookPrompt) Undelivered(why string, unknown bool) string {
+	outcome := fmt.Sprintf("Its prompt for that round was not delivered, because %s. No session of the %s received its words.", why, p.Role)
+	if unknown {
+		outcome = fmt.Sprintf("Its prompt for that round ended, because %s. The daemon does not know whether its words reached a session of the %s, since an attempt to send them got no decision.", why, p.Role)
+	}
+	return fmt.Sprintf("Legion hook %s fired at %d moves back: %s to %s. %s The prompt told the %s: %q",
+		p.Hook, p.Count, p.From, p.To, outcome, p.Role, p.Prompt)
 }
 
 func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
-	opening := fmt.Sprintf("Legion hook prompts to the %s of %s were not delivered. This comment names every prompt to the %s that ended undelivered in the hour after the first of them did.",
+	opening := fmt.Sprintf("Legion hook prompts to the %s of %s ended without word of a delivery. This comment names every prompt to the %s that ended this way in the hour after the first of them did.",
 		p.Role, issue, p.Role)
-	closing := fmt.Sprintf("No session of the %s received these words, and the daemon will not send them again.", p.Role)
+	closing := "The daemon will not send these words again."
 	body := opening + "\n\n" + strings.Join(p.Paragraphs, "\n\n") + "\n\n" + closing
 	return MessagePost{Body: body, HookPrompts: &p}
 }

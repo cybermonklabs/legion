@@ -105,9 +105,27 @@ Missing or invalid validity reports the broker unavailable. Zero is expired, wit
 A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
+`session_held_by_another` says that another person holds the token's session name now: a token keeps its person when the broker gives the name on.
+The person is the one that the holder acts for: for an account, the person that its exchange entry names, and for a pane, the person of its registration.
+The field is absent where the holder acts for no person, and where it is the token's own principal or the machine on which the token's person signed in.
+Dispatch reads it before it gives a session to another person.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
-It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
+It ends each user of the role service and of the read service at most 600 seconds after that time (`natsgrant.MailLoginLife`).
+The auth service works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
+A service login draws its length anew, evenly between 70 and 100 percent of the smaller of its maximum and the rest of its token, so copies that sign in together need not end together.
+With less than two minutes left it gets all that is left, without a draw, and the auth service logs a warning that the token needs renewal.
+A request in which the hub names no time keeps a reserve of two minutes, so a token with no more than that left is refused there.
+`operator` and `topology`, sessions and ClickHouse get no draw.
+Every wait for an old login to end still counts from its maximum.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+
+The OAuth provider defaults to the library's wall-time access-token lifecycle.
+Tests can opt into `oauth.Config.AccessTokenNow` and use the same source for `IntrospectionNow`, `ExchangeConfig.Clock.Now`, a constructed hold gate's `Now` and its project client's `UseClock`.
+The opt-in covers access tokens from device, refresh and exchange grants, their stored expiry and advertised lifetime, and their validation.
+It retains the existing lifetime, admission and subject bounds, signature validation and expiry errors.
+Device-code and refresh-token lifetimes, DPoP proof time, database maintenance and I/O cancellation remain on their own clocks.
+A fixture that also controls a listener's lifecycle time advances only after its signed calls and socket checks have completed; a timed-out or abandoned check ends further advancement.
+No broker deployment setting selects this clock.
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
@@ -196,7 +214,7 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 ### Read-only trades
 
 A platform-identity trade may also ask for the OAuth scope `read` (`scope=read`), but for the trade
-of a job, a result or a deploy entry, of the actor-pilot account, for the approve placeholder and with `approve=true` or
+of a job, a result or a deploy entry, for the approve placeholder and with `approve=true` or
 `launcher_credential=true`.
 A trade of a Dispatch sign-in's token may not, since that token keeps the scopes its person approved.
 Registered-session delegation accepts no `scope` field.
@@ -301,9 +319,9 @@ the machine login that made it. From the moment the lease lapses, its next renew
 The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
 run after the lapse.
 What an end does to what the enrollment still holds depends on who ended it.
-An end a person makes, revoking the machine login or their sign-in on a box, revokes every grant
-the enrollment held and cancels every request it still had pending, so those leave the approver's
-Inbox and an approval can never land on a session that is gone.
+An end that a person or the broker's operator makes, revoking the machine login or the person's sign-in
+on a box, revokes every grant the enrollment held and cancels every request it still had pending, so those
+leave the approver's Inbox and an approval can never land on a session that is gone.
 An end of the box leaves both where they are: when the enrollment names a session, records the
 principal that session belongs to, and still holds a live grant or a pending request, the
 launcher's own revoke and a lapsed lease mark the row revoked and **dormant**, revoking nothing
@@ -482,7 +500,7 @@ and a pod.
 | `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds, and, in a directory `AGENT_SECRETS_KEY_DIR` names, no other entry of a launcher's name, whatever it is, a link to nothing among them: no stale `enrollment.pending`, no `enrollment.error`, no `enrollment`, no `enrollment.wait` and no `key.pem` that cannot be read. A named directory that does not exist is skipped too. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), a launcher still enrolling (a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`), or a launcher's enrollment that did not finish (no `key.pem`, and a stale `enrollment.pending`, an `enrollment.error` or an `enrollment` in a directory `AGENT_SECRETS_KEY_DIR` names), or a directory `AGENT_SECRETS_KEY_DIR` names that cannot be looked in, such as a path that is a regular file. |
 | `sign-in` | A person's `agent-secrets login` on this machine (`AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`). | Nobody has signed in on this machine. Or this machine cannot renew the sign-in (no sign-in client, or another client than the person signed in with) and it holds no live enrollment: none in its record, or one the broker answers not live to a read signed with the sign-in's key, made only for such a sign-in. The command then says so on stderr, in one line ending `; using the <source> source` where a later source serves, or `; tried the <source> source next` before that source's own refusal. `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where the sign-in's record names no enrollment, it registers one first. | Several people signed in and `AGENT_SECRETS_PERSON` names none of them, a record that does not parse, or a broker that refuses the sign-in or the read of its enrollment. |
 | `helper` | `agent-secrets-helper`, for a caller inside a session `agent-secrets register` registered. The command asks the helper first, so a process that only inherited the socket goes on. | No socket file where no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset and no helper unit installed), or the helper answers `NOT_A_SESSION`. | A stopped helper: no socket file where `AGENT_SECRETS_HELPER_SOCK` names one or the helper's unit is installed (a clean stop removes the socket). A socket that does not answer, `NO_CREDENTIAL` (the machine is not logged in), or any other refusal. |
-| `machine` | The machine's own cloud identity, found with no setting (below), whose session the **machine cache** keeps: `$XDG_STATE_HOME/agent-secrets/machine` (`~/.local/state/agent-secrets/machine`), a 0700 directory holding `key.pem` and `enrollment`, each 0600. A cached session signs with no network call. | No cached session, and no identity found: no `external_account` credential, no metadata server, or a broker that names no exchange audience. | A cached session that does not parse, a credentials file that does not parse, an `AGENT_SECRETS_MACHINE_IDENTITY` missing one of its variables or set to `kubernetes` or `github-actions`, a plain-http broker off loopback, a Google audience other than the one the machine first read, or any refusal of the broker's exchange. |
+| `machine` | The machine's own cloud identity, found with no setting (below), whose session the **machine cache** keeps: `$XDG_STATE_HOME/agent-secrets/machine` (`~/.local/state/agent-secrets/machine`), a 0700 directory holding `key.pem` and `enrollment`, each 0600. A cached session signs with no network call. | No cached session, and no identity found: no `external_account` credential, no metadata server, or a broker that names no exchange audience. | A cached session that does not parse, a credentials file that does not parse, an `AGENT_SECRETS_MACHINE_IDENTITY` missing one of its variables or set to `kubernetes`, `oidc` or `github-actions`, a plain-http broker off loopback, a Google audience other than the one the machine first read, or any refusal of the broker's exchange. |
 
 A source that is present but broken, and any other refusal of the broker's, stop the command with
 that error: the command never acts under the next identity in its place. With no source, one refusal
@@ -525,8 +543,8 @@ Which kind it is decides the token that mints the account's identity token with 
   `roles/iam.workloadIdentityUser` carries, and the account needs no role on itself.
 
 `AGENT_SECRETS_MACHINE_IDENTITY` still names the one identity to trade (`metadata` or `pool`,
-with its own variables; `kubernetes` and `github-actions` are refused, exit 2, before anything is
-traded), and then
+with its own variables; `kubernetes`, `oidc` and `github-actions` are refused, exit 2, before
+anything is traded), and then
 nothing is detected. Because the cache sits below
 the sign-in, a person who runs `agent-secrets login` acts as themselves from their next command
 on, while the machine's session stays for every process no person signed in for. A machine
@@ -660,9 +678,10 @@ bound to no pod. A device-code login that names a service is refused
 
 A person's launcher credential lapses `BROKER_LAUNCHER_CREDENTIAL_SECONDS` after its approval or
 its last refresh, so a machine whose helper keeps reaching the broker stays logged in. It may be
-revoked from Dispatch's machine-login page by the person who approved it and no one else, or from
-any of their machines under its machine login (`agent-secrets machine revoke`), before or after it
-expires, which also ends every session it enrolled and every refresh token it holds
+revoked from Dispatch's machine-login page by the person who approved it, from any of their machines
+under its machine login (`agent-secrets machine revoke`), or by
+[the broker's operator](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away), and by no
+one else, before or after it expires, which also ends every session it enrolled and every refresh token it holds
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)). Its
 sessions outlive its expiry: a session renews its lease with its own key, and the broker reads no
 credential to renew one a person's machine login enrolled, so a box keeps working after the
@@ -704,10 +723,9 @@ logins. Their revoke or dismissal of anything else, and their deny of a service'
 older broker opened, is refused `403 NOT_APPROVER`, saying why, and their revoke of a service's
 machine login `404 NOT_FOUND`. Their own machine logins and the grants of their own sessions stay
 theirs. The broker keeps the member kind Dispatch last answered for each person, so a person
-Dispatch last answered a full member is served as one while Dispatch does not answer, for at most
-an hour (`projectaccess.KeptAnswerTTL`), on every
-route of this section, and "cannot say" below means a person it last answered a restricted member,
-or of whom it keeps no kind ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
+Dispatch last answered a full member is served as one on every route of this section while Dispatch
+does not answer. Here, "cannot say" includes a person whose kept kind is restricted, missing or
+unreadable ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
 While Dispatch cannot say what kind of member a person is, those lists leave such rows
 out, the machine-login page and its revoke hold the person to their own logins, so a lost
 machine's login can still be ended there, while a service's login is out of reach there until
@@ -715,8 +733,8 @@ Dispatch answers and what remains is cluster access (delete the service's pods, 
 account from `BROKER_SERVICE_LOGINS` and redeploy the broker), such a dismissal or deny is refused
 `503 MEMBER_KIND_UNCHECKABLE`, and the approval page shows no request (`503`). While Dispatch does
 not answer at all (a timeout, a failed connection, a `408` or a `429` whatever its body names, a
-gateway's `502`, `503` or `504`, Dispatch's own `DATABASE_UNAVAILABLE` or `OIDC_ISSUER_UNAVAILABLE`,
-or a `500` that names no code or names `INTERNAL`, which is how Dispatch answers a read its database
+gateway's `502`, `503` or `504`, Dispatch's own `DATABASE_UNAVAILABLE`, `DATABASE_BUSY` or
+`OIDC_ISSUER_UNAVAILABLE`, or a `500` that names no code or names `INTERNAL`, which is how Dispatch answers a read its database
 failed), only the person a grant names as its approver ends it through the broker as an approver,
 since a revoke only takes access away. Every revoke through a group or as anyone is then refused
 `503 MEMBER_KIND_UNCHECKABLE`, whatever session holds the grant. A grant on a person's session can
@@ -803,6 +821,8 @@ marked with tags or annotations:
   last three, the account is the one the deployment binds the secret to
   (`BROKER_SERVICE_ACCOUNT_SECRETS`).
   A `slack-login` secret mints a Slack access token from a rotating Slack login.
+  A `google-session` secret mints a signed assertion that names the session, for Google Workload
+  Identity Federation ([Requests and grants](#requests-and-grants)).
   A secret with a type must have a current value.
   For one release, when `type` is absent, the broker reads the old `kind` tag instead and logs
   one warning per secret per broker process. An explicitly empty `type` takes precedence too.
@@ -827,12 +847,15 @@ marked with tags or annotations:
   group's lowercase email, whose members' sessions it admits, and services by the name the
   deployment registers them under, separated by spaces
   (`ada@example.com group:approvers@example.com legion-daemon`). A session whose person the list
-  does not name, and a pod whose service it does not name, is denied `requester-not-listed`. A
+  does not name, and a pod whose service it does not name, is denied `requester-not-listed`. On a
+  `google-session` secret, a service entry is matched against the service that the session's VM or pod
+  proves for a Google session ([Google session grants](#google-session-grants)), so it admits the
+  people signed in on that service's VMs, and no session that proves none. A
   comma, a list that names nobody, an email with a capital letter, a `group:` entry whose rest is
   no lowercase email, or a service the deployment does not register is refused
   `requesters-malformed`. The list narrows who may ask and bounds no grant by itself: a secret
-  that is neither `admin`, `google-service-account` nor `anthropic-federation` keeps whatever
-  `max-grant` it has, or none, so a person's own mail and Drive logins stay at their tier and are
+  that is neither `admin`, `google-service-account`, `google-session` nor `anthropic-federation` keeps
+  whatever `max-grant` it has, or none, so a person's own mail and Drive logins stay at their tier and are
   capped by nothing. A `google-service-account` or `anthropic-federation` secret's list names its
   owner once, as the owner tag writes it, and no other person or group, and the secret is refused
   `requesters-not-owner` otherwise, so a secret owned by `shared` or by a service carries neither
@@ -887,8 +910,8 @@ marked with tags or annotations:
   tag on that secret cannot undo the `admin` tag
   ([The model judge](#the-model-judge)). Set it with
   `agent-secrets secret create|retag --admin true`.
-- **`max-grant`** is optional, except on an `admin` secret and on a `google-service-account` or
-  `anthropic-federation` one: each of those needs it, of an hour or less, and is refused
+- **`max-grant`** is optional, except on an `admin` secret and on a `google-service-account`,
+  `google-session` or `anthropic-federation` one: each of those needs it, of an hour or less, and is refused
   `max-grant-required` without it. It
   is a Go duration of at least one second. A request for that secret must ask for a lifetime no
   longer than the tag; a request with no `--ttl` asks for the default, 15 minutes when any
@@ -972,9 +995,11 @@ is a group, and admits a session whose person the group lists, as the broker las
 ([A group's secret](#a-groups-secret)). Of the rest, an entry holding an `@` is a
 person and is matched against the session's person alone; one holding none is a service and is
 matched against the service the broker verified alone. A pod acts for no person unless it is
-[a person's pod](#a-persons-pod), and then it has no service. A session has no service. So each is
-matched only by an entry of its own sort, and a person whose login reads like a service name
-matches no service entry. A secret with no list is every session's to ask for.
+[a person's pod](#a-persons-pod), and then it has no service. A person's session has no service,
+except for a `google-session` secret: there, a session on a VM has the service that
+`BROKER_VM_SERVICES` gives the VM's account, so a service entry admits everyone signed in on a VM of
+that service. Each is matched only by an entry of its own sort, and a person whose login reads like
+a service name matches no service entry. A secret with no list is every session's to ask for.
 
 A `dispatch-project` tag is read next, still before owner and tier. Where the tag names a private
 project, a session or pod whose credential does not name that project is denied
@@ -1114,7 +1139,8 @@ secret whose `github-owners` names no account or holds a comma, a `requesters` l
 cannot read (`requesters-malformed`), an `admin` tag set to anything but `true`
 (`admin-malformed`), an `admin` secret that is not human tier (`admin-tier`) or that names no
 `requesters` (`admin-requesters`), an `anthropic-federation` secret that is not human tier
-(`type-human-tier`), an `admin`, `google-service-account` or `anthropic-federation` secret with no
+(`type-human-tier`), a `google-session` secret that is not agent tier (`type-agent-tier`), an
+`admin`, `google-service-account`, `google-session` or `anthropic-federation` secret with no
 `max-grant` or one longer than an hour (`max-grant-required`), a `google-service-account` or
 `anthropic-federation` secret whose `requesters` do not name its owner once, person or group, or
 that lists a service where it may not, or a `userdata` secret that names no `requesters` or names a
@@ -1304,7 +1330,7 @@ their own and have the broker sign as the App for it.
 
 The broker signs each App JSON Web Token with Cloud KMS's `AsymmetricSign`, over the SHA-256 digest of the token's signing input, with the key version the value names.
 Each call sends the digest's CRC32C, and the broker uses the signature only where Cloud KMS says it verified that checksum, names that key version, and sends a signature that matches its own CRC32C.
-The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below); a broker that serves no such secret never calls Cloud KMS.
+The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below).
 A signature that Cloud KMS refuses, fails or does not give within ten seconds fails the release with `502 MINT_FAILED`, naming Cloud KMS and the key version, and nothing is sent to GitHub.
 A call through the airlock's proxy that needs that signature is answered `503 GRANT_UNREADABLE`, which does not name Cloud KMS: the broker's log does.
 A call Cloud KMS answered is named by its gRPC code; a Cloud KMS client the broker could not make in time is named by that cause, such as the deadline.
@@ -1318,6 +1344,7 @@ A broker pod checks a binding, an App and a key version, when the binding become
 While the binding stays current, the pod reuses that check, and the token while it is under eight minutes old; a value that names another key version starts a new binding, which is checked again, even when it names a key version checked before, and two releases that start a binding at once can each check it.
 Where GitHub answers another App than `app_id`, the pod refuses the secret `value-malformed`, naming the App GitHub answered.
 Where Cloud KMS or GitHub cannot be asked, the pod logs that the value could not be read and checks again at its next load; the release checks the binding itself before its first call meanwhile.
+After three such checks in a row of one binding, the pod parks its check: it checks again at most once an hour and at each new policy version for a day, then on a staged pod's load, a new policy version or a reread of the secret, once at activation, and as soon as another check of the binding passes in the pod ([The value read](/legion/broker/operate/#the-value-read)).
 The check that passes logs `broker: GitHub answers the App a github-app-kms secret names for the JSON Web Token its Cloud KMS key version signs`, with the secret, the App and the key version, and its token is the one the first release carries.
 Beside the release, so that the release does not wait on it, the pod then reads the key version's public key and logs one `github app kms binding` line with the same keys and `public_key_fingerprint`: `SHA256:` and a base64 SHA-256 digest, as the App's settings page shows its keys, so the key version can be matched to one of them. The line carries no key material, and a pod writes it at its boot and at each binding change.
 Where Cloud KMS does not give the public key within ten seconds, the pod logs `broker: the public key of a github-app-kms secret's Cloud KMS key version could not be read, so no fingerprint names it` at WARN instead, with the key version and the error, and serves the secret all the same: `GET /app` is what proves the key version is the App's.
@@ -1404,11 +1431,19 @@ it decides a request, a release or an approval of a tagged secret, and never whi
 database lock. It keeps an answer for 30 seconds, and decides nothing on an answer older than that:
 it asks one question at a time, so when the later questions take long enough for an earlier answer
 to pass 30 seconds before the decision, it asks every question again, and a decision whose answers
-pass 30 seconds a second time is refused as though Dispatch could not be reached. A live grant of
+pass 30 seconds a second time is refused as though Dispatch could not be reached. Within the 30
+seconds, an answer that lets a person in no longer counts once Dispatch has told the broker that the
+person lost a project or became a limited member, or that the project turned private: every copy of
+the broker then asks Dispatch again. When that happens while the broker decides, it decides once more,
+and when it happens a second time, it refuses as though Dispatch could not be reached. A live grant of
 a tagged secret is checked again on every release: once the project turns private and the session
 does not name it, or its person leaves the access list, the grant ends for good, and making the
-project public again does not bring it back. The airlock is held to the same rule: a connection of
-such a grant is refused, and a pod holding its values asks the broker again within ten minutes.
+project public again does not bring it back. A release can wait for its mint or for the database. One
+that took more than five seconds is checked again before it answers, and the broker then asks
+Dispatch again whether the person is held. If that check refuses it, no value leaves the broker, and
+what was minted is given back. The airlock is held to the same rule: each
+request of such a grant is refused, whatever values a pod still holds of it, and a call that is open
+ends within ten seconds of the loss.
 While Dispatch cannot be reached, or answers a project's visibility as neither `public` nor
 `private`, a tagged secret is neither granted nor released (`503 PROJECT_ACCESS_UNAVAILABLE`) and
 its grants stay live; a secret with no tag is served as before. A broker with no
@@ -1422,8 +1457,10 @@ its person can still see it, gets the secret only behind the airlock, and is den
 of every private project the credential names has listed in Dispatch, and refuses every other call
 `CHANNEL_NOT_ALLOWED` without calling Slack. The credential has no channel at all when an owner
 listed none, when its projects share none, when its person can no longer see one of them, or when
-Dispatch's answer carries no list. A pod holding the secret reads the owners' lists again within
-ten minutes.
+Dispatch's answer carries no list. A loss of access limits the secret's next request at once, and
+ends an open call that it no longer allows within ten seconds: when the credential's person loses a
+project or becomes a limited member, and when a project turns private. An owner's own change of the
+list reaches the proxy within 30 seconds.
 
 `LEGION_SLACK_BOT_TOKEN`, the Legion Slack app's bot token, posts only in Slack channels: Legion
 never sends a person a direct message. Behind the airlock, every grant of it, by its own name or as
@@ -1459,7 +1496,7 @@ its page, and cannot decide it ([Approve a request](/legion/broker/guides/approv
 tell, a broker with `BROKER_PROJECT_ACCESS_URL` asks Dispatch, for the person reading, about each
 project a request touches, the project of each issue key its reason names included, even in a
 deployment that tags nothing: the reason `INFRA-12: rotate the deploy key` costs one read of
-`INFRA` for that person, kept 30 seconds, and `SHA-256` in a reason reads as a key too. Such a
+`INFRA` for that person, kept for up to 30 seconds, and `SHA-256` in a reason reads as a key too. Such a
 broker refuses a new request whose reason names the issue keys of more than 16 projects when it
 is made (`400 REQUEST_INVALID`, naming the bound), so the reads one request costs are bounded; a
 broker without `BROKER_PROJECT_ACCESS_URL` reads no reason's projects and takes any reason. A
@@ -1597,8 +1634,8 @@ a session of the person only where the cluster proves that the pod runs that ses
 (`BROKER_PERSON_POD_ATTESTED_AFTER`). The routes that list and revoke the person's machine logins and
 grants refuse the login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a
 service calls as itself refuse the pod's account `PERSON_ACCOUNT`. Dispatch's machine-login page
-lists the login to the person alone, and only that person may revoke it, also while a roster
-refuses them. The pod logs in again with its own token under a new credential, so a revoke ends
+lists the login to the person alone, and only that person and the broker's operator may revoke
+it, also while a roster refuses them. The pod logs in again with its own token under a new credential, so a revoke ends
 what the login enrolled and does not keep the pod out.
 
 The broker reads `BROKER_POD_OPERATORS` at each decision about a pod it maps, not only when the pod
@@ -1707,6 +1744,13 @@ no Inbox lists them, and its `requesters` entry admits no session. The broker re
 account the deployment names (`BROKER_DIRECTORY_ACCOUNT`); with none, it reads no group, and every
 group admits nobody ([Operate](/legion/broker/operate/#what-to-run)).
 
+A sync outside the broker may also send it every group's members, the whole set at once, at
+`PUT /v1/groups`, as the caller `BROKER_API_ACCOUNTS` names `group-sync`
+([Operate](/legion/broker/operate/#what-to-run)). The broker keeps that set in its database
+(`groups.Directory` in `packages/envoy/internal/cipher/groups`). Each broker process loads the set
+at start, follows every write and exports the set's age, but no decision reads it yet: everything
+this section says of who is a member is still the Workspace read above.
+
 Who is a member is no part of the policy's version, so the broker checks every grant of a group's
 secret again at each release and at each reuse, whatever the version, as it checks every grant of
 a secret with a `requesters` list (`anyGroupOwned` in
@@ -1771,7 +1815,7 @@ The broker evaluates every name
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
-  `type=google-login`, `type=azure-login`, `type=google-service-account`,
+  `type=google-login`, `type=azure-login`, `type=google-service-account`, `type=google-session`,
   `type=anthropic-federation`, `type=tailscale-federation`, `type=slack-login` or `type=userdata`,
   and a current stored value.
   For `slack-login`, the stored value seeds a refresh chain with a client ID, Slack OAuth token endpoint and refresh token.
@@ -1943,10 +1987,10 @@ The broker evaluates every name
   leaves each at least 50, so three of its runs in a row may fail before a release is refused. The
   margin does not bound the grant: GitHub fixes a token's life at one hour, so a token can outlive
   its grant by up to an hour, and the broker adds no revocation. A stored token with 20 minutes or
-  less left is refused `502 MINT_FAILED` (`class=upstream`), and the airlock's proxy, which reads
-  the grant again five minutes before a token comes within the margin, answers a call it cannot
-  carry `503` until the minter stores a newer token. The broker gives no such token back to
-  GitHub: it is the stored one, which every other release of the secret hands over too. Where a
+  less left is refused `502 MINT_FAILED` (`class=upstream`), and the airlock's proxy, whose next
+  request reads the grant again five minutes before a token comes within the margin, answers a
+  call it cannot carry `503` until the minter stores a newer token. The broker gives no such token
+  back to GitHub: it is the stored one, which every other release of the secret hands over too. Where a
   person must approve a request for such a profile, the broker makes the same checks on the
   stored token before it asks anybody.
   The exec form puts a profile's release in the command's environment as the broker hands it
@@ -1993,8 +2037,17 @@ The broker evaluates every name
   whatever seconds its `judge` tag gives the judge ([The model judge](#the-model-judge)).
   The federation rule's `token_lifetime_seconds` must be 3600 or less, since a grant of the secret
   lasts an hour at most; the broker refuses a longer token, naming that setting. The minted value
-  expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
-  it, as it does for every minted value; the release's `expires_at` is the grant's end. A Tailscale
+  expires at the token's own end, and the airlock's proxy mints it again for the first request that
+  uses it within five minutes of that end, as it does for every minted value; the release's
+  `expires_at` is the grant's end. A Google session value names the Cloud KMS key version that
+  signs, what Google's provider expects
+  (`issuer`, `audience` and `kid`), and the accounts each registered service may assert,
+  `{"kms_key_version": "projects/…", "issuer": "https://…", "audience": "https://iam.googleapis.com/…", "kid": "…", "accounts": {"<service>": ["dev-box-<project>", "legion-<project>-worker"]}}`,
+  and its release returns one signed JSON Web Token, which names the session and the account its
+  verified VM or pod proved, and ends with the grant. The session trades it at Google itself.
+  `BROKER_GOOGLE_SESSION_SECRETS` binds the secret to its key version. For one it does not bind, a
+  request that would make a new grant is refused `MINT_FAILED`, and so is every release of a grant
+  made before. A Tailscale
   federation value names the client id of one
   [Tailscale federated identity](https://tailscale.com/docs/features/workload-identity-federation),
   `{"client_id": "<client id>"}`, and holds nothing else: a value with another field, and a client
@@ -2191,8 +2244,9 @@ paired with the enrolling pod's (below), a Dispatch sign-in of the enrolling per
 (`consented:<login>:<credential>`, which the person's own principal takes), or a
 `BROKER_SESSION_HANDOVERS` entry hands it to the enrolling person (below). The enrollment is
 refused `SESSION_HELD`, naming the session and the holder's kind alone (another person, a person's
-Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, a GitHub
-Actions workflow, or the configuration), and writes nothing (`enroll.go`, `bindSessionName`). Its
+Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, the
+instances of an OIDC issuer's workload account, a GitHub Actions workflow, or the configuration),
+and writes nothing (`enroll.go`, `bindSessionName`). Its
 `broker: answer refused` line names the holder for the operator.
 A token exchange under that name is also refused, unless its entry fixes the name, an account
 pair or declared handover admits it, it proves the key the holder enrolled under the name, the
@@ -2201,8 +2255,9 @@ sign-in admitted under its machine account's name (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 The refusal of a token exchange names the holder by its kind alone (the configuration, another
-person, a machine's own Google identity, a Kubernetes service account's pods, a GitHub Actions
-workflow), names the person only where the holder is the trading person's own other identity,
+person, a machine's own Google identity, a Kubernetes service account's pods, the instances of an
+OIDC issuer's workload account, a GitHub Actions workflow), names the person only where the holder
+is the trading person's own other identity,
 and says what to do; it never names another person, an account or a credential id
 (`packages/envoy/internal/cipher/oauth/exchange.go`, `heldNameHint`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
@@ -2316,6 +2371,15 @@ held name, whether or not Dispatch can be asked); every token the rule minted un
 name answers held at introspection, which the NATS auth service and the Envoy listener refuse as
 they refuse the person's own tokens; and the enrollment's own session routes refuse the held
 person.
+Where a machine holds the name, the trade and those tokens are held to the Dispatch hold of the
+person that machine acts for: the person its exchange entry names or, for a name it took in a pane's
+trade, the person of the pane's registration, whatever becomes of the entry.
+Where that is nobody, the broker asks Dispatch nothing, and no hold reaches the trade or its tokens.
+The person whose hold counts is also the one whose member kind the word `member` in the rights of
+such a token states, where the trade asks for that word.
+All this keeps the name only for as long as its binding stands, which is until 90 days after the last
+token minted under the name has expired; then the next claim takes the name, also while the person is
+held.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
 Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
@@ -2324,9 +2388,10 @@ alike, so a hold that ends finds the box still enrolled; what the key admits is 
 instead, and each use refuses a held person, and one the hold cannot decide.
 The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
 and declared handovers keep the rules above.
-A name whose holder's hold has run out while that holder's enrollment of it is still live is
-renewed for the holder by such a trade, not taken by the trader, until the sweep deletes the
-lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim takes it.
+A name whose binding has run out while its holder's enrollment of it is still live is renewed for the
+holder by such a trade, not taken by the trader, unless Dispatch holds the person, until the sweep
+deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
+takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
 lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
@@ -2364,8 +2429,8 @@ cancels those pending requests for good, with an `enrollment.carry_expired` audi
 Those 12 hours are the longest lifetime a request naming none gets (one naming a human-tier secret
 gets 15 minutes), so the default carry is never longer than the longest grant given by default; 0
 turns the carry off, and the broker refuses a window longer than a day.
-And it ends at once when a person revokes the grant itself, the machine login behind it, or their
-sign-in on a box.
+And it ends at once when a person revokes the grant itself, or when a person or the broker's operator
+revokes the machine login behind it or the person's sign-in on a box.
 The two login revokes reach the dormant enrollments that login made as well as its live ones, so a
 grant a person has just taken back never waits on the session's next box
 (`enroll.go`, `endCredential`).
@@ -2496,6 +2561,62 @@ ended); a session revoking its own grant, and anyone but the operator revoking o
 nothing. To end every session's automatic access to a secret, change its tags
 ([revoke a session or a grant](/legion/broker/guides/revoke-a-session/#end-every-sessions-access-to-a-secret)).
 
+### Google session grants
+
+A `google-session` secret releases a JSON Web Token (JWT) for Google Workload Identity Federation.
+It uses agent tier and requires a `max-grant` of one hour or less.
+For a shared session secret, set `owner` to `shared` and list the registered VM and pod services in `requesters`.
+A VM service in that list admits every person signed in on that service's VMs.
+The `request.created` audit row and its grant-log line name that service as `google_session_service`, beside the person.
+A secret that a service owns is granted to that service alone, never to a person on its VM.
+The deployment enables signing for a stored secret with `BROKER_GOOGLE_SESSION_SECRETS`, a whitespace-separated list of `<SECRET>=<key version>` entries.
+The stored `kms_key_version` must match that binding exactly.
+Give the broker `roles/cloudkms.signer` on that version's key, and dedicate the key to the `issuer` that the stored value names.
+A missing or mismatched binding is refused as `class=binding` before a signature.
+The grant creation check validates the value and binding without signing.
+
+The value has this form.
+
+```json
+{
+  "kms_key_version": "projects/example/locations/global/keyRings/sessions/cryptoKeys/oidc/cryptoKeyVersions/1",
+  "issuer": "https://broker.example.com",
+  "audience": "https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/sessions/providers/broker",
+  "kid": "sessions-1",
+  "accounts": {
+    "example-fleet": ["dev-box-example-dev", "dev-box-example-research"],
+    "example-worker": ["legion-example-worker"]
+  }
+}
+```
+
+The broker signs with Cloud Key Management Service using `RS256` and the configured `kid`.
+The JWT has claims `iss`, `aud`, `sub`, `iat`, `exp` and `account`.
+Set `issuer`, `audience` and `kid` to the values the Google provider expects.
+Each `accounts` entry lists the account slugs allowed for one verified service.
+The broker selects a single `account` from the verified runtime and checks that the service allows it.
+A VM can assert `dev-box-<project>` for the project in its verified Compute Engine identity.
+A Legion pod can assert the `legion-<project>-worker` name of its verified Kubernetes service account.
+A pod whose service account is named like a VM's account, `dev-box-…`, can assert nothing.
+An unlisted service or a different runtime's account is refused.
+
+The subject is `<owner>:<session>`.
+The owner is the lowercase local part of the enrolled person's canonical sign-in email within `BROKER_SIGNIN_DOMAIN`, or the verified service name for a session that acts for no person.
+Do not register a service under a person's local part: both would then be the same owner in a subject.
+The owner uses `[a-z0-9._-]`, the enrolled session name uses `[A-Za-z0-9-]`, and the whole subject is at most 127 bytes.
+An enrollment without a session name is refused.
+Attribution is to the enrolled session name.
+A holder of a launcher credential for the same person or Google account can enroll under that session name.
+For a service's pod, the broker verifies the pod's unique identifier and uses the session name its launcher supplied.
+A person's pod proves no service, so the broker signs nothing for it, even on a grant that its session got on a VM.
+If the secret's `requesters` lists only services, the pod's first use of that grant ends it.
+
+The assertion expires at the earlier of the grant's end and one hour after issuance.
+Google Security Token Service sets the federated token's expiry to the assertion's expiry.
+For service account impersonation, set `service_account_impersonation.token_lifetime_seconds` to `900` in the external account file so that client requests 15-minute access tokens.
+The broker cannot enforce the lifetime of an access token that another client requests from Google IAM Credentials with the federated token.
+A failed mint ends the call without a credential.
+
 ## The airlock
 
 A deployment can keep a secret's value from its sessions altogether. The broker reads a profiles
@@ -2551,8 +2672,8 @@ credential of it may go and how it goes in, for every secret of the kind:
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
 pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`,
-`github-installations`, `google-login`, `google-service-account`, `anthropic-federation`,
-`slack-login` and `userdata` take `mint`; `azure-login`
+`github-installations`, `google-login`, `google-service-account`, `google-session`,
+`anthropic-federation`, `slack-login` and `userdata` take `mint`; `azure-login`
 takes `exchange`. `tailscale-federation` takes none, so no kind holds it. A profile is behind its
 source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
@@ -2781,11 +2902,11 @@ allowed request on the pod, and again on that pod after the broker's policy vers
 the token it holds into every later allowed request while the grant lives; it never releases the
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
-Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `POST /api/v2/me/capability-checks`, `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
+Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
 Among asks it may answer only approval requests.
 Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
-/api/v1/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
+/api/v2/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,
 and Dispatch refuses it; a request under no prefix, an issue's comment or any `GET`, is refused at
 the proxy before any token is minted for it.
@@ -2821,7 +2942,35 @@ URL under `PATH`, `http.https://USER@HOST/.proxy` for a URL that carries `USER`,
 entry's own URL or `remote.<name>.proxyAuthMethod` sets a method, since git matches each
 `http.<url>` variable on its own. Under a GitHub grant, in
 each of the three git still sends only the run's placeholder, never a value. An inherited `git -c`
-(`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them. The
+(`GIT_CONFIG_PARAMETERS`) still wins over the run's helper pairs, as git reads it after them.
+Before it writes git's pairs, the run asks git, in the environment and directory the command
+inherits, without anything the run adds, where `https://github.com/` itself goes
+(`git ls-remote --get-url`, held to 10 seconds). Only a rewrite of `https://github.com/`, or of a
+shorter prefix such as `https://`, moves that answer. Where the answer is an `https` URL on a host
+other than `github.com`, such as the catch-all of a pod's git cache, and the run binds
+`github.com` or writes the trust bundle below,
+it appends `url.https://github.com/C.insteadOf` `https://github.com/C` for each letter and digit
+`C`, the characters a GitHub owner's name can start with. git rewrites a URL by the longest
+`insteadOf` that is a prefix of it, so these keep a `https://github.com/OWNER/` URL on GitHub
+over that route. Without them, git under the run would go to the cache, which is outside the
+run's proxy, so nothing puts the value in place of a placeholder git sends there; and
+`GIT_SSL_CAINFO`, which names the run's trust bundle, takes the place of the CA file the cache's
+configuration names. The run appends none where git keeps `https://github.com/` on `github.com`,
+rewrites it to ssh or to a URL that carries a token on `github.com`, is missing, or fails to
+answer; it then goes on as before. A rewrite of a longer prefix, such as
+`https://github.com/OWNER/`, still wins over the appended ones. Two rewrites of the same
+`https://github.com/C` tie, and git keeps the one whose target URL it read first, in the order it
+first read each target. So a person's rewrite of `https://github.com/C` to ssh wins only where
+git reads its target before it reads `https://github.com/C` as a target. Where the person's
+configuration names `https://github.com/C` as a target before the target of their rewrite, for
+example of an alias such as `url.https://github.com/a.insteadOf gh-a:` that git reads first, the
+appended rewrite joins that earlier target and wins; an alias of the ssh target read before it,
+such as `url.git@github.com:a.insteadOf gh-ssh-a:`, keeps the ssh rewrite ahead. The appended
+rewrite wins too where the target of the person's rewrite first appears in an inherited `git -c`,
+which git reads after the appended pairs. A route of a longer prefix alone, such as
+`https://github.com/OWNER/`, leaves the answer on `github.com`, so the run appends nothing and URLs
+under that prefix still follow the route. The appended ones do not cover a URL whose path starts
+with another character, such as `%`. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
 roots where it named none, plus every root the release carries) and a wgetrc naming
 it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while
@@ -3083,7 +3232,7 @@ after ten minutes the proxy reads its grant again and runs the release checks. T
 some refusals that a connection check does not, such as a person leaving a Google group in the
 secret's `requesters` tag. If the release checks refuse the grant, the proxy drops its values and
 refuses the request. A call the proxy already carries ends when its next watch check reads the
-refusal. The watch interval is 13 seconds.
+refusal. The watch interval is 4 seconds.
 
 The proxy reads the whole body of some requests before it sends them: an AWS request without a
 payload hash, a Limited Slack post, a post with the Legion Slack bot token, a GitHub GraphQL call,
@@ -3091,10 +3240,12 @@ the create of a GitHub event subscription, a GitHub call that an operation row c
 token request. After the body, it reads the grant's values again and sends the request with the
 values of that read. It refuses the request if the grant has expired (`407 GRANT_NOT_LIVE`), a
 refresh refuses the grant, the refresh no longer releases the request's slot
-(`403 NO_VALUE_RELEASED`), the refreshed channel list no longer allows the Slack post, or the
+(`403 NO_VALUE_RELEASED`), the channel list no longer allows the Slack post, or the
 refreshed values changed type or GitHub value, or added restrictions (`503 GRANT_UNREADABLE`, so the command
-can send the request again). AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
-stream and are checked by the watch.
+can send the request again). Every request, also one without a body, is held to its grant once
+more directly before it leaves, where the last check of it is more than 4 seconds old, and to its
+person, where the request asked about them more than 5 seconds ago. AWS requests that supply a
+payload hash or `UNSIGNED-PAYLOAD` can still stream and are checked by the watch.
 
 Minted values without an expiry get the same ten-minute check, except for minted capabilities,
 which expire with their grants. A refresh reads the whole grant, so a grant that holds both
@@ -3156,17 +3307,16 @@ What the airlock does not stop is as much of the design as what it does:
 - Once the grant ends, every call through the proxy gets `407`, to any host: each request reads
   its grant for itself, so the next request of a revoked grant is refused at once. A call still
   running at that moment, such as a WebSocket the proxy joined to a bound host, a gRPC call whose
-  answers stream or a long poll, is ended with the grant within 15 seconds rather than running to
-  the idle limit. A call whose service has not answered yet gets the `407` itself. On each pod the
-  calls of one grant share one read of the grant every 13 seconds, whatever their number, and each
-  call is checked against that read for its own name and slot. The 15 seconds hold where no slow
-  read already runs as the revocation commits, and while the read after it, and the end of the call,
-  finish within 2 seconds of that read's start: a slower read ends the call when it finishes, and a
-  read that fails ends no call, so a database failover cuts no call the proxy carries. A call
+  answers stream or a long poll, is ended with the grant within ten seconds rather than running to
+  the idle limit, and so is a tunnel or a plain forward to a host no kind of the grant binds. A call
+  whose service has not answered yet gets the `407` itself. On each pod the
+  calls of one grant share one read of the grant every 4 seconds, whatever their number, and each
+  call is checked against that read for its own name and slot. A read has 3 seconds. One that
+  fails ends no call, so a database failover cuts no call the proxy carries, and a call ends ten
+  minutes after the last read that answered. A call
   handled for another grant of its session is held to both grants
   ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
-  A tunnel to a host no kind of the grant binds carries no value, so the idle limit is the whole
-  of what bounds one. The first `407` of a request whose read took the grant's values out of a
+  The idle limit ends a tunnel too, whatever its grant does. The first `407` of a request whose read took the grant's values out of a
   pod's memory says so: it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the
   same grant carries none.
 
@@ -3402,6 +3552,9 @@ broker lists as a caller (`BROKER_API_ACCOUNTS`), with that person's email from 
 session, and the broker takes that name on Dispatch's word. A listed account's token can therefore
 approve a machine login and revoke in any person's name, though never approve a secret request:
 list Dispatch's own account and nothing else.
+The operator of `BROKER_NATS_SERVICES` may [end a person's sign-ins and machine
+logins](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away) too, which is recorded
+under its own account, and it approves nothing.
 
 ### The model judge
 
@@ -3552,12 +3705,13 @@ bound, and the ask read has a 5-second bound of its own, both inside the run's 3
 slow Dispatch leaves the model call and the row's write their time. On a
 broker with `BROKER_PROJECT_ACCESS_URL` set, the policy check asks what kind of member the
 session's person is and reads the state of a tagged secret's
-project, and the project check asks with the broker's account token whether a project the request
+project, and the project check asks with the broker's account token, read again from its file once
+the copy it holds is 30 seconds old or 10 seconds from its expiry, whether a project the request
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
-the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
-or 10 seconds from its expiry.
+the issue it names and the text of its spec document, and the ask it cites, with a token that the
+broker's own exchange issues for the pod token that `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE`
+names.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at
@@ -3616,9 +3770,18 @@ a session or the airlock's proxy reads a grant, naming the secrets released and 
 grant's request gave, and, for a session's read, the reason its own call gave where that differs
 and the command it said the release starts, with each secret the broker can name replaced by
 `[redacted]`: the values of 8 bytes or more the release handed out, the strings of 8 bytes or more
-of a stored JSON value, and every credential of a well-known shape; any other secret a session
-typed into its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log`
-answers this row to the accounts that read the grant log),
+of a stored JSON value, every token of a form `packages/envoy/internal/credentialform` names (the
+forms Dispatch's logs mask), every credential gitleaks' default rules and the rules of
+`packages/envoy/internal/redact/credentials/credentials.toml` find, also where a mark such as `,`,
+`.` or `)` follows it, the argument a curl reads as
+a cookie, a password, a proxy, a client certificate, a passphrase or a bearer token (after `-b`,
+`--cookie`, `-u`, `--user`, `-U`, `--proxy-user`, `-x`, `--proxy`, `--preproxy`, `-E`, `--cert`,
+`--proxy-cert`, `--pass`, `--proxy-pass`, `--tlspassword`, `--proxy-tlspassword` or
+`--oauth2-bearer`, or a prefix curl reads as one of them, also after a cluster of short options
+that ends in one of their letters), and the last word of an
+argument the client's 256-byte cut may have run through; any other secret a session typed into
+its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log` answers this
+row to the accounts that read the grant log),
 `grant.revoked` (naming, under `withheld`,
 the secrets an operator's revoke withheld from the session, under `withheld_on`, the session's
 other enrollments it wrote them on besides the grant's own, and, on each other grant of the
@@ -3644,7 +3807,8 @@ token's `subject`, the `pod_uid` the token is bound to when it is, the URL of th
 signed a Kubernetes token, the login's `key_thumbprint`, the credential's `expires_at` and the
 token's own `token_expires_at`). Each row names its actor:
 `human:<email>` for a decision a person made on the broker's approval page or a change Dispatch
-made for its signed-in person, `session:<enrollment id>` for
+made for its signed-in person, `operator:<account>` for a person's sign-in or machine login that
+[the broker's operator ended](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away), `session:<enrollment id>` for
 a session's own, `launcher:<credential id>` for one
 a machine login made under its own credential, a person's revoke from their machine and a
 service's token login included, `judge:<model id>` for one the model judge made, or `broker`. No
@@ -3668,7 +3832,8 @@ A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not
 reach it, and the route changes nothing). It answers every `audit` row of a closed period, in the
 order the rows were written, each event naming the session that asked, the person behind it, the
-service the broker verified for that session and the one its credential claimed, the secrets and
+service the broker verified for that session and the one its credential claimed, for a request that
+names a `google-session` secret the service its runtime proved (`google_session_service`), the secrets and
 how each was decided, the approver, who decided, the lifetime, the reason the session signed, and
 the detail of a refusal. A period's end must be at least an hour ago, so that every row of it has
 committed before the review reads it. Each decision and each grant end is also one INFO line in

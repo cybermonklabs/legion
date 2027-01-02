@@ -12,35 +12,38 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const splitReadersRegisterEnv = "DISPATCH_TEST_SPLIT_READERS_REGISTER"
 
 // TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt: the server's start refusal names
-// the word counts where they would hold a row only some readers of its project may read, for each
-// searchable kind the store would let be reserved for its author. What the store admits today names
-// none.
+// every meaning graph and the word counts that would hold a row only some readers of its project
+// may read, for each searchable kind the store would let be reserved for its author. What the store
+// admits today names none.
 func TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	splitting := func(admitted func(nodeKind, visibility string) bool) []string {
-		return api.IndexesSplittingReadersForTest(core.SearchRowNodeKinds, graphstore.Visibilities(), admitted)
+		return requestkit.IndexesSplittingReaders(store.MeaningGraphKinds, searchkit.SearchRowNodeKinds, graphstore.Visibilities(), admitted)
 	}
-	if got := splitting(api.RowVisibilityAdmittedForTest); len(got) != 0 {
+	if got := splitting(requestkit.RowVisibilityAdmitted); len(got) != 0 {
 		t.Errorf("with what the store admits today the refusal names %q, want nothing", got)
 	}
 	for _, row := range []struct {
 		nodeKind string
 		want     []string
 	}{
-		{"issue", []string{"word counts: issue at author"}},
-		{"artifact", []string{"word counts: artifact at author"}},
-		{"ask", []string{"word counts: ask at author"}},
-		{"comment", []string{"word counts: comment at author"}},
-		{"message", []string{"word counts: message at author"}},
-		{"block", nil},
-		{"comment_block", nil},
+		{"issue", []string{"issue graph: issue at author", "word counts: issue at author"}},
+		{"artifact", []string{"document graph: artifact at author", "word counts: artifact at author"}},
+		{"ask", []string{"ask graph: ask at author", "word counts: ask at author"}},
+		{"comment", []string{"comment graph: comment at author", "word counts: comment at author"}},
+		{"message", []string{"message graph: message at author", "word counts: message at author"}},
+		{"block", []string{"document graph: block at author"}},
+		{"comment_block", []string{"comment graph: comment_block at author"}},
 		{graphstore.KindLens, nil},
 	} {
 		got := splitting(func(nodeKind, visibility string) bool {
@@ -67,9 +70,10 @@ func TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor(t *testing.
 	graphstore.AdmitAuthorOnly("message")
 	defer func() {
 		refusal, _ := recover().(string)
-		const index = "word counts: message at author"
-		if !strings.Contains(refusal, index) {
-			t.Errorf("Register refused with %q, want a refusal that names %q", refusal, index)
+		for _, index := range []string{"message graph: message at author", "word counts: message at author"} {
+			if !strings.Contains(refusal, index) {
+				t.Errorf("Register refused with %q, want a refusal that names %q", refusal, index)
+			}
 		}
 	}()
 	api.Register(http.NewServeMux(), t.Context(), core.Deps{})

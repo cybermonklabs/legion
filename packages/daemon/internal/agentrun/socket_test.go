@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -20,7 +19,8 @@ func TestSocketAnswersEachExampleRequest(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.settings.Run = "g1"
-	r.settings.Socket = testtmp.Socket(t, "agent.sock")
+	r.settings.Socket = socketPath(t)
+	r.settings.Clients = filepath.Join(filepath.Dir(r.settings.Socket), "acp.sock")
 	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 		turn.Show()
 		return turn.Hold()
@@ -37,11 +37,14 @@ func TestSocketAnswersEachExampleRequest(t *testing.T) {
 		default:
 		}
 	}
-	go func() { ended <- agentrun.Run(ctx, r.settings, r.program(), r.host, r.daemon) }()
+	go func() { ended <- agentrun.Run(ctx, r.settings, r.program(), r.host, r.daemon, r.daemon) }()
 	defer func() {
 		stop()
 		if err := <-ended; err != nil {
 			t.Error(err)
+		}
+		if _, err := os.Lstat(r.settings.Socket); err != nil {
+			t.Errorf("after the end the file of the socket gives %v, want it left to the caller", err)
 		}
 	}()
 	wait := testwait.Context(t)
@@ -122,7 +125,6 @@ var decoders = map[string]func([]byte) error{
 	"ConversationRequest": reads(launcherwire.DecodeConversationAnswer),
 	"StopRequest":         reads(launcherwire.DecodeStopAnswer),
 	"AgentRequest":        reads(launcherwire.DecodeAgentAnswer),
-	"StartTaskRequest":    reads(launcherwire.DecodeStartTaskAnswer),
 	"DeclareWaitRequest":  reads(launcherwire.DecodeDeclareWaitAnswer),
 }
 

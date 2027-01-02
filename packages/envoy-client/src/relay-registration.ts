@@ -13,7 +13,7 @@ export interface RelayRegistration<Result> {
   readonly followed: () => Iterable<string>;
   readonly subagentTopics?: () => Iterable<string>;
   readonly roles?: readonly string[];
-  readonly outage: InboundUnavailable;
+  readonly outage: Pick<InboundUnavailable, "noRelay" | "refused" | "accepted">;
   readonly counts: () => boolean;
   readonly send: (topics: readonly string[], delivery: DeliveryRequest) => Promise<Result>;
   readonly answered: (result: Result) => void;
@@ -51,7 +51,9 @@ function projectRefusedTopics(
   return named.length === 0 ? undefined : { reason, topics: named };
 }
 
-export class NoRelaySubjectError extends Error {}
+export class NoRelaySubjectError extends Error {
+  override readonly name = "NoRelaySubjectError";
+}
 
 export class RegistrationStoppingError extends Error {
   override readonly name = "RegistrationStoppingError";

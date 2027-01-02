@@ -225,7 +225,7 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 	makeSnapshot := func(base string) mergewindow.Snapshot {
 		s := window(prs...)
 		s.Repo = mergewindowtest.Repo
-		s.BaseSHA = base
+		s.BaseSHA, s.PullRequests = base, windowAt(base, s.PullRequests...).PullRequests
 		return s
 	}
 
@@ -271,7 +271,11 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		notJudged := 0
 		for n := 1; n <= prCount; n++ {
 			run, ok := h.GitHub.LatestCheckRun(heads[n])
-			if !ok || (run.Conclusion == "failure" && strings.HasPrefix(run.Title, "Not judged:")) {
+			if ok && run.Conclusion == "success" &&
+				(strings.HasPrefix(run.Title, "Not judged:") || strings.HasPrefix(run.Title, "Could not judge")) {
+				t.Fatalf("#%d reported an unread success: %+v", n, run)
+			}
+			if !ok || run.Conclusion == "action_required" {
 				notJudged++
 			}
 		}

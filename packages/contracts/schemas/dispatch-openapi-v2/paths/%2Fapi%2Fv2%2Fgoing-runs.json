@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation.",
+    "description": "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation. Once a project is private, a context that names a project or an issue which doesn't exist, or which the caller doesn't see, gets 404 PROJECT_NOT_FOUND or 404 ISSUE_NOT_FOUND and records nothing. A limited member is held to this while every project is public too.",
     "operationId": "postApiV2GoingRuns",
     "parameters": [
       {
@@ -151,6 +151,7 @@
       "INVALID_PROJECT": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
       "JSON_CONTENT_TYPE": 415,
       "KEY_COMMITTED": 409,
       "KEY_INVALID": 400,
@@ -162,10 +163,12 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_NOT_FOUND": 404,
       "PROJECT_SCOPE_DEPLOYMENT": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -177,7 +180,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "deployment"
   }

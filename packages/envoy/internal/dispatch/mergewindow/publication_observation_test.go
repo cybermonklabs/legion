@@ -18,16 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Refusing a publication read says nothing against a failure justified by current facts.
-// It must not preserve the accepted, unrecorded success over either a known hold or an
-// explicit Not judged failure, once its facts have been missing for their bound (FactWait is
-// negative here, which is no wait). Queue stays have a separate, stronger preservation rule.
+// A refused publication read cannot preserve an unrecorded success over a known hold or a
+// could-not-judge conclusion whose facts have been missing for their bound.
 func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 	for _, factsUnread := range []bool{false, true} {
 		t.Run(fmt.Sprintf("current facts unread %t", factsUnread), func(t *testing.T) {
@@ -41,7 +40,9 @@ func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 			h.Pass()
 			unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 			h.Settle(2, x.q)
+			want := "failure"
 			if factsUnread {
+				want = "action_required"
 				load := h.Evaluator.Load
 				h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 					s, err := load(ctx, repo, now)
@@ -52,8 +53,8 @@ func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 			h.GitHub.RefusePublicationReads(http.StatusBadGateway, 1)
 			h.Pass()
 			latest, ok := h.GitHub.LatestCheckRun(x.p)
-			if !ok || latest.ID <= unrecorded.ID || latest.Conclusion != "failure" {
-				t.Fatalf("current failure was suppressed by the failed publication read: latest=%+v old success=%+v", latest, unrecorded)
+			if !ok || latest.ID <= unrecorded.ID || latest.Conclusion != want {
+				t.Fatalf("failed publication read left %+v over %+v, want a new %s", latest, unrecorded, want)
 			}
 			if !factsUnread && latest.Title != "Held by #2" {
 				t.Fatalf("known conflict failure lost its holder: %+v", latest)
@@ -69,19 +70,19 @@ func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
 	s := newStay(t, false)
 	h := s.h
 	h.Issue("ACME-1", "ACME", 2, "0045")
-	// Refuse both patches and both publication reads, P's and Q's, since P's rank change
-	// changes Q's held summary too.
-	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 2)
+	// Refuse P's patch and its publication read: P's rank change changes only P's summary, since
+	// P ranks below Q and its queue place holds nobody.
+	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 1)
 	h.Pass()
 	s.failQueueRead(t)
-	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 2)
+	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 1)
 	h.Clock.Advance(time.Minute)
 	reads := h.GitHub.PublicationReads()
 	h.Pass()
 	if h.GitHub.PublicationReads() <= reads {
 		t.Fatal("the queue-stay control never exercised the refused publication read")
 	}
-	s.requireKept(t, "queue and publication unread", s.qPatchedNotJudged())
+	s.requireKept(t, "queue and publication unread")
 	latest := requireLatestPublication(t, h, s.p, "success", queuedTitle(1))
 	if latest.ID != s.run.ID {
 		t.Fatalf("unread queue/publication replaced the confirmed stay: %+v -> %+v", s.run, latest)
@@ -126,8 +127,8 @@ func TestEachRepositoryGetsItsOwnPublicationObservationDeadline(t *testing.T) {
 // The trigger is an observable write counter, not an assertion about a private flag. Its first
 // count proves it sees the same pass invalidation/completion writes that a hot wake would make.
 func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
-	for _, draft := range []bool{false, true} {
-		t.Run(fmt.Sprintf("draft %t", draft), func(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changes requested in the snapshot %t", refused), func(t *testing.T) {
 			x := newPair(t)
 			h := x.h
 			h.Approve(2, x.q)
@@ -141,14 +142,16 @@ func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
 				begin insert into publication_pass_events values (1); return new; end $$;
 				create trigger count_publication_pass after insert or update on merge_window_passes
 				for each row execute function count_publication_pass()`)
-			isDraft := draft
-			if draft {
+			isRefused := refused
+			if refused {
 				load := h.Evaluator.Load
 				h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 					s, err := load(ctx, repo, now)
 					for i := range s.PullRequests {
-						if s.PullRequests[i].Number == 1 {
-							s.PullRequests[i].Draft = isDraft
+						if p := &s.PullRequests[i]; p.Number == 1 && isRefused && p.GitHubReadiness != nil {
+							o := *p.GitHubReadiness
+							o.Review = "CHANGES_REQUESTED"
+							p.GitHubReadiness = &o
 						}
 					}
 					return s, err
@@ -181,8 +184,8 @@ func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
 			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha=$1 and unresolved`, x.p).Scan(&retained); err != nil || retained != 1 {
 				t.Fatalf("exact-head uncertainty was discarded instead of deferred: count=%d err=%v", retained, err)
 			}
-			isDraft = false
-			if !draft {
+			isRefused = false
+			if !refused {
 				h.Approve(1, x.p)
 			}
 			h.Settle(2, x.q)
@@ -710,13 +713,15 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 		t.Run(fmt.Sprintf("P leaves the window %t", absent), func(t *testing.T) {
 			x := newPair(t)
 			h, w := x.h, x.w
-			draft := false
+			refused := false
 			load := h.Evaluator.Load
 			h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 				s, err := load(ctx, repo, now)
 				for i := range s.PullRequests {
-					if s.PullRequests[i].Number == 1 {
-						s.PullRequests[i].Draft = draft
+					if p := &s.PullRequests[i]; p.Number == 1 && refused && p.GitHubReadiness != nil {
+						o := *p.GitHubReadiness
+						o.Review = "CHANGES_REQUESTED"
+						p.GitHubReadiness = &o
 					}
 				}
 				return s, err
@@ -730,9 +735,9 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 			w.require(t, "P's success answered 502, GitHub holding no run of it", patch(x.q))
 			h.Clock.Advance(2 * time.Second)
 			if absent {
-				draft = true
+				refused = true
 				h.Pass()
-				draft = false
+				refused = false
 			} else {
 				h.Settle(2, x.q)
 				h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
@@ -786,13 +791,15 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 func TestALostFailureHoldsNoSuccessAtAReturningHead(t *testing.T) {
 	x := newPair(t)
 	h, w := x.h, x.w
-	draft := false
+	refused := false
 	load := h.Evaluator.Load
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := load(ctx, repo, now)
 		for i := range s.PullRequests {
-			if s.PullRequests[i].Number == 1 {
-				s.PullRequests[i].Draft = draft
+			if p := &s.PullRequests[i]; p.Number == 1 && refused && p.GitHubReadiness != nil {
+				o := *p.GitHubReadiness
+				o.Review = "CHANGES_REQUESTED"
+				p.GitHubReadiness = &o
 			}
 		}
 		return s, err
@@ -808,10 +815,10 @@ func TestALostFailureHoldsNoSuccessAtAReturningHead(t *testing.T) {
 	h.Pass()
 	w.require(t, "Q holds P again, P's failure taken and answered 502", create(x.p, "failure", "Held by #2"), patch(x.q))
 	h.Clock.Advance(2 * time.Second)
-	draft = true
+	refused = true
 	h.Pass()
-	draft = false
-	w.require(t, "P a draft")
+	refused = false
+	w.require(t, "P with changes requested")
 	h.Settle(2, x.q, "ci-ok")
 	h.Clock.Advance(3 * time.Second)
 
@@ -968,9 +975,7 @@ func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	}
 	go func() { defer close(done); h.Evaluator.Pass(t.Context()) }()
 	testwait.Eventually(t, "P's reservation waiting on the installation's lock", func() bool {
-		var waiting bool
-		err := h.Store.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks where locktype='advisory' and not granted
-			and classid=$1::oid and objid=hashtext('installation:1')::oid and objsubid=2)`, int64(0x4d575254)).Scan(&waiting)
+		waiting, err := installationLockWaits(t, h.Store)
 		return err == nil && waiting
 	})
 	h.Clock.Advance(mergewindow.PostSendBy / 2)
@@ -985,5 +990,57 @@ func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	var unresolved int
 	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and creates_run and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 1 {
 		t.Fatalf("P's unresolved creates = %d (%v), want the create GitHub still holds", unresolved, err)
+	}
+}
+
+// installationLockWaits is whether a session waits for the lock of installation 1, which publicationJournal.reserveCheckWrite
+// takes. It reads the locks of its own database alone: pg_locks holds those of every database on the server, and each
+// database takes that lock under the same key.
+func installationLockWaits(t *testing.T, database *store.Store) (bool, error) {
+	t.Helper()
+	var waiting bool
+	err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks where locktype='advisory' and not granted
+		and database=(select oid from pg_database where datname=current_database())
+		and classid=$1::oid and objid=hashtext('installation:1')::oid and objsubid=2)`, int64(0x4d575254)).Scan(&waiting)
+	return waiting, err
+}
+
+// TestTheInstallationLockWaitIsReadInItsOwnDatabase: every database takes the lock of installation 1 under the same key,
+// so a wait for it in another database is no wait in this one. The control reads the same wait in the database where it is.
+func TestTheInstallationLockWaitIsReadInItsOwnDatabase(t *testing.T) {
+	t.Parallel()
+	waits, quiet := storetest.Open(t), storetest.Open(t)
+	held, err := waits.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(context.Background())
+	const take = `select pg_advisory_xact_lock($1,hashtext($2))`
+	if _, err := held.Exec(t.Context(), take, int32(0x4d575254), "installation:1"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		waiter, err := waits.Pool.Begin(t.Context())
+		if err != nil {
+			done <- err
+			return
+		}
+		defer waiter.Rollback(context.Background())
+		_, err = waiter.Exec(t.Context(), take, int32(0x4d575254), "installation:1")
+		done <- err
+	}()
+	testwait.Eventually(t, "a second session of the first database to wait for the installation's lock", func() bool {
+		waiting, err := installationLockWaits(t, waits)
+		return err == nil && waiting
+	})
+	if waiting, err := installationLockWaits(t, quiet); err != nil || waiting {
+		t.Errorf("in the database where nobody waits, a session waits for the installation's lock: %t (%v); want none", waiting, err)
+	}
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the waiting session's lock", done); err != nil {
+		t.Fatalf("the waiting session: %v", err)
 	}
 }

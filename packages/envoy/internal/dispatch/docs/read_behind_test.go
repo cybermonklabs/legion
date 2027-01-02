@@ -40,6 +40,14 @@ func (r behindReader) open(t *testing.T, artifactID string) {
 	}
 }
 
+func (r behindReader) openOneRowBehind(t *testing.T, database *store.Store, artifactID string, client crdt.ClientID) {
+	t.Helper()
+	writer, history := NewPgVersioned(database), newProofHistory(t, client)
+	appendUpdates(t, writer, artifactID, history.write("One.\n"))
+	r.open(t, artifactID)
+	appendUpdates(t, writer, artifactID, history.write("One.\n\nTwo.\n"))
+}
+
 func (r behindReader) requireReadsTheStore(t *testing.T, database *store.Store, artifactID string, wholeLoads int64) string {
 	t.Helper()
 	if !roomBehind(t, r.Service, artifactID) {
@@ -178,8 +186,8 @@ func TestNewerRowsOnACopyEqualTheWholeHistory(t *testing.T) {
 				sent := slices.DeleteFunc(slices.Clone(rows), func(row storedRow) bool {
 					return row.version <= int64(held) && row.markers == nil
 				})
-				doc, err := copyWithRows(openedRoom(t, rows[:held]), sent)
-				if err != nil {
+				doc := copyOfRoom(openedRoom(t, rows[:held]))
+				if err := addRows(doc, sent); err != nil {
 					t.Fatalf("apply the rows after version %d to a copy of the room: %v", held, err)
 				}
 				if got := readDocument(t, "the copy", doc); got != want {
@@ -258,4 +266,13 @@ func TestACursorSaysWhatItsDocumentHoldsWhileAWriteWaitsToPublish(t *testing.T) 
 	require("with version 6 taken twice and published once", 6, 6)
 	takeUnpublishedVersion(cursor, 6)
 	require("with a version taken that the room holds", 6, 6)
+}
+
+func tokenOfStored(t *testing.T, database *store.Store, artifactID string) string {
+	t.Helper()
+	_, token, err := renderTokenTree(persistedProofTree(t, database, artifactID))
+	if err != nil {
+		t.Fatalf("render the stored document's token: %v", err)
+	}
+	return token
 }

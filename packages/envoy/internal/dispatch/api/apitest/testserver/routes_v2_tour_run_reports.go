@@ -10,7 +10,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,17 +27,19 @@ func runReportTourSteps() []TourStep {
 	for _, operation := range []struct {
 		method, pattern string
 		bound, reported bool
+		internal        bool
 	}{
-		{http.MethodPut, launches, false, false},
-		{http.MethodDelete, launches, true, false},
-		{http.MethodPut, submission, true, false},
-		{http.MethodGet, run + "/report", true, true},
-		{http.MethodGet, run + "/reports/{receipt}", true, true},
-		{http.MethodPut, run + "/report-returns/{receipt}", true, true},
-		{http.MethodPut, run + "/report-applications/{receipt}", true, true},
+		{http.MethodPut, launches, false, false, false},
+		{http.MethodDelete, launches, true, false, false},
+		{http.MethodPut, submission, true, false, false},
+		{http.MethodGet, run + "/report", true, true, false},
+		{http.MethodGet, run + "/reports/{receipt}", true, true, false},
+		{http.MethodGet, run + "/reports/{receipt}", true, true, true},
+		{http.MethodPut, run + "/report-returns/{receipt}", true, true, false},
+		{http.MethodPut, run + "/report-applications/{receipt}", true, true, false},
 	} {
 		steps = append(steps, TourStep{
-			Method: operation.method, Pattern: operation.pattern, Status: http.StatusOK,
+			Method: operation.method, Pattern: operation.pattern, Internal: operation.internal, Status: http.StatusOK,
 			Missing: []TourMissing{{Param: "run", Value: uuid.NewString(), Code: apicode.RunReportMissing}},
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
@@ -71,7 +74,7 @@ func runReportTourSteps() []TourStep {
 				case operation.method == http.MethodGet:
 					return TourRequest{Path: names, As: worker}
 				case operation.pattern == run+"/report-returns/{receipt}":
-					return TourRequest{Path: names, As: daemon, Body: api.RunReportReturnInputForTest{Reason: "The supplied head is no longer current"}}
+					return TourRequest{Path: names, As: daemon, Body: issues.RunReportReturnInputForTest{Reason: "The supplied head is no longer current"}}
 				default:
 					return TourRequest{Path: names, As: daemon}
 				}

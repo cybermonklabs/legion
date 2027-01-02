@@ -970,7 +970,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		h.github.setCheckSuites(gitHubRepository, headSHA, suites...)
 		h.post("check_run", webhookBody("check_run", posted), "d1")
 		if posted["app"].(object)["id"] == actionsApp {
-			// The listener saw the completion; Verify still sees an open suite in GitHub's listing.
 			local := suite(stuck, "completed", actionsApp, "github-actions", 1, posted["completed_at"].(string))
 			local["conclusion"] = "success"
 			h.post("check_suite", webhookBody("check_suite", local), "suite-completed")
@@ -1888,6 +1887,102 @@ func TestARefusedStatusListingCostsTheVerifyAnswerItsStatusesAlone(t *testing.T)
 	}
 }
 
+func TestAVerifyReadOfAnOverflowedHeadEndsItsRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		past         int
+		held, listed bool
+		emptied      bool
+	}{
+		{name: "emptied by the mark, whose commit status GitHub lists again", past: 1024, held: true, listed: true, emptied: true},
+		{name: "emptied by the mark, with no commit status", past: 1024, emptied: true},
+		{name: "that keeps its checks, where GitHub lists a commit status it lacks", listed: true},
+		{name: "that keeps its checks, with no commit status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			advance := h.clockAt(h.ciClock.Now())
+			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
+			h.listHead()
+			settlements := h.subscribe()
+			const claimID = "an-earlier-listeners-claim"
+			full := h.completedRecord()
+			full.RunsWhole = false
+			full.Owner, full.Repo, full.Number, full.SHA, full.Schema, full.Generation = gitHubOwner, gitHubName, "7", headSHA, 1, 1
+			full.Checks["earlier"] = cirecord.Check{Name: "earlier", CheckRunID: 3, URL: "x", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:00:00Z"}
+			if tc.held {
+				full.Statuses = map[string]cirecord.Status{"ci/external": {ID: "1", Context: "ci/external", State: "success", CreatedAt: "2026-11-05T03:01:30Z"}}
+			}
+			if tc.listed {
+				h.github.setStatuses(gitHubRepository, headSHA, object{"id": 1, "context": "ci/external", "state": "success", "created_at": "2026-11-05T03:01:30Z"})
+			}
+			claim := cirecord.SettlementClaim{ID: claimID, Generation: 1, Hash: full.Hash(), ClaimedAt: h.ciClock.Now().UnixMilli(), Verify: true}
+			full.Claim = &claim
+			padRecord(t, full, "earlier", headBatchRecordBound+tc.past)
+			h.putRecordAt(gitHubOwner, gitHubName, fakePull{number: 7, sha: headSHA}, full)
+			h.github.setCheckRuns(gitHubRepository, headSHA,
+				checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
+				checkRun(2, "late", "completed", "success", otherApp, "2026-11-05T03:02:00Z"))
+			h.github.setCheckSuites(gitHubRepository, headSHA, checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T03:01:05Z"))
+			asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "7", SHA: headSHA}
+			h.requestVerifyClaimed(asked, claimID)
+			key := cirecord.Key(asked.Owner, asked.Repo, asked.Number, asked.SHA)
+			authorized := func() (cirecord.State, bool) {
+				state, held, err := h.listener.ClaimStillHeld(key, claim.Generation, claim.Hash, claimID, claim.ClaimedAt, 0, h.ciClock.Now().UnixMilli(), listenerDebounce)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return state, held
+			}
+			if _, held := authorized(); !held {
+				t.Fatal("the claim does not authorize the record's settlement before the record is full")
+			}
+
+			h.verifyPass()
+
+			checks, gaveUp := len(full.Checks), 1
+			if tc.emptied {
+				checks, gaveUp = 0, 0
+			}
+			if state, _, ok := h.record(); !ok || !state.Overflowed || len(state.Checks) != checks || state.Checks["late"].CheckRunID != 0 || len(state.Statuses) != 0 || state.VerifiedRev != 0 {
+				t.Fatalf("the record after the read holds %d checks and %d statuses, overflowed %t, verified at %d (held %t); want it overflowed and unverified, with the %d checks it had and no status",
+					len(state.Checks), len(state.Statuses), state.Overflowed, state.VerifiedRev, ok, checks)
+			}
+			const mostBytes = headBatchRecordBound + len(`,"overflowed":true`)
+			entry, err := h.ci.Get(key)
+			if err != nil {
+				t.Fatalf("read the full record: %v", err)
+			}
+			if stored := len(entry.Value()); stored > mostBytes {
+				t.Fatalf("the full record is stored in %d bytes, want at most %d", stored, mostBytes)
+			}
+			if refused := slices.ContainsFunc(h.lines("ci reconcile did not record the suites and commit statuses of a head"), func(line map[string]any) bool {
+				return number(t, line, "statuses") > 0
+			}); refused != tc.listed {
+				t.Fatalf("the full record refused a commit status: %t, want %t", refused, tc.listed)
+			}
+			h.requireNoVerifyRequest(asked, "after a read of a head whose record is full")
+			if _, err := h.ci.GetFromLeader(t.Context(), verifyRequestKey(asked)); !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatalf("the bucket's leader answers the request of the full record's head with %v, want no such key", err)
+			}
+			if logged := len(h.lines(verifyGaveUp)); logged != gaveUp {
+				t.Fatalf("the pass logged %d give-ups, want %d: one where the record keeps its checks, none where it is empty", logged, gaveUp)
+			}
+			sent := h.github.count()
+			for range 3 {
+				advance(verifyRetryMax)
+				h.verifyPass()
+			}
+			if more := h.github.count() - sent; more != 0 {
+				t.Fatalf("later verify passes sent GitHub %d requests about the full record's head, want none", more)
+			}
+			h.noSettlement(settlements, "after the verify passes over a full record")
+		})
+	}
+}
+
 func TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -2513,11 +2608,11 @@ func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
 		request := h.requestVerify(asked)
 		var done <-chan error
 		early := false
-		h.reconciler.hooks = &passHooks{headLocked: func(_ string, number int, sha string) {
+		setAfterHeadLocked(t, h.reconciler, func(_ string, number int, sha string) {
 			if sha == pull.sha {
 				early, done = h.pushWhileLocked(gitHubRepository, int64(number), pull.sha, pushed.sha)
 			}
-		}}
+		})
 
 		h.verifyPass()
 

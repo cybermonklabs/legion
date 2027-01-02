@@ -1,18 +1,14 @@
 import { hashKey, type QueryKey } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  type Ref,
-  type RefCallback,
-  type RefObject,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import {
+  type RetryHandOff,
+  type useFocusHandOff,
+  useRetryHandOff,
+} from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
+import { pageQuietText, pressClearanceAround } from "../../theme/shell-classes";
 import { PageButton } from "./PageButton";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -42,7 +38,7 @@ export function DetailsErrorLine({
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);
   return (
-    <div className="flex flex-wrap items-center gap-3 text-sm">
+    <div className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}>
       {isAgentListRefilling(error) ? (
         <p className={pageQuietText} data-testid="agent-list-refilling" role="status">
           {AGENT_LIST_REFILLING}
@@ -67,16 +63,6 @@ export function DetailsErrorLine({
       )}
     </div>
   );
-}
-
-export interface RetryHandOff {
-  readonly retried: RefObject<boolean>;
-  readonly retryRef: RefCallback<HTMLElement>;
-}
-
-export function useRetryHandOff(to: Parameters<typeof useFocusHandOff>[0]): RetryHandOff {
-  const retried = useRef(false);
-  return { retried, retryRef: useFocusHandOff(to, retried) };
 }
 
 export function useTitlesRetry(
@@ -116,6 +102,7 @@ export interface RowWrite<Variables> {
   readonly isError: boolean;
   readonly isPending: boolean;
   readonly method?: WriteMethod | undefined;
+  readonly repeatActsAgain?: boolean | undefined;
   readonly submittedAt: number;
   readonly variables: Variables | undefined;
 }
@@ -124,6 +111,7 @@ export interface SaidFailure<Variables> {
   readonly count: number;
   readonly error: unknown;
   readonly method: WriteMethod | undefined;
+  readonly repeatActsAgain: boolean | undefined;
   readonly submittedAt: number;
   readonly variables: Variables | undefined;
 }
@@ -139,6 +127,7 @@ export function useSaidFailure<Variables>(
         count: (said?.count ?? 0) + 1,
         error: write.error,
         method: write.method,
+        repeatActsAgain: write.repeatActsAgain,
         submittedAt: write.submittedAt,
         variables: write.variables,
       };

@@ -1,19 +1,22 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { MyAgreementRow, MyAnswerRow } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { lateEndings } from "../../__tests__/late-endings";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { seedChunk } from "../../__tests__/registry-states";
 import { answerAgreements } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { myAgreementsQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { MyAgreementRow, MyAnswerRow } from "../../api/types";
 import { namesValues } from "../refs/agent-registry";
-import { writesOf } from "../writes/write-store";
+import { stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
 import {
   DoneActLine,
   DoneActWords,
@@ -26,6 +29,8 @@ import { REQUEST_CHANGES } from "./done";
 import { answerEntry, answeredAsk, replyEntry, throughToken } from "./done-fixture";
 import type { AnsweredAsk } from "./list-row";
 import type { DoneMarks } from "./useInboxThreadRows";
+
+pressEachControlAtItsOwnPlace();
 
 const restores: { mockRestore: () => void }[] = [];
 
@@ -97,6 +102,7 @@ const pendingChanges = (queryClient: DispatchQueryClient) =>
     .filter((row) => !(row.status === "refused" && row.claimed))
     .map(({ label, status }) => ({ label, status }));
 
+const OTHER_QUESTION = answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201 })]);
 const AGREE_REFUSED = [{ label: "Answer agreed", status: "refused" as const }];
 
 function MarkedLine({ answered }: { answered: AnsweredAsk }): ReactNode {
@@ -183,6 +189,22 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
   expect(agree()).toHaveAttribute("aria-pressed", "false");
   expect(agree().textContent).toBe("Agree");
 });
+
+test.each(lateEndings)(
+  "an Agree mark %s says that it may have been saved",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    answerAgreements().mockRejectedValue(stopped);
+    renderLine(answeredAsk([answerEntry({ event_id: 101 })]));
+    await user.click(screen.getByRole("button", { name: "Agree" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      stoppedWriteNote("the Agree mark", "saved", {
+        anew: "Pressing it again sends a new mark.",
+        stopped,
+      })
+    );
+  }
+);
 
 test("Agree holds its press while the reads of the marks have not answered", async () => {
   const user = userEvent.setup();
@@ -418,8 +440,23 @@ function savedFromTheRow() {
   return {
     agreements,
     agreeIn,
+    leaveDone: () =>
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      ),
     leavePane: () => view.rerender(drawn(false)),
     queryClient,
+    returnToDone: () =>
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <PendingWritesIndicator />
+          <section aria-label="Row">
+            <MarkedLine answered={answered} />
+          </section>
+        </QueryClientProvider>
+      ),
     reads,
     unmount: () => {
       view.unmount();
@@ -467,6 +504,44 @@ test("a refused Agree saved from the question's other control is told nowhere wh
   }
 });
 
+test("an Agree refused in the row and in the pane is told nowhere once a Retry in Pending changes saves it, and another question's stays", async () => {
+  const user = userEvent.setup();
+  const both = savedFromTheRow();
+  const refusal = new ApiError(403, { code: "FORBIDDEN", error: "not your question" });
+  both.agreements.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+  const pending = () => within(screen.getByRole("region", { name: "Pending changes" }));
+  try {
+    const other = render(linesIn(both.queryClient)(OTHER_QUESTION));
+    await user.click(within(other.container).getByRole("button", { name: "Agree" }));
+    await within(other.container).findByRole("alert");
+    await waitFor(() => expect(both.agreeIn("Pane")).not.toHaveAttribute("aria-disabled"));
+    await user.click(both.agreeIn("Pane"));
+    await user.click(both.agreeIn("Row"));
+    await waitFor(() => expect(both.agreements).toHaveBeenCalledTimes(3));
+    await act(afterFrameAndTasks);
+    other.unmount();
+    both.leaveDone();
+    expect(pending().getAllByRole("button", { name: /Retry/ })).toHaveLength(3);
+    const mine = writesOf(both.queryClient)
+      .rows()
+      .findIndex((row) => row.target === "agreement:ask-1");
+    await user.click(pending().getAllByRole("button", { name: /Retry/ })[mine] as HTMLElement);
+    await waitFor(() =>
+      expect(pending().getAllByRole("button", { name: /Retry/ })).toHaveLength(1)
+    );
+    expect(both.agreements).toHaveBeenCalledTimes(4);
+    expect(
+      writesOf(both.queryClient)
+        .rows()
+        .map((row) => row.target)
+    ).toEqual(["agreement:ask-2"]);
+    both.returnToDone();
+    await waitFor(() => expect(both.agreeIn("Row")).toHaveAttribute("aria-pressed", "true"));
+  } finally {
+    both.unmount();
+  }
+});
+
 const markOn = (current: boolean): MyAgreementRow => ({
   agreed_at: "2026-10-08T07:00:00Z",
   answer_at: "2026-10-08T04:00:00Z",
@@ -474,6 +549,49 @@ const markOn = (current: boolean): MyAgreementRow => ({
   ask_id: "ask-1",
   current,
 });
+
+test.each<{ left: string[]; retried: string }>([
+  { left: ["Agree taken off"], retried: "Answer agreed" },
+  { left: [], retried: "Agree taken off" },
+])(
+  "with a refused Agree and a later refused take-off in Pending changes, a Retry that saves $retried leaves $left",
+  async ({ left, retried }) => {
+    const user = userEvent.setup();
+    const both = savedFromTheRow();
+    const refusal = new ApiError(403, { code: "FORBIDDEN", error: "not your question" });
+    both.agreements.mockRejectedValueOnce(refusal);
+    const retries = () =>
+      within(screen.getByRole("region", { name: "Pending changes" })).getAllByRole("button", {
+        name: /Retry/,
+      });
+    const labels = () =>
+      writesOf(both.queryClient)
+        .rows()
+        .map((row) => row.label);
+    try {
+      await waitFor(() => expect(both.agreeIn("Row")).not.toHaveAttribute("aria-disabled"));
+      await user.click(both.agreeIn("Row"));
+      await screen.findByRole("alert");
+      both.leaveDone();
+      expect(retries()).toHaveLength(1);
+
+      both.reads.mockResolvedValue({ limit: 200, offset: 0, rows: [markOn(true)], total: 1 });
+      both.returnToDone();
+      await waitFor(() => expect(both.agreeIn("Row")).toHaveAttribute("aria-pressed", "true"));
+      await user.click(both.agreeIn("Row"));
+      await within(screen.getByRole("region", { name: "Row" })).findByRole("alert");
+      both.leaveDone();
+      expect(labels()).toEqual(["Answer agreed", "Agree taken off"]);
+
+      await user.click(retries()[labels().indexOf(retried)] as HTMLElement);
+      await waitFor(() => expect(both.agreements).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(labels()).toEqual(left));
+      expect(screen.queryAllByRole("button", { name: /Retry/ })).toHaveLength(left.length);
+    } finally {
+      both.unmount();
+    }
+  }
+);
 
 const READ_MARKS = {
   "the mark is there": { byEvent: new Map([[101, markOn(true)]]), known: true },

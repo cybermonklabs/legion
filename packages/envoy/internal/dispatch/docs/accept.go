@@ -10,8 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
 	tree := valid.Node()
+	budget := pmdoc.NewWriteBudget()
 	at, ok := pmdoc.ContainingTextblock(tree, match.From)
 	if !ok {
 		return nil, &ErrInvalidOp{Field: "quote", Reason: "the quote must start in a text block"}
@@ -24,12 +25,15 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var err error
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, match))
-	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(tree, match.From), nil, budget, tree); err != nil {
+	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(valid, match.From), nil, budget, tree); err != nil {
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)
 	if inline {
 		anchors, spans := pmdoc.MarksCovering(tree, match)
+		if id != "" {
+			anchors = pmdoc.AnchorsOnTextOf(tree, match, pmdoc.MarkRef{Type: string(MarkSuggestion), ID: id})
+		}
 		pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
 			markID, held := mark.Attrs.ID().Get()
 			return mark.Type == string(MarkSuggestion) && held && markID == id
@@ -71,6 +75,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 		return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
 	}
 	if !inline {
+		next = next.Clone()
 		carryReplacedBlockIDs(next, at, match, replacement)
 	}
 	if err := refuseBrokenAsks(tree, next); err != nil {
@@ -128,11 +133,11 @@ func insideAsk(at pmdoc.TextblockAt) bool {
 }
 
 func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read)
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(before.Node(), after, found).read)
 }
 
 func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.shape)
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(before.Node(), after, found).shape)
 }
 
 func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, check func(*pmdoc.Node) error) error {
@@ -229,7 +234,7 @@ func acceptSpliceRefusal(err error) error {
 }
 
 func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs blockReadBacks) error {
-	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
+	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).shape)
 	if err != nil || reshaped == nil {
 		return err
 	}
@@ -285,20 +290,67 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 	return max(m.first, m.last+len(after.Children)-m.blocks)
 }
 
-type blockReadBacks map[*pmdoc.Node]pmdoc.BlockReadBack
+type blockReadBacks map[readBackKey]pmdoc.BlockReadBack
 
-func (backs blockReadBacks) read(block *pmdoc.Node) error { return backs.of(block).Read }
+type readBackKey struct{ block, beside *pmdoc.Node }
 
-func (backs blockReadBacks) shape(block *pmdoc.Node) error { return backs.of(block).Shape }
+type blockReader func(*pmdoc.Node) pmdoc.BlockReadBack
+
+func (read blockReader) read(block *pmdoc.Node) error { return read(block).Read }
+
+func (read blockReader) shape(block *pmdoc.Node) error { return read(block).Shape }
 
 func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
-	if back, read := backs[block]; read {
+	key := readBackKey{block: block}
+	if back, read := backs[key]; read {
 		return back
 	}
 	back := pmdoc.ReadBackBlock(block)
 	countBlockReadBack()
-	backs[block] = back
+	backs[key] = back
 	return back
+}
+
+func (backs blockReadBacks) ofPair(pair pmdoc.TablePair) (pmdoc.BlockReadBack, pmdoc.BlockReadBack) {
+	before := readBackKey{block: pair.Before, beside: pair.After}
+	after := readBackKey{block: pair.After, beside: pair.Before}
+	if _, read := backs[before]; !read {
+		backs[before], backs[after] = pmdoc.ReadBackBlockPair(pair.Before, pair.After, backs.of)
+	}
+	return backs[before], backs[after]
+}
+
+func (backs blockReadBacks) across(pairs ...pmdoc.TablePair) blockReader {
+	paired := make(map[*pmdoc.Node]pmdoc.TablePair, 2*len(pairs))
+	for _, pair := range pairs {
+		paired[pair.Before], paired[pair.After] = pair, pair
+	}
+	return func(block *pmdoc.Node) pmdoc.BlockReadBack {
+		pair, found := paired[block]
+		if !found {
+			return backs.of(block)
+		}
+		before, after := backs.ofPair(pair)
+		if block == pair.Before {
+			return before
+		}
+		return after
+	}
+}
+
+func (backs blockReadBacks) replaced(before, after *pmdoc.Node, found matchBlocks) blockReader {
+	if found.first != found.last || len(after.Children) != found.blocks {
+		return backs.of
+	}
+	pair := pmdoc.TablePair{Before: before.Children[found.first], After: after.Children[found.first]}
+	if pair.Before.Type != "table" || pair.After.Type != "table" {
+		return backs.of
+	}
+	return backs.across(pair)
+}
+
+func (backs blockReadBacks) edited(before, after *pmdoc.Node) blockReader {
+	return backs.across(pmdoc.TablePairs(before, after)...)
 }
 
 func replacementBroke(before, after *pmdoc.Node, found matchBlocks, check func(*pmdoc.Node) error) (block int, broke, err error) {

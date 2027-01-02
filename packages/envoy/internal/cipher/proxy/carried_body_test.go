@@ -135,11 +135,11 @@ func tokenRequestCall(t *testing.T) grantedCall {
 // ends it at the watch's next read, as it ends every carried call, and nothing of it reaches the
 // service.
 func TestARevokedGrantEndsACallWhoseBodyIsStillComing(t *testing.T) {
-	slack := func(secret requests.AirlockSecret) func(t *testing.T) grantedCall {
+	slack := func(name requests.AirlockGrantName, secret requests.AirlockSecret) func(t *testing.T) grantedCall {
 		return func(t *testing.T) grantedCall {
 			r, watched, registry := newCarriedRig(t, slackRules(), slackAPIHost)
 			answerLookups(r)
-			grantSlack(r, channelsOnlyPlaceholder, testGrantID, secret)
+			grantSlack(r, channelsOnlyPlaceholder, testGrantID, name, secret)
 			return newGrantedCall(t, r, watched, registry, channelsOnlyPlaceholder, http.MethodPost, "https://"+slackAPIHost+slackPostPath, postTo(channelA),
 				"Authorization", "Bearer "+channelsOnlyPlaceholder, "Content-Type", slackJSON)
 		}
@@ -149,8 +149,8 @@ func TestARevokedGrantEndsACallWhoseBodyIsStillComing(t *testing.T) {
 		name string
 		call func(t *testing.T) grantedCall
 	}{
-		{"a post with the Legion Slack bot token", slack(requests.AirlockSecret{Slots: value, ChannelsOnly: true})},
-		{"a private project's Slack post", slack(requests.AirlockSecret{Slots: value, Limited: true, Channels: []string{channelA}})},
+		{"a post with the Legion Slack bot token", slack(requests.AirlockGrantName{}, requests.AirlockSecret{Slots: value, ChannelsOnly: true})},
+		{"a private project's Slack post", slack(limitedTo(channelA), requests.AirlockSecret{Slots: value})},
 		{"a call signed for AWS", func(t *testing.T) grantedCall {
 			r, watched, registry := newCarriedRig(t, awsRules())
 			awsGrant(r, false)
@@ -371,12 +371,15 @@ type bufferedCall struct {
 	body              string
 	grantID, password string
 	refreshed         map[string]requests.AirlockSecret
-	served            func(t *testing.T, got heldBodyAnswer, seen []seenRequest)
+	// limit is the limit that the grant's connection carries the token with once the body has come,
+	// nil for the one the call started with.
+	limit  *requests.AirlockGrantName
+	served func(t *testing.T, got heldBodyAnswer, seen []seenRequest)
 }
 
 // send sends c with the second half of its body held until the proxy has read the grant's values
-// for it, then has the grant release refreshed, moves the clock on by moved and sends the rest of
-// the body. It answers what the call got.
+// for it, then has the grant release refreshed and carry c.limit, moves the clock on by moved and
+// sends the rest of the body. It answers what the call got.
 func (c bufferedCall) send(t *testing.T, refreshed map[string]requests.AirlockSecret, moved time.Duration) heldBodyAnswer {
 	t.Helper()
 	reads, read := c.r.grants.valueReads(c.grantID), c.fake.Now()
@@ -384,6 +387,9 @@ func (c bufferedCall) send(t *testing.T, refreshed map[string]requests.AirlockSe
 	finish, done := sendHeldOpen(t, c.client, c.request, c.body[:half], c.body[half:])
 	awaitValueReads(t, c.r, c.grantID, reads+1)
 	c.r.grants.setValues(c.grantID, refreshed)
+	if c.limit != nil {
+		limitSlack(c.r, c.password, c.grantID, *c.limit)
+	}
 	c.fake.Set(read.Add(moved))
 	finish()
 	return testwait.Receive(t, "the held call to be answered", done)
@@ -412,13 +418,18 @@ func heldRequest(t *testing.T, method, target string, headers ...string) *http.R
 	return request
 }
 
-// refusedUnsent fails t unless got is the proxy's answer status with code, in words that hold
-// words, and the service of r was sent nothing.
-func refusedUnsent(t *testing.T, r *rig, got heldBodyAnswer, status int, code, words string) {
+// refusedCall fails t unless got is the proxy's answer status with code, in words that hold words.
+func refusedCall(t *testing.T, got heldBodyAnswer, status int, code, words string) {
 	t.Helper()
 	if got.err != nil || got.status != status || got.code != code || !strings.Contains(got.body, words) {
 		t.Fatalf("the held call was answered %d %s %q (%v); want %d %s naming %q", got.status, got.code, got.body, got.err, status, code, words)
 	}
+}
+
+// refusedUnsent is refusedCall for a call of which the service of r was sent nothing.
+func refusedUnsent(t *testing.T, r *rig, got heldBodyAnswer, status int, code, words string) {
+	t.Helper()
+	refusedCall(t, got, status, code, words)
 	if seen := r.requests(); len(seen) != 0 {
 		t.Fatalf("the service was sent %+v; want nothing", seen)
 	}
@@ -489,13 +500,13 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			},
 		}
 	}
-	slackCall := func(t *testing.T, host, password string, start requests.AirlockSecret, lookups int, headers ...string) bufferedCall {
+	slackCall := func(t *testing.T, host, password string, name requests.AirlockGrantName, start requests.AirlockSecret, lookups int, headers ...string) bufferedCall {
 		t.Helper()
 		const grantID = "grant-slack"
 		fake := fakeClock()
 		r := newServedRig(t, []string{slackAPIHost, slackFileHost}, slackRules(), Options{Clock: fake, Watch: time.Hour})
 		answerLookups(r)
-		grantSlack(r, password, grantID, start)
+		grantSlack(r, password, grantID, name, start)
 		refreshed := start
 		refreshed.Slots = map[string]string{requests.SlotValue: slackRefreshedValue}
 		post := postTo(channelA)
@@ -526,15 +537,14 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			},
 		}
 	}
-	limited := requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, Limited: true, Channels: []string{channelA}}
 	limitedPost := func(t *testing.T, headers ...string) bufferedCall {
 		t.Helper()
-		return slackCall(t, boundHost, limitedPlaceholder, limited, 0, headers...)
+		return slackCall(t, boundHost, limitedPlaceholder, limitedTo(channelA), requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}}, 0, headers...)
 	}
 	botPostLooking := func(t *testing.T, lookups int) bufferedCall {
 		t.Helper()
 		start := requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, ChannelsOnly: true}
-		return slackCall(t, slackAPIHost, channelsOnlyPlaceholder, start, lookups)
+		return slackCall(t, slackAPIHost, channelsOnlyPlaceholder, requests.AirlockGrantName{}, start, lookups)
 	}
 	botPost := func(t *testing.T) bufferedCall {
 		t.Helper()
@@ -687,9 +697,8 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 	}{
 		{"a private project's post whose grant is no longer limited", func(t *testing.T) {
 			c := limitedPost(t)
-			refreshed := c.refreshed[slackName]
-			refreshed.Limited, refreshed.Channels = false, nil
-			c.served(t, c.send(t, map[string]requests.AirlockSecret{slackName: refreshed}, tenMinutes), c.r.requests())
+			c.limit = &requests.AirlockGrantName{}
+			c.served(t, c.send(t, c.refreshed, tenMinutes), c.r.requests())
 		}},
 		{"a post whose grant no longer serves the Legion Slack bot token", func(t *testing.T) {
 			c := botPostLooking(t, 0)
@@ -723,9 +732,14 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		}},
 		{"a post with the Legion Slack bot token whose grant became limited", func(t *testing.T) {
 			c := botPost(t)
-			refreshed := c.refreshed[slackName]
-			refreshed.Limited, refreshed.Channels = true, []string{channelA}
-			changed(t, c, map[string]requests.AirlockSecret{slackName: refreshed})
+			limited := limitedTo(channelA)
+			c.limit = &limited
+			got := c.send(t, c.refreshed, tenMinutes)
+			refusedCall(t, got, http.StatusServiceUnavailable, codeGrantUnreadable, credentialChangedWords)
+			// The proxy's own question about the channel comes before the last look.
+			if seen := c.r.requests(); len(seen) != 1 || seen[0].Path != "/api/conversations.info" {
+				t.Fatalf("Slack was sent %+v; want the proxy's question about the channel, and no post", seen)
+			}
 		}},
 		{"a private project's post whose grant came to serve the Legion Slack bot token", func(t *testing.T) {
 			c := limitedPost(t)

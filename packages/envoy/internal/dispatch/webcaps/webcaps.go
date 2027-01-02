@@ -1,8 +1,8 @@
 // Package webcaps reads the capabilities a page declares. A request is an earlier page's when
 // it names a page build (contracts.DispatchWebBuildHeader) and not
-// the document-delete capability (contracts.WebCapabilityDocumentDelete); a document socket names
-// no build, so it is an earlier page's when it does not name the capability. Such a page's code
-// cannot change, so Dispatch answers it in the forms that keep its saved rows: 409
+// the document-delete capability (contracts.WebCapabilityDocumentDelete); a document socket is an
+// earlier page's when it does not name the capability, whether or not it names a build. Such a
+// page's code cannot change, so Dispatch answers it in the forms that keep its saved rows: 409
 // EARLIER_PAGE_REFUSED at its document socket's upgrade where a capable page's socket is closed with
 // 4410, a 4412 close where a delete closes its socket, and EARLIER_PAGE_REFUSED where a capable
 // page's out-of-date write is refused with DOCUMENT_DELETED_SINCE_READ. The capability changes no
@@ -35,13 +35,18 @@ func RequestPredatesUnsubscribeRequests(r *http.Request) bool {
 	return pageLacks(r, UnsubscribeRequest)
 }
 
+// RequestNamesPageBuild reports whether r names a page build (contracts.DispatchWebBuildHeader).
+func RequestNamesPageBuild(r *http.Request) bool {
+	return r.Header.Get(contracts.DispatchWebBuildHeader) != ""
+}
+
 func pageLacks(r *http.Request, capability string) bool {
-	return r.Header.Get(contracts.DispatchWebBuildHeader) != "" && !RequestHasCapability(r, capability)
+	return RequestNamesPageBuild(r) && !RequestHasCapability(r, capability)
 }
 
 // DocumentSocketIsEarlierPage reports whether no value of a document socket's
-// contracts.WebCapabilitiesParam holds the document-delete capability. A page opens its document
-// socket with no build named, so the capability alone decides.
+// contracts.WebCapabilitiesParam holds the document-delete capability. The capability alone decides:
+// a page can open its document socket with no build named.
 func DocumentSocketIsEarlierPage(query url.Values) bool {
 	return !holdsCapability(query[contracts.WebCapabilitiesParam], contracts.WebCapabilityDocumentDelete)
 }

@@ -6,25 +6,21 @@ import (
 	"fmt"
 )
 
-// DynamicEvent describes SQL that the parser could not unfold, with its enclosing PL/pgSQL tree
-// where available. Expr is the parsed expression of an EXECUTE command, not SQL text.
+// DynamicEvent describes SQL that the parser could not unfold.
 type DynamicEvent struct {
-	Reason      string
-	Query       string
-	Expr        json.RawMessage
-	Execute     bool
-	PLpgSQLTree json.RawMessage
-	Statement   string
-	Location    int
+	Reason    string
+	Query     string
+	Statement string
 }
 
 // Visitor observes PostgreSQL nodes and accounts for unresolved SQL. An error from SQLNode or
 // DynamicSQL stops the traversal and is returned unchanged by Walk. NestedSQL, where it is set,
 // stands around the walk of each SQL text that a routine or a statement holds, and returns that
 // walk's error unchanged. The walk visits the same nodes for the same text wherever the text
-// stands, so a visitor that keeps what it read from a text needs no second walk of it.
+// stands, so a visitor that keeps what it read from a text needs no second walk of it. It then
+// returns the error of the first walk, because Walk reads a text that did not parse in another way.
 type Visitor struct {
-	SQLNode    func(kind string, body json.RawMessage, statement string, location int) error
+	SQLNode    func(kind string, body json.RawMessage, statement string) error
 	DynamicSQL func(event DynamicEvent) error
 	NestedSQL  func(sql string, walk func() error) error
 }
@@ -61,11 +57,8 @@ func terminalWalkError(err error) bool {
 	return isFatalParserError(err) || errors.As(err, &callback)
 }
 
-func (w *sqlWalker) unreadable(reason, query string, expression json.RawMessage, execute bool) error {
-	event := DynamicEvent{
-		Reason: reason, Query: query, Expr: expression, Execute: execute,
-		PLpgSQLTree: w.plpgsqlTree, Statement: w.statement, Location: w.location,
-	}
+func (w *sqlWalker) unreadable(reason, query string) error {
+	event := DynamicEvent{Reason: reason, Query: query, Statement: w.statement}
 	if w.visitor.DynamicSQL == nil {
 		return &visitorError{fmt.Errorf("unresolved %s: %s", reason, query)}
 	}
@@ -77,7 +70,7 @@ func (w *sqlWalker) unreadable(reason, query string, expression json.RawMessage,
 
 func (w *sqlWalker) visitNode(kind string, body json.RawMessage) error {
 	if visit := w.visitor.SQLNode; visit != nil {
-		if err := visit(kind, body, w.statement, w.location); err != nil {
+		if err := visit(kind, body, w.statement); err != nil {
 			return &visitorError{err}
 		}
 	}
@@ -98,15 +91,10 @@ func (w *sqlWalker) visitNode(kind string, body json.RawMessage) error {
 			}
 		case "dblink", "dblink_exec", "dblink_send_query", "dblink_open",
 			"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema":
-			return w.unreadable(name, "", nil, false)
+			return w.unreadable(name, "")
 		}
 	}
 	return nil
-}
-
-// FormatCall returns a plain format(template, args...) call's template and argument nodes.
-func FormatCall(expr json.RawMessage) (string, []json.RawMessage, bool) {
-	return formatCall(expr)
 }
 
 // PlainStringConstant returns a plain A_Const string literal's value.

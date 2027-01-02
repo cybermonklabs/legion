@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,10 +28,12 @@ import (
 
 func broadcastCount(t *testing.T, handler http.Handler) int {
 	t.Helper()
-	return len(apitest.DecodeBody[[]json.RawMessage](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts", nil, "alice")))
+	listed := apitest.WantStatus(t, "list the broadcasts",
+		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts", nil, "alice"), http.StatusOK)
+	return apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, listed).Total
 }
 
-// LEGION-446, INFRA-258. A repeat of one send under its Idempotency-Key - a double press, a
+// A repeat of one send under its Idempotency-Key - a double press, a
 // proxy's retry or the Sends strip's Retry - is answered the broadcast the first request made,
 // with the first answer's exclusions, so every recipient is handed the message once rather than
 // twice.
@@ -206,19 +209,19 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	ctx := poolguard.WithTransactionTracking(context.Background())
 
-	targets := make([]api.BroadcastTargetForTest, 0, len(requested))
+	targets := make([]conversations.BroadcastTargetForTest, 0, len(requested))
 	for _, sessionID := range requested {
-		targets = append(targets, *api.NewBroadcastTargetForTest(api.BroadcastTargetFieldsForTest{SessionID: sessionID, Title: sessionID}))
+		targets = append(targets, *conversations.NewBroadcastTargetForTest(conversations.BroadcastTargetFieldsForTest{SessionID: sessionID, Title: sessionID}))
 	}
-	written, _, err := api.ServerWriteBroadcastForTest(direct, ctx, actor, body, "btw", targets, []core.BroadcastExclusionForTest{})
+	written, _, _, err := api.ServerWriteBroadcastForTest(direct, ctx, actor, body, "btw", targets, []core.BroadcastExclusionForTest{}, core.RecoveryHandle[core.BroadcastRecoveryForTest]{})
 	if err != nil {
 		t.Fatalf("write the broadcast whose process stopped mid-delivery: %v", err)
 	}
 	input := map[string]any{"body": body, "delivery": "btw", "session_ids": requested}
 	created := http.StatusCreated
 	testserver.HoldRequestKey(t, database, apitest.HeldKey{
-		Login: "alice", Key: "press-1", Pattern: "/api/v1/broadcasts",
-		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/broadcasts", input, nil),
+		Login: "alice", Key: "press-1", Pattern: "/api/v2/broadcasts",
+		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v2/broadcasts", input, nil),
 		Status:  &created, Recovery: core.BroadcastRecoveryForTest{BroadcastID: written.ID, Excluded: []core.BroadcastExclusionForTest{}},
 	})
 	recipient := func(sessionID string) model.Message {

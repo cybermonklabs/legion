@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -103,7 +103,7 @@
+ 			Publisher:         publisherOf(message.Frame.Subject()),
+ 			OriginSubject:     message.Frame.Subject(),
+ 			OriginProject:     project,
+-			ProtectedProjects: protected,
++			ProtectedProjects: native.ProtectedProjects{Projects: protected.Projects[:0]},
+ 		},
+ 	}, nil
+ }

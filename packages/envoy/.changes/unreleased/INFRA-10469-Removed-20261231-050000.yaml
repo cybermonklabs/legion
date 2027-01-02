@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  Four `/api/v1` routes of asks and the Inbox are gone. Each now answers 410 `API_V1_ENDED`, with `Cache-Control: no-store`, which every answer for a missing route now carries. Use `/api/v2`:
+
+  - `POST /api/v1/asks/{id}/rewrites`: `POST /api/v2/asks/{id}/rewrites`.
+  - `GET /api/v1/me/asks/waiting-count`: `GET /api/v2/me/asks/waiting-count`.
+  - `PUT /api/v1/me/asks/{id}/snooze`: `PATCH /api/v2/me/marks/ask/{id}` with the time in `snoozed_until`.
+  - `DELETE /api/v1/me/asks/{id}/snooze`: `PATCH /api/v2/me/marks/ask/{id}` with `{"snoozed_until": null}`.
+time: 2026-12-31T05:00:00Z
+custom:
+  Issue: INFRA-10469

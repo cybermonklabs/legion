@@ -120,7 +120,7 @@ func (w *Watcher) unread(generation uint64, sent time.Time) bool {
 
 func (w *Watcher) armProbe(generation uint64) {
 	w.clearProbeArm()
-	w.probeTimer = w.hooks.armProbe(w.after, w.probeInterval, func() { w.probe(generation) })
+	w.probeTimer = w.probeAfter(w.probeInterval, func() { w.probe(generation) })
 }
 
 func (w *Watcher) probe(generation uint64) {
@@ -129,13 +129,48 @@ func (w *Watcher) probe(generation uint64) {
 	w.mu.RUnlock()
 	if inflight != nil {
 		<-inflight
-	} else if check, _ := w.confirmStream(generation); check == streamMoot {
-		return
+	} else {
+		switch check, state := w.confirmStream(generation); check {
+		case streamMoot:
+			return
+		case streamSame:
+			w.readMissed(generation, state)
+		}
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if generation == w.generation && !w.stopped {
 		w.armProbe(generation)
+	}
+}
+
+func (w *Watcher) readMissed(generation uint64, state bus.StreamState) {
+	w.mu.RLock()
+	applied, missed := w.applied, w.missed
+	besideUnread := generation == w.generation && w.following && len(w.unreadKeys.list()) > 0
+	w.mu.RUnlock()
+	if !besideUnread || state.LastSeq <= applied {
+		return
+	}
+	if applied >= missed {
+		newest, err := w.settleFor(applied)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if err == nil && generation == w.generation {
+			w.missed = newest
+		}
+		return
+	}
+	w.mu.Lock()
+	stands := generation == w.generation && !w.stopped && w.following && w.applied < missed
+	if stands {
+		w.stopFollowing()
+		w.armReread(generation, 0, missedCause)
+	}
+	w.mu.Unlock()
+	if stands {
+		w.logger().Warn(w.name+" watch brings no later record of its bucket past one that the leader cannot read; its cache stops following and is read again",
+			slog.String("bucket", w.bucket), slog.Uint64("applied", applied), slog.Uint64("missed", missed))
 	}
 }
 

@@ -1,4 +1,4 @@
-import { Button, Field, Input } from "@legion/design/ui";
+import { Button, Chip, Field, Input } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -12,17 +12,11 @@ import { createPortal } from "react-dom";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  borderStrongHover,
-  surfaceMutedStrongBg,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
+import { borderStrongHover } from "../../theme/classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  focusVisibleRing,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
   answered,
@@ -127,8 +121,6 @@ function heldText(draft: string, base: string, required: boolean): string {
 }
 
 export const HEADING_BOX = `-mx-2 ${headingBox}`;
-
-export const FIELD_CHIP = `inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-left text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
 
 export function InPlaceField({
   closed,
@@ -324,6 +316,7 @@ export function InPlaceField({
   }
 
   const listId = options === undefined ? undefined : `${label.replace(/\W+/g, "-")}-options`;
+  const shown = draft === "" ? placeholder : draft;
   const field = (
     <Field describedBy={describedBy} label={label} labelHidden>
       <Input
@@ -340,21 +333,20 @@ export function InPlaceField({
       {closed === undefined ? (
         field
       ) : opened ? (
-        <div className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm sm:min-h-7">
+        <div className="inline-flex min-h-9 max-w-full items-center gap-2 text-sm md:min-h-7">
           <span aria-hidden="true">{label}</span>
           <div className="w-48 max-w-full">{field}</div>
         </div>
       ) : (
-        <button
+        <Chip
           aria-describedby={describedBy}
-          className={`${FIELD_CHIP} ${textSecondaryHoverToPrimary} outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+          label={label}
           onClick={() => setOpened(true)}
           ref={focusClosed}
-          type="button"
-        >
-          <span className="shrink-0 font-normal">{label}</span>
-          <span>{draft === "" ? placeholder : draft}</span>
-        </button>
+          size="page"
+          value={shown === undefined ? undefined : { value: shown }}
+          wrap
+        />
       )}
       {listId === undefined || (closed !== undefined && !opened) ? null : (
         <datalist id={listId}>
