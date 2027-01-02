@@ -39,9 +39,8 @@ func bodyBesideIDAndTime(response *httptest.ResponseRecorder, id string) string 
 // byte as before the move, but for the search's id and the time it took. A reader who may is
 // answered marked meaning_partial by each search that reaches a slice of VAULT the move takes
 // apart, byte for byte as before the move by every other search, and unmarked once the move has
-// ended. A search at a past time is of the other kind: its arms read embeddings, which no move
-// touches. A search that names VAULT for a reader who may not read it is answered at once with no
-// result, so it runs no arm.
+// ended. A search at a past time reads the copies of every kind, so it is marked too. A search that
+// names VAULT for a reader who may not read it is answered at once with no result, so it runs no arm.
 //
 // rita may read OPEN alone, so VAULT stays hidden from her when it is public again; bob may read
 // every public project; alice owns VAULT.
@@ -75,8 +74,8 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		{"/api/v1/search/results" + word + "&author=alice", true},
 		{"/api/v1/search/results" + word + "&project=VAULT", true},
 		{"/api/v1/search/results" + word + "&project=OPEN", false},
-		{testserver.WithAsOf(t, "/api/v1/search/results"+word, f.Cut), false},
-		{testserver.WithAsOf(t, "/api/v1/search/results"+word+"&kind=issue", f.Cut), false},
+		{testserver.WithAsOf(t, "/api/v1/search/results"+word, f.Cut), true},
+		{testserver.WithAsOf(t, "/api/v1/search/results"+word+"&kind=issue", f.Cut), true},
 	}
 	type answer struct{ body, degraded string }
 	const searchesAtOnce = 2

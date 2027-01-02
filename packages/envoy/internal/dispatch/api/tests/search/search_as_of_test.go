@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -516,6 +517,33 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 				t.Errorf("the search at the cut as %s finds the %s past the hidden windows: %t, want %t", reader, items.kind, found, want)
 			}
 		}
+	}
+}
+
+// TestAMeaningSearchAtACutAnswersByItsWordsAloneWhileTheFillRuns: while the fill of meaning_vectors has not
+// ended, a text can lack its copy, so a search by meaning at a past time answers by its words alone and is
+// marked. The control is the same search once the fill has ended.
+func TestAMeaningSearchAtACutAnswersByItsWordsAloneWhileTheFillRuns(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASFR", "Rig the schooner", "The rigging plan.")
+	worded := w.Message(t, "The "+searchAtCutQuery+" needs fresh varnish.")
+	meant := w.Message(t, "The keel needs caulking.")
+	w.embedPost(t, "message", meant, apitest.AngledVector(0.9, 2))
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	if done := w.searchAt(t, meaning(searchAtCutQuery), cut); done.Degraded != "" || done.hit("message", meant) == nil || done.hit("message", worded) == nil {
+		t.Fatalf("control: once the fill has ended the search at the cut is marked %q and answers %+v, want both messages and no mark", done.Degraded, done.Results)
+	}
+	apitest.SeedExec(t, w.database, "the fill not ended", `update public.meaning_vectors_fill set done = false`)
+	core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDone))
+	core.FillRecordReadRereadAtForTest(&w.served.MeaningVectorsFill).Store(0)
+	running := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	if running.Degraded != contracts.SearchDegradedEmbedderUnavailable {
+		t.Errorf("while the fill runs the search at the cut is marked %q, want %q", running.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+	}
+	if running.hit("message", worded) == nil || running.hit("message", meant) != nil {
+		t.Errorf("while the fill runs the search at the cut answers %+v, want the message with the word and not the one its meaning alone finds", running.Results)
 	}
 }
 

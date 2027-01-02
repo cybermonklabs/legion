@@ -18,11 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// NearestAsks finds the answered questions whose stored vectors are nearest to a new question's. It
-// groups the distances before it orders them, so Postgres cannot take the order from the index that
-// all projects share: that walk is not exact, and a question that the viewer may not read could take
-// the place of another in it. It picks the questions of the project before it reads their answers, so
-// the questions of other projects cost no read of the graph.
+// NearestAsks finds the answered questions whose copies in meaning_vectors are nearest to a new
+// question's vectors. It groups the distances before it orders them, so Postgres cannot take the
+// order from a graph of meaning_vectors: that walk is not exact, and a question that the viewer may not
+// read could take the place of another in it. It picks the questions of the project before it reads
+// their copies, so the questions of other projects cost no read of the graph.
 type NearestAsks struct{ server *Server }
 
 var _ compare.Finder = NearestAsks{}
@@ -48,7 +48,10 @@ func (s *Server) nearestTurn(ctx context.Context) (done func(), err error) {
 	return func() { s.NearestTurns.Release(1) }, nil
 }
 
-var errNoEmbedder = errors.New("find the nearest answered questions: the server has no embedder")
+var (
+	errNoEmbedder             = errors.New("find the nearest answered questions: the server has no embedder")
+	errMeaningVectorsUnfilled = errors.New("find the nearest answered questions: the fill of meaning_vectors has not ended, so a question can lack its copy")
+)
 
 var nearestAsksSQL = `
 with sought as materialized (
@@ -110,11 +113,15 @@ func (n NearestAsks) Vectors(ctx context.Context, sought compare.Sought) ([][]fl
 
 // Nearest gives the ids of the questions nearest to the vectors of the sought one, nearest first, and
 // those equally near by id. A private project gives none, and neither does any project to a question of
-// a private one.
+// a private one. It answers an error while the fill of meaning_vectors has not ended, so that a
+// comparison that could miss a question is not made.
 func (n NearestAsks) Nearest(ctx context.Context, sought compare.Sought, vectors [][]float32) ([]string, error) {
 	s := n.server
 	if err := requireSearchViewer(sought.Viewer); err != nil {
 		return nil, err
+	}
+	if s.meaningVectorsFillOn(ctx, s.Deps.Store.Pool) == core.FillNotDone {
+		return nil, errMeaningVectorsUnfilled
 	}
 	done, err := s.nearestTurn(ctx)
 	if err != nil {

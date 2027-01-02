@@ -580,7 +580,6 @@ const SearchViewerForTest = searchViewer
 const SearchWindowCandidatesForTest = searchWindowCandidates
 
 const (
-	SearchCopiedMarginForTest = searchCopiedMargin
 	SearchCopiedTextsForTest  = searchCopiedTexts
 	SearchCopiedIssuesForTest = searchCopiedIssues
 )
