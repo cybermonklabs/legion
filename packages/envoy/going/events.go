@@ -45,6 +45,7 @@ type WaitData struct {
 type EndData struct {
 	Words int `json:"words"`
 	Items int `json:"items"`
+	Given int `json:"given,omitempty"`
 }
 
 type ErrorData struct {

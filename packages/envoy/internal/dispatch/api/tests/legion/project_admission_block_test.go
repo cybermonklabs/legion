@@ -95,3 +95,89 @@ func TestTheAdmissionBlockOfAProjectIsItsEntryInTheListOfToday(t *testing.T) {
 	}
 	apitest.RequireRefused(t, as(apitest.BrokerTestPerson)("/api/internal/projects/NONE/admission-block"), http.StatusNotFound, apicode.ProjectNotFound.Name())
 }
+
+func blockAt(project string) string { return "/api/internal/projects/" + project + "/admission-block" }
+
+func TestTheOrderOfAnAdmissionBlockIsAListWhenItNamesNothing(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	const project = apitest.BrokerTestProject
+	shown := rig.Issue(t, project, "Waits for a slot", nil)
+	elsewhere := rig.Issue(t, apitest.PrivateTestProject, "Of another project", nil)
+	apitest.NameLegionDaemon(t, rig.Handler, project, "https://legion.internal.example")
+	rig.MakePrivate(t)
+	for at, test := range []struct{ stored, answered string }{
+		{fmt.Sprintf(`[%q,%q]`, elsewhere, shown), fmt.Sprintf(`[%q]`, shown)},
+		{`[]`, `[]`},
+		{fmt.Sprintf(`[%q]`, elsewhere), `[]`},
+	} {
+		apitest.SeedLegionObservation(t, rig.Database, project, legion.AdmissionKey, legion.FieldAdmission,
+			fmt.Sprintf(`{"cap":2,"rank":{"order":%s,"readAt":"2026-12-20T09:00:00Z","setting":"board_rank_alone","unread":null}}`, test.stored),
+			time.Date(2026, 12, 20, 9, at, 0, 0, time.UTC))
+		answer := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, blockAt(project), nil, "", ""), "mallory@example.com"))
+		if answer.Code != http.StatusOK {
+			t.Fatalf("the block with the order %s: %d %s", test.stored, answer.Code, answer.Body)
+		}
+		block := apitest.DecodeBody[struct {
+			Admission struct {
+				Rank struct{ Order json.RawMessage }
+			}
+		}](t, answer)
+		if got := string(block.Admission.Rank.Order); got != test.answered {
+			t.Errorf("the stored order %s is answered as %s, want %s", test.stored, got, test.answered)
+		}
+	}
+}
+
+func TestTheAdmissionBlockIsItsEntryInTheListWhileEveryProjectIsPublic(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	const project = apitest.BrokerTestProject
+	apitest.NameLegionDaemon(t, rig.Handler, project, "https://legion.internal.example")
+	apitest.SeedLegionObservation(t, rig.Database, project, legion.AdmissionKey, legion.FieldAdmission, `{"cap":2}`, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
+	token := testserver.PersonalTokenOwnedBy(t, rig.Database, "neversigned@example.com", model.ScopePerson)
+	ask := func(path string) *httptest.ResponseRecorder {
+		answer := apitest.TokenRequest(t, rig.Handler, http.MethodGet, path, nil, token, "")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, answer.Code, answer.Body)
+		}
+		return answer
+	}
+	listed := apitest.DecodeBody[struct{ Projects []json.RawMessage }](t, ask("/api/v2/legion/admission-blocks")).Projects
+	if len(listed) != 1 {
+		t.Fatalf("the list holds %d blocks, want that of %s alone", len(listed), project)
+	}
+	if block := ask(blockAt(project)); string(apitest.SameShape(t, block.Body.Bytes())) != string(apitest.SameShape(t, listed[0])) {
+		t.Errorf("the block is %s, want its entry in the list: %s", block.Body, listed[0])
+	}
+}
+
+func TestTheAdmissionBlockIsReadFromOneSnapshot(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+	const project = apitest.PrivateTestProject
+	apitest.SeedSnapshotReader(t, rig.Database)
+	apitest.NameLegionDaemon(t, rig.Handler, project, "https://legion.internal.example")
+	store := func(slots, minute int) {
+		apitest.SeedLegionObservation(t, rig.Database, project, legion.AdmissionKey, legion.FieldAdmission,
+			fmt.Sprintf(`{"cap":%d}`, slots), time.Date(2026, 12, 20, 9, minute, 0, 0, time.UTC))
+	}
+	read := func() *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, blockAt(project), nil, apitest.SnapshotReader)
+	}
+	store(2, 0)
+	if before := read(); before.Code != http.StatusOK || !strings.Contains(before.Body.String(), `"cap":2`) {
+		t.Fatalf("the block before: %d %s", before.Code, before.Body)
+	}
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, project)
+		store(777, 1)
+	}
+	hook.Armed.Store(true)
+	between := read()
+	if !hook.Ran.Load() {
+		t.Fatal("nothing changed during the read")
+	}
+	apitest.RequireRefused(t, between, http.StatusNotFound, apicode.ProjectNotFound.Name())
+}

@@ -48,8 +48,6 @@ func (s *Server) projectWork(ctx context.Context, key string) (*projectcalls.Wor
 	return &projectcalls.WorkAnswer{Body: work}, nil
 }
 
-// mayAskForRanks says whether the layers of POST /projects/{key}/delivery-rank would let the caller
-// through. The ranks tell more than the order does, so they go to no other caller.
 func mayAskForRanks(caller core.OperationCaller, key string) bool {
 	readOnly := caller.Actor.Credential != nil && caller.Actor.Credential.ReadOnly
 	return !readOnly && caller.Project.Allows(key) && core.SignInRefusal(caller.Actor, caller.Broker) == nil

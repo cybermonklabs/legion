@@ -46,7 +46,8 @@ An act is different: with an address of its own it keeps its own callers, refusa
 - **It acts on many things at once:** one call for each thing is often best, because each can be refused by itself and the page can say which.
   Where all of them have to change together, let the `PATCH` of the list take them, as `PATCH /me/marks` does.
 
-- **Only the daemon or another program that we deploy with the server calls it:** give it an address under `/api/internal`, in a file `route_api_internal_<path>+<method>.go`.
+- **Only the daemon or another program that we deploy with the server calls it:** give it an address under `/api/internal`, as an operation that a package under `packages/envoy/dispatchops` declares and Huma reads, such as `dispatchops/projectcalls`.
+  A call that keeps the reader of the older rows stands in a file `route_api_internal_<path>+<method>.go`.
 
 Some older routes have another shape, such as `GET /issues/{key}/asks`, which is a filter of `GET /asks`, or `PUT /asks/{id}/state`, where the state is one field of the ask.
 They are being replaced, and `routes/v2/going/` has a file for each that says what takes its place.

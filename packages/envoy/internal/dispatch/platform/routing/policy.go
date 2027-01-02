@@ -141,7 +141,7 @@ type Policy struct {
 	AnswerHoldsSecret       bool
 	NoSession               bool
 	Versions                Versions
-	Internal                InternalAddress
+	Programs                []Program
 	Undecoded               bool
 	Resource                string
 	Kind                    ResourceKind
