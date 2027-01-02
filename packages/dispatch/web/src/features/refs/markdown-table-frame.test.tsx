@@ -194,12 +194,15 @@ test("an agent post table keeps reader-local timestamps after sorting and paging
   const zone = process.env.TZ;
   process.env.TZ = "America/New_York";
   const utc = "2026-03-08 06:30:00 UTC";
+  const instant = "2026-03-08T01:30:00-05:00";
+  const mention = `[${instant}](dispatch-time:${instant})`;
+  const local = "3/8/2026, 1:30:00 AM EST";
   const markdown = [
-    "| Item | Starts |",
-    "| --- | --- |",
-    `| Zulu | ${utc} |`,
-    ...Array.from({ length: 49 }, (_, index) => `| Item ${index + 1} | Later |`),
-    `| Alder | ${utc} |`,
+    "| Item | Starts | Date mention |",
+    "| --- | --- | --- |",
+    `| Zulu | ${utc} | ${mention} |`,
+    ...Array.from({ length: 49 }, (_, index) => `| Item ${index + 1} | Later | |`),
+    `| Alder | ${utc} | ${mention} |`,
   ].join("\n");
   try {
     const before = markdownTableModelsBuilt();
@@ -224,24 +227,32 @@ test("an agent post table keeps reader-local timestamps after sorting and paging
     const controls = within(frame);
     await controls.findByText("Page 1 of 2");
     expect(markdownTableModelsBuilt() - before).toBe(0);
-    const initial = table.querySelector("td + td")?.textContent;
-    expect(initial?.replace(/\s+/gu, " ")).toBe("3/8/2026, 1:30:00 AM EST");
-    expect(initial).not.toBe(utc);
+    const timestamps = (item: Element | null) =>
+      Array.from(
+        item?.parentElement?.querySelectorAll("td + td") ?? [],
+        (cell) => cell.textContent
+      );
+    const initial = timestamps(table.querySelector("td"));
+    expect(initial.map((text) => text?.replace(/\s+/gu, " "))).toEqual([local, local]);
+    expect(initial).not.toContain(utc);
 
     const projected = frame.querySelector<HTMLElement>("[data-markdown-table-projected]");
     if (projected === null) throw new Error("The table has no projected rows.");
     await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
     const sorted = await within(projected).findByRole("cell", { name: "Alder" });
-    const sortedTime = sorted.nextElementSibling?.textContent;
+    const sortedTimes = timestamps(sorted);
     await reader.click(controls.getByRole("button", { name: /Next/ }));
     await controls.findByText("Page 2 of 2");
     const paged = await within(projected).findByRole("cell", { name: "Zulu" });
-    const pagedTime = paged.nextElementSibling;
-    expect({ sorted: sortedTime, paged: pagedTime?.textContent }).toEqual({
+    expect({ sorted: sortedTimes, paged: timestamps(paged) }).toEqual({
       sorted: initial,
       paged: initial,
     });
-    expect(pagedTime?.querySelector("time")).toHaveAttribute("data-agent-timestamp", utc);
+    const [prose, date] = paged.parentElement?.querySelectorAll("td time") ?? [];
+    expect(prose).toHaveAttribute("data-agent-timestamp", utc);
+    expect(prose).toHaveAttribute("datetime", "2026-03-08T06:30:00Z");
+    expect(date).toHaveAttribute("data-dispatch-time", instant);
+    expect(date).toHaveAttribute("datetime", instant);
   } finally {
     if (zone === undefined) delete process.env.TZ;
     else process.env.TZ = zone;

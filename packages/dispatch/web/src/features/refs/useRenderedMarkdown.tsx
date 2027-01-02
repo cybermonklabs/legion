@@ -82,6 +82,11 @@ import { drawDateMentions } from "./time-link";
 import { sameDisplayTree } from "./tree-fragment";
 import { useHoldsTreeRow } from "./tree-row-words";
 
+function drawAgentPostTimes(body: ParentNode): void {
+  drawAgentTimestamps(body);
+  drawDateMentions(body);
+}
+
 interface CellLineWatch {
   readonly element: HTMLElement;
   readonly stop: () => void;
@@ -415,10 +420,9 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
-      const localizeTimestamps = localizeAgentTimestamps ? drawAgentTimestamps : undefined;
+      const localizeTimestamps = localizeAgentTimestamps ? drawAgentPostTimes : drawDateMentions;
       const beforeAttach = (body: ParentNode): void => {
-        localizeTimestamps?.(body);
-        drawDateMentions(body);
+        localizeTimestamps(body);
         if (references === undefined) prepareDraftMarkdown(body);
       };
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
