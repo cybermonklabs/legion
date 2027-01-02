@@ -58,7 +58,7 @@ var acceptedMigrations = []acceptedMigration{{
 	findings:   []string{"ALTER TABLE sha256:3c3ebb925321bafc3133fa1cb6abaa7b9d7f5fc2c6b511a55e12ca943b196794"},
 	reason: "the statement only drops agent_conversations_harness_check, a CHECK on a text column, so it refuses no row that an earlier release writes, and it scans and rewrites no row. " +
 		"61.4.1 (8cb167e7), 61.5.0 (c6949d6b) and 61.5.1 (a8446718) have the same agent_conversations.go and agenthistory: RegisterConversation and ScanConversations write every column of theirs, and read harness as text. " +
-		"After a rollback a row with another harness stays: the mirror of these releases logs and skips it, and their answer loop opens only a conversation of omp and answers any other with a fault.",
+		"After a rollback a row with another harness stays: the mirror of these releases logs and skips it, and for a stopped agent their answer loop opens only a conversation of omp and answers any other with a fault.",
 }}
 
 type recordMatch struct {

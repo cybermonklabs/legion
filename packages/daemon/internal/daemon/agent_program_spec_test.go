@@ -131,9 +131,12 @@ func TestAProgramOfAFileSetsNoVariableOfThePod(t *testing.T) {
 		"a name of provider_keys":                   {shimwire.LauncherProgramFile{RoleText: "HELPER_MODELS"}, "HELPER_MODELS"},
 		"from one that no role has":                 {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_ROOT": "$HELPER_STATE/x"}}, "$HELPER_STATE"},
 		"from one of Legion's that it does not set": {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_ROOT": "$PI_CODING_AGENT_DIR/x"}}, "$PI_CODING_AGENT_DIR"},
+		"from one of pod.env":                       {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_URL": "$OPERATOR_URL"}}, "$OPERATOR_URL"},
+		"from one of provider_keys":                 {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_LIST": "$HELPER_MODELS"}}, "$HELPER_MODELS"},
+		"skills below one of pod.env":               {shimwire.LauncherProgramFile{Skills: "$OPERATOR_URL/skills"}, "$OPERATOR_URL"},
 		"skills below one that no role has":         {shimwire.LauncherProgramFile{Skills: "$HELPER_STATE/skills"}, "$HELPER_STATE"},
 		"control: variables of its own": {shimwire.LauncherProgramFile{
-			Environment: map[string]string{"HELPER_ROOT": "$XDG_STATE_HOME/$$1", "HELPER_URL": "$OPERATOR_URL", "HELPER_KEY_FILE": "$LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE"},
+			Environment: map[string]string{"HELPER_ROOT": "$XDG_STATE_HOME/$$1", "HELPER_HOME": "$HOME", "HELPER_KEY_FILE": "$LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE"},
 			RoleText:    "HELPER_ROLE", Skills: "$HELPER_ROOT/skills",
 		}, ""},
 	} {

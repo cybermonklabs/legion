@@ -92,11 +92,10 @@ func expand(value string, environment []string) (string, error) {
 		if name == "$" {
 			return name
 		}
-		found := shimwire.EnvValue(environment, name)
-		if found == "" {
+		if !slices.ContainsFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, name+"=") }) {
 			missing = append(missing, name)
 		}
-		return found
+		return shimwire.EnvValue(environment, name)
 	})
 	if len(missing) > 0 {
 		return "", fmt.Errorf("%q names variables that the role does not have: %s", value, strings.Join(missing, ", "))

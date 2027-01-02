@@ -94,7 +94,7 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 func checkProgramFiles(cfg config.Config, launchSecrets []string, exchange sandbox.PodExchange) error {
 	for _, name := range slices.Sorted(maps.Keys(cfg.AgentPrograms)) {
 		program := cfg.AgentPrograms[name]
-		if err := sandbox.CheckProgramFile(program.Launch, sandbox.Pod(cfg.Runtime.Kubernetes.Pod), providerSecretKeys(cfg.ProviderKeys), launchSecrets, exchange); err != nil {
+		if err := sandbox.CheckProgramFile(program.Launch, providerSecretKeys(cfg.ProviderKeys), launchSecrets, exchange); err != nil {
 			return fmt.Errorf("agent_programs.%s: the file %s %w", name, program.File, err)
 		}
 	}

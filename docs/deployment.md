@@ -1721,8 +1721,9 @@ Each role needs all three capabilities.
 When the file lacks one that a role needs, the daemon does not start, and its message names the role, the program, the file and the missing capability.
 The daemon also does not start with a file that it cannot read, or that has an unknown key or a value of the wrong kind.
 
-A value of `environment` can name, as `$NAME`, `HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, a variable of `pod.env` or of `provider_keys`, and `LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE` when `model_key_command` is set.
+A value of `environment` can name, as `$NAME`, `HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE` when `model_key_command` is set.
 `skills` can also name a variable of `environment`, and `$$` stands for `$`.
+The program itself also gets the variables of `pod.env` and of `provider_keys`.
 The roles of a pod share their home directory, and `$XDG_STATE_HOME` is the role's own directory on the pod's volume, so let the program keep its conversations and its skills below that.
 When that volume is gone, the role starts a new conversation.
 Dispatch and Envoy know each conversation by a UUID that Legion gives it, whatever ID the program gives it.
