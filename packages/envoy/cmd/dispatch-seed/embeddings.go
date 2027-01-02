@@ -287,10 +287,10 @@ var windowedKinds = []struct {
 		},
 	},
 	{
-		refs.ItemMessage.WindowKind(),
+		refs.ItemComment.WindowKind(),
 		func(plan *seedPlan) int { return len(plan.messages) },
 		func(plan *seedPlan, index int) string {
-			return refs.ItemMessage.WindowOwnerKey(plan.messages[index].ID)
+			return refs.ItemComment.WindowOwnerKey(plan.messages[index].ID)
 		},
 	},
 }

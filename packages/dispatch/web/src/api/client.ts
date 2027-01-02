@@ -7,7 +7,6 @@ import type {
   ArtifactText,
   ArtifactVersionBlob,
   ArtifactVersionContent,
-  ArtifactVersionText,
   AuthenticatedUser,
   CommentWithTrees,
   CreateArtifactInput,
@@ -19,7 +18,6 @@ import type {
   IssueReferencesAnswer,
   IssueSummaryPage,
   KnownSession,
-  MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
   RecordResponse,
@@ -37,7 +35,6 @@ import type {
   GitHubSnippetRead,
   IdempotencyLandedCode,
   InboxThreadKind,
-  MessageThreadPage,
 } from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
@@ -76,6 +73,7 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type {
+  ArtifactReadV2,
   ArtifactV2,
   AskRewriteAnswer,
   CheckInInput,
@@ -114,7 +112,7 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
-import type { DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
+import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
@@ -647,19 +645,45 @@ export function statusChangeRequest(
   return writeRequest("post", "/api/v1/issues/{key}/status-change", { key }, input);
 }
 
-const agentMessagesPath = DISPATCH_TIMING_POST_ROUTES.live;
-
-export function agentMessageRequest(
+export function directPostRequest(
   sessionID: string,
-  input: Body<typeof agentMessagesPath, "post">,
+  input: Body<typeof DISPATCH_TIMING_POST_ROUTES.live, "post">,
   messageSource?: AgentMessageSource
 ) {
   return {
-    ...writeRequest("post", agentMessagesPath, { session_id: sessionID }, input),
+    ...writeRequest("post", DISPATCH_TIMING_POST_ROUTES.live, { session_id: sessionID }, input),
     messageSource,
   };
 }
 
+export function agentMessageRequest(
+  sessionID: string,
+  input: Body<"/api/v1/agents/{session_id}/messages", "post">,
+  messageSource?: AgentMessageSource
+) {
+  return {
+    ...writeRequest(
+      "post",
+      "/api/v1/agents/{session_id}/messages",
+      { session_id: sessionID },
+      input
+    ),
+    messageSource,
+  };
+}
+
+export function issueMessageRequest(
+  key: string,
+  input: Body<"/api/v1/issues/{key}/messages", "post">
+) {
+  return writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input);
+}
+
+export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "path">): boolean {
+  return (
+    request.method === "POST" && /^\/api\/v1\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
+  );
+}
 export function interruptRequest(
   sessionID: string,
   input: Body<"/api/v2/agents/{session_id}/interrupts", "post">
@@ -896,6 +920,12 @@ function textWithBlocks(document: ArtifactV2): ArtifactText {
   };
 }
 
+function versionContent(document: ArtifactReadV2): ArtifactVersionContent {
+  const { markdown, markdown_tree, selected_version: version } = document;
+  if (version === undefined) throw new Error("the document answered no selected version");
+  return markdown === undefined ? version : { ...version, markdown, markdown_tree };
+}
+
 async function versionBytes(response: Response, version: number): Promise<ArtifactVersionBlob> {
   const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
   return { blob: await response.blob(), mime, version };
@@ -971,6 +1001,8 @@ async function errorFrom(response: Response): Promise<ApiError> {
 export const LIST_KEPT_CHANGING = "This list kept changing while it was read. Try again.";
 
 const REFERENCE_READS_IN_FLIGHT = 6;
+
+const AGENT_CONVERSATION_PAGE = 200;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -2282,22 +2314,14 @@ export class DispatchApiClient {
     );
   }
 
-  createMessage(
-    key: string,
-    input: Body<"/api/v1/issues/{key}/messages", "post">,
-    bounds: WriteBounds
-  ) {
-    return this.post("/api/v1/issues/{key}/messages", { key }, input, bounds);
-  }
-
-  async createAgentMessage(
+  async createDirectPost(
     sessionID: string,
-    input: Body<typeof agentMessagesPath, "post">,
+    input: Body<typeof DISPATCH_TIMING_POST_ROUTES.live, "post">,
     bounds: WriteBounds,
     messageSource?: AgentMessageSource
-  ) {
+  ): Promise<CommentWithTrees> {
     return this.send(
-      agentMessageRequest(sessionID, input, messageSource),
+      directPostRequest(sessionID, input, messageSource),
       bounds,
       DISPATCH_TIMING_POST_ROUTES.live
     );
@@ -2311,8 +2335,9 @@ export class DispatchApiClient {
     return this.send(interruptRequest(sessionID, input), bounds);
   }
 
-  listAgentMessages(sessionID: string, press?: NamedPress) {
-    return this.#inboxRead(
+  async listAgentComments(sessionID: string, press?: NamedPress): Promise<AgentCommentRow[]> {
+    const same = sameRead();
+    const page = await this.#inboxRead(
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       undefined,
@@ -2324,6 +2349,28 @@ export class DispatchApiClient {
         },
       }
     );
+    const latest = page.items ?? [];
+    const listed = new Set(latest.map((row) => row.id));
+    const unread =
+      page.total > latest.length ? await same(() => this.#unreadAgentComments(sessionID)) : [];
+    return [...latest, ...unread.filter((row) => !listed.has(row.id))];
+  }
+
+  async #unreadAgentComments(sessionID: string): Promise<AgentCommentRow[]> {
+    const same = sameRead();
+    const rows: AgentCommentRow[] = [];
+    for (;;) {
+      const page = await same(() =>
+        this.read(
+          "/api/v2/agents/{session_id}/comments",
+          { session_id: sessionID },
+          { limit: AGENT_CONVERSATION_PAGE, offset: rows.length, unread: true }
+        )
+      );
+      const items = page.items ?? [];
+      rows.push(...items);
+      if (items.length === 0 || rows.length >= page.total) return rows;
+    }
   }
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
@@ -2345,43 +2392,6 @@ export class DispatchApiClient {
 
   getBroadcast(id: string) {
     return this.read("/api/v2/broadcasts/{id}", { id });
-  }
-
-  createMessageDelivery(id: string, delivery: "btw" | "aside" | "steer", bounds: WriteBounds) {
-    return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
-  }
-
-  getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.issueMessage, { id, key }, undefined, press, {
-      signal,
-    });
-  }
-
-  getMessageThread(id: string) {
-    return this.read("/api/v1/messages/{id}", { id });
-  }
-
-  async listIssueMessages(key: string, press?: NamedPress): Promise<MessageRead[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueMessages,
-      { key },
-      undefined,
-      press
-    );
-    return Array.isArray(answer) ? answer : (answer.threads ?? []);
-  }
-
-  async listMessageThreads(
-    key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
-  ): Promise<MessageThreadPage> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/messages",
-      { key },
-      { ...query, order: "activity" }
-    );
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
   }
 
   listHandoffs(key: string) {
@@ -2562,19 +2572,9 @@ export class DispatchApiClient {
   }
 
   async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
-    const response = await this.response(
-      routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      {},
-      null
+    return versionContent(
+      await this.read("/api/v2/artifacts/{id}", { id }, { include: ["text"], version }, {}, null)
     );
-    const mime = response.headers.get("Content-Type") ?? "";
-    const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
-
-    if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
-      return (await response.json()) as ArtifactVersionText;
-    }
-
-    return versionBytes(response, version);
   }
 
   async getArtifactVersionBytes(
