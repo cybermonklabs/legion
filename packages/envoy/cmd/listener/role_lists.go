@@ -247,12 +247,32 @@ func (l *roleLists) read(ctx context.Context) (map[string][]string, error) {
 		for _, holder := range holders.Holders {
 			held[holder.Session] = append(held[holder.Session], contracts.RoleClaimKey(holder.Project, holder.Role))
 		}
+		l.keepUnreadable(held, holders)
 		for _, named := range held {
 			slices.Sort(named)
 		}
 		return held, nil
 	}
 	return nil, l.sides.later("", 0, errRoleListMoved.Error())
+}
+
+func (l *roleLists) keepUnreadable(held map[string][]string, holders native.RoleHoldersAnswer) {
+	unread := map[string]bool{}
+	for _, role := range holders.Unreadable {
+		unread[contracts.RoleClaimKey(role.Project, role.Role)] = true
+	}
+	for _, holder := range holders.Holders {
+		delete(unread, contracts.RoleClaimKey(holder.Project, holder.Role))
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for sessionID, named := range l.last {
+		for _, role := range named {
+			if unread[role] {
+				held[sessionID] = append(held[sessionID], role)
+			}
+		}
+	}
 }
 
 func (l *roleLists) atService(ctx context.Context) (native.RoleHoldersAnswer, bool, error) {
@@ -269,7 +289,7 @@ func (l *roleLists) atService(ctx context.Context) (native.RoleHoldersAnswer, bo
 			return all, true, nil
 		}
 		if page, err = l.sides.service.holders(ctx, page.Next); err == nil {
-			all.Holders = append(all.Holders, page.Holders...)
+			all.Holders, all.Unreadable = append(all.Holders, page.Holders...), append(all.Unreadable, page.Unreadable...)
 		}
 	}
 }

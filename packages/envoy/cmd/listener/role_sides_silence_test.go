@@ -414,3 +414,28 @@ func TestOfTwoLooksAtOnceTheLaterQuestionSaysWhetherTheSilenceCounts(t *testing.
 		})
 	}
 }
+
+func TestASmallGroupWithNoStoreStaysAwayFromTheListenerThroughASilenceOnceTheOtherNamesTheService(t *testing.T) {
+	t.Parallel()
+	served := onSide(roles.GroupService, 3)
+	rig := newSilenceRig(t, noSuchStore, served)
+	requireAway := func(when string) {
+		t.Helper()
+		for _, role := range []string{sidesRole, sidesSmall} {
+			if side := rig.of(role); side.listener() {
+				t.Errorf("%s role %s is at the listener", when, role)
+			}
+			if rig.serves(role) == nil {
+				t.Errorf("%s the guard lets an act on role %s pass", when, role)
+			}
+		}
+		if rig.listenerServesAll() {
+			t.Errorf("%s the lists leave the role service out", when)
+		}
+	}
+	requireAway("once both were read")
+	for since := silenceLook; since <= time.Minute; since += silenceLook {
+		rig.hears(t, silence, served)
+		requireAway(fmt.Sprintf("after %s in which the small group alone is silent", since))
+	}
+}

@@ -13,6 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
+func (s *roleSend) stamp() {
+	named := s.item.SourceSession
+	if s.record.handedOver() && s.sender.daemon {
+		named = s.sender.tokenSession
+	}
+	s.item.Sender = senderStamp(s.ctx, s.d.clk(), s.d.registry, s.d.sessions, named, contracts.SubjectProjects(s.item.Topic)...)
+}
+
 func senderStamp(ctx context.Context, clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string, readers ...string) *contracts.EnvelopeSender {
 	if sourceSession == "" {
 		return nil
