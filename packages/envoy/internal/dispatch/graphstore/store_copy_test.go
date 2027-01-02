@@ -38,23 +38,27 @@ var oldRecords = []string{
 		('step', 's1', '{"issue": "CORE-1", "generation": 1}'), ('step', 's2', '{"issue": "CORE-1", "generation": 2}'),
 		('step', 's3', '{"issue": "CORE-1"}'), ('plan', 'plan1', '{"issue": "CORE-1", "tasks": [{"id": "one"}]}'),
 		('attestation', 'a1', '{"issue": "CORE-2"}'), ('attestation_run', 'r1', '{"issue": "CORE-2"}'),
-		('pull_request_attestation', 'w1', '{"issue": "CORE-2"}'), ('step', 'without-an-issue', '{}')) as held(kind, id, attributes)`,
+		('pull_request_attestation', 'w1', '{"issue": "CORE-2"}'), ('step', 'without-an-issue', '{}'),
+		('milestone', 'CORE-1/m1', '{"issue": "CORE-1", "name": "Again", "order": 0, "tasks": ["one"], "done_at": null, "due_date": null, "removed": false}')) as held(kind, id, attributes)`,
 	`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 	select n.kind, n.id, 'part_of', 'issue', n.attributes->>'issue', '2026-12-03Z', ` + copyMaker + `, 0, true
 	from workflow_nodes n where n.attributes ? 'issue' order by n.kind, n.id`,
 	`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-	select n.kind, n.id, fact.name, 'value', fact.value, '2026-12-04Z', ` + copyMaker + `, 0, true
+	select n.kind, n.id, fact.name, 'value', coalesce(fact.value, 'null'), '2026-12-04Z', ` + copyMaker + `, 0, true
 	from workflow_nodes n, jsonb_each_text(n.attributes || '{"role": "tester"}') as fact(name, value) order by n.kind, n.id, fact.name`,
+	`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+	select 'milestone', 'CORE-1/m1', name, 'value', value, '2026-12-05Z', ` + copyMaker + `, 0, true from (values
+		('name', 'Changed'), ('removed', 'true'), ('due_date', 'null'), ('removed', 'false'), ('name', 'Again')) as later(name, value)`,
 	`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 	values ('step', 'without-a-node', 'role', 'value', 'tester', '2026-12-04Z', ` + copyMaker + `, 0, true)`,
 }
 
 const (
-	oldNodeCount = 10
+	oldNodeCount = 11
 	oldNodesSQL  = `select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from priority_nodes
 		union all select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from workflow_nodes`
 	movedNodesSQL = `select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from graph_nodes
-		where kind in ('priority', 'step', 'plan', 'attestation', 'attestation_run', 'pull_request_attestation')`
+		where kind in ('priority', 'step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')`
 	oldTuplesSQL = `select seq + 1000000000000, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted from priority_tuples
 		union all select seq + 1500000000000, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted from workflow_tuples`
 	movedTuplesSQL = `select seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted from graph_tuples
@@ -207,7 +211,7 @@ func TestTheCopyBringsEachOldRowIntoTheGraphOnceWhoeverTakesItsNextStep(t *testi
 		t.Errorf("the graph holds %d of the %d old nodes", nodes, oldNodeCount)
 	}
 	if projects := copyOne[string](t, database, `select string_agg(kind || '/' || id || '=' || coalesce(project_key, '-'), ' ' order by kind, id) from graph_nodes
-		where id in ('p1', 's1', 'a1', 'without-an-issue')`); projects != "attestation/a1=CORE priority/p1=- step/s1=CORE step/without-an-issue=-" {
+		where id in ('p1', 's1', 'a1', 'CORE-1/m1', 'without-an-issue')`); projects != "attestation/a1=CORE milestone/CORE-1/m1=CORE priority/p1=- step/s1=CORE step/without-an-issue=-" {
 		t.Errorf("the projects of the copied nodes are %s", projects)
 	}
 	const record = `select concat_ws(' ', counts->>'nodes', counts->>'facts', counts->>'differences',
@@ -319,6 +323,18 @@ func TestEachWriteOfAnOldStoreReachesTheGraphInItsOwnTransaction(t *testing.T) {
 			values ('priority', 'p3', 'priority', 'project', 'live', '{"title": "Three"}', now(), ` + copyMaker + `, 0)`},
 		{"its facts", `insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ('priority', 'p3', 'title', 'value', 'Three', now(), ` + copyMaker + `, 0), ('issue', 'CORE-3', 'advances', 'priority', 'p1', now(), ` + copyMaker + `, 0)`},
+	}
+	writes = append(writes, write{"a new milestone", `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('milestone', 'CORE-3/m2', 'milestone', 'project', 'live', '{}', now(), ` + copyMaker + `, 0)`})
+	for _, change := range []struct{ name, fields string }{
+		{"a milestone that is made", `{"issue": "CORE-3", "name": "First", "done_at": null, "removed": false}`},
+		{"a milestone that changes", `{"name": "Second"}`},
+		{"a milestone that is removed", `{"removed": true}`},
+		{"a milestone that is made again", `{"name": "First", "done_at": null, "removed": false}`},
+	} {
+		writes = append(writes, write{change.name, `with changed as (update workflow_nodes set attributes = attributes || '` + change.fields + `' where id = 'CORE-3/m2')
+			insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'milestone', 'CORE-3/m2', key, 'value', coalesce(value, 'null'), now(), ` + copyMaker + `, 0 from jsonb_each_text('` + change.fields + `')`})
 	}
 	for table, id := range map[string]string{"priority_nodes": "p1", "workflow_nodes": "s1"} {
 		for _, column := range copiedNodeColumns[2:] {
@@ -568,8 +584,8 @@ func TestAnIssueThatTakesTooLongIsCopiedInSmallerParts(t *testing.T) {
 		t.Fatalf("the copy is not proved: %s", lines.String())
 	}
 	wantTheGraphEqual(t, database, "after the slow parts")
-	if parts := copyOne[string](t, database, `select string_agg(facts::text, ' ' order by number) from parts`); parts != "4 4 4 3 8 1" {
-		t.Errorf("the facts came in parts of %s, want the 15 of the slow issue in fours and the 9 of the next one in eights", parts)
+	if parts := copyOne[string](t, database, `select string_agg(facts::text, ' ' order by number) from parts`); parts != "4 4 4 4 4 4 4 1 8 1" {
+		t.Errorf("the facts came in parts of %s, want the 29 of the slow issue in fours and the 9 of the next one in eights", parts)
 	}
 	if log := lines.String(); strings.Count(log, "kept its locks for its 1s") != 1 || strings.Contains(log, "level=ERROR") {
 		t.Errorf("the log does not name the one step that was stopped, or calls it an error: %s", log)

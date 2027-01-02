@@ -6,19 +6,20 @@ import (
 )
 
 // The kinds of the work records: the priorities of a deployment, and for an issue the runs of its
-// steps, the plans that it ran from and the attestations of its tasks. The type of each has the name
-// of its kind.
+// steps, the plans that it ran from, its milestones and the attestations of its tasks. The type of
+// each has the name of its kind.
 const (
 	KindPriority               = "priority"
 	KindStep                   = "step"
 	KindPlan                   = "plan"
+	KindMilestone              = "milestone"
 	KindAttestation            = "attestation"
 	KindAttestationRun         = "attestation_run"
 	KindPullRequestAttestation = "pull_request_attestation"
 )
 
 var workRecordTypes = [...]NodeType{
-	TypePriority, TypeStep, TypePlan, TypeAttestation, TypeAttestationRun, TypePullRequestAttestation,
+	TypePriority, TypeStep, TypePlan, TypeMilestone, TypeAttestation, TypeAttestationRun, TypePullRequestAttestation,
 }
 
 // PriorityAttributes is what a priority's row carries.
@@ -93,6 +94,20 @@ type PlanAttributes struct {
 }
 
 func (PlanAttributes) HasSupertag(name string) bool { return name == KindPlan }
+
+// MilestoneAttributes is what a milestone's row carries. A removed milestone keeps its row and its
+// other fields, and one that is made again under its id takes the same row.
+type MilestoneAttributes struct {
+	Issue   string     `json:"issue"`
+	Name    string     `json:"name"`
+	Order   int64      `json:"order"`
+	Tasks   []string   `json:"tasks"`
+	DoneAt  *time.Time `json:"done_at"`
+	DueDate *string    `json:"due_date"`
+	Removed bool       `json:"removed"`
+}
+
+func (MilestoneAttributes) HasSupertag(name string) bool { return name == KindMilestone }
 
 // AttestationAttributes is what the row of an attestation carries, and that of each run that gave one.
 type AttestationAttributes struct {

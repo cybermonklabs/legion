@@ -6,7 +6,7 @@
 --      would otherwise store it for the new copy.
 --   2. Run this file. The job's row in table_copies goes, so the new copy starts from zero.
 --   3. Delete the copied nodes, in batches:
---        delete from graph_nodes where kind in ('priority', 'step', 'plan', 'attestation', 'attestation_run', 'pull_request_attestation');
+--        delete from graph_nodes where kind in ('priority', 'step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation');
 --      After this file, because its triggers would make a node again that is written meanwhile. The new
 --      copy leaves a node that stands as it is, so an old one would keep the proof away.
 -- The last statement deletes the migration's version row, so the next boot of a release that carries it

@@ -95,6 +95,7 @@ var (
 	TypeLens                   = declareType(KindLens, KindLens)
 	TypeLensKind               = declareType(KindLensKind, KindLensKind)
 	TypeMessage                = declareType(KindMessage, SupertagMessage)
+	TypeMilestone              = declareType(KindMilestone, KindMilestone)
 	TypePage                   = declareType(KindPage, KindPage)
 	TypePerson                 = declareType(KindPerson, KindPerson)
 	TypePlan                   = declareType(KindPlan, KindPlan)

@@ -33,7 +33,7 @@ const distanceRange = 500_000_000_000
 var oldStores = [...]oldStore{
 	{nodes: "priority_nodes", tuples: "priority_tuples", kinds: []string{KindPriority}, distance: 1_000_000_000_000},
 	{nodes: "workflow_nodes", tuples: "workflow_tuples", distance: 1_500_000_000_000,
-		kinds: []string{KindAttestation, KindAttestationRun, KindPlan, KindPullRequestAttestation, KindStep}},
+		kinds: []string{KindAttestation, KindAttestationRun, KindMilestone, KindPlan, KindPullRequestAttestation, KindStep}},
 }
 
 var (
@@ -114,15 +114,15 @@ type storeCopy struct {
 	logger   *slog.Logger
 }
 
-// CopyStores copies the priorities, steps, plans and attestations from before the copy's triggers into
-// the graph, compares both sides from the first row on, and stores in table_copies that they are equal
-// (proved_at). The next release asks for that proof before it drops the old tables.
+// CopyStores copies the priorities, steps, plans, milestones and attestations from before the copy's
+// triggers into the graph, compares both sides from the first row on, and stores in table_copies that
+// they are equal (proved_at). The next release asks for that proof before it drops the old tables.
 //
 // It can stop and go on at any step, in any process, and several processes take turns. It returns
 // once the proof stands, where table_copies has no row of this copy, or where an old name is no table
 // any more: a build that came back after the change of names would store each fact a second time. It
 // tries again after every other failure, until ctx ends, and logs each one except a copy that another
-// process holds, a lock that it waited for too long and a deadlock.
+// process holds, a lock that it did not get and a deadlock.
 func CopyStores(ctx context.Context, pool *store.Pool, waits StoreCopyWaits, logger *slog.Logger) {
 	job := storeCopy{pool: pool, waits: waits, sizes: defaultStoreCopySizes, stepHold: storeCopyHold, logger: logger}
 	job.run(ctx)
@@ -397,7 +397,7 @@ func (c storeCopy) copyNodes(ctx context.Context, tx pgx.Tx, held *store.TableCo
 		with held as materialized (
 			select n.* from public.`+old.nodes+` n
 			where `+where+` and not exists (select from public.graph_nodes g where g.kind = n.kind and g.id = n.id)
-			order by n.kind, n.id limit `+strconv.Itoa(c.sizes.nodes)+` for share of n
+			order by n.kind, n.id limit `+strconv.Itoa(c.sizes.nodes)+` for share of n nowait
 		), copied as (
 			insert into public.graph_nodes (`+columns+`, project_key)
 			select `+columns+`, `+issueProjectSQL("held")+` from held

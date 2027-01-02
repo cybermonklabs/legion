@@ -12,7 +12,7 @@ import (
 
 func IssueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
-	workflowKinds := []string{graphstore.KindAttestation, graphstore.KindAttestationRun, graphstore.KindPlan,
+	workflowKinds := []string{graphstore.KindAttestation, graphstore.KindAttestationRun, graphstore.KindMilestone, graphstore.KindPlan,
 		graphstore.KindPullRequestAttestation, graphstore.KindStep}
 	var issues, issueLinks, graphNodes, graphTuples int64
 	var events, issueExternalLinks, artifacts, nearCopyChecks int64

@@ -64,7 +64,7 @@ import (
 const (
 	KindStep                   = graphstore.KindStep
 	KindPlan                   = graphstore.KindPlan
-	KindMilestone              = "milestone"
+	KindMilestone              = graphstore.KindMilestone
 	KindAttestation            = graphstore.KindAttestation
 	KindPullRequestAttestation = graphstore.KindPullRequestAttestation
 	KindAttestationRun         = graphstore.KindAttestationRun

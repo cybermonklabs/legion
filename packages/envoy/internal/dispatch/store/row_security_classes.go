@@ -687,7 +687,7 @@ func noneOf(edges from) string {
 }
 
 const (
-	recordKinds      = `'attestation', 'attestation_run', 'plan', 'priority', 'pull_request_attestation', 'step'`
+	recordKinds      = `'attestation', 'attestation_run', 'milestone', 'plan', 'priority', 'pull_request_attestation', 'step'`
 	tupleAsksNode    = `(t.to_kind <> 'value' or t.from_kind in (` + recordKinds + `))`
 	tupleOfAPriority = `(t.from_kind = 'priority' or t.from_kind = 'issue' and t.to_kind = 'priority')`
 )

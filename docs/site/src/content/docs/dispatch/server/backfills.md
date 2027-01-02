@@ -293,7 +293,7 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 
 ### The copy of the priorities and the work records into the graph
 
-The priorities, and the steps, plans and attestations of the issues, have tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+The priorities, and the steps, plans, milestones and attestations of the issues, have tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
 Dispatch reads and writes them there, and keeps a copy of every row in `graph_nodes` and `graph_tuples`, where a later release reads them.
 Triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
 The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.

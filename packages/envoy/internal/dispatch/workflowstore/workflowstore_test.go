@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -181,6 +182,13 @@ func TestMilestoneFactsFollowIndividualWrites(t *testing.T) {
 	}
 	if got := read(&created.UpdatedAt); got.Name != "Evaluation" || got.Order != 0 || got.DueDate != nil {
 		t.Errorf("the initial milestone changed: %+v", got)
+	}
+	held, found, err := graphstore.ReadAnyNode(ctx, pool, KindMilestone, issue+"/"+id)
+	if err != nil || !found {
+		t.Fatalf("the milestone in the graph: %v, %v", found, err)
+	}
+	if got, want := held.Attributes, (graphstore.MilestoneAttributes{Issue: issue, Name: "Follow-up", Tasks: []string{}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the milestone in the graph holds %+v, want %+v", got, want)
 	}
 	write(nil, Milestone{ID: "second", Name: "Review", Order: -1, UpdatedAt: minute(5), UpdatedBy: daemon}, false)
 	write(nil, Milestone{ID: "ahead", Name: "Publish", UpdatedAt: minute(5), UpdatedBy: daemon}, false)
