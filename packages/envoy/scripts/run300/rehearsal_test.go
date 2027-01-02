@@ -157,6 +157,21 @@ func TestRehearsal(t *testing.T) {
 	}
 	server := "--server-bin=" + filepath.Join(pack, "envoy-dispatch")
 
+	if os.Getenv("RUN300_MIGRATE") != "" {
+		if code, _ := run("not_migrated", owner, 0, server, "--limit=3"); code != exitServer {
+			t.Errorf("a database without the release ended with %d", code)
+		}
+		migrate := exec.Command(filepath.Join(pack, "envoy-dispatch"), "migrate")
+		migrate.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "DATABASE_URL=" + owner, "DISPATCH_NATS_DISABLED=1", "DISPATCH_SERVER_URL=http://127.0.0.1:1", "DISPATCH_AGENT_TOKEN=made-up", "DISPATCH_SIGNING_KEY=" + strings.Repeat("ab", 32)}
+		said, err := migrate.CombinedOutput()
+		t.Logf("migrate: %v\n%s", err, said[max(0, len(said)-3000):])
+		if code, _ := run("migrated", owner, 0, server, "--limit=12"); code != 0 {
+			t.Errorf("a migrated database ended with %d", code)
+		}
+		left("migrated")
+		return
+	}
+
 	if code, said := run("full", owner, 0, server); code != 0 || !strings.Contains(said, "counted: 900 searches") {
 		t.Errorf("the full run ended with %d", code)
 	}
