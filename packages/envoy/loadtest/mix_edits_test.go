@@ -255,43 +255,73 @@ func loopCount(t *testing.T, pool *store.Pool, name string) int64 {
 	return 0
 }
 
+func indexTheOwedTexts(t *testing.T, database *store.Store, what string, holds func() bool) {
+	t.Helper()
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	leases := storetest.Leases(t, database.Pool)
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		service.RunRefsFormsReconciliation(ctx, leases, testwait.Poll)
+	}()
+	defer func() {
+		stop()
+		testwait.Receive(t, "the pass over the owed texts to stop", stopped)
+		_ = service.Shutdown(context.Background())
+	}()
+	testwait.UntilPolling(t, testwait.Poll, what, func() (bool, bool) { done := holds(); return done, done })
+}
+
 func TestAReplayedEditIndexesItsOwnExcerpts(t *testing.T) {
 	t.Parallel()
-	h := writeEditHistory(t, 1, "# Spec\n\nThe queue's other end is ED-1.\n\nThe service reads the queue.\n",
-		[]map[string]any{{"op": "replace", "find": "reads", "with": "drains"}})
-	ctx := context.Background()
-	if _, err := h.database.Pool.Exec(ctx, `
-		insert into reference_excerpt_freshness (artifact_id, version) values ($1::uuid, $2)
-		on conflict (artifact_id) do update set version = excluded.version`, h.doc, h.newest); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.database.Pool.Exec(ctx, `update refs set excerpt_version = $2 where from_kind = 'artifact' and from_id = $1`, h.doc, h.newest); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.database.Pool.Exec(ctx, `delete from refs_forms_owed`); err != nil {
-		t.Fatal(err)
-	}
-	var mentions int
-	if err := h.database.Pool.QueryRow(ctx, `select count(*) from refs where from_kind = 'artifact' and from_id = $1`, h.doc).Scan(&mentions); err != nil || mentions == 0 {
-		t.Fatalf("UNKNOWN: the document holds %d references (%v), want its mention of ED-1", mentions, err)
-	}
-	if n := loopCount(t, h.database.Pool, "reference excerpt reconciliation"); n != 0 {
-		t.Fatalf("UNKNOWN: with the reconciliation caught up the excerpt count is %d, want 0", n)
-	}
-	s := &mixSetup{edits: newMixEditWalks(h.url)}
-	t.Cleanup(s.edits.close)
-	if status := h.replay(t, s, h.replayed(t, s, 1)); status/100 != 2 {
-		t.Fatalf("the replayed edit was answered %d, want 2xx", status)
-	}
-	if n := loopCount(t, h.database.Pool, "reference excerpt reconciliation"); n != 0 {
-		t.Errorf("after the replayed edit the reference excerpt reconciliation counts %d documents, want 0", n)
-	}
-	var owed bool
-	if err := h.database.Pool.QueryRow(ctx, `select exists (select 1 from refs_forms_owed where kind = 'artifact' and id = $1::uuid)`, h.doc).Scan(&owed); err != nil || owed {
-		t.Errorf("after the replayed edit refs_forms_owed holds the document %t (%v), want no row", owed, err)
-	}
-	if v, _ := newestVersion(t, h.database.Pool, h.doc); v != h.newest+1 {
-		t.Errorf("the replayed edit left the newest version %d, want %d", v, h.newest+1)
+	for _, deferBlocks := range []int{0, 1} {
+		t.Run("bound "+strconv.Itoa(deferBlocks), func(t *testing.T) {
+			t.Parallel()
+			h := writeEditHistory(t, deferBlocks, "# Spec\n\nThe queue's other end is ED-1.\n\nThe service reads the queue.\n",
+				[]map[string]any{{"op": "replace", "find": "reads", "with": "drains"}})
+			ctx := context.Background()
+			if _, err := h.database.Pool.Exec(ctx, `
+				insert into reference_excerpt_freshness (artifact_id, version) values ($1::uuid, $2)
+				on conflict (artifact_id) do update set version = excluded.version`, h.doc, h.newest); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.database.Pool.Exec(ctx, `update refs set excerpt_version = $2 where from_kind = 'artifact' and from_id = $1`, h.doc, h.newest); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.database.Pool.Exec(ctx, `delete from refs_forms_owed`); err != nil {
+				t.Fatal(err)
+			}
+			var mentions int
+			if err := h.database.Pool.QueryRow(ctx, `select count(*) from refs where from_kind = 'artifact' and from_id = $1`, h.doc).Scan(&mentions); err != nil || mentions == 0 {
+				t.Fatalf("UNKNOWN: the document holds %d references (%v), want its mention of ED-1", mentions, err)
+			}
+			if n := loopCount(t, h.database.Pool, "reference excerpt reconciliation"); n != 0 {
+				t.Fatalf("UNKNOWN: with the reconciliation caught up the excerpt count is %d, want 0", n)
+			}
+			owes := func() (excerpts int64, forms bool) {
+				t.Helper()
+				if err := h.database.Pool.QueryRow(ctx, `select exists (select 1 from refs_forms_owed where kind = 'artifact' and id = $1::uuid)`, h.doc).Scan(&forms); err != nil {
+					t.Fatal(err)
+				}
+				return loopCount(t, h.database.Pool, "reference excerpt reconciliation"), forms
+			}
+			s := &mixSetup{edits: newMixEditWalks(h.url)}
+			t.Cleanup(s.edits.close)
+			if status := h.replay(t, s, h.replayed(t, s, 1)); status/100 != 2 {
+				t.Fatalf("the replayed edit was answered %d, want 2xx", status)
+			}
+			left := int64(deferBlocks)
+			if excerpts, forms := owes(); excerpts != left || forms != (left > 0) {
+				t.Errorf("after the replayed edit the reference excerpt reconciliation counts %d documents and refs_forms_owed holds the document %t, want %d and %t", excerpts, forms, left, left > 0)
+			}
+			if left > 0 {
+				indexTheOwedTexts(t, h.database, "the server's pass to index the replayed edit", func() bool { excerpts, forms := owes(); return excerpts == 0 && !forms })
+			}
+			if v, _ := newestVersion(t, h.database.Pool, h.doc); v != h.newest+1 {
+				t.Errorf("the replayed edit left the newest version %d, want %d", v, h.newest+1)
+			}
+		})
 	}
 }
 

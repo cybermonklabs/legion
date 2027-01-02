@@ -348,6 +348,7 @@ func (c mixCorrelation) fills(hole string) bool {
 
 // mixOwnSessionReads are the reads that the server answers to the session of their path alone.
 var mixOwnSessionReads = map[string]bool{
+	"GET /api/v2/agents/{session_id}/check-ins":            true,
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests": true,
 }
 
@@ -355,6 +356,12 @@ const mixReferencedBy = "to={key_ref}&surface=header&kind=affects,anchored_to,an
 	"&node_kind=artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"
 
 var mixReadQueries = map[string]mixReadQuery{
+	"GET /api/internal/access/person":                                    {Subject: []string{"person"}},
+	"GET /api/internal/agents/{session_id}/task":                         {},
+	"GET /api/internal/merge-bot/first-readiness":                        {Subject: []string{"repo", "numbers"}},
+	"GET /api/internal/merge-bot/shadow":                                 {Subject: []string{"repo", "day"}},
+	"GET /api/internal/merge-bot/state":                                  {Subject: []string{"repo", "at"}},
+	"GET /api/internal/projects/{key}/membership":                        {},
 	"GET /api/v1/access/person":                                          {Subject: []string{"person"}},
 	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},
 	"GET /api/v1/agents/pods":                                            {Subject: []string{"id"}, Query: "{session_chunk}"},
@@ -454,6 +461,8 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/issues/{key}/decisions":                                 {},
 	"GET /api/v2/issues/{key}/events":                                    {},
 	"GET /api/v2/issues/{key}/handoffs":                                  {},
+	"GET /api/v2/issues/{key}/handoffs/bodies":                           {Subject: []string{"ids"}, Query: "ids={handoff_ids}"},
+	"GET /api/v2/issues/{key}/nodes":                                     {Subject: []string{"state"}, Query: "state=proposed"},
 	"GET /api/v2/issues/{key}/references":                                {},
 	"GET /api/v2/issues/{key}/reference-summary":                         {},
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}":              {Subject: []string{"task"}},
@@ -468,9 +477,11 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/merge-bot/journal":                                      {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-bot/shadow":                                       {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-bot/staging":                                      {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-bot/target-reports":                               {Subject: []string{"repo", "commit"}},
 	"GET /api/v2/merge-bot/tree-checks":                                  {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-window/decisions":                                 {Subject: []string{"repo", "day"}},
 	"GET /api/v2/merge-window/labels":                                    {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-window/tail":                                      {Subject: []string{"repo"}},
 	"GET /api/v2/messages/{id}":                                          {},
 	"GET /api/v2/messages/{id}/corrections":                              {},
 	"GET /api/v2/nodes":                                                  {Subject: []string{"person"}},
@@ -482,6 +493,8 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/projects/{key}/membership":                              {},
 	"GET /api/v2/projects/{key}/near-copy-checks":                        {},
 	"GET /api/v2/projects/{key}/plans":                                   {},
+	"GET /api/v2/projects/{key}/spec-check-results":                      {Subject: []string{"commit"}},
+	"GET /api/v2/projects/{key}/spec-check-run-reads":                    {Subject: []string{"commit"}},
 	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}, Query: "{items}"},
 	"GET /api/v2/reference-row-count":                                    {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
 	"GET /api/v2/reference-rows":                                         {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
@@ -492,6 +505,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
 	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}, Query: "{items}"},
 	"GET /api/v2/search-results":                                         {Subject: []string{"q"}, Query: "{search}"},
+	"GET /api/v2/snippets":                                               {Subject: []string{"repo", "blob", "from"}},
 	"GET /api/v2/words":                                                  {Subject: []string{"reader"}},
 	"GET /api/v2/workflow-changes":                                       {Subject: []string{"day"}},
 }

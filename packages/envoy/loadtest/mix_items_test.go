@@ -225,6 +225,32 @@ func TestARouteWithNoItemToDrawKeepsTheMixsOwnDraw(t *testing.T) {
 	}
 }
 
+func TestAReadIsSentWithoutGzipForTheShareOfItsRoute(t *testing.T) {
+	t.Parallel()
+	const some, none = "GET /api/v1/issues/{key}", "GET /api/v1/issues/{key}/comments"
+	plain := itemsRoute(some, itemOf(1, 100, "ACME-1"))
+	plain.Plain = 0.25
+	d := itemsDrawer(t, itemsOf(t, plain, itemsRoute(none, itemOf(1, 100, "ACME-1"))), 1, some, none)
+	r := rand.New(rand.NewPCG(3, 17))
+	sent, without := map[string]float64{}, map[string]float64{}
+	for range 10000 {
+		req, drawn := d.draw(r)
+		if !drawn {
+			t.Fatalf("%s drew no address", req.entry.Name)
+		}
+		sent[req.entry.Name]++
+		if req.plain {
+			without[req.entry.Name]++
+		}
+	}
+	if share := without[some] / sent[some]; math.Abs(share-0.25) > 0.03 {
+		t.Errorf("%.3f of the requests of %s go without gzip, want the file's 0.25", share, some)
+	}
+	if without[none] > 0 {
+		t.Errorf("%g requests of %s go without gzip, and the file gives the route no such share", without[none], none)
+	}
+}
+
 func TestAPollEscapesTheSlashOfItsSession(t *testing.T) {
 	t.Parallel()
 	doc := itemsMix("GET /api/v1/agents/{session_id}/answers")
@@ -256,6 +282,7 @@ func TestTheReplayRefusesItemsThatAreNotItsWholeHours(t *testing.T) {
 		"the holes turned round":  {func(d *mixItemsDocument) { slices.Reverse(d.Routes[0].Holes) }, mount},
 		"an item of no request":   {func(d *mixItemsDocument) { d.Routes[0].Items[0].requests = 0 }, "0 requests"},
 		"polls beyond the whole":  {func(d *mixItemsDocument) { d.AnsweredPolls = &mixAnsweredPolls{Share: 54.2} }, "54.2"},
+		"plain reads past all":    {func(d *mixItemsDocument) { d.Routes[0].Plain = 27.4 }, "27.4"},
 		"a route named twice":     {func(d *mixItemsDocument) { d.Routes = append(d.Routes, d.Routes[0]) }, "twice"},
 	} {
 		doc := good()

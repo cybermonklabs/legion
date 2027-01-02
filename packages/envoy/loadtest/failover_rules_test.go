@@ -88,8 +88,8 @@ const (
 	failoverDayPairText = "# Pair\n\nThe service reads the queue.\n"
 
 	// The replay counts as uploads only the day's later versions beyond those that the kept mix's edits make of its uploads.
-	failoverDayIssueVersions   = 30
-	failoverDayProjectVersions = 12
+	failoverDayIssueVersions   = 60
+	failoverDayProjectVersions = 30
 	// Enough that the changes, the answers and the resolutions each find open questions of their own.
 	failoverDayAsks = 9
 )
@@ -327,14 +327,14 @@ func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *tes
 		t.Errorf("the control left the database counting %+v, want %+v as before it", again.Total, m.whole.Total)
 	}
 	m.phase("control: a comment twice")
-	checkFailoverMatchOfOtherDamage(t, m)
-	checkCommentToAddTwice(t, m.cfg, control.Write.Named["id"])
-	m.phase("control: a comment to add twice")
 	checkDoubleEndsUnderAHeldOwner(t, m.database, control.Write.Named["id"], func(ctx context.Context) error {
 		_, err := matchWithDouble(ctx, m.cfg, m.writes, m.base, m.proof, m.whole, 200*time.Millisecond)
 		return err
 	})
 	m.phase("control: a held owner")
+	checkFailoverMatchOfOtherDamage(t, m)
+	checkCommentToAddTwice(t, m.cfg, control.Write.Named["id"])
+	m.phase("control: a comment to add twice")
 }
 
 func TestTheFailoverMatchFindsEachWriteOfTheMixAtItsNewAddress(t *testing.T) {
@@ -615,7 +615,7 @@ func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup, 
 		}
 	}
 	guarded := int64(2)
-	if setup.opt.served != nil {
+	if edits := setup.entry(mixDocumentEditRoute); edits != nil && edits.served != nil {
 		guarded = 3
 	}
 	if made := setup.edits.counts(); made.Walked != 2 || made.Fallback != 2 || made.Guarded != guarded {

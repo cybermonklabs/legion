@@ -185,6 +185,14 @@ func literalCall(lit *ast.FuncLit) *ast.CallExpr {
 	for _, stmt := range lit.Body.List {
 		var inside []ast.Stmt
 		switch stmt := stmt.(type) {
+		case *ast.SendStmt:
+			if call, ok := stmt.Value.(*ast.CallExpr); ok {
+				return call
+			}
+		case *ast.IfStmt:
+			if call, ok := stmt.Cond.(*ast.CallExpr); ok {
+				return call
+			}
 		case *ast.ForStmt:
 			inside = stmt.Body.List
 		case *ast.RangeStmt:

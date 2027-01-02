@@ -159,7 +159,7 @@ var mixTargetSpecs = map[string]mixTargetSpec{
 	mixResultRoute:              mixResultSpec,
 	mixResultRoute + "/dry-run": mixResultSpec,
 	"PUT /api/v1/issues/{key}/role-holders": {hole: "key", what: "an open issue the shared token reads", next: nextRoleHolders, decode: decodeHolders,
-		held: `select i.key, '', '', coalesce((select jsonb_object_agg(h.role, h.session) from public.issue_role_holders h where h.issue_key = i.key), '{}')::text
+		held: `select i.key, '', '', coalesce((select jsonb_object_agg(h.role, h.session) from (` + roleHoldersShown("i.key") + `) h), '{}')::text
 			from public.issues i where i.closed_at is null and ` + mixSharedTokenIssue,
 		needsProof: mixNeedsProof},
 	"PUT /api/v1/issues/{key}/design-gates": {hole: "key", what: "an open issue with a spec", next: nextDesignGates, decode: decodeGate,
@@ -247,6 +247,11 @@ func decodeChecks(t *mixTarget, extra string) error {
 		}
 	}
 	return nil
+}
+
+func roleHoldersShown(issue string) string {
+	return `select distinct on (held.role) held.role, held.session from public.issue_role_session_holders held
+		where held.issue_key = ` + issue + ` order by held.role, held.works_step desc, held.recorded_at desc, held.session collate "C" desc`
 }
 
 func decodeHolders(t *mixTarget, extra string) error {

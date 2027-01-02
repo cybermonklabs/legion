@@ -69,11 +69,13 @@ var refusedPairs = func() map[string]refusedRead {
 			[]string{"/api/v2/members"}},
 		{refusedRead{agentAndPerson, http.StatusForbidden, "only a service account that the server's settings name reads it"},
 			[]string{"/api/v1/projects/{key}/membership", "/api/v2/projects/{key}/membership", "/api/v2/projects/{key}/privacy-state",
-				"/api/v2/covered-repositories", "/api/v2/projects/{key}/exclusion-roster", "/api/v2/access/projects/{key}/repositories"}},
+				"/api/v2/covered-repositories", "/api/v2/projects/{key}/exclusion-roster", "/api/v2/access/projects/{key}/repositories",
+				"/api/internal/projects/{key}/exclusion-roster", "/api/internal/projects/{key}/membership", "/api/internal/projects/{key}/privacy",
+				"/api/internal/projects/{key}/repositories"}},
 		{refusedRead{agentAndPerson, http.StatusForbidden, "only the worker of a task that the daemon launched reads it"},
-			[]string{"/api/v2/projects/{key}/outside-task-grants"}},
+			[]string{"/api/v2/projects/{key}/outside-task-grants", "/api/internal/agents/{session_id}/task"}},
 		{refusedRead{mixPersonKind, http.StatusForbidden, "only the session itself reads it"},
-			[]string{"/api/v2/agents/{session_id}/unsubscribe-requests"}},
+			[]string{"/api/v2/agents/{session_id}/unsubscribe-requests", "/api/v2/agents/{session_id}/check-ins"}},
 		{refusedRead{agentAndPerson, http.StatusNotFound, "a key is received only while the server reads its body"},
 			[]string{"/api/v1/request-keys/{key}/received", "/api/v2/request-keys/{key}/received"}},
 		{refusedRead{"session shared-token token", http.StatusNotFound, "the seed sets no Legion daemon"},
@@ -90,8 +92,6 @@ var refusedPairs = func() map[string]refusedRead {
 			[]string{"/api/v1/delivery/measures", "/api/v1/delivery/pipeline"}},
 		{refusedRead{"anonymous session shared-token token", http.StatusGone, noSuchRoute},
 			[]string{"/api/v1/delivery/timeline"}},
-		{refusedRead{"anonymous " + agentAndPerson, http.StatusGone, "the route ended, and the replay knows no address that took its place"},
-			[]string{"/api/v1/signins"}},
 		{refusedRead{"session shared-token token", http.StatusBadRequest, "the document belongs to an issue, whose own route answers it; about one request a day"},
 			[]string{"/api/v1/artifacts/{id}/events"}},
 		{refusedRead{agentAndPerson, http.StatusBadRequest, "the document belongs to an issue, whose own route answers it; a few requests a day"},
@@ -109,7 +109,7 @@ var refusedPairs = func() map[string]refusedRead {
 // openReads are the reads that the server answers to a caller without a sign-in. It asks such a caller
 // of each other read to sign in.
 var openReads = map[string]bool{
-	"GET /api/v1": true, "GET /api/v1/schema/blocks": true, "GET /api/v2": true, "GET /api/v2/block-schema": true,
+	"GET /api/internal/openapi": true, "GET /api/v1": true, "GET /api/v1/schema/blocks": true, "GET /api/v2": true, "GET /api/v2/block-schema": true,
 	"GET /api/v2/lens-kinds": true, "GET /api/v2/openapi": true, "GET /auth/github/complete": true,
 }
 
@@ -120,15 +120,18 @@ var notSentReads = map[string][]string{
 	},
 	documentSocketWhy: {"GET /ws/doc/{room}"},
 	"builds no such query": {
+		"GET /api/internal/access/person", "GET /api/internal/merge-bot/first-readiness", "GET /api/internal/merge-bot/shadow", "GET /api/internal/merge-bot/state",
 		"GET /api/v1/access/person", "GET /api/v1/agents/known", "GET /api/v1/agents/{session_id}/stream/history", "GET /api/v1/lenses",
 		"GET /api/v1/projects/{key}/results", "GET /api/v1/repositories/{owner}/{repo}/snippet",
 		"GET /api/v2/access/person", "GET /api/v2/agents/{session_id}/stream/history", "GET /api/v2/ci-verification", "GET /api/v2/design-gate-changes",
 		"GET /api/v2/issues/{key}/runs/{run}/launches/{number}", "GET /api/v2/known-sessions", "GET /api/v2/lenses", "GET /api/v2/merge-bot/groups",
-		"GET /api/v2/merge-bot/journal", "GET /api/v2/merge-bot/shadow", "GET /api/v2/merge-bot/staging",
-		"GET /api/v2/merge-window/decisions", "GET /api/v2/merge-window/labels", "GET /api/v2/nodes", "GET /api/v2/projects/{key}/legion/observations",
+		"GET /api/v2/merge-bot/journal", "GET /api/v2/merge-bot/shadow", "GET /api/v2/merge-bot/staging", "GET /api/v2/merge-bot/target-reports",
+		"GET /api/v2/merge-window/decisions", "GET /api/v2/merge-window/labels", "GET /api/v2/merge-window/tail", "GET /api/v2/nodes", "GET /api/v2/projects/{key}/legion/observations",
+		"GET /api/v2/projects/{key}/spec-check-results", "GET /api/v2/projects/{key}/spec-check-run-reads", "GET /api/v2/snippets",
 		"GET /api/v2/repositories/{owner}/{repo}/snippet", "GET /api/v2/words", "GET /api/v2/workflow-changes",
 	},
 	"has no resolver": {
+		"GET /api/internal/issues/{key}/runs/{run}/reports/{receipt}",
 		"GET /api/v1/merge-window/repos/{owner}/{name}/tail", "GET /api/v2/issues/{key}/runs/{run}/report", "GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}",
 		"GET /api/v2/me/marks/{kind}/{id}",
 	},

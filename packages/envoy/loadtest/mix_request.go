@@ -23,6 +23,7 @@ type mixRequest struct {
 	conditional        bool
 	browser            bool
 	trees              bool
+	plain              bool
 	asks               bool
 	body               any
 	marker             int64
@@ -284,6 +285,9 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	}
 	mount := e.Method + " " + e.Route
 	req.trees = req.browser && mixBrowserTrees[mount] != ""
+	if share := s.plainShare(e); share > 0 && !req.browser {
+		req.plain = r.Float64() < share
+	}
 	req.asks = req.browser && mixAsksReads[mount] && !queryNames(query, "blocks")
 	session := req.writeAs(target, mount, writtenKey(target, issueKey))
 	if e.Kind == kindWrite {

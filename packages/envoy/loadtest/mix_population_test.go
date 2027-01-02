@@ -169,6 +169,7 @@ func TestDeployWritesUseEligibleCopiedRepositoryAndProgram(t *testing.T) {
 	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Source: mixSource{From: from, To: time.Now().UTC()}, Routes: []mixRoute{
 		readRoute(http.MethodPost, "/api/v1/deploys", 2*mixRefuseAbove)}}
 	s := planAsTheRunDoes(t, database, doc, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 4}}})
+	s.moveAddresses(routesOfTheServer())
 	recovery := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	later := doc
 	later.Source = mixSource{From: recovery.Add(72 * time.Hour), To: recovery.Add(96 * time.Hour)}

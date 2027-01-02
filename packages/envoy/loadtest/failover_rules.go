@@ -192,9 +192,9 @@ var failoverRules = map[string]*failoverRule{
 		MovedNames: map[string]string{"issue": "key"},
 	},
 	"PUT /api/v1/issues/{key}/role-holders": {
-		Table: "issue_role_holders", Key: "issue_key, role", Request: map[string]string{"holders": "holders"}, Names: map[string]string{"issue": "issue", "recorded": "holders"},
+		Table: "issue_role_session_holders", Key: "issue_key, role, session", Request: map[string]string{"holders": "holders"}, Names: map[string]string{"issue": "issue", "recorded": "holders"},
 		From: "public.issues t", Named: "t.key = w.v->>'issue'",
-		Holds: failoverSameSet("select jsonb_build_object('role', h.role, 'session', h.session) from public.issue_role_holders h where h.issue_key = t.key", "w.v->>'holders'"),
+		Holds: failoverSameSet("select jsonb_build_object('role', h.role, 'session', h.session) from ("+roleHoldersShown("t.key")+") h", "w.v->>'holders'"),
 		Event: "e.type = 'issue.role_holders_changed' and e.issue_key = w.v->>'path.key'",
 		Is:    "e.payload->'holders' @> (w.v->>'recorded')::jsonb and jsonb_array_length(e.payload->'holders') = jsonb_array_length((w.v->>'recorded')::jsonb)",
 	},

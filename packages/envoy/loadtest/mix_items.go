@@ -30,6 +30,7 @@ type mixItemsDocument struct {
 type mixNoGzip struct {
 	Products []string `json:"products"`
 	Ratio    float64  `json:"ratio"`
+	AsSent   bool     `json:"as_sent,omitempty"`
 }
 
 type mixItemsRoute struct {
@@ -37,6 +38,7 @@ type mixItemsRoute struct {
 	Route    string         `json:"route"`
 	Requests int64          `json:"requests"`
 	Holes    []string       `json:"holes"`
+	Plain    float64        `json:"plain,omitempty"`
 	Answers  mixItemAnswers `json:"answers"`
 	Items    []mixItem      `json:"items"`
 }
@@ -124,6 +126,9 @@ func (in *mixItemsInput) check() error {
 		if in.routes[key] != nil {
 			return fmt.Errorf("it names %s %s twice", r.Method, r.Route)
 		}
+		if r.Plain < 0 || r.Plain > 1 {
+			return fmt.Errorf("%s %s reads the share %g without gzip, and not one from 0 to 1", r.Method, r.Route, r.Plain)
+		}
 		if holes := mixItemHoles(r.Route); !slices.Equal(r.Holes, holes) {
 			return fmt.Errorf("%s %s has the parameters %q, and its holes name %q", r.Method, r.Route, holes, r.Holes)
 		}
@@ -152,6 +157,18 @@ func (in *mixItemsInput) checkHour(doc mixDocument, hour int) error {
 		return fmt.Errorf("-%s %s is of the hour %s, and the replay is of %s", mixItemsFlag, in.name, in.doc.Hour.UTC().Format(time.RFC3339), replayed.Format(time.RFC3339))
 	}
 	return nil
+}
+
+func (s *mixSetup) plainShare(e *mixEntry) float64 {
+	if s.opt.items == nil || e.source == nil || e.Kind == kindWrite {
+		return 0
+	}
+	for _, key := range []mixKey{{e.source.Method, e.source.Route}, {e.Method, e.Route}} {
+		if r := s.opt.items.routes[key]; r != nil {
+			return r.Plain
+		}
+	}
+	return 0
 }
 
 func (s *mixSetup) itemRoute(e *mixEntry) *mixItemsRoute {

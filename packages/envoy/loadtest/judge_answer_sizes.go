@@ -347,7 +347,9 @@ func (s *reportAnswerSizes) sources() []string {
 	var notes []string
 	if n := routes[answerSizesOfItems]; n > 0 {
 		note := fmt.Sprintf("%s: %s (%s), the answers with success of the hour from %s.", answerSizesOfItems, plural(n, "route"), s.HourFile, s.Hour.UTC().Format(time.RFC3339))
-		if g := s.NoGzip; g != nil {
+		if g := s.NoGzip; g != nil && g.AsSent {
+			note += " Each answer is counted as it was sent, and the run reads each route without gzip for the share of its requests that the file gives."
+		} else if g != nil {
 			note += fmt.Sprintf(" %s take no gzip, so each of their answers is counted at its size / %g, which is an estimate.", strings.Join(g.Products, ", "), g.Ratio)
 		} else {
 			note += " The file does not say how it counts the answers to clients that take no gzip, such as curl."

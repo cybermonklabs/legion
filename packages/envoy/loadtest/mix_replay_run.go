@@ -452,7 +452,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 	if !mr.findItem(ctx, a, &req, in) {
 		return
 	}
-	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
+	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, plain: req.plain, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
 	opts.credential = mr.sessions.credential(req, opts.credential)
 	opts.unread = req.entry.Method == http.MethodGet && req.entry.Family != familySearch && !req.pages
 	if req.conditional {

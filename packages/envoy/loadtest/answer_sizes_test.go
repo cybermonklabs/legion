@@ -77,6 +77,9 @@ func TestAnAnswersSizeIsTheBytesItsServerSent(t *testing.T) {
 				c.path, res.status, res.bytes, len(res.body), res.err, c.status, c.bytes, len(c.body))
 		}
 	}
+	if res := a.callMix(t.Context(), http.MethodGet, "/gzip/list", who{}, nil, sendOptions{plain: true}); res.err != nil || string(res.body) != long || res.bytes != int64(len(long)) {
+		t.Errorf("a read without gzip got %d bytes and a body of %d (%v), want the text's %d", res.bytes, len(res.body), res.err, len(long))
+	}
 	if gz := sent("/gzip/list"); gz >= int64(len(long))/2 {
 		t.Fatalf("the gzipped list is %d bytes of %d, so the test tells no wire size from a text's", gz, len(long))
 	}

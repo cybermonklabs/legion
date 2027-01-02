@@ -268,6 +268,7 @@ type sendOptions struct {
 	anonymous   bool
 	credential  *callerCredential
 	trees       bool
+	plain       bool
 	asks        bool
 	form        *encodedForm
 	unread      bool
@@ -352,6 +353,8 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	if opts.form != nil {
 		client = a.forms
 		opts.form.setHeaders(req.Header)
+	} else if opts.plain {
+		req.Header.Set("Accept-Encoding", encodingIdentity)
 	} else {
 		req.Header.Set("Accept-Encoding", encodingGzip)
 	}

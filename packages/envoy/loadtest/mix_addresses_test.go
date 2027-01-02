@@ -127,12 +127,12 @@ func TestAWriteWithoutATargetIsNotSent(t *testing.T) {
 			if path, _, _ := strings.Cut(req.path, "?"); req.held && req.entry.Kind == kindWrite && strings.Contains(path+"/", "//") && run.gap(req.entry) == "" {
 				t.Fatalf("at the %s addresses request %d is %s %s, which names no item, and a run does not leave the route out", name, i, req.method, path)
 			}
-			if req.held && req.entry.Name == commits {
-				t.Fatalf("at the %s addresses request %d, %s %s, is sent, and the plan holds no step", name, i, req.method, req.path)
-			}
 		}
 		if drawn == 0 {
-			t.Errorf("UNKNOWN: the draws at the %s addresses hold no %s", name, commits)
+			t.Fatalf("UNKNOWN: the draws at the %s addresses hold no %s", name, commits)
+		}
+		if why, what := run.gap(s.entry(commits)), mixTargetSpecs[commits].what; !strings.Contains(why, what) {
+			t.Errorf("at the %s addresses a run with no step leaves out %s since %q, want it to say that the copy holds no %s", name, commits, why, what)
 		}
 	}
 }

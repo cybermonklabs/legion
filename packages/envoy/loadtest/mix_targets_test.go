@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -667,6 +668,14 @@ func TestTheReplaysSharedTokenDaemonWritesNameTheDaemon(t *testing.T) {
 func TestTheReplaysHolderAndGateWritesChangeTheirRecords(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
+	held := map[string]string{"architect": "ses-architect", "tester": "ses-tester-1"}
+	for _, key := range []string{"ED-1", "ED-2", "ED-3"} {
+		editTestOK(t, c.handler, http.MethodPut, "/api/v2/issues/"+key+"/role-holder-session-set", "", map[string]any{"actor": sessionActor(legionDaemonSessionOf(key)), "holders": []map[string]any{
+			{"role": "architect", "session": held["architect"]},
+			{"role": "tester", "session": held["tester"], "claim": legionclaim.RoleToken("ed", key, "tester"), "works_step": true},
+			{"role": "tester", "session": "ses-tester-2"},
+		}})
+	}
 	for _, w := range []struct {
 		route, state string
 		old          map[string]any
@@ -685,6 +694,23 @@ func TestTheReplaysHolderAndGateWritesChangeTheirRecords(t *testing.T) {
 			status := c.send(t, mr, req)
 			if after := c.value(t, w.state, key); status != http.StatusOK || after == before {
 				t.Errorf("write %d, PUT %s %v, was answered %d and left the record at %s, want 200 and a change", i+1, req.path, req.body, status, after)
+			}
+			holders, named := req.body.(map[string]any)["holders"].([]map[string]any)
+			if !named {
+				continue
+			}
+			sent := map[string]string{}
+			for _, holder := range holders {
+				sent[holder["role"].(string)] = holder["session"].(string)
+			}
+			replaced := 0
+			for role, session := range held {
+				if sent[role] != session {
+					replaced++
+				}
+			}
+			if replaced > 1 {
+				t.Errorf("write %d, PUT %s, names the holders %v, want the %v that the server shows with a new session in one role at most", i+1, req.path, sent, held)
 			}
 		}
 		control := req
