@@ -41,6 +41,9 @@ export const lazyPieces = {
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
     "and the pending-edit store (features/doc/connection.ts)",
+  graph:
+    "the whole graph of an issue as one outline (features/conversation-tree/GraphTab.tsx), " +
+    "which its address and the Graph row of Issue actions open (features/issue/IssuePage.tsx)",
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
     "boot (features/refs/markdown-engine.ts)",

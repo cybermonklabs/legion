@@ -583,6 +583,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const deliveryPage = hasChunk(dist, "DeliveryPage");
   const machinesPage = hasChunk(dist, "MachinesPage");
   const plansChart = hasChunk(dist, "PlanPanel");
+  const drawsGraph = hasChunk(dist, "GraphTab");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
@@ -847,6 +848,15 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
             ]
           : [issueHeading(page, shown.treeIssue)],
       url: `/issues/${seed.treeIssue}/spec?conversation=tree`,
+    },
+    {
+      loads: ["graph"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        drawsGraph
+          ? [page.getByRole("tree", { name: "Graph" }).getByText(shown.treePost)]
+          : [heading(page, "Page not found")],
+      url: `/issues/${seed.treeIssue}/graph?conversation=tree`,
     },
     {
       route: "/issues/:key/*",
