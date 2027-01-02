@@ -395,14 +395,25 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     if (hasNews) await setup.save({ replaces: [...chain.values()] });
     if (isWhole) named.resolve();
   };
-  const noteStart = (): void => {
+  const noteStart = async (): Promise<void> => {
     const id = crypto.randomUUID();
-    setup.save({ startId: id }).then(
-      () => {
-        startId = id;
-      },
-      (error: unknown) => warn("the start of the session was not saved", error)
-    );
+    try {
+      const { startsFirst } = await setup.mail();
+      await setup.save({ startId: id, ...(startsFirst ? { firstStart: "open" } : {}) });
+      startId = id;
+    } catch (error) {
+      warn("the start of the session was not saved", error);
+    }
+  };
+  let started = Promise.resolve();
+  const endFirstStart = async (): Promise<void> => {
+    await started;
+    try {
+      if ((await setup.view()).native.firstStart === "open")
+        await setup.save({ firstStart: "over" });
+    } catch (error) {
+      warn("the session's first start on the relay was not saved", error);
+    }
   };
   const leaveOutReturned = async (): Promise<void> => {
     const unanswered = (await setup.view()).native.replaced.filter(
@@ -537,7 +548,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       };
       const { servers } = setup;
       const mayBeNative = canGoNative(capabilities, servers);
-      if (mayBeNative) noteStart();
+      if (mayBeNative) started = noteStart();
       if (replaces === undefined) takenOver.resolve();
       else await takeOver(replaces);
       if (setup.replacedBefore === undefined) named.resolve();
@@ -565,6 +576,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         async startRelay(given) {
           refuseAfterLeaving();
           wasOnRelay = true;
+          void endFirstStart();
           markOpen();
           answered.resolve();
           const cards = openSavedCards({

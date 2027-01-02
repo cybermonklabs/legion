@@ -304,6 +304,39 @@ describe("the servers of each path", () => {
       })()
   );
 
+  const typed = { message: { role: "user", content: [{ type: "text", text: WORDS }] } };
+  test.each([
+    { first: "on the native path", path: "native", isNew: true },
+    { first: "on the relay", path: "legacy", isNew: false },
+  ] as const)(
+    "a session whose first start, $first, ended before Envoy had stored a list is new at its next start: $isNew",
+    async ({ path, isNew }) =>
+      await inRow(async () => {
+        const { host } = await start(`first-${path}`, new StandInEnvoy(path));
+        if (path === "legacy")
+          await until(
+            "the registration at the listener",
+            rowProbe(() => host.registrations.length > 0)
+          );
+        host.journal().append("message", typed);
+        const { envoy } = await startAgain(`first-${path}-again`, host, undefined, "all");
+        const { host: asked, start: given } = envoy.library.options;
+        expect(given.isNew).toBe(isNew);
+        expect(await asked.wholeList()).toEqual([]);
+      })()
+  );
+
+  test(
+    "a session with a conversation and without a record has lost its list",
+    inRow(async () => {
+      const journal = new ConfirmedJournal([earlierRow("message", typed)]);
+      const { envoy } = await start("no-record", undefined, {}, journal);
+      const { host: asked, start: given } = envoy.library.options;
+      expect(given.isNew).toBe(false);
+      expect(await asked.wholeList()).toBe("not-known");
+    })
+  );
+
   test(
     "without a record, a session whose list Envoy knew hears of the lost record at a gap of its mailbox",
     inRow(async () => {

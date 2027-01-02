@@ -2262,7 +2262,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         ? given.then(takeOver)
         : await takeOver(given);
   if (handledBefore instanceof Promise) handledBefore.catch(() => undefined);
-  if (setup.startsFirst && savedFollows(before).state === undefined)
+  const { firstStart, list: listBefore } = before.native;
+  const startsFirst = setup.startsFirst || (firstStart === "open" && listBefore === undefined);
+  if (startsFirst && savedFollows(before).state === undefined)
     await append({ kind: "follow-change", payload: { operation: "replace", topics: [] } });
   if (lostAt === undefined && before.native.connectedAt === undefined) {
     const offset = setup.clockOffset();
@@ -2271,7 +2273,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       payload: {
         connectedAt: openedAt,
         ...(offset === undefined ? {} : { connectedAtEnvoy: openedAt - offset }),
-        ...(setup.startsFirst ? {} : { connectedAtUnsure: true }),
+        ...(startsFirst ? {} : { connectedAtUnsure: true }),
       },
     });
   }
@@ -2287,7 +2289,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   replacedSessions = native.replaced.map(({ session }) => session);
   if (native.oldestOpenStoredAt !== undefined)
     unhandled.set(BEFORE_START, { storedAt: native.oldestOpenStoredAt });
-  const isNew = setup.startsFirst && list === undefined;
+  const isNew = startsFirst && list === undefined;
   const options: SessionMailOptions = {
     changes: [...native.changes.values()],
     ...(list === undefined ? {} : { savedList: savedListOf(list) }),

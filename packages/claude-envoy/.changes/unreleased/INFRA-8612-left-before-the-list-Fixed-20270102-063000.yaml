@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On Envoy's native path, a person can leave a new session before Envoy knows it, and open it again
+  later. The agent no longer reads that its list of topics was lost and that messages may be missing,
+  since nothing was lost.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-8612

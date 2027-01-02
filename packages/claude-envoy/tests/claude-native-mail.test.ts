@@ -350,6 +350,31 @@ test.each([
   },
 )
 
+test.each([
+  { first: "on the native path", path: "native", isNew: true },
+  { first: "on the relay", path: "legacy", isNew: false },
+] as const)(
+  "a session whose first start, $first, ended before Envoy had stored a list is new at its next start: $isNew",
+  async ({ path, isNew }) => {
+    const claudeStartedAt = Date.now()
+    const first = await startSession({ envoy: new StandInEnvoy(path), claudeStartedAt })
+    if (path === "legacy") await relayOpens(first.envoy)
+    else await until("the native path to open", () => first.envoy.libraries.length > 0)
+    await first.process.kill()
+    const timestamp = new Date(claudeStartedAt).toISOString()
+    await appendRow(first.machine, { type: "user", uuid: "typed", parentUuid: null, timestamp })
+
+    const { envoy, process } = await startNative({
+      machine: first.machine,
+      claudeStartedAt: claudeStartedAt + 1,
+    })
+    const { host, start } = envoy.library.options
+    expect(start.isNew).toBe(isNew)
+    expect(await host.wholeList()).toEqual([])
+    await process.kill()
+  },
+)
+
 test("a session without a card whose record file is gone hears that once, at a gap of its mailbox", async () => {
   const { machine, process } = await startNative()
   await process.kill()

@@ -1938,6 +1938,8 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - Receipts that have no answer are a line in the log alone, since new messages come all the while.
 
 - `startsFirst` is true only on an empty conversation, when this program starts the session's id for the first time.
+  The record keeps that as `firstStart`, so a start that ended before Envoy had stored a list counts as none, also where the person has written since.
+  A session that has been on the relay is no such session (`over`), since mail can wait for it there.
 
 - `earlierHere` names only the sessions that this process had before this one: a process that is gone may have shown mail of any other.
 

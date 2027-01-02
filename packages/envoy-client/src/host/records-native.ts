@@ -53,6 +53,7 @@ export type Notice = {
   readonly replaces?: string | undefined;
   readonly gapId?: string | undefined;
 };
+type FirstStart = "open" | "over";
 export type NativeSessionPayload = {
   readonly changes?: readonly TopicChange[] | undefined;
   readonly libraryChanges?: readonly TopicChange[] | undefined;
@@ -69,6 +70,7 @@ export type NativeSessionPayload = {
   readonly replaces?: readonly ReplacedSession[] | undefined;
   readonly replaced?: readonly ReplacedAnswer[] | undefined;
   readonly startId?: string | undefined;
+  readonly firstStart?: FirstStart | undefined;
   readonly returned?: readonly string[] | undefined;
   readonly projectRecord?: string | undefined;
   readonly notices?: readonly Notice[] | undefined;
@@ -86,6 +88,7 @@ export type NativeSession = MissingMailFacts & {
   readonly replaced: readonly ReplacedSession[];
   readonly returned: readonly ReplacedSession[];
   readonly startId?: string | undefined;
+  readonly firstStart?: FirstStart | undefined;
   readonly pastStartIds: ReadonlySet<string>;
   readonly projectRecord?: string | undefined;
   readonly notices: ReadonlyMap<string, Notice>;
@@ -160,6 +163,7 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
         connectedAtUnsure: z.literal(true).optional(),
         recordLostAt: time.optional(),
         knewList: z.literal(true).optional(),
+        firstStart: z.enum(["open", "over"]).optional(),
         repeats: z.array(text).optional(),
         replaces: z
           .array(
@@ -271,6 +275,8 @@ export function createNativeProjection(): NativeProjection {
       if (native.startId !== undefined) pastStartIds.add(native.startId);
       native.startId = news.startId;
     }
+    if (news.firstStart !== undefined && native.firstStart !== "over")
+      native.firstStart = news.firstStart;
     if (news.returned !== undefined) {
       const returned = new Set(news.returned);
       const marked = native.replaced.map((earlier) =>
