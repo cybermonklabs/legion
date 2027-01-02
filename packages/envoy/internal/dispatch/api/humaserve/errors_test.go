@@ -45,7 +45,7 @@ func typedThings(failure func() error) []routing.Binding {
 	})
 	return []routing.Binding{routing.Bind(read, func(context.Context, *struct{}) (*thingOutput, error) {
 		return nil, failure()
-	}, routing.Hooks{}).AtServedAddress()}
+	}, routing.Hooks{})}
 }
 
 func rowThings(layers layersOf, handler http.HandlerFunc) http.Handler {

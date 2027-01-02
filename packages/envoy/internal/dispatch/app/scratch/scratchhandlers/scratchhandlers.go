@@ -21,7 +21,7 @@ import (
 // alike: both call one function for what they answer. Binding serves it on Huma, and Row is the
 // handler it would have as a row of package api's table: it writes an error with its server's own writer,
 // and reads a request that the caller gave its request value (routing.WithRequest). Row is nil for an
-// operation at an address that no row served.
+// operation of /api/v2 alone.
 type Form struct {
 	Binding routing.Binding
 	Row     func(server *core.Server, w http.ResponseWriter, r *http.Request)

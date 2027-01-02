@@ -52,6 +52,7 @@ func scratchRows(serve func(...apptest.Option) http.Handler) http.Handler {
 			if route.Ref != core.OperationRouteRef(form.Binding.Facts()) {
 				continue
 			}
+			route.HumaReads, route.PassedOver = false, nil
 			route.Handler = func(w http.ResponseWriter, r *http.Request) {
 				form.Row(background.Server, w, r.WithContext(routing.WithRequest(r.Context(), background.Request(r))))
 			}

@@ -16,13 +16,7 @@ import (
 // address that Huma reads and to the one that the decoder reads: each answers a good request alike.
 func TestHumaReadsABodyWhoseSchemaTheRequestPicks(t *testing.T) {
 	t.Parallel()
-	module := scratchModule()
-	for index, name := range module.Served {
-		if method, path, _ := strings.Cut(name, " "); strings.HasSuffix(path, "/scratch-coats") {
-			module.Served[index] = method + " /api/v1" + path
-		}
-	}
-	server := apptest.New(t, apptest.WithModule(module))
+	server := apptest.New(t, apptest.WithModule(scratchModule()))
 	send := func(address, body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, address, strings.NewReader(body))
 		request.Header.Set(identity.UserHeader, "alice")

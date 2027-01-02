@@ -159,7 +159,7 @@ type AddDecalInput struct {
 
 type DecalOutput struct{ Body Decal }
 
-// AddDecal is a typed upload at an address that nothing served before, so Huma reads its fields.
+// AddDecal is a typed upload at /api/v2 alone.
 var AddDecal = routing.Declare(Operations, routing.Operation[AddDecalInput, DecalOutput]{
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-decals", Description: "Add a decal, as text or as a file.",

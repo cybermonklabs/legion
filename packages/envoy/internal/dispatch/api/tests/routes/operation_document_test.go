@@ -26,7 +26,7 @@ func movedFrom(route core.ApiRoute) humaserve.StampedOperation {
 		Policy: route.Policy(),
 	}.Facts()
 	facts.Huma.Path = strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))
-	facts.Ref.Path, facts.ServedBefore = facts.Huma.Path, true
+	facts.Ref.Path = facts.Huma.Path
 	facts.Query, facts.Body, facts.Answers = route.Query, route.Body, api.AnswerSetOfForTest(route.Shape)
 	facts.Huma.DefaultStatus, facts.Body.WritesContent = facts.Answers.Status, route.WritesContent
 	return humaserve.StampedOperation{Version: route.Version, ApproveStates: route.ApproveStates, Facts: facts}

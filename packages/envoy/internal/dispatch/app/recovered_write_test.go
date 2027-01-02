@@ -67,6 +67,7 @@ type keepRemarkOutput struct{ Body keptRemark }
 
 type keptRemarks struct {
 	server            apptest.Server
+	root              string
 	database          *store.Store
 	handled, replayed atomic.Int32
 	committed         func()
@@ -89,7 +90,7 @@ func keepsRemarks[I any](policy routing.Policy, hooks routing.Hooks, add func(co
 
 func newKeptRemarks(t *testing.T, reader string, replays routing.Replays, more ...func(*routing.Policy, *routing.Hooks)) *keptRemarks {
 	t.Helper()
-	served := &keptRemarks{database: storetest.Open(t), committed: func() {}, keep: func(_ context.Context, bind func() error) error { return bind() }}
+	served := &keptRemarks{root: "/api/v2", database: storetest.Open(t), committed: func() {}, keep: func(_ context.Context, bind func() error) error { return bind() }}
 	served.exec(t, `insert into projects (key, name, default_assignee, visibility) values ('ACME', 'Acme', 'bob', 'public')`)
 	served.exec(t, `create table scratch_remarks (id uuid primary key default gen_random_uuid(), text text not null)`)
 	hooks := scratchHooks
@@ -107,9 +108,10 @@ func newKeptRemarks(t *testing.T, reader string, replays routing.Replays, more .
 		return served.add(ctx, in.Body.Text)
 	})
 	if reader == byTheDecoder {
+		policy.Versions, served.root = routing.OnlyV1, "/api/v1"
 		binding = keepsRemarks(policy, hooks, func(ctx context.Context, in *keepRemarkInput) (*keepRemarkOutput, error) {
 			return served.add(ctx, in.Body.Text)
-		}).AtServedAddress()
+		})
 	}
 	served.server = apptest.New(t, apptest.WithDatabase(served.database), apptest.WithModule(apptest.Serving("scratch", binding)))
 	return served
@@ -170,7 +172,7 @@ func (served *keptRemarks) send(ctx context.Context, body io.Reader) *httptest.R
 }
 
 func (served *keptRemarks) sendWith(ctx context.Context, credential, value string, body io.Reader) *httptest.ResponseRecorder {
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/projects/ACME/kept-remarks", body)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, served.root+"/projects/ACME/kept-remarks", body)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(credential, value)
 	request.Header.Set(contracts.IdempotencyKeyHeader, remarkKey)
