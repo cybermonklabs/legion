@@ -69,8 +69,8 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 			t.Errorf("the store holds a node of %s: %t (err %v), want one from the answer on", session, held, err)
 		}
 	}
-	if got, want := apitest.RecipientsOf(t, database, comment.ID), []string{"session " + mentioned}; !slices.Equal(got, want) {
-		t.Errorf("the mentioned comment's recipients are %q, want %q, the session that answered it", got, want)
+	if got, want := apitest.ReachedBy(t, database, comment.ID), []string{"session " + mentioned}; !slices.Equal(got, want) {
+		t.Errorf("the mentioned comment reached %q, want %q, the session that answered it", got, want)
 	}
 	answer := apitest.DecodeBody[model.Comment](t, reply).ID
 	authored, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindComment, answer, []string{graphstore.TupleAuthoredBy})

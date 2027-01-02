@@ -378,9 +378,9 @@ want_value G5 "its page hangs under the session" 1 \
 want_value G5 "a session that claimed no role is part_of no role" 0 \
   "select count(*) from graph_tuples where from_kind = 'session' and from_id = '$mentioned_session'
      and kind = 'part_of'"
-want_value G5 "the mention's event holds the row of that session" 1 \
-  "select count(*) from event_recipients where comment_id = '$mention_comment'
-     and addressee_kind = 'session' and addressee = '$mentioned_session'"
+want_value G5 "the mention is a delivery to that session" 1 \
+  "select count(*) from $(deliveries_of "$mention_comment")
+   where to_kind = 'session' and to_id = '$mentioned_session'"
 
 comment G5 "a comment mentioning a session the listener holds stopped" "person:$person" \
   "A mention for a session that is not running." "session:$stopped_session"
@@ -388,9 +388,9 @@ readonly queued_comment="$comment"
 settles G5 "the mention's attempt settles queued against the stopped session" "queued|$stopped_session" \
   "select coalesce(max(state || '|' || coalesce(session_id, '')), 'none') from comment_deliveries
    where comment_id = '$queued_comment'"
-want_value G5 "the comment's event holds the row of the stopped session" 1 \
-  "select count(*) from event_recipients where comment_id = '$queued_comment'
-     and addressee_kind = 'session' and addressee = '$stopped_session'"
+want_value G5 "the queued attempt is a delivery to the stopped session" 1 \
+  "select count(*) from $(deliveries_of "$queued_comment")
+   where to_kind = 'session' and to_id = '$stopped_session'"
 want_value G5 "the stopped session is a node" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$stopped_session' and state = 'live'"
 request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"

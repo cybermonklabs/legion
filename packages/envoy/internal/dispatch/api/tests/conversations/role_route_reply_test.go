@@ -708,8 +708,8 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 		if session != addressed {
 			t.Errorf("after the reply the message's attempt names %q, want %s", session, addressed)
 		}
-		if got, want := apitest.RecipientsOf(t, rig.Database, mine.ID), []string{"session " + addressed}; !slices.Equal(got, want) {
-			t.Errorf("the message's recipients are %q, want %q", got, want)
+		if got, want := apitest.ReachedBy(t, rig.Database, mine.ID), []string{"session " + addressed}; !slices.Equal(got, want) {
+			t.Errorf("the message reached %q, want %q", got, want)
 		}
 		requireReplyReceipts(t, rig.Database, mine.ID, reply.ID, replyReceipt{
 			state: model.DeliveryStateSent, sessionID: addressed, actor: "user:alice", inReplyCommit: true,

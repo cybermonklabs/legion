@@ -85,14 +85,17 @@ func TestNoDeliveryWritesTheDeliveredLink(t *testing.T) {
 		return open, open == 0
 	})
 	for session, post := range got {
-		var recorded int
+		var copied, attempted bool
 		if err := rig.database.Pool.QueryRow(t.Context(), `
-			select count(*) from event_recipients
-			where addressee_kind = $1 and addressee = $2 and comment_id = $3`, model.RecipientKindSession, session, post).Scan(&recorded); err != nil {
-			t.Fatalf("read the recipients of post %s: %v", post, err)
+			select exists (select from event_recipients r join event_delivery e on e.id = r.event_id
+			               where r.comment_id = $1 and r.addressee_kind = $2 and r.addressee = $3 and $4 = any(e.published_destinations)),
+			       exists (select from comment_deliveries where comment_id = $1 and session_id = $3 and state = $5)`,
+			post, model.RecipientKindSession, session, contracts.LegacyAgentSubject(session), model.DeliveryStateSent).Scan(&copied, &attempted); err != nil {
+			t.Fatalf("read what records post %s for %s: %v", post, session, err)
 		}
-		if recorded == 0 {
-			t.Errorf("no event of post %s has a recipient row of %s, which got it", post, session)
+		if byCopy := session == routed || session == late; byCopy && !copied || !byCopy && !attempted {
+			t.Errorf("post %s reached %s: its event names the session %t, and an attempt is sent to it %t; want the first for a copy and the second for a send",
+				post, session, copied, attempted)
 		}
 	}
 	rows, err := rig.database.Pool.Query(t.Context(), `

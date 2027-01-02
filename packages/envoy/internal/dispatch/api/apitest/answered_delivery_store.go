@@ -24,18 +24,29 @@ func RequireNoSessionNode(t *testing.T, database *store.Store, session, why stri
 	}
 }
 
-func RecipientsOf(t *testing.T, database *store.Store, comment string) []string {
+// ReachedBy is each session and role that comment reached, as the records of its deliveries name them: a copy of one of
+// its events by the event's recipients and published destinations, and a send of its own by the attempt.
+func ReachedBy(t *testing.T, database *store.Store, comment string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select distinct addressee_kind || ' ' || addressee from event_recipients where comment_id = $1 order by 1`, comment)
+		select r.addressee_kind || ' ' || r.addressee as reached
+		from event_recipients r join event_delivery e on e.id = r.event_id
+		where r.comment_id = $1 and exists (
+			select from unnest(e.published_destinations) sent
+			where sent like 'notifications.' || case r.addressee_kind when 'session' then 'agent' else 'role' end || '.%'
+			  and right(sent, length(r.addressee) + 1) = '.' || r.addressee)
+		union
+		select 'session ' || btrim(session_id) from comment_deliveries
+		where comment_id = $1 and state in ('sent', 'queued') and btrim(coalesce(session_id, '')) <> ''
+		order by reached`, comment)
 	if err != nil {
-		t.Fatalf("read the recipients of comment %s: %v", comment, err)
+		t.Fatalf("read whom comment %s reached: %v", comment, err)
 	}
-	recipients, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	reached, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the recipients of comment %s: %v", comment, err)
+		t.Fatalf("read whom comment %s reached: %v", comment, err)
 	}
-	return recipients
+	return reached
 }
 
 func FailingSendListener(t *testing.T, sessions ...string) string {

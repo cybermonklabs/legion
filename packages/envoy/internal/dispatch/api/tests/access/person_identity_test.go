@@ -227,8 +227,8 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 			t.Errorf("the store holds no %s node %s (err %v)", kind, id, err)
 		}
 	}
-	if got, want := apitest.RecipientsOf(t, rig.Database, byTwin), []string{"role " + apitest.IdentityRole}; !slices.Equal(got, want) {
-		t.Errorf("the recipients of the twin's comment are %q, want %q, the role and no session", got, want)
+	if got, want := apitest.ReachedBy(t, rig.Database, byTwin), []string{"role " + apitest.IdentityRole}; !slices.Equal(got, want) {
+		t.Errorf("the twin's comment reached %q, want %q, the role and no session", got, want)
 	}
 
 	before := map[string]personNodesPage{

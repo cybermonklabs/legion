@@ -633,8 +633,8 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		testserver.RelaySeededIntents(t, testserver.DirectServer(rig.Deps), rig.Database, sent.ID)
 		testserver.SettledCommentDeliveries(t, rig.Database, sent.ID)
 		rig.Publish(t, issue)
-		if got, want := apitest.RecipientsOf(t, rig.Database, sent.ID), []string{"session " + apitest.BrokerTestSession}; !slices.Equal(got, want) {
-			t.Fatalf("%s: the comment's recipients are %q, want %q", what, got, want)
+		if got, want := apitest.ReachedBy(t, rig.Database, sent.ID), []string{"session " + apitest.BrokerTestSession}; !slices.Equal(got, want) {
+			t.Fatalf("%s: the comment reached %q, want %q", what, got, want)
 		}
 	}
 	deliver("Delivered to a session that has proved no person")
