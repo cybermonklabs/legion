@@ -769,10 +769,16 @@ test("the dialog that unfollows an agent says that answers may still reach it un
 });
 
 for (const { ending, says } of [
-  { ending: "its repeat is refused", says: ` Dispatch's last answer: "refused".` },
-  { ending: "the reader stops it", says: "" },
+  {
+    ending: "its repeat is refused",
+    says: `Dispatch's last answer: "refused". A Retry can make this change a second time, so check first that nobody has made a newer change.`,
+  },
+  {
+    ending: "the reader stops it",
+    says: "Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change.",
+  },
 ] as const) {
-  const lost = `Dispatch has not confirmed the unfollow: it may have been made.${says} A Retry sends the same change again, which is the same however often it is made.`;
+  const lost = `Dispatch has not confirmed the unfollow: it may have been made. ${says}`;
   // SLOW(>=2s): a page loads twice, and it waits before it repeats a send that got no answer.
   test(`an unfollow of a question's one follower that got no answer says that it may have been made once ${ending}, also after a reload, until its Retry`, async ({
     browser,
@@ -782,7 +788,7 @@ for (const { ending, says } of [
     await withAlice(browser, async (page) => {
       const statuses: number[] = [];
       await page.route(
-        (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+        (url) => url.pathname === `/api/v2/asks/${seeded.askId}/followers/${ASKER.session_id}`,
         async (route) => {
           if (route.request().method() !== "DELETE") return route.fallback();
           if (statuses.length > 0 && ending === "its repeat is refused") {
@@ -877,7 +883,7 @@ test("a Retry of a refused unfollow counts as done once the question's one follo
   await setInterests([]);
   await withAlice(browser, async (page) => {
     await page.route(
-      (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/followers/${ASKER.session_id}`,
       async (route) => {
         if (route.request().method() !== "DELETE") return route.fallback();
         expect((await route.fetch()).status(), "the follower stopped following").toBe(204);

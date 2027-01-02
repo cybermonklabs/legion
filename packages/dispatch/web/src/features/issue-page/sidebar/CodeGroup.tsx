@@ -1,3 +1,4 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { Sign } from "@legion/design/forms";
 import { DisclosureButton, PaletteScope } from "@legion/design/ui";
@@ -6,7 +7,6 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { issueQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../../api/query-client";
-import type { IssueDetails } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageRowHoverBg } from "../../../theme/classes";

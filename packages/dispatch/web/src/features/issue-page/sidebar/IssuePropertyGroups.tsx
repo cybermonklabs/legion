@@ -1,6 +1,5 @@
+import type { Artifact, IssueDetails, UserState } from "@legion/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-
-import type { Artifact, IssueDetails, UserState } from "../../../api/types";
 import { focusOnDocument } from "../../../lib/roving";
 import { pageLineBorder } from "../../../theme/shell-classes";
 import { stateForIssue } from "../../issue/pins";

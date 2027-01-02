@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,7 +12,6 @@ import { primarySpec } from "../../../api/issue-cache";
 import { legionIssueQuery } from "../../../api/legion-issue";
 import { issueQuery, userStateQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
-import type { IssueDetails, UserState } from "../../../api/types";
 import { PHONE_VIEWPORT_QUERY } from "../../../hooks/useDialog";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { labelsControlName } from "../../issue/IssueLabels";

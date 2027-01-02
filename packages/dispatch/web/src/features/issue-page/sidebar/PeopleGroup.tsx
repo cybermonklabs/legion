@@ -1,9 +1,8 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { Description, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useId, useRef } from "react";
-
 import { apiErrorMessage, isAgentListRefilling } from "../../../api/client";
-import type { IssueDetails } from "../../../api/types";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";

@@ -1,16 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ArtifactReview, Ask, IssueDetails } from "@legion/contracts";
 import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerArtifactReviews } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import { issueQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
-import type { ArtifactReview, Ask, IssueDetails } from "../../../api/types";
 import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
 import { useDetailsFocusKeeper } from "../../margin/details-focus-keeper";
 import { issue as marginIssue, specArtifact } from "../../margin/margin-fixture";

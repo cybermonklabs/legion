@@ -1867,11 +1867,14 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     ).toBeVisible();
     const table = box.locator("table");
     await expect(table, "the row's editor draws no table in the note").toHaveCount(1);
+    const scroller = box.locator("[data-markdown-table-scroll]");
+    await expect(scroller).toHaveCount(1);
     await nextFrames(page);
     const widths = () =>
       box.evaluate((element) => {
         const drawn = element.querySelector("table");
-        const shown = drawn?.getBoundingClientRect();
+        const scrollBox = drawn?.closest("[data-markdown-table-scroll]");
+        const shown = scrollBox?.getBoundingClientRect();
         const last = drawn?.querySelector("tr")?.lastElementChild?.getBoundingClientRect();
         return {
           box: {
@@ -1884,7 +1887,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
             last !== undefined &&
             last.left >= shown.left - 0.5 &&
             last.right <= shown.right + 0.5,
-          table: { client: drawn?.clientWidth ?? 0, scroll: drawn?.scrollWidth ?? 0 },
+          table: { client: scrollBox?.clientWidth ?? 0, scroll: scrollBox?.scrollWidth ?? 0 },
         };
       });
     const before = await widths();
@@ -1898,7 +1901,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     ).toBeGreaterThan(before.table.client);
     expect(before.lastShown, "the table shows its last column before it is scrolled").toBe(false);
     const held = await box.boundingBox();
-    const placed = await table.boundingBox();
+    const placed = await scroller.boundingBox();
     expect(held, "the row's editor has no box on the page").not.toBeNull();
     expect(placed, "the table has no box on the page").not.toBeNull();
     const boxMiddle = {
@@ -1915,8 +1918,10 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     await page.mouse.move(boxMiddle.x, boxMiddle.y);
     await page.mouse.wheel(0, (placed?.y ?? 0) + (placed?.height ?? 0) / 2 - boxMiddle.y);
     const tableMiddle = () =>
-      table.evaluate((drawn) => {
-        const at = drawn.getBoundingClientRect();
+      scroller.evaluate((scrollBox) => {
+        const drawn = scrollBox.querySelector("table");
+        if (drawn === null) throw new Error("The scroll box holds no table");
+        const at = scrollBox.getBoundingClientRect();
         const x = at.left + at.width / 2;
         const y = at.top + at.height / 2;
         return { onTop: document.elementFromPoint(x, y)?.closest("table") === drawn, x, y };

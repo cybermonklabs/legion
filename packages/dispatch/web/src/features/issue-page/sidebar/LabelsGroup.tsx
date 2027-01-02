@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import type { ReactNode } from "react";
-
-import type { IssueDetails } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { IssueLabels } from "../../issue/IssueLabels";
 import { useGroupListPages } from "../details-leaves";

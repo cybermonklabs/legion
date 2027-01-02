@@ -1,13 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
-import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { api } from "../../../api/client";
 import type {
   ArchitectureSource,
   Issue,
   IssueCollaborators,
   IssueDetails,
-} from "../../../api/types";
+} from "@legion/contracts";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { api } from "../../../api/client";
 import { PHONE_VIEWPORT_QUERY } from "../../../hooks/useDialog";
 import { COMPONENT_CHIP, componentsControlName } from "../../issue/IssueComponentsLine";
 import { specArtifact } from "../../margin/margin-fixture";

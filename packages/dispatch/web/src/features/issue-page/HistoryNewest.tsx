@@ -1,10 +1,9 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useRef } from "react";
-
 import { api } from "../../api/client";
 import { EVENT_FRESH } from "../../api/query-client";
-import type { IssueDetails, UserState } from "../../api/types";
 import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";

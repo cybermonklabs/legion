@@ -7,6 +7,9 @@ go_library(
         "cursor.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass",
-    visibility = ["//packages/envoy/internal/dispatch/store:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/store:__subpackages__",
+        "//packages/envoy/internal/dispatch/store:__subpackages__",
+    ],
     deps = ["//packages/envoy/internal/pgmigrate"],
 )

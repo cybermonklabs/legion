@@ -1,7 +1,6 @@
+import type { IssueChild } from "@legion/contracts";
 import { Property } from "@legion/design/compositions";
 import type { ReactNode } from "react";
-
-import type { IssueChild } from "../../../api/types";
 import { pageSegmentBg, pageSegmentProgressBg } from "../../../theme/classes";
 import { pageInkText, pageSegmentDoneBg } from "../../../theme/shell-classes";
 import { NoValue } from "../details-leaves";

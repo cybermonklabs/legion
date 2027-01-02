@@ -1,4 +1,5 @@
 import { spyOn } from "bun:test";
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
@@ -9,7 +10,6 @@ import { primarySpec } from "../../../api/issue-cache";
 import { legionIssueQuery } from "../../../api/legion-issue";
 import { issueQuery, userStateQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
-import type { IssueDetails, UserState } from "../../../api/types";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { stateForIssue } from "../../issue/pins";
 import { MarginProvider } from "../../margin/margin-context";

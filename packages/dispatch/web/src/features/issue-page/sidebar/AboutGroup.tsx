@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import type { ReactNode } from "react";
-
-import type { IssueDetails } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
 import { AgentName } from "../../refs/AgentName";
 import { NoValue } from "../details-leaves";

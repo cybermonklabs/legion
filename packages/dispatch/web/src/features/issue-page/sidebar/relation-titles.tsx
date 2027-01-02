@@ -1,9 +1,8 @@
+import type { IssueDetails } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect, useState } from "react";
-
 import { referenceTargetsQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../../api/query-client";
-import type { IssueDetails } from "../../../api/types";
 import { buildDispatchReference } from "../../refs/routes";
 import { neededIssues } from "../needed-issues";
 import { scrollingAncestor } from "../scroll-box";

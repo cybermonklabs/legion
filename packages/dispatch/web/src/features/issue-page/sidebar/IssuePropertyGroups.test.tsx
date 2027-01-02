@@ -1,4 +1,16 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Actor,
+  ArchitectureSource,
+  CommentWithTrees,
+  DispatchEvent,
+  DisplayTree,
+  Issue,
+  IssueDetails,
+  MessageWithTrees,
+  ReferenceTargets,
+  UserState,
+} from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
 import {
   type InfiniteData,
@@ -28,18 +40,6 @@ import { legionIssueQuery } from "../../../api/legion-issue";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { isLiveQuery, refreshQueries } from "../../../api/query-refresh";
-import type {
-  Actor,
-  ArchitectureSource,
-  CommentWithTrees,
-  DispatchEvent,
-  DisplayTree,
-  Issue,
-  IssueDetails,
-  MessageWithTrees,
-  ReferenceTargets,
-  UserState,
-} from "../../../api/types";
 import { KeymapProvider } from "../../../components/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
 import { userPreferenceStorageKey } from "../../../hooks/userPreference";

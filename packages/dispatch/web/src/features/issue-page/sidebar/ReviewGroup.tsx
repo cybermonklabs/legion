@@ -1,7 +1,6 @@
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { type ReactNode, useRef, useState } from "react";
-
-import type { Artifact, IssueDetails } from "../../../api/types";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { useKeymap } from "../../../hooks/keymap";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";

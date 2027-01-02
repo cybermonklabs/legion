@@ -431,6 +431,15 @@ stays open or closed as you left it, on every issue, in this browser:
 Under the groups come the facts of the row you focused, its pins, and the three newest events of
 the issue's history. **Show the history** shows the rest.
 
+### Links to GitHub
+
+Dispatch stores a link of an issue as it is typed, with one exception.
+A link to a pull request or an issue of GitHub's can have another form than the address of its page, such as `https://github.com/acme/web/pull/12.diff` or `https://api.github.com/repos/acme/web/pulls/12`.
+Dispatch stores such a link as the address of the page with the typed link behind a `#`, as in `https://github.com/acme/web/pull/12#https://github.com/acme/web/pull/12.diff`, and encodes a space, a `%` and a `#` of the typed link.
+A link that begins with the address of the page, such as one to its `/files` or to a comment, stays as it is typed.
+What asks for the address of the page alone, such as the issue that a pull request belongs to, does not take the longer form for it.
+To remove such a link with `dispatch issue-update --remove-external-link`, give the stored address, which `dispatch read` shows.
+
 ### Changes Dispatch has not confirmed
 
 Every change you make — a status, a priority, an assignee, labels, a pin, an answer to an ask, a
@@ -504,8 +513,8 @@ and the change may be made twice. The corner says so. A change whose answer was 
 refused on its next try before Dispatch has looked for the first one, for example because you may no
 longer see the issue. The first try may have been saved then, so the corner lists the change as
 **Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
-some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
-refusal shown after a lost answer reads that way.
+some changes, such as a pin, Dispatch does not look for the first try at all, so every refusal shown
+after a lost answer reads that way.
 
 The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
 **Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
@@ -786,10 +795,14 @@ Between them, the dates and hours stand 1, 3, 6 or 12 hours apart, 1, 2 or 7 day
 
 A plan can group the issue's tasks into milestones.
 Each milestone is a row on top, with its tasks a step in under it; **Tasks in no milestone** heads the rest.
-Its sign says whether it is done, under way or not started, and its words give its due day and its owner's estimate,
+Its sign says whether it is done, under way, not started or blocked, and its words give its due day and its owner's estimate,
 such as **Due 8 Jan. Expected 6 Jan.**, **Expected 9 Jan, first said 6 Jan.**, or **No estimate.**
 **Late: due 5 Jan.** is red once the due day has passed or when the estimate comes after it, and **Expected 1 Jan, not done.** is red once that day has passed.
 A diamond marks the due day; a filled bar spans its tasks' work so far, an outline runs on to the estimate, and the part after the due day is red.
+A milestone marked done is done. Otherwise the sign shows the status its owner set, if any (`dispatch milestone set --status`).
+With no status, the sign follows its tasks, or, for a milestone with no tasks, its issues: it is done when all of them are closed, and under way once one of them is closed or at work.
+A blocked milestone's words start with **Blocked:** and its owner's reason, in amber; red stays for late.
+Open, it says who set the status and when, and what its tasks show where they say otherwise.
 The first milestone that is under way is open. Press a milestone to open or close it:
 it gives how many of its tasks finished, their hours, the day they point to, what it waits for, who set its estimate and due day, its issues,
 and the questions it waits for, each with whether it is answered; an answered or closed question no longer holds it.
@@ -826,8 +839,10 @@ A task of the issue that needs a task of an issue under it has no expected day u
 #### Time shown
 
 The **Legion's agents** strip on top shows how many of Legion's agents worked at once.
+Where agents outside Legion wrote on the issue or on the issues under it, the strip reads **Agents** and counts them too, in grey.
+Their writes do not show whether they still work, so when no step of Legion runs, the strip gives only the most at once.
 If Dispatch could not read the runs of the issues under it, the strip says **not known**;
-if it read only some of them, or left some tasks or issues out, it says **at least**, such as **at least 3 at once**.
+if it read only some of them or of the writes of agents outside Legion, or left some tasks or issues out, it says **at least**, such as **at least 3 at once**.
 If the issue's work began more than 4 days ago and a step ran in the last 4 days, the timeline opens on those days;
 otherwise it opens on the last 2 weeks by the same rule, or else on all of the issue's time.
 **Time shown** changes how much time it shows.
@@ -836,9 +851,18 @@ When the finish or the due date falls outside that time, its day stands at the e
 On a narrow screen it reads **Changed in the last**, or **Changed** on the narrowest phones, and **Show all** reads **All**.
 On a closed issue, the timeline ends where the issue closed and expects nothing more.
 
-For an issue that Legion does not run, the rows are the plan document's tasks, none of them with steps.
-So there is no **Legion's agents** strip, and the tasks are expected one at a time, starting now.
+For an issue that Legion does not run, the rows are the plan document's tasks, none of them with steps,
+and the tasks are expected one at a time, starting now.
 The issue's pull requests and documents are all in **Not tied to a task**.
+
+Each agent outside Legion that wrote on the issue or its documents has a row after the tasks and the issues under it.
+Its name opens its session. Each bar is a span of its writes: writes less than 2 hours apart make one span.
+Press the row, or press `Enter` or `Space` on it, to see its newest three spans, with a button for the earlier ones.
+Each span gives its number of writes and the issue's documents and pull requests dated within it.
+Dispatch does not record who wrote those, so they are what came out in that span, not what that agent made.
+These rows count in neither the line of counts nor the finish.
+The agents outside Legion that wrote on the issues under it count in the **Agents** strip, but their rows do not draw those writes.
+If Dispatch left older spans out, the line of counts says how many; if it could not read the writes, it says so.
 
 ### What references the issue
 

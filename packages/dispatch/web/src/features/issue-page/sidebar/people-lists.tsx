@@ -1,11 +1,10 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Property } from "@legion/design/compositions";
 import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-
 import { issueCollaboratorsQuery } from "../../../api/queries";
-import type { IssueDetails } from "../../../api/types";
 import { parseIssuePath } from "../../refs/page-routes";
 import { GroupListPages } from "../details-leaves";
 import { IssueCollaboratorList } from "../IssueCollaboratorList";

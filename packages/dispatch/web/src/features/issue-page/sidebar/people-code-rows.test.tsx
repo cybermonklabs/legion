@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ArchitectureSource, IssueDetails } from "@legion/contracts";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { api } from "../../../api/client";
-import type { ArchitectureSource, IssueDetails } from "../../../api/types";
 import { settleFocus } from "../issue-fixtures";
 import { PROPERTY_LABELS } from "../property-labels";
 import { drawnRow, issue, readFailure, renderDetails, stubIssueApi } from "./lists-fixture";
