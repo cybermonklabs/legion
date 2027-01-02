@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-func (s *roleSides) note(role string) roles.Group {
+func (s *roleSides) groupOf(role string) roles.Group {
 	if s == nil || role == "" {
 		return roles.Group{}
 	}
@@ -22,7 +22,7 @@ func (s *roleSides) note(role string) roles.Group {
 	return key.group
 }
 
-func (s *roleSides) place(role string) rolelease.Place { return s.note(role).Place }
+func (s *roleSides) place(role string) rolelease.Place { return s.groupOf(role).Place }
 
 func (s *roleSides) carriedOver(role string, sequence uint64, at time.Time, msgID string) bool {
 	return s.place(role).Done(sequence, at, msgID)

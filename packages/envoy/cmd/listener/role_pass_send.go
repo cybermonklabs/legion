@@ -283,13 +283,13 @@ func (s *roleSend) repeatOfKept(cfg listenerDeliveryHandlerConfig, stored bus.St
 
 func (s *roleSend) behindKept(ctx context.Context) bool {
 	cfg := *s.d.delivery
-	place, mayWait := cfg.sides.olderMayWait(s.role)
+	note, mayWait := cfg.sides.olderMayWait(s.role)
 	if s.vouched == nil && (!mayWait || len(s.unsettled) > 0) {
 		return false
 	}
 	older, err := s.read(ctx, cfg, s.role, s.item)
 	if s.emptied {
-		cfg.sides.noneWaits(s.role, place)
+		cfg.sides.noneWaits(s.role, note)
 	}
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
