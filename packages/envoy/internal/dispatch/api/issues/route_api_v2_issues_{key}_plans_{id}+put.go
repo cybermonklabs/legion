@@ -56,8 +56,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version 0. The first write sets the generation. An unchanged body " +
 			"answers the plan and writes nothing. The write records the plan under the given id. " +
 			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
-			"and archives for removed work. Before Dispatch records the issue's plan task, only the issue's proven daemon can " +
-			"select this form, naming no plan_attempt (403 RUN_REPORT_FORBIDDEN if it names one), and Dispatch refuses any other writer that the route's earlier checks admit with 403 STEP_WRITER. Once it records the plan task, only the " +
+			"and archives for removed work. " +
+			"With tasks_from_document true, a null tasks, source owner, an artifact_id and its version, Dispatch reads the tasks from " +
+			"the plan_task blocks of that version. A plan_role block there gives its role's type and model. A block under another task " +
+			"is a detail of it, and a task that attests others without a role goes to a reviewer. 400 PLAN_INPUT names each task that " +
+			"cannot run. " +
+			"Before Dispatch records the issue's plan task, the issue's proven daemon can select this form. So can, through its own " +
+			"proven session, the issue's current architect while the issue runs or, for an issue without an architect of its own, the " +
+			"nearest architect above it. Either names no plan_attempt (403 RUN_REPORT_FORBIDDEN if it names one), and Dispatch refuses " +
+			"any other writer that the route's earlier checks admit with 403 STEP_WRITER. Once it records the plan task, only the " +
 			"task's current holder can: the holding team's proven daemon, relaying the current plan_attempt and architect_session, " +
 			"or that architect's own proven session in the holding team's project, while the holding team's issue is an active " +
 			"Legion issue with a proven current architect. After the record, a 409 RUN_REPORT_CONFLICT from the plan task's custody " +
