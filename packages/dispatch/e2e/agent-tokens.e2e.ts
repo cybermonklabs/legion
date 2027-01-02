@@ -813,6 +813,14 @@ test("c-c-expiry-notice: at 390 px each token's facts and its start stand whole 
     const row = tokenRow(page, token.name);
     await expect(row.getByText(facts), token.name).toBeVisible();
     await expect(row.getByText(facts)).toContainText(`dsp_${token.prefix}`);
+    const [words, revoke] = await Promise.all([
+      row.getByText(facts).boundingBox(),
+      row.getByRole("button", { exact: true, name: `Revoke ${token.name}` }).boundingBox(),
+    ]);
+    if (words === null || revoke === null) throw new Error(`${token.name} is not drawn`);
+    expect(words.x + words.width, `the facts of ${token.name} run on under Revoke`).toBeGreaterThan(
+      revoke.x + revoke.width / 2
+    );
   }
   await expectExpiry(page, tokens.sixDays, /^in 6 days$/, true);
   await expectExpiry(page, tokens.eightDays, /^in [78] days$/, false);
