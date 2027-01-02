@@ -27,6 +27,7 @@ go_library(
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/routes",
     ],
 )
 
@@ -38,6 +39,7 @@ go_test(
         "call_test.go",
         "document_members_test.go",
         "huma_test.go",
+        "internal_operations_test.go",
         "main_test.go",
         "modules_test.go",
         "openapi_served_test.go",
@@ -49,6 +51,7 @@ go_test(
         "scratch_rig_test.go",
         "scratch_write_test.go",
         "sets_test.go",
+        "shared_keys_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
