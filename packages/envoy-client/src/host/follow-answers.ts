@@ -21,6 +21,7 @@ export interface UnsubscribeAnswer {
 }
 
 export const NO_LONGER_LISTED = "Envoy's list of this session no longer holds it";
+export const LEFT_ELSEWHERE = "it was ended in another process of this session since";
 
 export type FollowTool = "envoy_subscribe" | "envoy_unsubscribe";
 

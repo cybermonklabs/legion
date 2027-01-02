@@ -84,7 +84,7 @@ import {
 } from "./records-native";
 import { type Removals, removalRequest } from "./removals";
 import { inConversation, refusedFor, savedCardOf } from "./saved-card";
-import { relayHadNoTopic, savedFollows } from "./saved-follows";
+import { asksNow, relayHadNoTopic, savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
   changedOnRelay,
@@ -2300,8 +2300,15 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       },
     });
   }
-  const overtaken = changedOnRelay(before, newId);
-  if (overtaken !== undefined) await append({ kind: "native-session", payload: overtaken });
+  const overtakenIn = (current: RecordView): string | undefined =>
+    JSON.stringify(changedOnRelay(current, () => ""));
+  for (let current = before; ; current = await view()) {
+    const payload = changedOnRelay(current, newId);
+    if (payload === undefined) break;
+    const overtaken = overtakenIn(current);
+    const isStillSo = (now: RecordView): boolean => overtakenIn(now) === overtaken;
+    if (await appendWhile(isStillSo, { kind: "native-session", payload })) break;
+  }
   const opened = await view();
   let askedBefore = savedFollows(opened).asked;
   const { native, owed } = opened;
@@ -2342,8 +2349,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     await Promise.allSettled(writes);
   };
   const ownAsks = (names: readonly string[], topics = names): OwnAsks => {
-    const asks = new Map(topics.map((topic) => [topic, setup.removals?.lastAskAt(topic)]));
-    return { names, askedAt: (topic) => asks.get(topic) };
+    return { names, askedAt: asksNow(topics, (topic) => setup.removals?.lastAskAt(topic)) };
   };
   const change: OpenSessionMail["change"] = (wanted, handOn, when) => {
     const asks = ownAsks(
