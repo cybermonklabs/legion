@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -433,6 +434,9 @@ func TestTheDocumentsWithoutRowsAreReadByKind(t *testing.T) {
 	saved := seedPrimaryDocument(t, database, "DEM-1", "The marlinspike lies aft.")
 	storeDocumentWords(t, database, saved, 1)
 	insertDocumentVersion(t, database, saved, 2, "The marlinspike lies forward.")
+	savedLast := seedPrimaryDocument(t, database, "DEM-6", "The marlinspike lies aft.")
+	storeDocumentWords(t, database, savedLast, 1)
+	insertDocumentVersion(t, database, savedLast, 2, "The marlinspike lies forward.")
 	current := seedPrimaryDocument(t, database, "DEM-2", "The sextant lies aft.")
 	storeDocumentWords(t, database, current, 1)
 	first := seedPrimaryDocument(t, database, "DEM-3", "The belaying pin lies aft.")
@@ -440,14 +444,22 @@ func TestTheDocumentsWithoutRowsAreReadByKind(t *testing.T) {
 	takeVersionWordsOut(t, database, wordless)
 	lost := seedPrimaryDocument(t, database, "DEM-5", "The orlop lies below.")
 	asReplica(t, database, `delete from artifact_versions where artifact_id = $1::uuid`, lost)
+	execFixture(t, t.Context(), database, "save the other document long before", `update document_search set created_at = now() - interval '1 hour' where artifact_id = $1::uuid`, saved)
+	savedAt := func(document string) (at time.Time) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select created_at from document_search where artifact_id = $1::uuid`, document).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
 	for _, read := range []struct {
 		name   string
 		first  bool
 		beside []string
 		want   []DocumentWithoutWordRows
 	}{
-		{"saved since", false, nil, []DocumentWithoutWordRows{{saved, 2, false}}},
-		{"never stored", true, nil, []DocumentWithoutWordRows{{first, 1, true}}},
+		{"saved since", false, nil, []DocumentWithoutWordRows{{saved, 2, false, savedAt(saved)}, {savedLast, 2, false, savedAt(savedLast)}}},
+		{"never stored", true, nil, []DocumentWithoutWordRows{{first, 1, true, savedAt(first)}}},
 		{"never stored, beside it", true, []string{first}, nil},
 	} {
 		got, err := database.DocumentsWithoutWordRows(t.Context(), read.first, read.beside...)
@@ -472,7 +484,7 @@ func TestADocumentWithoutRowsIsFoundByTheKeyOfItsVersion(t *testing.T) {
 		insert into artifact_versions (artifact_id, number, markdown, authors, search) select artifact_id, 1, 'The marlinspike.', '[]', 'marlinspik:1' from made`)
 	execFixture(t, ctx, database, "count the rows", `analyze document_search, artifact_versions`)
 	for _, first := range []bool{true, false} {
-		rows, err := database.Pool.Query(ctx, `explain (costs off) `+strings.NewReplacer("$1", strconv.FormatBool(first), "$2", "'{}'", "$3", strconv.Itoa(DocumentsWithoutWordRowsLimit)).Replace(documentsWithoutWordRowsQuery))
+		rows, err := database.Pool.Query(ctx, `explain (costs off) `+strings.NewReplacer("$1", "'{}'", "$2", strconv.Itoa(DocumentsWithoutWordRowsLimit)).Replace(documentsWithoutWordRowsQuery(first)))
 		if err != nil {
 			t.Fatal(err)
 		}

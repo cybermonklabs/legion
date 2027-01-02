@@ -18,6 +18,11 @@ import (
 // beyond that is owed, and time pays it off.
 const DocumentWordsFillLogPerSecond = 10 << 20
 
+// DocumentWordsRest is how old the newest version of a saved document must be before its rows are stored. Each step writes
+// to pages all over the index of document_words, so a document that is saved often costs one step and not one for each
+// save. Until then a search reads the document's words as it does without rows. The first fill waits for no document.
+const DocumentWordsRest = 10 * time.Minute
+
 const (
 	documentWordsReadGap       = time.Second
 	documentWordsFillMostOwed  = 10 * time.Second
@@ -42,6 +47,7 @@ type documentWords struct {
 
 type documentWordsList struct {
 	due    []store.DocumentWithoutWordRows
+	rested time.Time
 	readAt time.Time
 	stale  bool
 	done   bool
@@ -106,8 +112,10 @@ func (w *documentWords) take(ctx context.Context, list *documentWordsList, first
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 	switch {
-	case w.allFailed() || len(list.due) == 0 && !list.stale:
+	case w.allFailed():
 		return document, w.failedUntil, nil
+	case len(list.due) == 0 && !list.stale:
+		return document, earliest(w.failedUntil, list.rested), nil
 	case len(list.due) == 0:
 		return document, list.readAt.Add(documentWordsReadGap), nil
 	}
@@ -127,6 +135,9 @@ func (w *documentWords) startRead(list *documentWordsList) (beside []string, rea
 		w.failed, w.failedUntil = nil, time.Time{}
 		w.saved.stale, w.first.stale = true, true
 	}
+	if !list.rested.IsZero() && !now.Before(list.rested) {
+		list.stale, list.rested = true, time.Time{}
+	}
 	if w.allFailed() || len(list.due) > 0 || !list.stale || now.Before(list.readAt.Add(documentWordsReadGap)) {
 		return nil, false
 	}
@@ -141,12 +152,22 @@ func (w *documentWords) endRead(list *documentWordsList, due []store.DocumentWit
 		list.stale = true
 		return
 	}
-	list.due = due
-	list.stale = list.stale || len(due) == store.DocumentsWithoutWordRowsLimit
-	list.done = len(due) == 0 && len(w.failed) == 0
+	list.due, list.rested = w.afterRest(due)
+	list.stale = list.stale || len(list.due) == store.DocumentsWithoutWordRowsLimit
+	list.done = len(list.due) == 0 && len(w.failed) == 0
 	if w.saved.done && w.first.done {
 		w.retry.Reset()
 	}
+}
+
+func (w *documentWords) afterRest(documents []store.DocumentWithoutWordRows) (due []store.DocumentWithoutWordRows, next time.Time) {
+	now := w.clock.Now()
+	for index, document := range documents {
+		if rested := document.SavedAt.Add(DocumentWordsRest); !document.First && now.Before(rested) {
+			return documents[:index], rested
+		}
+	}
+	return documents, time.Time{}
 }
 
 func (w *documentWords) giveBack(document store.DocumentWithoutWordRows) {

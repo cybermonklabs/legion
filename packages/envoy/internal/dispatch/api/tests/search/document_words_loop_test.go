@@ -43,11 +43,13 @@ func (r versionWordsRun) seedDocuments(t *testing.T, documents int) {
 		insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, 'The marlinspike lies aft.', '[]' from made`, documents)
 }
 
-func (r versionWordsRun) saveAgain(t *testing.T, document string) {
+func (r versionWordsRun) saveAgain(t *testing.T, document string, at time.Time) {
 	t.Helper()
-	apitest.SeedExec(t, r.database, "the next version of a document", `insert into artifact_versions (artifact_id, number, markdown, authors)
-		select artifact_id, number + 1, 'The sextant lies forward.', '[]' from document_search where artifact_id = $1::uuid`, document)
+	apitest.SeedExec(t, r.database, "the next version of a document", `insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+		select artifact_id, number + 1, 'The sextant lies forward.', '[]', $2 from document_search where artifact_id = $1::uuid`, document, at)
 }
+
+func (r versionWordsRun) rested() time.Time { return r.clock.Now().Add(-search.DocumentWordsRest) }
 
 func TestTheVersionWordsBuilderStoresTheRowsOfEveryDocument(t *testing.T) {
 	r := startVersionWords(t, func(r versionWordsRun) { r.seedDocuments(t, store.DocumentsWithoutWordRowsLimit+5) }, search.VersionWordsLoopForTest)
@@ -71,11 +73,53 @@ func TestTheVersionWordsBuilderStoresTheRowsOfEveryDocument(t *testing.T) {
 	r.Release(t)
 	r.clock.Advance(searchkit.SearchItemsWorkerGap)
 
-	r.saveAgain(t, document)
+	r.saveAgain(t, document, r.rested())
 	r.requireCount(t, documentsBehind, 1, "the documents whose rows are of an older version, after a save")
 	r.wake <- struct{}{}
 	apitest.RestAfter(t, r.Run, 4, "the builder's rest after a save")
 	r.requireCount(t, documentsBehind, 0, "the documents whose rows are of an older version, once the builder went on")
+}
+
+// TestASavedDocumentGetsItsRowsOnceItHasRested: the rows of a saved document are stored when it has not been saved for
+// search.DocumentWordsRest, by a builder that nothing else wakes then, and by one that is still at work.
+func TestASavedDocumentGetsItsRowsOnceItHasRested(t *testing.T) {
+	r := runVersionWords(t)
+	var document string
+	if err := r.database.Pool.QueryRow(t.Context(), `select artifact_id::text from document_search where words_version = number limit 1`).Scan(&document); err != nil {
+		t.Fatalf("read a document with its rows: %v", err)
+	}
+	r.saveAgain(t, document, r.clock.Now())
+	r.wake <- struct{}{}
+	if wait := r.next(t, 2, "the builder's wait after a save"); wait != search.DocumentWordsRest {
+		t.Errorf("after a save, the builder looks again after %v, want %v", wait, search.DocumentWordsRest)
+	}
+	r.requireCount(t, documentsBehind, 1, "the documents whose rows are of an older version, right after a save")
+
+	r.Release(t)
+	r.clock.Advance(search.DocumentWordsRest / 2)
+	r.saveAgain(t, document, r.clock.Now())
+	r.wake <- struct{}{}
+	if wait := r.next(t, 3, "the builder's wait after the second save"); wait != search.DocumentWordsRest {
+		t.Errorf("after a second save, the builder looks again after %v, want %v from that save on", wait, search.DocumentWordsRest)
+	}
+	r.requireCount(t, documentsBehind, 1, "the documents whose rows are of an older version, right after a second save")
+
+	r.Release(t)
+	r.clock.Advance(search.DocumentWordsRest)
+	apitest.RestAfter(t, r.Run, 4, "the builder's rest once the document has rested")
+	r.requireCount(t, documentsBehind, 0, "the documents whose rows are of an older version, once the document has rested")
+
+	look, storeOne := search.DocumentWordsForTest(r.database, r.clock)
+	r.saveAgain(t, document, r.clock.Now())
+	look()
+	if more, next := storeOne(t.Context(), true); more || !next.Equal(r.clock.Now().Add(search.DocumentWordsRest)) {
+		t.Errorf("right after a save a builder stores a document: %t, and looks again at %v, want none and %v", more, next, r.clock.Now().Add(search.DocumentWordsRest))
+	}
+	r.clock.Advance(search.DocumentWordsRest)
+	if more, _ := storeOne(t.Context(), true); !more {
+		t.Error("a builder that is still at work stores no document once it has rested, want the one that was saved")
+	}
+	r.requireCount(t, documentsBehind, 0, "the documents whose rows are of an older version, beside a builder at work")
 }
 
 func TestOnlyTheFirstBuilderOfAProcessFillsDocumentWords(t *testing.T) {
@@ -85,7 +129,7 @@ func TestOnlyTheFirstBuilderOfAProcessFillsDocumentWords(t *testing.T) {
 		if stored, err := r.database.StoreDocumentWords(t.Context(), store.DocumentWithoutWordRows{ArtifactID: document, Number: 1}); err != nil || !stored {
 			t.Fatalf("store the words of a document in rows: %t, %v", stored, err)
 		}
-		r.saveAgain(t, document)
+		r.saveAgain(t, document, r.rested())
 	}, func(database *store.Store, wake <-chan struct{}, c clock.Clock, _ bool) duty.WokenLoop {
 		return search.VersionWordsLoopForTest(database, wake, c, false)
 	})
@@ -126,8 +170,8 @@ func TestTwoBuildersShareTheDocumentsOfTheirProcess(t *testing.T) {
 		r.requireCount(t, `select count(*) from document_words w where not exists (select from document_search d where d.words_no = w.no)`, 0, "the rows of no document after "+what)
 	}
 	storeEvery("the first fill")
-	apitest.SeedExec(t, r.database, "the next version of each document", `insert into artifact_versions (artifact_id, number, markdown, authors)
-		select d.artifact_id, d.number + 1, 'The sextant lies forward.', '[]' from document_search d join artifacts a on a.id = d.artifact_id where a.slug like 'rows-%'`)
+	apitest.SeedExec(t, r.database, "the next version of each document", `insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+		select d.artifact_id, d.number + 1, 'The sextant lies forward.', '[]', $1 from document_search d join artifacts a on a.id = d.artifact_id where a.slug like 'rows-%'`, r.rested())
 	r.requireCount(t, documentsBehind, saved, "the documents whose rows are of an older version, after a save of each")
 	apitest.SeedExec(t, r.database, "more documents", `
 		with made as (

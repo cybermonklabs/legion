@@ -28,7 +28,7 @@ const versionWordsWarnEvery = time.Minute
 //
 // A builder that finds no version without words stores the words of one document in document_words
 // (store.StoreDocumentWords), and then looks for versions again. Documents that were saved since their rows were stored
-// come first. The first builder of each process then takes the documents without rows, as long as the server writes less
+// come first, each once it has not been saved for DocumentWordsRest. The first builder of each process then takes the documents without rows, as long as the server writes less
 // write-ahead log than DocumentWordsFillLogPerSecond, and logs when it has rested for ten minutes. Each process reads
 // which documents wait at most once a second for each of the two kinds, because that read goes through document_search.
 //

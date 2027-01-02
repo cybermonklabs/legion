@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,32 +15,41 @@ import (
 )
 
 // DocumentWithoutWordRows names a document whose rows in document_words are not those of its newest version, Number.
-// First is whether it has no rows that count, of any version: then it belongs to the first fill of the table.
+// First is whether it has no rows that count, of any version: then it belongs to the first fill of the table. SavedAt is
+// when its newest version was saved.
 type DocumentWithoutWordRows struct {
 	ArtifactID string
 	Number     int
 	First      bool
+	SavedAt    time.Time
 }
 
 // DocumentsWithoutWordRowsLimit is how many documents one read of DocumentsWithoutWordRows answers at most.
 const DocumentsWithoutWordRowsLimit = 32
 
-var documentsWithoutWordRowsQuery = `
-	select d.artifact_id::text, d.number, d.words_version is null
+func documentsWithoutWordRowsQuery(first bool) string {
+	kind, order := "d.words_version is not null", "order by d.created_at"
+	if first {
+		kind, order = "d.words_version is null", ""
+	}
+	return `
+	select d.artifact_id::text, d.number, d.words_version is null, d.created_at
 	  from document_search d
-	 where d.search is not null and d.words_version is distinct from d.number and (d.words_version is null) = $1
-	   and d.artifact_id <> all($2::uuid[])
+	 where d.search is not null and d.words_version is distinct from d.number and ` + kind + `
+	   and d.artifact_id <> all($1::uuid[])
 	   and (select ` + versions.SearchOf("v") + ` is not null from artifact_versions v where v.artifact_id = d.artifact_id and v.number = d.number)
-	 limit $3`
+	 ` + order + ` limit $2`
+}
 
 // DocumentsWithoutWordRows reads documents whose newest version has its search words and not its rows in document_words,
 // DocumentsWithoutWordRowsLimit at most, and leaves out those of beside. With first it reads the documents of the first
-// fill, and without it those that were saved since. It reads document_search whole where it finds few: each save and each
-// step changes what it looks for, so an index for it would cost every one of these writes more than the read costs. A
-// document whose newest version is gone or has no words by now is left out, because StoreDocumentWords cannot store it,
-// and it would stand before the others in each read.
+// fill, in no order, because an order would sort all of them for each read. Without it it reads those that were saved
+// since, by SavedAt, the oldest first. It reads document_search whole where it finds few: each save and each step changes
+// what it looks for, so an index for it would cost every one of these writes more than the read costs. A document whose
+// newest version is gone or has no words by now is left out, because StoreDocumentWords cannot store it, and it would
+// stand before the others in each read.
 func (s *Store) DocumentsWithoutWordRows(ctx context.Context, first bool, beside ...string) ([]DocumentWithoutWordRows, error) {
-	rows, err := s.Pool.Query(ctx, documentsWithoutWordRowsQuery, first, append([]string{}, beside...), DocumentsWithoutWordRowsLimit)
+	rows, err := s.Pool.Query(ctx, documentsWithoutWordRowsQuery(first), append([]string{}, beside...), DocumentsWithoutWordRowsLimit)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents without their rows in document_words: %w", err)
 	}

@@ -1814,6 +1814,7 @@ No search reads the table yet.
   `document_search.words_version` names the version that the rows were made from.
   They count only while `words_version` is the document's newest version, `number`.
   So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step has made them those of the new version.
+  The step takes a saved document only once it has not been saved for a while (`search.DocumentWordsRest`), because each step writes to pages all over the index.
 
 - A document keeps its number, and the step writes only the rows of the words whose places or weights changed (`StoreDocumentWords`).
   The index is sorted by word and then by number, so a new row takes the room of an old one.
