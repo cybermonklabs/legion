@@ -3,11 +3,13 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"slices"
 	"strings"
 )
@@ -31,6 +33,7 @@ type acceptedMigration struct {
 	path       string
 	fileSHA256 string
 	previous   []string
+	words      []string
 	findings   []string
 	reason     string
 }
@@ -50,6 +53,30 @@ var acceptedMigrations = []acceptedMigration{{
 		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270102031700,
+	path:       daemon + "/internal/store/migrations/20270102031700_decisions_step_gone.up.sql",
+	fileSHA256: "229c91d84b3f9a242fd1b06cefb2fc76faa89edae195dce1583add91ee806cc3",
+	previous:   []string{"4f379cece97a052efffb896fd667cc54f8d84016", "1d79fcb85b0988bfa0a3a69488c5960b57178dd3"},
+	words: []string{"design_gates", "readmitted_approvals", "ready_pending_step", "ready_pending_version",
+		"design-gate-rows", "Step.Valid()", "step.Valid()", "DesignStep) Valid()", "DesignSteps()", "removedDecisionsStep",
+		"DesignGatesPublish{", "record.DesignGatesPublish", "DesignGateDocument"},
+	findings: []string{
+		"SET sha256:734874e4f818e96574a4721231c4f6b954ce39152d573d0ca0432133d6ad539d",
+		"DO sha256:036510d4283251d0b16813ffc30d8034d9a9f02401ba5331dc23015cb1f444fe",
+	},
+	reason: "SET LOCAL bounds each lock wait of the migration's own transaction and ends with it. " +
+		"The DO block writes rows alone, and only those of the design-gate step decisions. " +
+		"It deletes them from design_gates and readmitted_approvals, takes the step out of payload in outbox rows of the kind design_gates_publish, " +
+		"and sets the nullable ready_pending_step and ready_pending_version of issues to null together. " +
+		"A try that meets a lock timeout rolls back to its savepoint and runs the same four statements again. " +
+		"The block runs no DDL and no dynamic SQL, calls built-in functions alone, and sets no setting, search path, default or constraint. " +
+		"The triggers that it fires are legion_tree_fence, which checks nothing outside a fenced transaction, issues_hold_reason_follows_hold, which clears hold_reason where the issue is not held, " +
+		"and selected_claims_dirty, which marks nothing for a change of these two columns. " +
+		"49.0.0 (4f379cec) and 60.0.1 (1d79fcb8) write no row of the step and name the two columns of issues in their migrations alone. " +
+		"Each of their reads passes over a row of the step, but for two that lose nothing with it: " +
+		"StartHandout takes the newest review among an issue's gates, which for a step that no release reviews any more is behind the issue's own last_dispatch_seq, " +
+		"and GatedIssues lists an issue with any gate for a publication that leaves the step out.",
 }}
 
 type recordMatch struct {
@@ -67,7 +94,7 @@ func (r *recordMatch) take(finding string) bool {
 	return true
 }
 
-func recordFor(out io.Writer, path string, sql []byte, previous string) *recordMatch {
+func recordFor(out io.Writer, path string, sql []byte, previous string) (*recordMatch, error) {
 	for i := range acceptedMigrations {
 		record := &acceptedMigrations[i]
 		if record.path != path {
@@ -76,19 +103,139 @@ func recordFor(out io.Writer, path string, sql []byte, previous string) *recordM
 		sum := sha256.Sum256(sql)
 		if got := hex.EncodeToString(sum[:]); got != record.fileSHA256 {
 			fmt.Fprintf(out, "record %d does not accept %s: its SHA-256 at the candidate is %s, the record's is %s\n", record.version, path, got, record.fileSHA256)
-			return nil
+			return nil, nil
 		}
-		if !slices.Contains(record.previous, previous) {
-			fmt.Fprintf(out, "record %d does not accept %s against previous commit %s: its audit read only %s\n", record.version, path, previous, strings.Join(record.previous, " and "))
-			return nil
+		if holds, err := record.holdsFor(out, string(sql), previous); err != nil || !holds {
+			return nil, err
 		}
 		open := map[string]bool{}
 		for _, finding := range record.findings {
 			open[finding] = true
 		}
-		return &recordMatch{acceptedMigration: record, open: open}
+		return &recordMatch{acceptedMigration: record, open: open}, nil
 	}
-	return nil
+	return nil, nil
+}
+
+func (r *acceptedMigration) holdsFor(out io.Writer, sql, previous string) (bool, error) {
+	audited, err := r.auditedUpTo(previous)
+	if err != nil {
+		return false, err
+	}
+	if audited == "" {
+		fmt.Fprintf(out, "record %d does not accept %s against previous commit %s: its audit read only %s\n", r.version, r.path, previous, strings.Join(r.previous, " and "))
+		return false, nil
+	}
+	if len(r.words) == 0 {
+		return true, nil
+	}
+	read, err := r.linesWithWords(audited)
+	if err != nil {
+		return false, err
+	}
+	if unknown := r.unknownWords(sql, read); len(unknown) > 0 {
+		fmt.Fprintf(out, "record %d does not accept %s: neither the migration nor the audited release %s holds its words %q\n", r.version, r.path, audited, unknown)
+		return false, nil
+	}
+	if audited == previous {
+		return true, nil
+	}
+	later, err := r.linesWithWords(previous)
+	if err != nil {
+		return false, err
+	}
+	gone, added := linesBeyond(read, later), linesBeyond(later, read)
+	if len(gone)+len(added) == 0 {
+		fmt.Fprintf(out, "record %d holds for %s against %s, a release after the audited %s: the %d lines that hold one of its words are the same in both\n", r.version, r.path, previous, audited, len(read))
+		return true, nil
+	}
+	fmt.Fprintf(out, "record %d does not accept %s against %s, a release after the audited %s: lines that hold one of its words differ, so audit the later release\n", r.version, r.path, previous, audited)
+	for _, line := range gone {
+		fmt.Fprintf(out, "only in the audited release: %s: %s\n", line.path, line.text)
+	}
+	for _, line := range added {
+		fmt.Fprintf(out, "only in the later release: %s: %s\n", line.path, line.text)
+	}
+	return false, nil
+}
+
+func (r *acceptedMigration) auditedUpTo(previous string) (string, error) {
+	if slices.Contains(r.previous, previous) {
+		return previous, nil
+	}
+	if len(r.words) == 0 {
+		return "", nil
+	}
+	newest := ""
+	for _, audited := range r.previous {
+		if before, err := isAncestor(audited, previous); err != nil {
+			return "", err
+		} else if !before {
+			continue
+		}
+		if newest != "" {
+			if older, err := isAncestor(audited, newest); err != nil {
+				return "", err
+			} else if older {
+				continue
+			}
+		}
+		newest = audited
+	}
+	return newest, nil
+}
+
+func isAncestor(ancestor, descendant string) (bool, error) {
+	_, err := git("merge-base", "--is-ancestor", ancestor, descendant)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+type sourceLine struct{ path, text string }
+
+func (r *acceptedMigration) linesWithWords(ref string) ([]sourceLine, error) {
+	sources, err := daemonSources(ref, ".go", ".sql")
+	if err != nil {
+		return nil, fmt.Errorf("read the daemon's source at %s: %w", ref, err)
+	}
+	var lines []sourceLine
+	for path, source := range sources {
+		if strings.Contains(path, "/testdata/") {
+			continue
+		}
+		for text := range strings.SplitSeq(source, "\n") {
+			if slices.ContainsFunc(r.words, func(word string) bool { return strings.Contains(text, word) }) {
+				lines = append(lines, sourceLine{path, text})
+			}
+		}
+	}
+	slices.SortFunc(lines, func(a, b sourceLine) int {
+		return cmp.Or(strings.Compare(a.path, b.path), strings.Compare(a.text, b.text))
+	})
+	return lines, nil
+}
+
+func (r *acceptedMigration) unknownWords(sql string, read []sourceLine) []string {
+	return slices.DeleteFunc(slices.Clone(r.words), func(word string) bool {
+		return strings.Contains(sql, word) || slices.ContainsFunc(read, func(line sourceLine) bool { return strings.Contains(line.text, word) })
+	})
+}
+
+func linesBeyond(lines, others []sourceLine) []sourceLine {
+	left := map[sourceLine]int{}
+	for _, line := range others {
+		left[line]++
+	}
+	var beyond []sourceLine
+	for _, line := range lines {
+		if left[line]--; left[line] < 0 {
+			beyond = append(beyond, line)
+		}
+	}
+	return beyond
 }
 
 func (m migration) refuse(out io.Writer, finding string, err error) error {

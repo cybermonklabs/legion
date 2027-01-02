@@ -471,6 +471,16 @@
       "effect": "adds"
     },
     {
+      "name": "decisions_step_gone",
+      "sha256": "75d36233607d763cd3f602be61aca8223bfdb14fa0644dad827767b730ffd99b",
+      "effect": [
+        "design_gates.decisions",
+        "readmitted_approvals.decisions",
+        "outbox.design_gates-decisions",
+        "issues.ready_pending-decisions"
+      ]
+    },
+    {
       "name": "task_launch_settled",
       "sha256": "2d71033eb8e2740d56a77dd9a75aa56429f0365bb01505c4cf7eac4b5444802b",
       "effect": "adds"
@@ -2213,6 +2223,56 @@
       "reason": "After a boot of another release the daemon clears its copies of a document's digests. For each gate of a tree in the workflow it queues a read that fills them again from Dispatch, and nobody waits for a gate of another tree. The approved version stays.",
       "verdict": "kept elsewhere",
       "basis": "rows"
+    },
+    {
+      "id": "design_gates.decisions",
+      "table": "design_gates",
+      "difference": "deleted",
+      "before": "old->>'step' = 'decisions'",
+      "migration": "decisions_step_gone",
+      "reason": "A document's gate for the step decisions, which no deployment gates any more. Dispatch keeps the document and each review of it.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "legion 1c4937ab, packages/daemon/internal/record/store_design_gates.go: GatesOf, Gates and gatesWhere pass over a row whose step is not criteria or spec."
+    },
+    {
+      "id": "readmitted_approvals.decisions",
+      "table": "readmitted_approvals",
+      "difference": "deleted",
+      "before": "old->>'step' = 'decisions'",
+      "migration": "decisions_step_gone",
+      "reason": "The approval of a document of the step decisions, kept to name it to a new architect. Dispatch keeps that review.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "legion 1c4937ab, packages/daemon/internal/record/store_kept_decisions.go: UnclaimedKept names no approval of a step that is not criteria or spec."
+    },
+    {
+      "id": "outbox.design_gates-decisions",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": ["payload.gates"],
+      "match": {
+        "kind": "design_gates_publish"
+      },
+      "before": "old#>'{payload,gates}' @> '[{\"step\": \"decisions\"}]'",
+      "after": "new#>'{payload,gates}' = (select coalesce(jsonb_agg(e.gate order by e.position), '[]') from jsonb_array_elements(old#>'{payload,gates}') with ordinality as e (gate, position) where e.gate->>'step' is distinct from 'decisions')",
+      "migration": "decisions_step_gone",
+      "reason": "The queued publication of an issue's design gates keeps each other gate and loses the one of the step decisions, which Dispatch drops when it takes it.",
+      "verdict": "no longer needed",
+      "basis": "rows"
+    },
+    {
+      "id": "issues.ready_pending-decisions",
+      "table": "issues",
+      "difference": "changed",
+      "columns": ["ready_pending_step", "ready_pending_version"],
+      "before": "old->>'ready_pending_step' = 'decisions'",
+      "after": "new->'ready_pending_step' = 'null' and new->'ready_pending_version' = 'null'",
+      "migration": "decisions_step_gone",
+      "reason": "The approval of the step decisions that a merge once waited on. No daemon of today waits on one there.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "legion 1c4937ab, packages/daemon/internal/store/migrations/20261029120700_merging_closes_the_issue.up.sql:26: the daemon neither reads nor writes ready_pending_version, and no code outside the migrations names either column."
     },
     {
       "id": "outbox.start-owed",

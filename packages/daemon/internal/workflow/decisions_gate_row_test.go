@@ -6,106 +6,105 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestADecisionsGateRowIsIgnored(t *testing.T) {
+// A store that an earlier release left with rows of the decisions step beside a gate of the spec. Once it is migrated,
+// the tree is gated by the steps the deployment gates, and each publication to Dispatch names those alone: Dispatch
+// refuses a whole list for one step it does not know.
+func TestATreeWithRowsOfTheDecisionsStepPublishesItsOtherGatesOnceMigrated(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepsEngine(twoSteps(), nil)
 	apply := applyFacts(t, pool, engine)
 	seedGatedTree(t, pool)
-	if _, err := pool.Exec(t.Context(), `insert into design_gates (issue, step, artifact_id, latest_version)
-		values ($1, 'decisions', 'artifact-decisions', 2)`, gatedRoot); err != nil {
-		t.Fatalf("seed the decisions row of %s: %v", gatedRoot, err)
-	}
-	if _, err := pool.Exec(t.Context(), `update issues set ready_pending_version = 2, ready_pending_step = 'decisions'
-		where key = $1`, gatedRoot); err != nil {
-		t.Fatalf("seed the pending step of %s: %v", gatedRoot, err)
-	}
-	if _, err := pool.Exec(t.Context(), `insert into readmitted_approvals (issue, step, approved_version, latest_version)
-		values ($1, 'decisions', 1, 2)`, gatedRoot); err != nil {
-		t.Fatalf("seed the approval kept of the decisions step of %s: %v", gatedRoot, err)
-	}
 	bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
+	back, err := migrations.WayBack(20270102031700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), back); err != nil {
+		t.Fatalf("put the store back before the migration: %v", err)
+	}
+	for _, seed := range []string{
+		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version) values ($1, 'decisions', 'artifact-decisions', 2, 1)`,
+		`insert into readmitted_approvals (issue, step, approved_version, latest_version) values ($1, 'decisions', 1, 2)`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('design_gates_publish', $1, jsonb_build_object(
+			'issue', $1::text, 'gates', '[{"step":"decisions","artifactId":"artifact-decisions"},{"step":"spec","artifactId":"` + gateDoc + `","holds":true}]'::jsonb), 0, now(), '')`,
+	} {
+		if _, err := pool.Exec(t.Context(), seed, gatedRoot); err != nil {
+			t.Fatalf("seed the rows of an earlier release for %s: %v", gatedRoot, err)
+		}
+	}
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := testpg.ForProject(pool).(*store.Pool).PG().Migrate(t.Context(), all); err != nil || applied != 1 {
+		t.Fatalf("migrate the store: applied %d, %v; want the one migration", applied, err)
+	}
 
-	reviewer := dispatch.Actor{Kind: "user", ID: "alice"}
+	queued := publishedGates(t, pool)
+	if want := [][]record.DesignGateDocument{{{Step: record.DesignStepSpec, ArtifactID: gateDoc, Holds: new(true)}}}; !reflect.DeepEqual(queued, want) {
+		t.Fatalf("the queued publication holds %+v, want the spec's gate alone %+v", queued, want)
+	}
+
 	apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2,
-		ApprovedVersion: 2, ReviewedBy: reviewer})
+		ApprovedVersion: 2, ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}})
 	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
 		t.Fatalf("the root = %s with the spec step closed, want it admitted", got)
 	}
 	apply("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
-
 	gates := gatesOf(t, pool, gatedRoot)
-	if len(gates) != 2 {
-		t.Fatalf("the gates read = %#v, want the criteria and spec rows alone", gates)
-	}
-	for _, step := range twoSteps() {
-		if gate := gates[step]; gate.ApprovedVersion == nil || *gate.ApprovedVersion != gate.LatestVersion {
-			t.Fatalf("the %s step = %#v, want it open", step, gate)
-		}
+	if len(gates) != 2 || !record.GateOpen(gates[record.DesignStepCriteria]) || !record.GateOpen(gates[record.DesignStepSpec]) {
+		t.Fatalf("the gates read = %#v, want the criteria and spec gates alone, both open", gates)
 	}
 	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
-		t.Fatalf("the root = %s with both remaining steps approved, want planning: the decisions row holds nothing", got)
+		t.Fatalf("the root = %s with both steps approved, want planning", got)
 	}
-
-	var payload []byte
-	if err := pool.QueryRow(t.Context(), `select payload from outbox where kind = 'design_gates_publish' and issue = $1`,
-		gatedRoot).Scan(&payload); err != nil {
-		t.Fatalf("read the design-gates publication of %s: %v", gatedRoot, err)
-	}
-	var published record.DesignGatesPublish
-	if err := json.Unmarshal(payload, &published); err != nil {
-		t.Fatalf("decode the design-gates publication of %s: %v", gatedRoot, err)
-	}
+	published := publishedGates(t, pool)
 	want := []record.DesignGateDocument{{Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Holds: new(true)},
 		{Step: record.DesignStepSpec, ArtifactID: gateDoc, Holds: new(true)}}
-	if !reflect.DeepEqual(published.Gates, want) {
-		wanted, err := json.Marshal(want)
-		if err != nil {
-			t.Fatalf("encode the wanted set: %v", err)
-		}
-		t.Fatalf("the published payload = %s, want the gates %s: the decisions row is left out, and both rows hold the tree",
-			payload, wanted)
+	if got := published[len(published)-1]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the newest publication holds %+v, want %+v", got, want)
 	}
 
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		task, kept, err := engine.ParkedDecisionTask(t.Context(), tx, recordedRoot(t, pool))
 		if err == nil && (task != "" || kept != nil) {
-			t.Errorf("the start task = %q naming %#v, want nothing: the kept approval is of the decisions step", task, kept)
+			t.Errorf("the start task = %q naming %#v, want nothing: the one approval kept was of the decisions step", task, kept)
 		}
 		return err
 	})
+}
 
-	var decisionsRows int
-	if err := pool.QueryRow(t.Context(), `select count(*) from design_gates where issue = $1 and step = 'decisions'
-		and artifact_id = 'artifact-decisions' and latest_version = 2 and approved_version is null`, gatedRoot).Scan(&decisionsRows); err != nil {
-		t.Fatalf("count the decisions rows of %s: %v", gatedRoot, err)
+func publishedGates(t *testing.T, pool *pgxpool.Pool) [][]record.DesignGateDocument {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = 'design_gates_publish' and issue = $1 order by id`, gatedRoot)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if decisionsRows != 1 {
-		t.Fatalf("%s holds %d decisions rows as seeded, want the one: nothing of this release deletes or writes it", gatedRoot, decisionsRows)
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
+	if err != nil || len(payloads) == 0 {
+		t.Fatalf("read the publications of %s: %d, %v; want at least one", gatedRoot, len(payloads), err)
 	}
-	var pendingStep string
-	var pendingVersion int
-	if err := pool.QueryRow(t.Context(), `select ready_pending_step, ready_pending_version from issues where key = $1`,
-		gatedRoot).Scan(&pendingStep, &pendingVersion); err != nil {
-		t.Fatalf("read the pending step of %s: %v", gatedRoot, err)
+	var published [][]record.DesignGateDocument
+	for _, payload := range payloads {
+		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindDesignGatesPublish, Issue: gatedRoot, Payload: payload})
+		if err != nil {
+			t.Fatalf("decode the publication %s: %v", payload, err)
+		}
+		published = append(published, decoded.(record.DesignGatesPublish).Gates)
 	}
-	if pendingStep != "decisions" || pendingVersion != 2 {
-		t.Fatalf("the pending step of %s = %q at version %d, want 'decisions' at 2 as seeded", gatedRoot, pendingStep, pendingVersion)
-	}
-	var keptStep string
-	if err := pool.QueryRow(t.Context(), `select step from readmitted_approvals where issue = $1`, gatedRoot).Scan(&keptStep); err != nil {
-		t.Fatalf("read the approval kept for %s: %v", gatedRoot, err)
-	}
-	if keptStep != "decisions" {
-		t.Fatalf("the approval kept for %s is of step %q, want 'decisions' as seeded", gatedRoot, keptStep)
-	}
+	return published
 }

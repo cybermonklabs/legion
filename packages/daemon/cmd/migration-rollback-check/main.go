@@ -146,7 +146,11 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 			}
 		}
 		part.path = filename
-		part.record = recordFor(&accepted, filename, sql, previous)
+		record, recordErr := recordFor(&accepted, filename, sql, previous)
+		if recordErr != nil {
+			return recordErr
+		}
+		part.record = record
 		if err != nil {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
@@ -247,7 +251,7 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 	var problems []error
 	var reads map[column]string
 	if scan {
-		sources, err := daemonSources(previous)
+		sources, err := daemonSources(previous, ".go")
 		if err != nil {
 			err = fmt.Errorf("read previous daemon source at %s: %w", previous, err)
 		} else {
@@ -274,7 +278,7 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 	return errors.Join(problems...)
 }
 
-func daemonSources(ref string) (map[string]string, error) {
+func daemonSources(ref string, suffixes ...string) (map[string]string, error) {
 	archive, err := git("archive", "--format=tar", ref, daemon)
 	if err != nil {
 		return nil, err
@@ -289,7 +293,7 @@ func daemonSources(ref string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") {
+		if file.Typeflag != tar.TypeReg || !slices.Contains(suffixes, path.Ext(file.Name)) || strings.HasSuffix(file.Name, "_test.go") {
 			continue
 		}
 		content, err := io.ReadAll(reader)

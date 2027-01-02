@@ -67,7 +67,6 @@
 ["TestADecisionIsAskedOnlyOfTheGateOfItsOwnStep"]	300
 ["TestADecisionOnlyCarryFromOpenToOpenSendsNothing"]	300
 ["TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged"]	300
-["TestADecisionsGateRowIsIgnored"]	300
 ["TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork"]	300
 ["TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith"]	300
 ["TestADoneChildSetDoneAgainKeepsItsChecks"]	300

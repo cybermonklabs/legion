@@ -9,9 +9,8 @@ package api
 // `gatedSteps[].step` of `GET /legion/v1/state` and each entry of `designGateSteps` on
 // `POST /legion/v1/controller/secret` is one of the same two. The plugin narrows with it:
 // `legionDesignStep` (`packages/contracts/src/legion-api.ts`) takes the two names of
-// `DESIGN_GATE_STEPS`, and `register_gate` offers no other step. The `design_gates` rows and the
-// kept approvals an earlier release wrote of the step stay in the store, which no reader of this
-// release is handed (record.Postgres.GatesOf), so no state of this daemon names the step.
+// `DESIGN_GATE_STEPS`, and `register_gate` offers no other step. The daemon's store holds no
+// `design_gates` row and no kept approval of the step, so no state of this daemon names it.
 //
 // The entry adds no row to a table: it takes a value out of what the daemon sends and adds none,
 // so a plugin of an older contract reads this daemon's state as before, since it parses the three

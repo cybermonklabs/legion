@@ -1050,40 +1050,6 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 	}
 }
 
-func TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		payload string
-		want    []DesignGateDocument
-	}{
-		{
-			name: "beside the remaining steps",
-			payload: `{"issue":"LEGION-208","gates":[{"step":"decisions","artifactId":"artifact-decisions"},` +
-				`{"step":"criteria","artifactId":"artifact-criteria"},{"step":"spec","artifactId":"artifact-208"}]}`,
-			want: []DesignGateDocument{{Step: DesignStepCriteria, ArtifactID: "artifact-criteria"}, {Step: DesignStepSpec, ArtifactID: "artifact-208"}},
-		},
-		{
-			name:    "alone",
-			payload: `{"issue":"LEGION-208","gates":[{"step":"decisions","artifactId":"artifact-decisions"}]}`,
-			want:    []DesignGateDocument{},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			row := OutboxRow{ID: 62, Kind: OutboxKindDesignGatesPublish, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
-			got, err := DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("DecodeOutboxPayload: %v, want the row decoded with the decisions step left out", err)
-			}
-			publish, ok := got.(DesignGatesPublish)
-			if !ok || publish.Issue != "LEGION-208" || len(publish.Gates) != len(tc.want) ||
-				(len(tc.want) > 0 && !reflect.DeepEqual(publish.Gates, tc.want)) {
-				t.Fatalf("decoded %#v, want the publish of LEGION-208 carrying %#v", got, tc.want)
-			}
-		})
-	}
-}
-
 const checkLookRefusal = "a supervise check look names a start of the implementer or the tester with no phase"
 
 const lookIDRefusal = "names a look id; only the start of a look names one"

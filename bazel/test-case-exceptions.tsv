@@ -5235,7 +5235,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestABackfilledHandoffRaisedWithinAMillisecondStaysListed"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestABackfilledHandoffStaysListedPastAnotherTasksEarlierCompletion"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestABareProjectRowStaysInItsProjectsScope"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestABasisOpeningTakesTheRegistrationsMomentInTheLine"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestACarriedCatchUpIsPublishedWithCarriedTrue"]	300	-
@@ -5335,7 +5334,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAPullRequestOfTheSetHoldsTheClose"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAReadingThatCarriesNoValueIsRefused"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAReadmissionAfterANextChangeTakesNoNameTheGenerationsBeforeTheChangeGave"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered"]	300	-
@@ -8035,7 +8033,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestADecisionIsAskedOnlyOfTheGateOfItsOwnStep"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestADecisionIsAskedOnlyOfTheGateOfItsOwnStep"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestADecisionOnlyCarryFromOpenToOpenSendsNothing"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestADecisionOnlyCarryFromOpenToOpenSendsNothing"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_7","go",["TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestADecisionsGateRowIsIgnored"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestADecisionsGateRowIsIgnored"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_6","go",["TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestADoneChildSetDoneAgainKeepsItsChecks"]	300	-

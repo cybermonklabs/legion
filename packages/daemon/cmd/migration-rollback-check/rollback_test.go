@@ -2908,6 +2908,168 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 	}
 }
 
+var decisionsReader = map[string]string{
+	daemon + "/record/gates.go": "package record\n\n" +
+		"const gatesOf = `select step from design_gates where issue = $1`\n\n" +
+		"func readable(step DesignStep) bool {\n" +
+		"\t// kept for one release: design-gate-rows\n" +
+		"\treturn step.Valid()\n" +
+		"}\n\n" +
+		"func (step DesignStep) Valid() bool { return step == \"criteria\" || step == \"spec\" }\n",
+	daemon + "/record/kept.go": "package record\n\n" +
+		"const keptFor = `select step from readmitted_approvals where issue = $1`\n\n" +
+		"func named(approval KeptApproval) bool {\n" +
+		"\t// kept for one release: design-gate-rows\n" +
+		"\treturn approval.Step.Valid()\n" +
+		"}\n",
+	daemon + "/store/migrations/20261014090000_design_gates.up.sql": "create table design_gates (issue text, step text);\n" +
+		"create table readmitted_approvals (issue text, step text);\n",
+	daemon + "/record/gates_test.go":                 "package record\n\nconst seed = `insert into design_gates values ($1, 'decisions')`\n",
+	daemon + "/check/testdata/old-store.sql":         "create table design_gates (issue text);\n",
+	"packages/envoy/internal/dispatch/store/gate.go": "package store\n\nconst gates = `select step from design_gates`\n",
+}
+
+const decisionsGoneSQL = "delete from design_gates where step = 'decisions';\n" +
+	"delete from readmitted_approvals where step = 'decisions';\n"
+
+var decisionsWords = []string{"design_gates", "readmitted_approvals", "design-gate-rows", "Step.Valid()", "step.Valid()", "DesignStep) Valid()"}
+
+func decisionsRecord(words []string, previous ...string) acceptedMigration {
+	return acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(decisionsGoneSQL), previous: previous, words: words,
+		findings: []string{"DELETE sha256:" + fileSum("delete from design_gates where step = 'decisions';"),
+			"DELETE sha256:" + fileSum("delete from readmitted_approvals where step = 'decisions';")},
+		reason: "the audit of the step's rows"}
+}
+
+func edited(t *testing.T, name, old, replacement string) map[string]string {
+	t.Helper()
+	before := decisionsReader[name]
+	after := strings.Replace(before, old, replacement, 1)
+	if after == before {
+		t.Fatalf("%s does not hold %q", name, old)
+	}
+	return map[string]string{name: after}
+}
+
+// TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame runs check for a migration that deletes the rows of the
+// step decisions against a release after the audited one, which still has the checks that pass over such a row or has
+// lost them.
+func TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame(t *testing.T) {
+	const gates, kept = daemon + "/record/gates.go", daemon + "/record/kept.go"
+	const comment = "\t// kept for one release: design-gate-rows\n"
+	for _, tc := range []struct {
+		name    string
+		later   map[string]string
+		refused []string
+	}{
+		{"the same tree", nil, nil},
+		{"other lines of the same file, above and below", edited(t, gates, "package record\n", "package record\n\n// The gates of an issue.\n\nconst limit = 3\n"), nil},
+		{"a test that stores a row of the step", map[string]string{daemon + "/record/more_test.go": "package record\n\nconst more = `delete from design_gates`\n"}, nil},
+		{"a file of testdata", map[string]string{daemon + "/check/testdata/old-store.sql": "create table design_gates (issue text, step text);\n"}, nil},
+		{"another package of the repository", map[string]string{"packages/envoy/internal/dispatch/store/gate.go": "package store\n"}, nil},
+		{"a new read of the table in Go", map[string]string{daemon + "/api/gates.go": "package api\n\nconst all = `select step from design_gates`\n"},
+			[]string{"only in the later release: " + daemon + "/api/gates.go: const all = `select step from design_gates`"}},
+		{"a new migration that names the table", map[string]string{daemon + "/store/migrations/20270102000000_x.up.sql": "update readmitted_approvals set step = 'spec';\n"},
+			[]string{"only in the later release: " + daemon + "/store/migrations/20270102000000_x.up.sql: update readmitted_approvals set step = 'spec';"}},
+		{"a second copy of a line in its file", edited(t, kept, comment, comment+comment),
+			[]string{"only in the later release: " + kept + ": " + comment[:len(comment)-1]}},
+		{"a changed comment", edited(t, kept, "design-gate-rows", "design-gate-rows, for now"), []string{
+			"only in the audited release: " + kept + ": " + comment[:len(comment)-1],
+			"only in the later release: " + kept + ": " + comment[:len(comment)-1] + ", for now"}},
+		{"no filters", map[string]string{
+			gates: strings.Replace(strings.Replace(decisionsReader[gates], comment, "", 1), "return step.Valid()", "return true", 1),
+			kept:  strings.Replace(strings.Replace(decisionsReader[kept], comment, "", 1), "return approval.Step.Valid()", "return true", 1),
+		}, []string{
+			"only in the audited release: " + gates + ": " + comment[:len(comment)-1],
+			"only in the audited release: " + gates + ": \treturn step.Valid()",
+			"only in the audited release: " + kept + ": " + comment[:len(comment)-1],
+			"only in the audited release: " + kept + ": \treturn approval.Step.Valid()"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, decisionsReader, tc.later, map[string]string{recordedProbe: decisionsGoneSQL})
+			audited, later := commitAt(t, "HEAD~2"), commitAt(t, "HEAD~1")
+			useRecords(t, decisionsRecord(decisionsWords, audited))
+			var out strings.Builder
+			err := check(&out, later, "HEAD", runStandalone)
+			if len(tc.refused) == 0 {
+				want := "record 20990101000000 holds for " + recordedProbe + " against " + later + ", a release after the audited " + audited +
+					": the 9 lines that hold one of its words are the same in both\n"
+				if err != nil || !strings.Contains(out.String(), want) || strings.Count(out.String(), "accepted by record: the audit of the step's rows") != 2 {
+					t.Errorf("check = %v with output %q, want both statements accepted and %q", err, out.String(), want)
+				}
+				return
+			}
+			if err == nil || strings.Contains(out.String(), "accepted by record") {
+				t.Errorf("check = %v with output %q, want both statements refused", err, out.String())
+			}
+			var differ []string
+			for line := range strings.Lines(out.String()) {
+				if strings.HasPrefix(line, "only in the ") {
+					differ = append(differ, strings.TrimSuffix(line, "\n"))
+				}
+			}
+			if !slices.Equal(differ, tc.refused) {
+				t.Errorf("output = %q, want it to print the lines %q", out.String(), tc.refused)
+			}
+		})
+	}
+}
+
+// TestARecordComparesALaterReleaseWithTheNewestThatItsAuditRead gives a record two audited releases, listed in either
+// order. The second changed a line with one of the words and was audited with the change, so the release after it has
+// the lines of the audit.
+func TestARecordComparesALaterReleaseWithTheNewestThatItsAuditRead(t *testing.T) {
+	changed := edited(t, daemon+"/record/gates.go", "return step.Valid()", "return step != \"\" && step.Valid()")
+	gitRepository(t, decisionsReader, changed, map[string]string{daemon + "/record/other.go": "package record\n"}, map[string]string{recordedProbe: decisionsGoneSQL})
+	first, second := commitAt(t, "HEAD~3"), commitAt(t, "HEAD~2")
+	for _, previous := range [][]string{{first, second}, {second, first}} {
+		useRecords(t, decisionsRecord(decisionsWords, previous...))
+		if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
+			t.Errorf("check with the audited releases %q = %v, want the lines of %s compared and accepted", previous, err, second)
+		}
+	}
+}
+
+// TestARecordAppliesToNoReleaseThatItsAuditDoesNotReach: a record without words applies against the releases that it
+// names alone, and words do not reach a release before the audit.
+func TestARecordAppliesToNoReleaseThatItsAuditDoesNotReach(t *testing.T) {
+	gitRepository(t, decisionsReader, nil, nil, map[string]string{recordedProbe: decisionsGoneSQL})
+	audited := commitAt(t, "HEAD~2")
+	for _, tc := range []struct {
+		name, previous string
+		words          []string
+	}{
+		{"a later release, and no words", "HEAD~1", nil},
+		{"a release before the audit", "HEAD~3", decisionsWords},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useRecords(t, decisionsRecord(tc.words, audited))
+			var out strings.Builder
+			err := check(&out, tc.previous, "HEAD", runStandalone)
+			want := "record 20990101000000 does not accept " + recordedProbe + " against previous commit " + commitAt(t, tc.previous) + ": its audit read only " + audited
+			if err == nil || !strings.Contains(out.String(), want) {
+				t.Errorf("check = %v with output %q, want a refusal that says %q", err, out.String(), want)
+			}
+		})
+	}
+}
+
+// TestARecordWithAWordThatNothingHoldsIsRefused: a word that stands neither in the migration nor in the audited release
+// is a typing error, and it refuses the record against the audited release too, before a later one meets it.
+func TestARecordWithAWordThatNothingHoldsIsRefused(t *testing.T) {
+	gitRepository(t, decisionsReader, nil, map[string]string{recordedProbe: decisionsGoneSQL})
+	audited := commitAt(t, "HEAD~2")
+	useRecords(t, decisionsRecord(append(slices.Clone(decisionsWords), "where step = 'decisions'", "design_gate_rows", "old-store"), audited))
+	for _, previous := range []string{"HEAD~2", "HEAD~1"} {
+		var out strings.Builder
+		err := check(&out, previous, "HEAD", runStandalone)
+		want := "record 20990101000000 does not accept " + recordedProbe + `: neither the migration nor the audited release ` + audited + ` holds its words ["design_gate_rows" "old-store"]`
+		if err == nil || !strings.Contains(out.String(), want) {
+			t.Errorf("check against %s = %v with output %q, want a refusal that says %q", previous, err, out.String(), want)
+		}
+	}
+}
+
 // TestEachShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
 // names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
 // hold no record, so the test also compares the probe's record with the probe's migration, which it
@@ -2982,8 +3144,9 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 }
 
 // TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that adds
-// a record's migration, with that record alone and a previous commit whose daemon reads claims. For a
-// compiled-in record the migration is the one this commit embeds; for the probe's record it is probeSQL.
+// a record's migration, with that record alone and a previous commit whose daemon reads claims and holds
+// each of the record's words. For a compiled-in record the migration is the one this commit embeds; for
+// the probe's record it is probeSQL.
 // The record accepts each finding it lists, each on a line of its own, and the check goes on to the
 // replay. The test runs for each compiled-in record and for the probe's record, whose two findings are
 // the probe's trigger and foreign key, so it still runs a record while accepted.go holds none.
@@ -3001,7 +3164,11 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 		if record.path != path {
 			t.Fatalf("record %d names %s, want %s, its file in %s", record.version, record.path, path, from)
 		}
-		gitRepository(t, claimsReader, map[string]string{path: list[i].SQL})
+		audited := maps.Clone(claimsReader)
+		if len(record.words) > 0 {
+			audited[daemon+"/store/words.go"] = "package store\n\n// " + strings.Join(record.words, "\n// ") + "\n"
+		}
+		gitRepository(t, audited, map[string]string{path: list[i].SQL})
 		record.previous = []string{commitAt(t, "HEAD~1")}
 		useRecords(t, record)
 		t.Setenv("LEGION_TEST_PG_DSN", "")
