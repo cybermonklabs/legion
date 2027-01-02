@@ -176,6 +176,8 @@ const serviceCases = new Set([
   "controller-feed",
   "claimed-role-kept",
   "claimed-role-moved",
+  "handed-over",
+  "handed-over-kept",
 ]);
 const nativeCases = new Set([
   "native-running",
@@ -183,6 +185,8 @@ const nativeCases = new Set([
   "native-private",
   "native-role",
   "native-claimed-role",
+  "native-handed-over",
+  "native-handed-over-kept",
 ]);
 /** The stand-ins' one NATS connection, as a plugin mints one string per connection of its own. */
 const epoch = `dintents-${process.pid}`;
@@ -1954,6 +1958,74 @@ await runCase("native-claimed-role", async () => {
   const from = await lastStored();
   return (await claimedAtTheService("native-claimed-role")) ?? aroundFault(from);
 });
+
+async function handedOver(name: string, atService: boolean): Promise<string | undefined> {
+  if (atService) await moveRolesToTheService();
+  await startRoleService();
+  const key = await issueOfTheRolesHolder();
+  const presences = await streamCall("INFO", {}, "KV_envoy_presence");
+  const ofAge = Date.parse(String(presences.created)) + 5 * 60_000 + 15_000;
+  while (Date.now() < ofAge) await Bun.sleep(1_000);
+  await atListener("DELETE", `/v1/sessions/${encodeURIComponent(sessionA)}`);
+  const marker = markerFor(name);
+  const from = await lastStored();
+  const created = (await comment(key, `role:${claimedRole}`, marker)) as Json;
+  note(`the write answers: ${JSON.stringify(created.write_recipients ?? Object.keys(created))}`);
+  const state = await settledState(created);
+  await awaitSql(
+    `select not exists (select 1 from event_delivery where issue_key = '${key}' and published_at is null)`,
+    `Dispatch did not send the events of ${key}`
+  );
+  const said = (asked: Promise<unknown>): Promise<string> =>
+    asked.then(
+      (answer) => JSON.stringify(answer),
+      (error: unknown) => String(error)
+    );
+  const tell = async (when: string): Promise<void> => {
+    const messages = await storedSince(from);
+    for (const stream of await roleMailStreams()) messages.push(...(await storedSince(0, stream)));
+    const subjects = messages
+      .filter((message) => message.text.includes(marker))
+      .map((message) => message.subject)
+      .join(", ");
+    const path = `/api/v1/comments/${encodeURIComponent(String(created.id))}`;
+    const attempt = firstAttempt(((await asPerson("GET", path)) as Json).comment);
+    note(`${when}: ${countsLine(marker)}`);
+    note(`${when}: the comment lies on ${subjects || "no subject"}`);
+    note(`${when}: the mention is ${JSON.stringify(attempt)}`);
+    note(
+      `${when}: the claim is ${sql(`select claimed_by from issues where key = '${key}'`, "read the claim")}`
+    );
+    note(`${when}: the role is ${await said(atListener("GET", `/v1/roles/${claimedRole}`))}`);
+  };
+  await tell(`${sessionA} has stopped`);
+  await registerSession(sessionB);
+  await claimRole(sessionB, claimedRole);
+  await settledWithin(() => atService || countOf(sessionB, marker) >= 1, repeatWaitMs);
+  await tell(`${sessionB} has taken the role`);
+  await registerSession(sessionA);
+  const again = { role: claimedRole, session_id: sessionA, soft: true };
+  note(
+    `${sessionA} asks for its role again: ${await said(atListener("POST", "/v1/roles/set", again))}`
+  );
+  await settledWithin(() => countOf(sessionA, marker) >= 1, repeatWaitMs);
+  await tell(`${sessionA} is back`);
+  const all = (copies.get(sessionA) ?? []).map((frame) => frame.text.slice(0, 300));
+  note(`${sessionA} received in the whole case: ${JSON.stringify(all)}`);
+  if (state !== "queued") return `expected the mention to settle queued, read ${state}`;
+  const taken = countOf(sessionB, marker);
+  if (!atService && taken !== 1)
+    return `${sessionB} took the role and received the mention ${taken} times`;
+  const told = countOf(sessionA, marker);
+  return told === 1
+    ? undefined
+    : `${sessionA} came back with the issue's claim and received the comment ${told} times, want once`;
+}
+
+for (const name of ["handed-over", "native-handed-over"]) {
+  await runCase(name, () => handedOver(name, true));
+  await runCase(`${name}-kept`, () => handedOver(`${name}-kept`, false));
+}
 
 const failed = results.filter((result) => !result.ok).map((result) => result.name);
 if (onlyCase !== "" && results.length === 0) {
