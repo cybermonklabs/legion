@@ -4,6 +4,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { drawCellLineWidths } from "../src/cell-line-widths";
 import { cellLineWidthsPlugin } from "../src/cell-line-widths-plugin";
+import { tableParts } from "../src/table-frame-dom";
 import { withDomWindow } from "./dom-window";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
@@ -191,7 +192,7 @@ interface BodyRig {
   readonly drawnWidth: () => string;
 }
 
-async function withBody(run: (rig: BodyRig) => void): Promise<void> {
+async function withBody(run: (rig: BodyRig) => void | Promise<void>): Promise<void> {
   await withDomWindow(async (window) => {
     const observed = new Set<Element>();
     let resized: ((entries: readonly { readonly target: Element }[]) => void) | undefined;
@@ -230,7 +231,7 @@ async function withBody(run: (rig: BodyRig) => void): Promise<void> {
       const reportSizes = (): void => {
         resized?.(Array.from(observed, (target) => ({ target })));
       };
-      run({
+      await run({
         body,
         columnWidth: (next) => {
           width = next;
@@ -284,6 +285,43 @@ test("a body taken off the page and put back draws the width its cells have then
       rig.putOnPage();
       rig.drawFrame();
       expect(rig.drawnWidth()).toBe("120px");
+    } finally {
+      stop();
+    }
+  });
+});
+
+test("resizing a table column does not measure the cell text again", async () => {
+  await withBody(async (rig) => {
+    const table = rig.body.querySelector("table");
+    const paragraph = table?.querySelector("p");
+    if (!table || !paragraph) throw new Error("expected a table with text");
+    const doc = table.ownerDocument;
+    const { colgroup } = tableParts(doc, table);
+    const stop = drawCellLineWidths(rig.body);
+    const change = (edit: () => void): Promise<void> => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(table, { childList: true, subtree: true });
+      edit();
+      return promise;
+    };
+    try {
+      rig.putOnPage();
+      rig.drawFrame();
+      expect(rig.drawnWidth()).toBe("101px");
+      rig.columnWidth("120px");
+      await change(() => colgroup.append(doc.createElement("col")));
+      rig.drawFrame();
+      expect(rig.drawnWidth(), "a layout-only change keeps the measured text").toBe("101px");
+      await change(() => {
+        paragraph.textContent = "Longer heading";
+      });
+      rig.drawFrame();
+      expect(rig.drawnWidth(), "editing cell text measures its new width").toBe("120px");
     } finally {
       stop();
     }

@@ -99,11 +99,11 @@ async function mountTables(
   { stable = true, undo = "shared" }: { stable?: boolean; undo?: "local" | "shared" } = {}
 ) {
   let tableOptions: Parameters<typeof createEditor>[1]["tableFrames"];
-  let tableReports: EditorTables["reports"] | undefined;
+  let tableState: EditorTables | undefined;
   function Controls() {
     const { openTableFrames, tables } = useEditorTableFrames("checklist", undefined, stable);
     tableOptions ??= openTableFrames();
-    tableReports = tables.reports;
+    tableState = tables;
     return createElement(EditorTableControls, { tables });
   }
   const react = render(createElement(Controls));
@@ -131,9 +131,13 @@ async function mountTables(
     editor,
     frames: Array.from(root.querySelectorAll<HTMLElement>("[data-markdown-table-frame]")),
     tableHost() {
-      const host = tableReports?.read()[0]?.frame;
+      const host = tableState?.reports.read()[0]?.frame;
       if (host === undefined) throw new Error("Expected the document table host");
       return host;
+    },
+    tableViews() {
+      if (tableState === undefined) throw new Error("Expected the document table state");
+      return tableState.views;
     },
     async cleanUp() {
       react.unmount();
@@ -163,6 +167,103 @@ test("twenty document tables build a model only for the table the reader uses", 
     await reader.click(within(frames[1]).getByRole("button", { name: "Search and filter" }));
     await within(frames[1]).findByRole("searchbox", { name: "Search this table" });
     expect(markdownTableModelsBuilt() - before).toBe(2);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a column drag previews each move and notifies the table store once on release", async () => {
+  const { cleanUp, documentModel, editor, frames, tableViews } = await mountTables(TABLE);
+  const before = editor.view.state.doc;
+  let updates = 0;
+  documentModel.on("update", () => {
+    updates += 1;
+  });
+  let notifications = 0;
+  const unsubscribe = tableViews().subscribe(() => {
+    notifications += 1;
+  });
+  const modelsBefore = markdownTableModelsBuilt();
+  try {
+    const [frame] = frames;
+    const cells = frame.querySelectorAll("th");
+    expect(cells).toHaveLength(2);
+    let layoutReads = 0;
+    cells[0].getBoundingClientRect = () => {
+      layoutReads += 1;
+      return new DOMRect(0, 0, 144, 24);
+    };
+    cells[1].getBoundingClientRect = () => {
+      layoutReads += 1;
+      return new DOMRect(144, 0, 96, 24);
+    };
+    const edge = cells[0].querySelector("[data-markdown-table-resize]");
+    expect(edge).not.toBeNull();
+    const pointer = { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse" };
+    const send = (type: string, x: number, buttons = 1) => {
+      edge?.dispatchEvent(new PointerEvent(type, { ...pointer, buttons, clientX: x }));
+    };
+    await act(async () => {
+      send("pointerdown", 144);
+      const initialLayoutReads = layoutReads;
+      expect(initialLayoutReads).toBeGreaterThan(0);
+      for (const x of [184, 224]) {
+        send("pointermove", x);
+        expect(Array.from(frame.querySelectorAll("col"), (column) => column.style.width)).toEqual([
+          `${x}px`,
+          "96px",
+        ]);
+      }
+      expect(layoutReads).toBe(initialLayoutReads);
+      expect(notifications).toBe(0);
+      send("pointermove", 144);
+      expect(frame.querySelectorAll("col")).toHaveLength(0);
+      send("pointerup", 144, 0);
+      expect(notifications).toBe(0);
+      send("pointerdown", 144);
+      send("pointermove", 224);
+      send("pointerup", 224, 0);
+    });
+    expect(Array.from(frame.querySelectorAll("col"), (column) => column.style.width)).toEqual([
+      "224px",
+      "96px",
+    ]);
+    expect(notifications).toBe(1);
+    expect(markdownTableModelsBuilt() - modelsBefore).toBe(0);
+    expect(editor.view.state.doc.eq(before)).toBe(true);
+    expect(updates).toBe(0);
+  } finally {
+    unsubscribe();
+    await cleanUp();
+  }
+});
+
+test("an editor drag interrupted by a detached header releases only its own pointer", async () => {
+  const { cleanUp, tableHost, tableViews } = await mountTables(TABLE);
+  try {
+    const host = tableHost();
+    const [{ cell, resize: edge }, { resize: otherEdge }] = host.headers;
+    cell.getBoundingClientRect = () => new DOMRect(0, 0, 144, 24);
+    host.headers[1].cell.getBoundingClientRect = () => new DOMRect(144, 0, 96, 24);
+    const pointer = { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse" };
+    await act(async () => {
+      edge.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, buttons: 1, clientX: 144 }));
+      edge.dispatchEvent(new PointerEvent("pointermove", { ...pointer, buttons: 1, clientX: 224 }));
+      const document = edge.ownerDocument;
+      document.dispatchEvent(new PointerEvent("lostpointercapture", { ...pointer, pointerId: 2 }));
+      expect(edge.hasAttribute("data-resizing")).toBe(true);
+      cell.remove();
+      document.dispatchEvent(new PointerEvent("lostpointercapture", pointer));
+      expect(edge.hasAttribute("data-resizing")).toBe(false);
+      expect(host.colgroup.childElementCount).toBe(0);
+      host.contentDOM.firstElementChild?.prepend(cell);
+      otherEdge.dispatchEvent(
+        new PointerEvent("pointerdown", { ...pointer, pointerId: 2, buttons: 1, clientX: 240 })
+      );
+      expect(otherEdge.hasAttribute("data-resizing")).toBe(true);
+      otherEdge.dispatchEvent(new PointerEvent("pointercancel", { ...pointer, pointerId: 2 }));
+    });
+    expect(tableViews().revision()).toBe(0);
   } finally {
     await cleanUp();
   }

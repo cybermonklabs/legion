@@ -70,6 +70,14 @@ export function tableColumnKey(cell: ProseMirrorNode, index: number, stable: boo
   return stable && typeof id === "string" && id !== "" ? `id:${id}` : `column:${index}`;
 }
 
+export function tableColumnKeys(table: ProseMirrorNode, stable: boolean): readonly string[] {
+  const keys: string[] = [];
+  table.firstChild?.forEach((cell, _offset, index) => {
+    keys.push(tableColumnKey(cell, index, stable));
+  });
+  return keys;
+}
+
 export function readMarkdownTable(table: ProseMirrorNode, stable: boolean): MarkdownTableReading {
   const columns: MarkdownTableColumn[] = [];
   table.firstChild?.forEach((cell, _offset, index) => {

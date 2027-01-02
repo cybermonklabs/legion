@@ -1,13 +1,11 @@
-import type { TableFrameOptions } from "@legion/proof-editor";
-import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
+import type { TableFrameHost, TableFramePress } from "@legion/proof-editor/table-frame-dom";
+import { beginColumnDrag } from "../../components/markdown-table-resize";
 import {
   type MarkdownTableView,
   type MarkdownTableViews,
   tableViewActive,
 } from "../../components/markdown-table-state";
-import { tableColumnKey } from "./markdown-table-cells";
-
-type TableFramePress = Parameters<TableFrameOptions["onPress"]>[1];
+import { tableColumnKey, tableColumnKeys } from "./markdown-table-cells";
 
 export function needsTableControls(frame: TableFrameHost, view: MarkdownTableView): boolean {
   return (
@@ -35,6 +33,16 @@ export function tablePress(
         case "all-rows":
           views.update(stateKey, (view) =>
             view.allRows ? view : { ...view, allRows: true, page: null }
+          );
+          return;
+        case "resize":
+          beginColumnDrag(
+            frame,
+            press.column,
+            press.event,
+            views,
+            stateKey,
+            tableColumnKeys(frame.node, stable)
           );
           return;
         case "search":

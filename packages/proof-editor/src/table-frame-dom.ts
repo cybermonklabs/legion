@@ -1,5 +1,6 @@
 import { createButton } from "@legion/design/dom";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { activateOnTouch } from "./quote-selection";
 import { FIRST_PAGE_ATTR } from "./table-rows";
 
 export const TABLE_FRAME_MARKS = Object.freeze({
@@ -56,6 +57,31 @@ export interface TableFrameHost {
   readPaging(): void;
   setWidths(widths: readonly number[] | null): void;
   measureColumns(): readonly number[];
+}
+
+export type TableFramePress =
+  | { readonly kind: "all-rows" }
+  | { readonly kind: "resize"; readonly column: number; readonly event: PointerEvent }
+  | { readonly kind: "search" }
+  | { readonly kind: "sort"; readonly column: number };
+
+export function tableResizePress(
+  host: TableFrameHost,
+  event: PointerEvent
+): TableFramePress | undefined {
+  const target = event.target;
+  if (!(target instanceof Element) || !target.hasAttribute(TABLE_FRAME_MARKS.resize)) return;
+  const column = host.headers.findIndex(({ resize }) => resize === target);
+  if (column >= 0) return { kind: "resize", column, event };
+}
+
+export function activateTableSortOnTouch(event: TouchEvent, activate: () => void): void {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const button = target.closest<HTMLButtonElement>(`button[${TABLE_FRAME_MARKS.sort}]`);
+  if (button?.closest("table")?.hasAttribute(TABLE_FRAME_MARKS.resized)) {
+    activateOnTouch(event, button, activate);
+  }
 }
 
 function appendSlot<K extends keyof HTMLElementTagNameMap>(
@@ -120,6 +146,7 @@ export function frameHeaderCell(cell: HTMLTableCellElement) {
   controls.append(sort);
   const filters = appendSlot(controls, "span", marks.filterSlot);
   const resize = appendSlot(controls, "span", marks.resize);
+  resize.setAttribute("aria-hidden", "true");
   cell.append(line);
   return { cell, text, controls, sort, filters, resize };
 }

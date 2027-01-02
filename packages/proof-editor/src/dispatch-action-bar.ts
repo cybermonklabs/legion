@@ -227,6 +227,7 @@ class ActionBarController {
       this.hideBar();
     } else if (
       event.button === 0 &&
+      !event.defaultPrevented &&
       this.view.editable &&
       event.target instanceof Element &&
       this.view.dom.contains(event.target.closest("td, th"))

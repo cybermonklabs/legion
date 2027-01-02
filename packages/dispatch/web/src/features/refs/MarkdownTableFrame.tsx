@@ -13,6 +13,7 @@ import {
   type MarkdownTableModel,
   useMarkdownTableModel,
 } from "../../components/markdown-table-model";
+import { applyColumnWidths } from "../../components/markdown-table-resize";
 import {
   EMPTY_VIEW,
   type MarkdownTableView,
@@ -26,7 +27,7 @@ import { collectPictureAnchors } from "./DispatchPicture";
 import type { DecorateMarkdown } from "./markdown-anchors";
 import { citedReferences } from "./markdown-engine";
 import { MarkdownPortals } from "./markdown-portals";
-import { readMarkdownTable } from "./markdown-table-cells";
+import { readMarkdownTable, tableColumnKeys } from "./markdown-table-cells";
 import {
   recordTableCopyOrder,
   registerTableCopies,
@@ -84,6 +85,7 @@ function MarkdownTableFrame({
   engine,
   frame,
   model,
+  stable,
   stateKey,
   takeSearchFocus,
   view,
@@ -93,6 +95,7 @@ function MarkdownTableFrame({
   readonly model?: MarkdownTableModel;
 }): ReactNode {
   const node = frame.node;
+  const { starts, widths } = view;
   const search = useRef<HTMLInputElement>(null);
   const chipsLine = useRef<HTMLFieldSetElement>(null);
   const [filter, setFilter] = useState<string | null>(null);
@@ -136,6 +139,11 @@ function MarkdownTableFrame({
       rows: Array.from(body.childNodes),
     };
   }, [decorateRows, engine, frame, node, projectedOrder]);
+
+  useLayoutEffect(() => {
+    const keys = widths.size === 0 ? [] : tableColumnKeys(node, stable);
+    applyColumnWidths(frame, keys, { starts, widths });
+  }, [frame, frame.revision, node, stable, starts, widths]);
 
   useLayoutEffect(() => {
     const rows = projection === null ? null : frame.table.ownerDocument.createDocumentFragment();

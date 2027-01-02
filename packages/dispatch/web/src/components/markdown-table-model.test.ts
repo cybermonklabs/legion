@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { cleanup, waitFor, within } from "@testing-library/react";
+import { act, cleanup, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { renderWithQueries } from "../__tests__/query-provider";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { PostBody } from "../features/refs/PostBody";
+import { loadMarkdownTableFrames } from "../features/refs/post-table-frames";
 import { WHOLE_TEXT } from "../features/refs/task-comments";
 import { markdownTableModelsBuilt } from "./markdown-table-model";
 import { MarkdownTableViewsProvider } from "./markdown-table-state";
@@ -68,4 +69,27 @@ test("one sort press in a post with twenty table frames builds exactly one model
     expect(Array.from(shown, (cell) => cell.textContent)).toEqual(["Alder 1", "Zinnia 1"]);
   });
   expect(markdownTableModelsBuilt() - before).toBe(1);
+});
+
+test("resizing a column in a post changes its width and builds no model", async () => {
+  await loadMarkdownTableFrames();
+  const { container } = drawPostTables();
+  const [first] = await readFrames(container);
+  const [item, state] = first.querySelectorAll("th");
+  item.getBoundingClientRect = () => new DOMRect(0, 0, 144, 24);
+  state.getBoundingClientRect = () => new DOMRect(144, 0, 96, 24);
+  const edge = item.querySelector("[data-markdown-table-resize]");
+  expect(edge).not.toBeNull();
+  const before = markdownTableModelsBuilt();
+  const pointer = { bubbles: true, cancelable: true, pointerId: 1, pointerType: "touch" };
+  await act(async () => {
+    edge?.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, buttons: 1, clientX: 144 }));
+    edge?.dispatchEvent(new PointerEvent("pointermove", { ...pointer, buttons: 1, clientX: 224 }));
+    edge?.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: 224 }));
+  });
+  expect(Array.from(first.querySelectorAll("col"), (column) => column.style.width)).toEqual([
+    "224px",
+    "96px",
+  ]);
+  expect(markdownTableModelsBuilt() - before).toBe(0);
 });

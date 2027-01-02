@@ -16,7 +16,7 @@ export type {
   BlockTypeSchema,
   HostBlockRenderer,
 } from "./block-schema";
-export { drawCellLineWidths } from "./cell-line-widths";
+export { carryColumnHints, drawCellLineWidths, releaseColumnHints } from "./cell-line-widths";
 export {
   type BlockMark,
   type BlockWidget,
