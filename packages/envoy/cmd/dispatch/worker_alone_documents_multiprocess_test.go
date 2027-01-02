@@ -191,7 +191,8 @@ func (r *workerAloneRig) seedVersionPass() {
 
 func (r *workerAloneRig) checkGraphCopyEnds() {
 	r.waitFor("the copy into the graph to end where the old names are views", func() bool {
-		return r.p.loggedLine(logLine("dispatch: the copy into the graph has nothing to do", "because", "an old store is no table any more"))
+		return r.p.loggedLine(logLine("dispatch: the copy into the graph has nothing to do",
+			"because", "an old store is no table any more: public.priority_nodes, public.priority_tuples, public.workflow_nodes, public.workflow_tuples"))
 	})
 }
 
