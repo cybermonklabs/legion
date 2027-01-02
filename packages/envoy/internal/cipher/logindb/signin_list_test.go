@@ -42,6 +42,29 @@ func TestTheSignInListKeepsItsFirstEndsAndItsStop(t *testing.T) {
 	require.Equal(t, 7, read[int](t, s, `select count(*) from signin_list_ends`))
 }
 
+func TestTheHighestPositionOfTheSignInListStandsWithoutAnAppliedOne(t *testing.T) {
+	t.Parallel()
+	s := signingInTogether(t)
+	s.exec(t, `insert into signin_list_highest values ('example-signin', 'h1', 0, '')`)
+	s.exec(t, `update signin_list_highest set number = 9, entry = 'e9'`)
+	require.Equal(t, 0, read[int](t, s, `select count(*) from signin_list_positions`))
+
+	for name, statement := range map[string]string{
+		"a second position of one source": `insert into signin_list_highest values ('example-signin', 'h2', 1, 'e1')`,
+		"a position of no source":         `insert into signin_list_highest values ('', 'h1', 1, 'e1')`,
+		"a position of no history":        `update signin_list_highest set history = ''`,
+		"a negative position":             `update signin_list_highest set number = -1`,
+		"a position with no entry":        `update signin_list_highest set entry = ''`,
+		"an entry of an empty history":    `update signin_list_highest set number = 0`,
+	} {
+		_, err := s.login.Pool.Exec(testwait.Context(t), statement)
+		require.Error(t, err, name)
+	}
+
+	require.NoError(t, s.login.Migrate(testwait.Context(t)))
+	require.Equal(t, "h1 9 e9", read[string](t, s, `select history || ' ' || number || ' ' || entry from signin_list_highest`), "the highest position after the next start")
+}
+
 func TestFinishedRowsAreRemovedByTheirCause(t *testing.T) {
 	t.Parallel()
 	s := signingInTogether(t)

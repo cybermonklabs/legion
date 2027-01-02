@@ -904,12 +904,13 @@ The auth service decides a login at the hub by tables of its own: the row of the
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
 list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
 accounts, paths, tokens, credentials and bindings whose connections are cut.
-Five more tables stand beside them, and nothing uses them yet.
+Six more tables stand beside them, and nothing uses them yet.
 `login_database` has one row with the id of the database, and each new database gets an id of its own.
 `login_contacts` is for the addresses at which a copy of the login has asked the broker.
 `old_path` has one row, for the time at which the old mail path ends for every session.
 `signin_list_positions` is for how far the login has applied the list of ends that a sign-in service signs.
 `signin_list_ends` is for each record that such a list has ended, for good.
+`signin_list_highest` is for the highest position that such a list has named, also in a reply that the login could not apply.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that all these tables stand in.
 Unset, they stand in the broker's own database, and rows that are there stay.
 
