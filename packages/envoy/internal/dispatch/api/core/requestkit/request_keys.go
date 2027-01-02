@@ -217,13 +217,15 @@ func (s *Server) PrepareKeyedRequest(
 	key, present, err := core.RequestKeyHeader(r)
 	switch {
 	case !present:
-		if inspect != nil {
-			if _, refusal := inspect(r, false); refusal != nil {
-				s.WriteHandlerError(w, r, refusal)
-				return r, nil, false
-			}
+		if inspect == nil {
+			return r, nil, true
 		}
-		return r, nil, true
+		_, refusal := inspect(r, false)
+		r, stands := s.CallerAfterBody(w, r)
+		if stands && refusal != nil {
+			s.WriteHandlerError(w, r, refusal)
+		}
+		return r, nil, stands && refusal == nil
 	case err != nil:
 		s.RefuseKeyed(w, r, route, err, nil)
 		return r, nil, false

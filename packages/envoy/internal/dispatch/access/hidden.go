@@ -19,13 +19,9 @@ func Hide(ctx context.Context, ids, issues []string) context.Context {
 	})
 }
 
-// WithHiddenOf marks in ctx what from marks too. What ctx marks stays, since it also holds the names of a body.
+// WithHiddenOf is ctx with the marks of from in the place of its own.
 func WithHiddenOf(ctx, from context.Context) context.Context {
-	held, marked := from.Value(hiddenKey{}).(hiddenNames)
-	if !marked {
-		return ctx
-	}
-	return Hide(ctx, held.ids, held.issues)
+	return context.WithValue(ctx, hiddenKey{}, from.Value(hiddenKey{}))
 }
 
 // HidesID is whether the id was marked.

@@ -29,7 +29,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 			next(w, r)
 			return
 		}
-		supplied, ok := s.bodyActor(w, r, route)
+		r, supplied, ok := s.bodyActor(w, r, route)
 		if !ok {
 			return
 		}
@@ -57,7 +57,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 			next(w, r)
 			return
 		}
-		supplied, ok := s.bodyActor(w, r, route)
+		r, supplied, ok := s.bodyActor(w, r, route)
 		if !ok {
 			return
 		}
@@ -92,7 +92,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 			}
 			r = r.WithContext(context.WithValue(r.Context(), SeenIssueKey{}, SeenIssueRow{Key: key, Project: project}))
 		}
-		supplied, ok := s.bodyActor(w, r, route)
+		r, supplied, ok := s.bodyActor(w, r, route)
 		if !ok {
 			return
 		}
@@ -148,8 +148,8 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 		case reads:
 			acting = cmp.Or(RequestSession(r), addressed)
 		default:
-			supplied, ok := s.bodyActor(w, r, route)
-			if !ok {
+			var supplied *model.Actor
+			if r, supplied, ok = s.bodyActor(w, r, route); !ok {
 				return
 			}
 			if supplied != nil && supplied.Kind == "session" && strings.TrimSpace(supplied.ID) != "" {
@@ -368,8 +368,9 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 }
 
 // bodyActor is the actor that the body names, read as the handler of route gets it: with the server's
-// decoder, or as Huma reads a body, which takes a member by its exact name alone.
-func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, route ApiRoute) (supplied *model.Actor, ok bool) {
+// decoder, or as Huma reads a body, which takes a member by its exact name alone. The gate goes on with
+// the request that it returns (CallerAfterBody).
+func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, route ApiRoute) (read *http.Request, supplied *model.Actor, ok bool) {
 	var body struct {
 		Actor *model.Actor `json:"actor"`
 	}
@@ -381,29 +382,30 @@ func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, route ApiRout
 			}
 			if err := readJSON(decoded.Raw, &body); err != nil {
 				s.WriteHandlerError(w, r, refusalOf(err))
-				return nil, false
+				return r, nil, false
 			}
 		}
-		return body.Actor, true
+		return r, body.Actor, true
 	}
 	if route.Shape.OptionalRequest && r.ContentLength == 0 {
-		return nil, true
+		return r, nil, true
 	}
 	if refusal := JsonContentTypeRefusal(r); refusal != nil {
 		s.WriteHandlerError(w, r, refusal)
-		return nil, false
+		return r, nil, false
 	}
 	limit := route.BodyLimit
 	data, err := ReadBounded(r, limit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return r, nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
 	if _, err := ReadJSONBody(r, &body, limit.Bytes, BodyLimitRefusal(limit)); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return r, nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	return body.Actor, true
+	r, ok = s.CallerAfterBody(w, r)
+	return r, body.Actor, ok
 }

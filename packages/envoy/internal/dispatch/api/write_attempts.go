@@ -186,13 +186,11 @@ func (b *attemptBody) restore(r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		r.Body = io.NopCloser(io.MultiReader(kept, b.arriving))
+		r.Body = io.NopCloser(io.MultiReader(kept, bytes.NewReader(b.arriving.unkept), b.arriving))
 	}
 	return nil
 }
 
-// arrive reads a body that the handler would read for itself, so that the handler starts with all of it. It stops past limit,
-// where the handler refuses the body, and leaves a failed read to the handler too.
 func (b *attemptBody) arrive(limit int64) {
 	if b.arriving != nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(b.arriving, limit+1))
@@ -215,6 +213,7 @@ func (b *attemptBody) close() {
 type arrivingBody struct {
 	source  io.Reader
 	kept    core.KeyedBody
+	unkept  []byte
 	keepErr error
 	err     error
 }
@@ -227,6 +226,8 @@ func (b *arrivingBody) Read(p []byte) (int, error) {
 	b.err = err
 	if b.keepErr == nil {
 		b.keepErr = b.keep(p[:n])
+	} else {
+		b.unkept = append(b.unkept, p[:n]...)
 	}
 	return n, err
 }
@@ -240,10 +241,12 @@ func (b *arrivingBody) keep(p []byte) error {
 	if b.kept.Spill == nil {
 		spill, err := os.CreateTemp("", "dispatch-keyed-body-*")
 		if err != nil {
+			b.unkept = append(b.unkept, p...)
 			return err
 		}
 		b.kept.Spill = spill
 	}
-	_, err := b.kept.Spill.Write(p)
+	n, err := b.kept.Spill.Write(p)
+	b.unkept = append(b.unkept, p[n:]...)
 	return err
 }

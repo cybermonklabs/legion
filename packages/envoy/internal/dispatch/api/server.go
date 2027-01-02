@@ -887,8 +887,7 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 		}
 		if at == outermost && requestkit.RouteWrites(route) {
 			handler = s.KeepCallerPass(route, again, func(w http.ResponseWriter, r *http.Request) {
-				code, message := apiaccess2.SightNotFound(route.ProjectOf, route.IDs)
-				s.WriteMissingMessage(w, r, core.Errorf(code, "%s", message))
+				s.WriteHandlerError(w, r, requestkit.ShortIDNotFound(*route.IDs, r))
 			}, handler)
 		}
 	}
@@ -907,13 +906,13 @@ const (
 	credentialNarrow
 )
 
-// viewerLayer says whether a layer judges a request by what its caller sees, and on which side of the read of a body it does.
 type viewerLayer int
 
 const (
 	viewerNone viewerLayer = iota
 	viewerBeforeBody
 	viewerAfterBody
+	viewerRepeated
 )
 
 type routeLayer struct {
@@ -994,7 +993,7 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeClosedOwner(ctx, q, caller, step, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{viewer: viewerRepeated, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).GateCallerRuleLate(route, next)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCallerRuleLate(ctx, q, caller, step, arg4)

@@ -8,19 +8,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 )
 
-// callerStands is how long the read of a write's caller stands while the write's body arrives. It is no setting: a longer one
-// would only lengthen the time in which a change of the caller's access does not reach the write.
 const callerStands = 3 * time.Second
 
 type callerPassKey struct{}
 
-// callerPass is what a write keeps for CallerAfterBody: the request as it came to the layers that judge by its viewer, and
-// those layers around a handler that only hands the request on.
 type callerPass struct {
-	request *http.Request
+	before  context.Context
 	values  map[string]string
 	again   http.HandlerFunc
 	missing http.HandlerFunc
+}
+
+func (pass *callerPass) asSent(r *http.Request) {
+	for name, value := range pass.values {
+		r.SetPathValue(name, value)
+	}
 }
 
 type handedOnKey struct{}
@@ -35,24 +37,24 @@ func HandOnCaller(_ http.ResponseWriter, r *http.Request) {
 }
 
 // KeepCallerPass keeps for CallerAfterBody what it runs again. again is the layers of route that judge by the viewer, around
-// HandOnCaller, and missing answers as for a row that is not there.
+// HandOnCaller, and missing answers for a short id that no row has.
 func (s *Server) KeepCallerPass(route ApiRoute, again, missing, next http.HandlerFunc) http.HandlerFunc {
 	names := PatternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
-		// ResolveIDPrefixes writes the whole id over the one that the client sent.
 		values := make(map[string]string, len(names))
 		for _, name := range names {
 			values[name] = r.PathValue(name)
 		}
-		pass := &callerPass{request: r, values: values, again: again, missing: missing}
+		pass := &callerPass{before: r.Context(), values: values, again: again, missing: missing}
 		next(w, r.WithContext(context.WithValue(r.Context(), callerPassKey{}, pass)))
 	}
 }
 
-// CallerAfterBody is the request to go on with once r's body has come. Where the body took long, it reads the caller again and
-// asks each layer that judges by the viewer once more, so a caller who may no longer write is refused in that layer's own
-// words. It answers false after such a refusal. Whoever reads a body before the handler calls it, and uses neither the
-// context nor a path value of an earlier request afterwards.
+// CallerAfterBody is the request to go on with once r's body has come. Where the body took callerStands or longer, it reads the
+// caller again and asks each layer that judges by the viewer once more, so a caller who may no longer write is refused in that
+// layer's own words. It answers false after such a refusal. Whoever reads a body before the handler calls it before answering by
+// the caller or going on, and then uses neither the context nor a path value of an earlier request. callerStands is no setting,
+// since a longer one would only lengthen the time in which a change of the caller's access does not reach the write.
 func (s *Server) CallerAfterBody(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	pass, kept := r.Context().Value(callerPassKey{}).(*callerPass)
 	lazy, carried := r.Context().Value(RequestViewerKey{}).(*LazyViewer)
@@ -64,20 +66,17 @@ func (s *Server) CallerAfterBody(w http.ResponseWriter, r *http.Request) (*http.
 		s.WriteAuthenticationError(w, r, ViewerReadRefusal(err))
 		return r, false
 	}
-	viewer := fresh.Value(RequestViewerKey{})
 	on := &handedOn{}
-	// The clone has path values of its own, so the names that the client sent do not reach r.
-	asked := pass.request.Clone(context.WithValue(context.WithValue(pass.request.Context(), RequestViewerKey{}, viewer), handedOnKey{}, on))
+	asked := r.Clone(context.WithValue(access.WithHiddenOf(fresh, pass.before), handedOnKey{}, on))
 	asked.Body = http.NoBody
-	for name, value := range pass.values {
-		asked.SetPathValue(name, value)
-	}
+	pass.asSent(asked)
 	pass.again(w, asked)
 	if on.request == nil {
 		return r, false
 	}
 	for name := range pass.values {
 		if on.request.PathValue(name) != r.PathValue(name) {
+			pass.asSent(asked)
 			pass.missing(w, asked)
 			return r, false
 		}
