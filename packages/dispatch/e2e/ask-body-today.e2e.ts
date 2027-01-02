@@ -1490,14 +1490,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     ) {
       return true;
     }
-    // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
-    // threads the reader dismissed (`dismissedThreadsQuery`).
-    if (sent.pathname === `${api}/me/replies`) {
+    // An owner's unread set, which the issue's own surfaces read.
+    if (sent.pathname === `${api}/me/replies`) return sent.searchParams.get("issue") === data.key;
+    // Done's first read of the threads the reader dismissed (`dismissedThreadsQuery`).
+    if (done && sent.pathname === "/api/v2/me/threads") {
       return (
-        sent.searchParams.get("issue") === data.key ||
-        (done &&
-          sent.searchParams.get("kind") === "reply,agent" &&
-          sent.searchParams.get("state") === "dismissed")
+        sent.searchParams.getAll("kind").join(",") === "reply,agent" &&
+        sent.searchParams.get("state") === "dismissed"
       );
     }
     if (inbox) {
@@ -1514,7 +1513,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (done) {
       return (
-        sent.pathname === `${api}/me/answers` ||
+        sent.pathname === "/api/v2/me/answers" ||
         sent.pathname === `${api}/me/agreements` ||
         askReads.has(path) ||
         path === issueRead ||

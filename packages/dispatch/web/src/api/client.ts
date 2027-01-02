@@ -2244,8 +2244,12 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">, signal?: AbortSignal) {
-    return this.read("/api/v1/me/answers", {}, page, { signal });
+  listMyAnswersV2(page: Query<"/api/v2/me/answers", "get">, signal?: AbortSignal) {
+    return this.read("/api/v2/me/answers", {}, page, { signal });
+  }
+
+  listMyThreadsV2(page: Query<"/api/v2/me/threads", "get">, signal?: AbortSignal) {
+    return this.read("/api/v2/me/threads", {}, page, { signal });
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {

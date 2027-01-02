@@ -760,10 +760,10 @@ test("the credentials alias renders and times the Inbox, but not machine login",
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
-  const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue({
+  const listMyAnswers = spyOn(api, "listMyAnswersV2").mockResolvedValue({
+    items: [],
     limit: 50,
     offset: 0,
-    rows: [],
     total: 0,
   });
   const capabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({

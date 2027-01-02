@@ -116,6 +116,7 @@ import {
   inboxFilterCount,
   inboxFilterFields,
   labelsKnown,
+  withoutSentLabels,
 } from "./inbox-filter-fields";
 import { BULK_PICKER_MARKS, BULK_PICKER_SELECTOR, inboxKeys, ownPage } from "./inbox-keys";
 import {
@@ -763,12 +764,20 @@ function InboxBody({
     [done, filter.section, fromAgent]
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
-  const threads = useInboxThreadRows({ asksOnly, checkIns: checkInsChosen, keptAt, listRef, show });
+  const threads = useInboxThreadRows({
+    asksOnly,
+    checkIns: checkInsChosen,
+    keptAt,
+    labels: chosenFilters.label,
+    listRef,
+    show,
+  });
   const donePress = useReadPress(threads.showingMore, () => threads.showMore?.());
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
-  const labels = labelsKnown(candidates, done);
+  const labels = labelsKnown(candidates);
   const filters = appliedFilters(chosenFilters, labels);
+  const narrowing = done ? withoutSentLabels(filters, threads.labelsSent) : filters;
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
     threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
@@ -786,7 +795,7 @@ function InboxBody({
       inAssigneeFilter(row, selection, viewer ?? "") &&
       matchesInboxSearch(row, words) &&
       INBOX_FILTER_FIELDS.every((field) =>
-        inFieldFilter(row, field, filters[field], viewer ?? "")
+        inFieldFilter(row, field, narrowing[field], viewer ?? "")
       ) &&
       inAnsweredByFilter(row, answeredByChosen)
   );
@@ -1412,6 +1421,7 @@ function InboxBody({
       done,
       filters,
       labels,
+      narrowing,
       rowsRead: threads.rowsRead,
       selection,
       viewer,
