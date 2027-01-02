@@ -109,7 +109,9 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if err != nil {
 		return nil, err
 	}
-	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, turn) {
+	converted := workflow.ConvertedMerger(a)
+	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, turn) ||
+		converted && (turn.Next || !legionkit.HasBoundTaskSession(a, number)) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
 			return nil, core.ErrReportStale
@@ -121,14 +123,17 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 			}
 			if current.Ambiguous || current.State != "open" || current.Head != placement.Revision ||
 				current.InRepository == nil || !*current.InRepository ||
-				current.RepositoryID != identity.RepositoryID || current.PullRequestID != identity.PullID {
+				current.RepositoryID != identity.RepositoryID || current.PullRequestID != identity.PullID ||
+				converted && (!current.AttributionComplete || current.Issue != workflow.Issue) {
 				return nil, core.ErrReportStale
 			}
 			if a.PreparedPlacement != nil && turn.First &&
 				(placement.RepositoryID != identity.RepositoryID || placement.PullID != identity.PullID) {
 				return nil, core.ErrReportStale
 			}
-			placement.RepositoryID, placement.PullID = identity.RepositoryID, identity.PullID
+			if !converted || turn.Next {
+				placement.RepositoryID, placement.PullID = identity.RepositoryID, identity.PullID
+			}
 		}
 	}
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)

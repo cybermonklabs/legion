@@ -81,6 +81,9 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if w.RevokedByFold(previous) {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
+	if duty, generated := generatedTaskOf(slot.Key); generated && w.generatedMergerBlocked(duty) {
+		return report.TaskGrant{}, false, ErrTaskStale
+	}
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
 	var returned, refused bool
@@ -274,6 +277,10 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 	if !w.returnableAttempt(source) || slot.ReadinessRevision != take.ReadinessRevision ||
 		source.Report.ID != retry.Receipt || !slices.Equal(source.Inputs, retry.Inputs) {
 		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt or its inputs changed", ErrTaskStale)
+	}
+	duty, _ := generatedTaskOf(slot.Key)
+	if w.generatedMergerBlocked(duty) || w.convertedMergerOrigin(source) != nil && !w.convertedMergerCanTake(source) {
+		return report.TaskGrant{}, ErrTaskStale
 	}
 	if w.heldByMerger(source) {
 		return report.TaskGrant{}, fmt.Errorf("%w: a merger still holds the failed attempt", ErrTaskStale)

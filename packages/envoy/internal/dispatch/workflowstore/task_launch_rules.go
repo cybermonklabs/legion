@@ -62,7 +62,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
 		return w.retroMayLaunch(a)
 	}
-	if w.ConvertedMerger(a) && !w.convertedMergerMayLaunch(a) {
+	if w.convertedMergerOrigin(a) != nil && !w.convertedMergerMayLaunch(a) {
 		return false
 	}
 	if !w.Open && !retainedOutside {
@@ -82,7 +82,8 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 	if slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
 		return slices.Contains(r.Members, a.ID) && !slices.Contains(r.Released, a.ID)
 	}) {
-		return true
+		duty, _ := generatedTaskOf(a.TaskKey)
+		return !w.generatedMergerBlocked(duty)
 	}
 	expected, ready := w.taskInputs(*task, replayMerger)
 	return ready && sameAttemptInputs(expected, a.Inputs)

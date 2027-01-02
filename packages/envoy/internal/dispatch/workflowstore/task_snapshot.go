@@ -40,6 +40,7 @@ type taskAttemptState struct {
 	pullRepositoryID int64
 	pullRequestID    int64
 	identityChecked  bool
+	planGeneration   int64
 	custodyPrevious  *string
 	custodyReleased  bool
 	launchBindings   map[int64]string
@@ -420,23 +421,25 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		       ) or exists (
 		          select 1 from workflow_task_import_continuations c
 		          where c.issue_key = a.issue_key and c.run_id = a.id
-		       )
+		       ), coalesce((p.attributes->>'`+AttributeGeneration+`')::bigint, 0)
 		from workflow_task_attempts a left join workflow_task_failure_rounds round
 		  on round.issue_key = a.issue_key and round.id = a.failure_round
+		left join workflow_nodes p on p.kind = '`+KindPlan+`' and p.id = a.plan_id and a.task->>'role' = 'merger'
 		where a.issue_key = $1 order by a.started_at, a.id`, func(row pgx.Rows) error {
 		var a TaskAttempt
 		var stored storedTaskDefinition
 		var round string
+		var generation int64
 		var custodyReleased, imported bool
 		if err := row.Scan(&a.ID, &a.Task, &a.TaskKey, &a.TeamRun, &a.TeamProject, &a.PlanID, &a.PlanVersion, &stored, &a.Previous,
-			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased, &imported); err != nil {
+			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased, &imported, &generation); err != nil {
 			return err
 		}
 		a.FailureRound = round
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, testedFailure: stored.TestedFailure, launchRoleTypes: stored.LaunchRoleTypes,
 			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold,
-			imported: imported && taskForm}
+			imported: imported && taskForm, planGeneration: generation}
 		w.addAttempt(a)
 		return nil
 	}); err != nil {

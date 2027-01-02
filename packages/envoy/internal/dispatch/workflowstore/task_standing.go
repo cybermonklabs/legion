@@ -667,6 +667,11 @@ func (w *TaskWorkflow) visitLocalTaskInputs(task PlanTask, visit func(*PlanTask,
 }
 
 func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {
+	if task.Role == generatedMerger {
+		if retained := w.convertedMergerSlot(slot); retained != nil && !w.convertedMergerCanTake(retained) {
+			return false
+		}
+	}
 	inputs, ready := w.CurrentInputs(task)
 	return ready && w.readyForTaskInputs(slot, inputs)
 }
