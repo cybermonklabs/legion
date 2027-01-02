@@ -167,7 +167,7 @@ describe("results --at with a cut (text)", () => {
         whoamiCut: TOKEN_CUT,
       });
       expect(run.code, output(run)).toBe(2);
-      expect(run.calls.map((call) => call.text)).toEqual(["GET /api/v1/whoami"]);
+      expect(run.calls.map((call) => call.text)).toEqual(["GET /api/v2/me"]);
       expect(output(run)).toMatch(new RegExp(`${TOKEN_CUT}[^\\n]*--at`, "u"));
     });
   }

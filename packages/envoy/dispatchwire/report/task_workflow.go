@@ -494,6 +494,9 @@ type AttemptLaunch struct {
 	ReviewBase        string            `json:"-"`
 	BindingID         string            `json:"binding_id,omitempty"`
 	ReviewComparison  *ReviewComparison `json:"-"`
+	// ConfirmedAt is when Dispatch confirmed the launch, or nil for a launch that it confirmed before
+	// it kept the time, or that an import brought.
+	ConfirmedAt *time.Time `json:"-"`
 }
 
 // TaskDecision is Dispatch's judgement, distinct from an agent's submitted verdict.
@@ -543,6 +546,11 @@ type TaskAttempt struct {
 	Findings          []string               `json:"findings" nullable:"false"`
 	ReviewChecks      []ReviewCheckReadiness `json:"review_checks,omitempty"`
 	Step              *StepRecord            `json:"step,omitempty"`
+
+	// BranchPull is Dispatch's own reading, not a reported fact: for a producing task's report that
+	// names no pull request, from a launch that names none, the pull request of the issue that the
+	// task's own branch holds at the reported commit. The workflow reader sets it; it is not sent.
+	BranchPull *ResultPullRequest `json:"-"`
 }
 
 // TaskRoundState describes an attempt's individual standing in a retained failure round.

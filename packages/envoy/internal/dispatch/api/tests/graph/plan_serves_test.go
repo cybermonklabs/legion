@@ -89,7 +89,7 @@ func (r nodeOperationsRig) planServes(what, issue string, want map[string]string
 		`select max(number) from artifact_versions where artifact_id = $1::uuid`, artifact).Scan(&version); err != nil {
 		r.t.Fatalf("read the newest version of %s's plan.md: %v", issue, err)
 	}
-	stored := apitest.ReadVersionBlocks(r.t, r.handler, "/api/v1/artifacts/"+artifact+"/versions/"+strconv.Itoa(version)+"?blocks=true")
+	stored := apitest.ReadVersionBlocks(r.t, r.handler, "/api/v2/artifacts/"+artifact+"/versions/"+strconv.Itoa(version)+"?include=blocks")
 	apitest.RequireTaskAttribute(r.t, what, stored, "serves", pmdoc.BlockAttributeBlockList, want)
 }
 
@@ -197,7 +197,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 		t.Fatalf("read work.md: %v", err)
 	}
 	read := apitest.DecodeBody[documentkit.ArtifactText](t, apitest.WantStatus(t, "read work.md",
-		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+artifact+"/text", nil, "alice"), http.StatusOK))
+		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=text", nil, "alice"), http.StatusOK))
 	if want := `serves="` + block + " " + ours.Address + `"`; !strings.Contains(read.Markdown, want) {
 		t.Errorf("work.md reads %s, want it to hold %s", read.Markdown, want)
 	}
@@ -299,6 +299,7 @@ func TestEachRouteThatWritesAPlanSetsChangesAndRemovesARequirementATaskServes(t 
 // changing and removing the requirement each serves. A requirement no node holds is refused, and
 // the command says so.
 func TestTheDispatchCommandWritesAPlanTaskThatServesARequirement(t *testing.T) {
+	apitest.DispatchCLI(t)
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	issue, first, second := rig.issueWithTwoRequirements("Keep the log, through the command")

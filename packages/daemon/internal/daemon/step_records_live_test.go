@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -25,6 +26,7 @@ func TestStepRecordsWriterLive(t *testing.T) {
 
 func TestStepRecordsReadLive(t *testing.T) {
 	// Not parallel: the composed review case sets its evidence directory for subprocesses.
+	testcheckout.BazelBuilt(t, stepRecordsCLI, "")
 	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
 	if dir == "" {
 		dir = t.TempDir()
@@ -54,6 +56,8 @@ func stepReaderGitHub(w http.ResponseWriter, req *http.Request) bool {
 }
 
 const stepRecordsReaderSession = "ses_step_records_reader"
+
+const stepRecordsCLI = "LEGION_TEST_STEP_RECORDS_CLI"
 
 type stepRecordsLive struct {
 	*stepRecordsRig
@@ -110,7 +114,7 @@ func (l *stepRecordsLive) writerRefused() {
 	}
 	const agent = "ses_step_agent"
 	daemon := dispatch.DaemonSession(l.cfg.Project)
-	path := "/api/v1/issues/" + l.key + "/steps/" + id
+	path := "/api/v2/issues/" + l.key + "/steps/" + id
 	status, answer := dispatchAnswerWith(t, l.dispatch.base, http.MethodPut, path, write(agent), bearing(l.dispatch.token))
 	if status != http.StatusForbidden || refusalCode(answer) != steprecord.CodeWriter {
 		t.Fatalf("PUT %s as %s = %d %s, want 403 %s", path, agent, status, answer, steprecord.CodeWriter)
@@ -150,8 +154,8 @@ func (l *stepRecordsLive) cli(args ...string) (string, int) {
 func runStepRecordsCLI(shell cliShell, root string, args ...string) (string, int) {
 	shell.t.Helper()
 	program := dispatchCLI(root)
-	if os.Getenv("LEGION_TEST_STEP_RECORDS_CLI") != "" {
-		program = dispatchBrokerBundle(shell.t, "LEGION_TEST_STEP_RECORDS_CLI")
+	if os.Getenv(stepRecordsCLI) != "" {
+		program = dispatchBrokerBundle(shell.t, stepRecordsCLI)
 	}
 	out, code := shell.bun(nil, program, args...)
 	return string(out.stdout) + string(out.stderr), code

@@ -15,19 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
-
-func seedComments(t *testing.T, database *store.Store, statements ...string) {
-	t.Helper()
-	storetest.PastTheTriggers(t, database, "seed the comments", slices.Concat([]string{
-		`alter table comments disable trigger comments_watermark, disable trigger comments_scope_marks`,
-	}, statements, []string{
-		`alter table comments enable always trigger comments_watermark, enable always trigger comments_scope_marks`,
-	})...)
-}
 
 // The comments of a page that answer or quote one off it read that one too, and nothing else of its thread. A reply
 // reads its thread's head, and a quote four rows: itself again, what it quotes (twice) and that one's head.
@@ -74,7 +64,7 @@ func TestAPageOfCommentsComesWithoutTheRestOfTheList(t *testing.T) {
 			`'`+apitest.RequestApproval(t, handler, document.ID).ID+`'::uuid`, "null::jsonb")
 	}
 	pairs := [][2]list{{issueList("a-short-issue", short), issueList("a-long-issue", long)}, {documentList("a-short-document", short), documentList("a-long-document", long)}}
-	seedComments(t, database, append(seeds, `
+	storetest.SeedWithoutTriggers(t, database, append(seeds, `
 		insert into comments (issue_key, author, body) select 'SMALL-' || n, '{"kind":"user","id":"alice"}', 'Beside the lists.'
 		from generate_series(1, 200) n, generate_series(1, 10)`)...)
 	apitest.VacuumUntilAllVisible(t, database, "comments")
@@ -104,7 +94,7 @@ func TestAPageOfCommentsComesWithoutTheRestOfTheList(t *testing.T) {
 			}
 			plan, raw := apitest.AnalyzeSent(t, database, statement)
 			rows += plan.RowsRead("comments")
-			if !strings.Contains(statement.SQL, "limit $1 offset $2") {
+			if !strings.Contains(statement.SQL, "limit $2 offset $3") {
 				continue
 			}
 			pages++
@@ -113,7 +103,7 @@ func TestAPageOfCommentsComesWithoutTheRestOfTheList(t *testing.T) {
 			}
 			var generic apitest.AnalyzedNode
 			if err := json.Unmarshal(explaintest.ExplainBuffered(t, t.Context(), database.Pool, explaintest.Statement{
-				SQL: statement.SQL, Args: []any{limit, from, listed.owner},
+				SQL: statement.SQL, Args: []any{listed.owner, limit, from},
 			}, "force_generic_plan", "json"), &generic); err != nil {
 				t.Fatalf("read the generic plan of GET %s: %v", target, err)
 			}
@@ -157,7 +147,7 @@ func TestEveryPageOfCommentsIsItsCutOfTheWholeList(t *testing.T) {
 	deleted := comment("alice", map[string]any{"body": "Never mind."})
 	onNotes := comment("alice", map[string]any{"body": "See `#b1` of the notes."})
 	comment("bob", map[string]any{"body": "And `#b2`.", "reply_to": onNotes.ID})
-	seedComments(t, database,
+	storetest.SeedWithoutTriggers(t, database,
 		`update asks set anchor = jsonb_build_object('artifact_id', '`+notes.ID+`') where id = '`+ask.ID+`'`,
 		`update comments set anchor = jsonb_build_object('artifact_id', '`+notes.ID+`', 'quote', 'selected') where id = '`+onNotes.ID+`'`,
 		`update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = '`+deleted.ID+`'`,

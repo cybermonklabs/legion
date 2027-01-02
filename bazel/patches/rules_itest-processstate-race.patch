@@ -11,6 +11,10 @@ per command and accept its normal exit conventions. Keep independent
 failures and use the exit status if Wait times out draining output.
 After a failed signal, check the original handle again before joining
 the leader's Wait. The original command can outlive its group.
+Join the workload on cancellation or a service crash. Sweep its group
+when running directly and keep the workload in Bazel's test group under
+BAZEL_TEST=1 so that Bazel can clean up remaining descendants.
+Write opt-in whole-command JUnit in svcinit after its normal cleanup.
 
 The two rules_itest targets in //bazel/patches use the fixture sources
 and library visibility in this patch.
@@ -40,7 +44,79 @@ diff --git a/cmd/svcinit/BUILD.bazel b/cmd/svcinit/BUILD.bazel
 diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
 --- a/cmd/svcinit/main.go
 +++ b/cmd/svcinit/main.go
-@@ -148,12 +148,30 @@
+@@ -19,6 +19,7 @@
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"syscall"
+ 	"text/tabwriter"
+ 	"time"
+@@ -48,8 +49,61 @@
+ var getAssignedPortRlocationPath string
+ 
+ func main() {
+-	start := time.Now()
+-
++	os.Exit(runWithReport(time.Now()))
++}
++
++func runWithReport(start time.Time) (status int) {
++	path := os.Getenv("XML_OUTPUT_FILE")
++	if os.Getenv("SVCINIT_COMMAND_CASE") != "1" || path == "" {
++		return run(start, func() { os.Exit(1) })
++	}
++
++	var once sync.Once
++	var finalStatus int
++	finish := func(code int) int {
++		once.Do(func() {
++			finalStatus = code
++			if err := writeCommandReport(path, time.Since(start), code); err != nil {
++				log.Printf("write command report: %v", err)
++				if code == 0 {
++					finalStatus = 1
++				}
++			}
++		})
++		return finalStatus
++	}
++	status = 2
++	defer func() { status = finish(status) }()
++	return run(start, func() {
++		finish(1)
++		os.Exit(1)
++	})
++}
++
++func writeCommandReport(path string, elapsed time.Duration, status int) error {
++	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
++	if errors.Is(err, os.ErrExist) {
++		return nil
++	}
++	if err != nil {
++		return err
++	}
++
++	duration := fmt.Sprintf("%.6f", elapsed.Seconds())
++	failures := 0
++	failure := ""
++	if status != 0 {
++		failures = 1
++		failure = fmt.Sprintf(`<failure message="command exited %d"/>`, status)
++	}
++	_, err = fmt.Fprintf(file, `<testsuites name="command" tests="1" failures="%[1]d" time="%[2]s">`+
++		`<testsuite name="command" tests="1" failures="%[1]d" time="%[2]s">`+
++		`<testcase name="command" time="%[2]s">%[3]s</testcase></testsuite></testsuites>`+"\n",
++		failures, duration, failure)
++	return errors.Join(err, file.Close())
++}
++
++func run(start time.Time, exitFailure func()) int {
+ 	log.SetFlags(log.Ltime | log.Lmicroseconds)
+ 
+ 	serviceSpecsPath, err := runfiles.Rlocation(os.Getenv("SVCINIT_SERVICE_SPECS_RLOCATION_PATH"))
+@@ -148,12 +202,45 @@
  	r, err := runner.New(ctx, serviceSpecs)
  	must(err)
  
@@ -66,48 +142,143 @@ diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
 +			log.Printf("Service shutdown also failed: %v", result.stopErr)
 +		}
 +	}
-+	failService := func(err error) {
++	failService := func(err error) int {
 +		log.Print(err)
 +		stopAllForExit(err)
-+		log.Fatal("Service exited uncleanly, marking test as failed.\n\n")
++		log.Print("Service exited uncleanly, marking test as failed.\n\n")
++		return 1
++	}
++	shutdown := func() int {
++		log.Println("Shutting down services.")
++		stopAllForExit(nil)
++		log.Println("Cleaning up.")
++		return 0
++	}
++
++	var activeWorkload atomic.Pointer[exec.Cmd]
++	forceExit := func() {
++		if cmd := activeWorkload.Load(); cmd != nil {
++			_ = cmd.Cancel()
++		}
++		exitFailure()
 +	}
  
  	servicesErrCh := make(chan error, len(unversionedSpecs))
  
-@@ -183,10 +201,11 @@
+@@ -161,7 +248,8 @@
+ 		defer listener.Close()
+ 		err := svcctl.Serve(ctx, listener, r, ports, servicesErrCh)
+ 		if err != nil {
+-			log.Fatalf("svcctl.Serve: %v", err)
++			log.Printf("svcctl.Serve: %v", err)
++			forceExit()
+ 		}
+ 	}()
+ 
+@@ -176,17 +264,18 @@
+ 				count++
+ 			} else {
+ 				log.Println("Multiple Ctrl-C detected, force-exiting")
+-				os.Exit(1)
++				forceExit()
+ 			}
+ 		}
+ 	}()
  
  	criticalPath, err := r.StartAll(servicesErrCh)
  	if err != nil {
 -		mustStopAllForExit()
  		if errors.Is(err, context.Canceled) {
+-			return
+-		}
 +			stopAllForExit(nil)
- 			return
- 		}
++			return 0
++		}
 +		stopAllForExit(err)
  	}
  	must(err)
  
-@@ -277,7 +296,7 @@
+@@ -231,6 +320,9 @@
+ 
+ 			testCmd = exec.CommandContext(testCtx, testPath, testArgs...)
+ 			testCmd.Env = testEnv
++			if isOneShot {
++				runner.ConfigureWorkloadGroup(testCmd)
++			}
+ 
+ 			// Adjust remaining timeout to account for service startup.
+ 			timeout := os.Getenv("TEST_TIMEOUT")
+@@ -250,12 +342,14 @@
+ 			if err := testCmd.Start(); err != nil {
+ 				panic(err)
+ 			}
++			if isOneShot {
++				activeWorkload.Store(testCmd)
++			}
+ 
+ 			go func() {
+-				testErrCh <- testCmd.Wait()
+-
+-				testDuration := time.Since(testStartTime)
+-				log.Printf("Test duration: %s\n", testDuration)
++				err := testCmd.Wait()
++				log.Printf("Test duration: %s\n", time.Since(testStartTime))
++				testErrCh <- err
+ 			}()
+ 		}
+ 
+@@ -274,12 +368,24 @@
+ 			fmt.Println()
+ 		}
+ 
++		cancelWorkload := func() {
++			if isOneShot && testCmd != nil {
++				if err := testCmd.Cancel(); err != nil && !errors.Is(err, os.ErrProcessDone) {
++					log.Printf("Cancel workload: %v", err)
++				}
++			}
++			testCancel()
++		}
++		stopWorkload := func() {
++			cancelWorkload()
++			if testCmd != nil {
++				<-testErrCh
++			}
++		}
  		select {
  		case <-ctx.Done():
- 			log.Println("Shutting down services.")
+-			log.Println("Shutting down services.")
 -			mustStopAllForExit()
-+			stopAllForExit(nil)
- 			log.Println("Cleaning up.")
- 			return
+-			log.Println("Cleaning up.")
+-			return
++			stopWorkload()
++			return shutdown()
  		case ibazelCmd := <-interactiveCh:
-@@ -316,22 +335,25 @@
+ 			log.Println(ibazelCmd)
+ 
+@@ -313,25 +419,35 @@
+ 			continue
+ 
+ 		case testErr := <-testErrCh:
++			if isOneShot {
++				cancelWorkload()
++				if ctx.Err() != nil {
++					return shutdown()
++				}
++			}
  			if testErr != nil {
  				log.Printf("Encountered error during test run: %s\n", testErr)
  				if isOneShot {
 -					mustStopAllForExit()
+-					os.Exit(1)
 +					stopAllForExit(testErr)
- 					os.Exit(1)
++					return 1
  				}
  			}
  		case serviceErr := <-servicesErrCh:
 +			if isOneShot {
-+				failService(serviceErr)
++				stopWorkload()
++				return failService(serviceErr)
 +			}
  			log.Print(serviceErr)
 -			if isOneShot {
@@ -119,7 +290,7 @@ diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
  		if isOneShot {
 +			result := stopAll()
 +			if result.serviceErr != nil {
-+				failService(result.serviceErr)
++				return failService(result.serviceErr)
 +			}
 +			must(result.stopErr)
  			buf.WriteString("Target\tUser Time\tSystem Time\n")
@@ -129,6 +300,15 @@ diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
  				buf.WriteString(fmt.Sprintf("%s\t%s\t%s\n",
  					label, state.UserTime(), state.SystemTime()))
  			}
+@@ -355,7 +471,7 @@
+ 		must(err)
+ 
+ 		if isOneShot {
+-			break
++			return 0
+ 		}
+ 	}
+ }
 diff --git a/cmd/svcinit/shutdown_workload_unix_test.go b/cmd/svcinit/shutdown_workload_unix_test.go
 new file mode 100644
 --- /dev/null
@@ -404,18 +584,41 @@ diff --git a/runner/BUILD.bazel b/runner/BUILD.bazel
 diff --git a/runner/pgroup_unix.go b/runner/pgroup_unix.go
 --- a/runner/pgroup_unix.go
 +++ b/runner/pgroup_unix.go
-@@ -4,6 +4,7 @@
+@@ -3,8 +3,11 @@
+ package runner
  
  import (
++	"errors"
  	"fmt"
 +	"os"
  	"os/exec"
++	"sync"
  	"syscall"
  )
-@@ -29,3 +30,18 @@
+ 
+@@ -29,3 +32,37 @@
  	}
  	return syscall.Kill(pid, sig)
  }
++
++// ConfigureWorkloadGroup lets svcinit cancel a one-shot workload and its group.
++func ConfigureWorkloadGroup(cmd *exec.Cmd) {
++	if !shouldUseProcessGroups {
++		return
++	}
++	setPgid(cmd)
++	cmd.Cancel = sync.OnceValue(func() error {
++		err := killGroup(cmd, syscall.SIGKILL)
++		if err == nil {
++			return nil
++		}
++		leaderErr := cmd.Process.Kill()
++		if errors.Is(err, syscall.ESRCH) {
++			return leaderErr
++		}
++		return errors.Join(err, leaderErr)
++	})
++}
 +
 +func (r *serviceRun) configureShutdownSignals() {
 +	r.signalLeader = func(sig syscall.Signal) error {
@@ -442,13 +645,16 @@ diff --git a/runner/pgroup_windows.go b/runner/pgroup_windows.go
  	"os/exec"
  	"syscall"
  )
-@@ -20,7 +21,14 @@
+@@ -20,7 +21,17 @@
  	panic("Pgid not implemented on windows!")
  }
  
 -func killGroup(cmd *exec.Cmd, _ syscall.Signal) error {
 -	// Windows doesn't have process groups, so just kill the process.
 -	return cmd.Process.Kill()
++// ConfigureWorkloadGroup leaves the command's process cancellation in place on Windows.
++func ConfigureWorkloadGroup(_ *exec.Cmd) {}
++
 +func (r *serviceRun) configureShutdownSignals() {
 +	r.signalLeader = func(syscall.Signal) error {
 +		// Windows has no process-group delivery, and Kill targets this handle.

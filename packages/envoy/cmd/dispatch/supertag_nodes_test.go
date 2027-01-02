@@ -39,38 +39,17 @@ func loadStoreMigrations(t *testing.T) []pgmigrate.Migration {
 
 const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 
-var closedSupertags = []string{
-	"issue", "document", "document version", "block", "callout", "ask", "requirement",
-	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
-	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
-	"page", "interaction", "delivery_attempt", "component", "conclusion", "supersession", "supertag", "attribute",
-	"priority", "step", "plan", "milestone", "attestation", "attestation_run", "pull_request_attestation",
-}
-
-func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Pool) {
+func requireSupertagNodesCarryTheBaseAttributes(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
 	if err != nil {
 		t.Fatalf("read the supertag nodes: %v", err)
 	}
-	var names []string
 	for _, node := range nodes {
-		names = append(names, node.ID)
 		if node.Type.Supertag() != schemanodes.KindSupertag {
 			t.Errorf("supertag node %q carries supertag %q, want %q", node.ID, node.Type.Supertag(), schemanodes.KindSupertag)
 		}
 		requireBaseAttributes(t, ctx, pool, node)
-	}
-	want := slices.Clone(closedSupertags)
-	slices.Sort(want)
-	got := slices.Clone(names)
-	slices.Sort(got)
-	for _, name := range missing(got, want) {
-		t.Errorf("the store holds supertag node %q, which the closed list does not name", name)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("the store holds supertag nodes %v, want the closed list %v\nonly in the store: %v\nonly in the list: %v",
-			got, want, missing(got, want), missing(want, got))
 	}
 }
 

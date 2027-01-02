@@ -19,5 +19,6 @@ These commands need an installed `dispatch` and a server that have the conversat
 | Close your own open question | `dispatch resolve-ask --ask <id> --kind resolved --reason R` |
 | Reword your own open question | `dispatch edit-ask --ask <id> --question Q [--option "<label>: <description>"]...`; the options you give replace all the old ones, and an answered or closed question refuses it |
 
+Choose between `--run` and `--ci-check`, or `--check-run` and `--check-ci-check`, by the rule "Let CI prove each `before_merge` check it can" in `skill://dispatch-writing-specs`.
 Name with `--informed-by` each other answer or post that also informed a requirement.
 Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, read the tree again.

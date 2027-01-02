@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -92,6 +93,53 @@ func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 		require.True(t, errors.Is(refusal, natsgo.ErrPermissionViolation) && strings.Contains(refusal.Error(), `Publish to "`+migrationNamesRead+`"`),
 			"%s's publish to %s: got %v, want the permissions violation naming it", u.name, migrationNamesRead, refusal)
 	}
+}
+
+func TestTheListenerBesideDispatchReadsTheSessionListsAndNoOtherSubject(t *testing.T) {
+	t.Parallel()
+	const role, other = "the listener beside Dispatch", "notifications.agent.>"
+	seed, public := testnats.User(t)
+	server := testnats.StartGranted(t, testnats.GrantedUser{
+		Public: public, Grant: streamNamesServerGrant(natsgrant.DispatchListener("example-dispatch-listener", storeWords)),
+	})
+	admin, err := jetstream.New(testnats.Connect(t, server.AdminURL))
+	require.NoError(t, err)
+	ctx := testwait.Context(t)
+	_, err = admin.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: jetstream.MemoryStorage})
+	require.NoError(t, err)
+	for _, list := range []string{"the first list", "the newest list"} {
+		_, err = admin.Publish(ctx, native.SessionListPrefix+"ses_a", []byte(list))
+		require.NoError(t, err)
+	}
+	conn, errs := streamNamesConnection(t, server.URL(), seed, role)
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	read := func(filter string) (body string, failed, refusal error) {
+		failed, refusal = answerOrRefusal(t, errs, func(ctx context.Context) error {
+			consumer, err := js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+				FilterSubject: filter, DeliverPolicy: jetstream.DeliverLastPerSubjectPolicy, AckPolicy: jetstream.AckNonePolicy,
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := consumer.Info(ctx); err != nil {
+				return err
+			}
+			message, err := consumer.Next()
+			if err == nil {
+				body = string(message.Data())
+			}
+			return err
+		})
+		return body, failed, refusal
+	}
+	newest, failed, refusal := read(native.SessionListPrefix + ">")
+	require.NoError(t, refusal, "the server refused the reader of the session lists")
+	require.NoError(t, failed)
+	require.Equal(t, "the newest list", newest)
+	_, _, refusal = read(other)
+	require.ErrorIs(t, refusal, natsgo.ErrPermissionViolation, "a reader of %s", other)
+	require.ErrorContains(t, refusal, "."+other+`"`)
 }
 
 // requestUnrefused is conn's request on subject with body, its answer within ctx, and fails the
