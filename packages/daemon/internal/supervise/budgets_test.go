@@ -616,7 +616,10 @@ func TestFailedLaunchesGoOnWithCappedBackoffForLaunchFailuresFor(t *testing.T) {
 	h.store.onPut = nil
 	h.wantState(StateLaunching)
 	h.restart()
-	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, errBoom) {
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
+		t.Fatalf("the boot's release of the unfinished launch = %t, %v; want it released", released, err)
+	}
+	if err := h.handle(RequestSpawn{Claim: testToken, Unfinished: true}); !errors.Is(err, errBoom) {
 		t.Fatalf("spawn after the restart = %v, want the runtime's last refusal", err)
 	}
 
