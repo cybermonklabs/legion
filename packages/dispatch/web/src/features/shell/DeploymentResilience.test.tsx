@@ -757,7 +757,7 @@ const DIALOGS: readonly DialogUnderNotice[] = [
     reads: () => [
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
       spyOn(api, "getInbox").mockResolvedValue(DECLINABLE),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
       mockAskReads(DECLINABLE),
       mockIssueReads(),
     ],

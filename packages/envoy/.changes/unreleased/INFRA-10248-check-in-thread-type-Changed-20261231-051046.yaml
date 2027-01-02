@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `POST /api/v1/me/inbox/read-by-type` and `POST /api/v1/me/inbox/dismiss-by-type` take the type
+  `check-in`: a comment thread with a check-in that is not removed. The type `comment` no longer
+  takes such a thread, so a write under every other type leaves the threads with a check-in as
+  they are.
+  The API contract lists `check-in` in `INBOX_THREAD_TYPES` and describes the check-in's id,
+  state, next due time and mark in `MyReplyRow.check_in`.
+
+time: 2026-12-31T05:10:46Z
+custom:
+  Issue: INFRA-10248

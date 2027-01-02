@@ -2995,7 +2995,7 @@ chromium	reading-inbox-threads.e2e.ts	approval-ask-question: an approval's quest
 chromium	reading-inbox-threads.e2e.ts	inbox-thread-turn: a thread turn's body in the reading column draws every form of a stored reference through the renderer	2.932	passed	1
 chromium	reading-inbox-threads.e2e.ts	inbox-thread-title: a thread row's title draws every form of a stored reference as a name inside its link	2.93	passed	1
 chromium	refetch-budget.e2e.ts	budget: 20 title writes to issues the page does not show send at most 5 reads, and a change the page shows lands within 2 s	13.031	passed	1
-chromium	refetch-budget.e2e.ts	first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue	6.524	passed	1
+chromium	refetch-budget.e2e.ts	first load: a page citing 50 issues reads one summary per citation and one check-in for the open issue	6.524	passed	1
 chromium	refetch-budget.e2e.ts	status writes: moving and closing a cited issue each send no more reads than renaming it, and a newly cited issue's summary is read once	12.13	passed	1
 chromium	refetch-budget.e2e.ts	status writes' control: a read of /api/v1/credential-requests that a move sets off counts against the move, and the row fails	9.188	passed	1
 chromium	refetch-budget.e2e.ts	status writes' control: a read of /api/v1/agents/states that a move sets off counts against the move, and the row fails	5.97	passed	1

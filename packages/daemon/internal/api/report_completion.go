@@ -148,13 +148,23 @@ func KeepForwardReportRefusal(ctx context.Context, pool store.TxPool, records re
 		return err
 	}
 	return KeepReportNotice(ctx, pool, records, issue, key,
-		"Dispatch refused a forwarded task report. "+storetext.FarSideError(refusal.Message), at)
+		"Dispatch refused a forwarded task report. "+storetext.FarSideError(refusal.Message), "", at)
 }
 
 // KeepReportNotice queues a notice about a report, or about a launch that Dispatch refuses, for the architect
 // of the issue, one for each key.
-func KeepReportNotice(ctx context.Context, pool store.TxPool, records record.Store, issue, key, reason string, at time.Time) error {
-	return keepReportNotice(ctx, pool, records, "dispatch-report-refused", issue, key, reason, at)
+func KeepReportNotice(ctx context.Context, pool store.TxPool, records record.Store, issue, key, reason string, worker claim.Token, at time.Time) error {
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := records.MarkProcessed(ctx, tx, "dispatch-report-refused", key)
+		if err != nil || !fresh {
+			return err
+		}
+		row, err := record.NewWorkerWarningRow(ctx, tx, records, worker, issue, reason, at.UTC())
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
+	})
 }
 
 // KeepImportNotice queues a notice about the task workflow import of the issue for its architect, one

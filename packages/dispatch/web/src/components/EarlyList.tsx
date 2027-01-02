@@ -1,9 +1,10 @@
+import { EarlyPopoverPopup } from "@legion/design/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 
 import { firstFocusableIn } from "./focus-place";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { loadPanelParts } from "./panel-parts-store";
-import { useWaitingPanel, WaitingBox, type WaitingPlace } from "./waiting-box";
+import { useWaitingPanel, type WaitingPlace } from "./useWaitingPanel";
 
 export type EarlyListProps = WaitingPlace &
   Pick<
@@ -41,17 +42,17 @@ export function EarlyList({
     window.addEventListener("keydown", goIn, true);
     return () => window.removeEventListener("keydown", goIn, true);
   }, [box, returnFocusRef]);
+  if (waits) return null;
   return (
-    <WaitingBox
+    <EarlyPopoverPopup
       {...props}
       aria-label={label}
       className={className}
       id={id}
       onScroll={onScroll}
       role={dialog ? "dialog" : undefined}
-      waits={waits}
     >
       {children}
-    </WaitingBox>
+    </EarlyPopoverPopup>
   );
 }

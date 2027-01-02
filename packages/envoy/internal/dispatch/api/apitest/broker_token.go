@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -167,14 +168,16 @@ func BrokerRequest(t *testing.T, method, path string, body any, authorization, d
 type stubBrokerDeadlineExceeded struct{}
 
 func (stubBrokerDeadlineExceeded) Error() string {
-	return "the test binary is out of time for broker introspection"
+	return "the test binary is out of time for a broker token"
 }
 
 func (stubBrokerDeadlineExceeded) Timeout() bool { return true }
 
 func (stubBrokerDeadlineExceeded) Unwrap() error { return context.DeadlineExceeded }
 
-func stubBrokerArm(t testing.TB) ciphertoken.WaitArm {
+// StubBrokerArm ends each wait for a broker token, its introspection or the spend of its proof, at the later of the
+// wait's own bound and the test's give-up: a cleanup's request after the give-up is then still answered.
+func StubBrokerArm(t testing.TB) func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 		deadline, bounded := testwait.GiveUpAt(t)
 		if !bounded {
@@ -197,12 +200,12 @@ func StubBrokerTokensAt(t *testing.T, brokerURL string, options ...func(*ciphert
 			BrokerURL:         brokerURL,
 			Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", AccountTokenFile(t, CredentialTestAccountToken)),
 			Origins:           []string{TestServerURL},
-			Replay:            dpopreplay.NewPatientDPoPProofsForTest(database.Pool),
+			Replay:            dpopreplay.NewArmedDPoPProofs(database.Pool, StubBrokerArm(t)),
 			Address:           auth.ForwardedAddress,
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
-			WaitArm:           stubBrokerArm(t),
+			WaitArm:           StubBrokerArm(t),
 			ServesDeploys:     true,
 		}
 		for _, option := range options {
@@ -240,10 +243,7 @@ type MeAnswer struct {
 	SignInRequired *bool    `json:"sign_in_required"`
 }
 
-type RefusalAnswer struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-}
+type RefusalAnswer = refusalform.ErrorBody
 
 func RequireSessionProven(t *testing.T, what string, actor model.Actor, want bool) {
 	t.Helper()

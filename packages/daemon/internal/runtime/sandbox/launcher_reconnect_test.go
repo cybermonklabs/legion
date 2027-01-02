@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -124,12 +125,22 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 
 func TestALaunchWhoseLauncherDropsAfterReadingItsStartFailsAndTheNextTryStarts(t *testing.T) {
 	t.Parallel()
+	t.Run("ordinary", func(t *testing.T) { checkStartReplyLost(t, false) })
+	t.Run("native_task", func(t *testing.T) { checkStartReplyLost(t, true) })
+}
+
+func checkStartReplyLost(t *testing.T, native bool) {
+	t.Helper()
 	g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = reconnectBoot }))
 	first := g.spawn(workerSpec(t))
 	dropLauncher(t, g, workerToken)
 	hangs := redial(t, g, workerToken, 0, true)
 
-	result := spawnAsync(g, nextGeneration(workerSpec(t), 2))
+	spec := nextGeneration(workerSpec(t), 2)
+	if native {
+		spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error { return nil }
+	}
+	result := spawnAsync(g, spec)
 	select {
 	case <-hangs.hungUp:
 	case early := <-result:
@@ -143,6 +154,9 @@ func TestALaunchWhoseLauncherDropsAfterReadingItsStartFailsAndTheNextTryStarts(t
 	t.Logf("Spawn of generation 2, its launcher dropped after reading the Start: locator %+v, error %v", done.loc.Sandbox, done.err)
 	if done.err == nil || !strings.Contains(done.err.Error(), "start through its authenticated launcher: launcher connection closed before its answer") {
 		t.Fatalf("Spawn = %+v, %v; want it failed on the connection that closed before its answer", done.loc.Sandbox, done.err)
+	}
+	if errors.Is(done.err, runtime.ErrTaskPreparation) {
+		t.Fatalf("generation 2 reached the launcher and lost its reply, but was classified as a pre-issue refusal: %v", done.err)
 	}
 	if got := hangs.commands(); got != "start 2" {
 		t.Fatalf("the connection that dropped was sent %q, want generation 2's start", got)

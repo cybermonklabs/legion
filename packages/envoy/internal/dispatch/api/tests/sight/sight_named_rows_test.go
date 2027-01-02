@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -774,9 +773,9 @@ func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
 		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+f.Seen.Issue, map[string]any{"rank": map[string]any{"after": neighbour}}, login)
 	}
 	exclude := func(key, login string) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+apitest.SightSeen+"/related?"+url.Values{
-			"title": {"Seen work"}, "exclude_issue": {key},
-		}.Encode(), nil, login)
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/"+apitest.SightSeen+"/related-searches", map[string]any{
+			"title": "Seen work", "exclude_issue": key,
+		}, login)
 	}
 	for name, ask := range map[string]func(key, login string) *httptest.ResponseRecorder{"rank neighbour": rank, "exclude_issue": exclude} {
 		hidden, missing := ask(f.Hidden.Issue, apitest.SightOutsider), ask(missingKey, apitest.SightOutsider)

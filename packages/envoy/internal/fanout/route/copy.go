@@ -60,14 +60,14 @@ func (msg *mail) checkFirstName() error {
 	return nil
 }
 
-func (msg *mail) copyFor(id string, r recipient, cut bool, judged Shown) (Copy, error) {
+func (msg *mail) copyFor(id string, r recipient, judged visible.Verdict) (Copy, error) {
 	if err := msg.load(); err != nil {
 		return Copy{}, err
 	}
 	if err := msg.checkFirstName(); err != nil {
 		return Copy{}, err
 	}
-	b := msg.shown(r.named != "" && r.named != id, cut, judged)
+	b := msg.shown(r.named != "" && r.named != id, judged)
 	if b.err != nil {
 		return Copy{}, b.err
 	}
@@ -83,19 +83,20 @@ func (msg *mail) copyFor(id string, r recipient, cut bool, judged Shown) (Copy, 
 	}, nil
 }
 
-func (msg *mail) shown(successor, cut bool, judged Shown) built {
+func (msg *mail) shown(successor bool, judged visible.Verdict) built {
+	cut := judged.Answer == Cut
 	if successor {
 		if !cut {
-			judged = Shown{Text: msg.frame.Data()}
+			judged = visible.Verdict{Data: msg.frame.Data()}
 		}
 		var err error
-		if judged.Text, err = copyrules.SenderByIDAlone(judged.Text); err != nil {
+		if judged.Data, err = copyrules.SenderByIDAlone(judged.Data); err != nil {
 			return built{err: err}
 		}
 		cut = true
 	}
 	if cut {
-		c, err := msg.form.Cut(judged.Text, judged.SourceProjects)
+		c, err := msg.form.Cut(judged.Data, judged.SourceProjects)
 		return built{c, err}
 	}
 	if msg.whole == nil {

@@ -15,6 +15,7 @@ type dutyFacts struct {
 	uncopiedDone bool
 	first        *uint64
 	restored     bool
+	records      string
 }
 
 func (k *Keeper) dutyOf(ctx context.Context, c *call, r *reading) (*dutyFacts, error) {
@@ -22,11 +23,11 @@ func (k *Keeper) dutyOf(ctx context.Context, c *call, r *reading) (*dutyFacts, e
 		return r.duty, nil
 	}
 	var err error
-	r.duty, err = k.comparedFor(ctx, c.store, r.Session, r.Log.Name, r.CopyAt.StoreID)
+	r.duty, err = k.comparedFor(ctx, c.store, r.Session, r.Log, r.CopyAt.StoreID)
 	return r.duty, err
 }
 
-func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session, log, records string) (*dutyFacts, error) {
+func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session string, log stores.Identity, records string) (*dutyFacts, error) {
 	at, duty, err := store.ReadDuty(ctx, stores.DutyLists)
 	if err != nil {
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
@@ -46,17 +47,24 @@ func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session, 
 	if err != nil {
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
-	now := stores.Compared{LogID: log, RecordsID: records}
+	now := stores.Compared{LogID: log.Name, RecordsID: records}
 	open := slices.Contains(duty.Open, session)
 	facts := &dutyFacts{
 		done:         done.SameStores(now) && !open,
 		uncopiedDone: uncopied.SameStores(now) && !open,
-		restored:     done == nil || done.LogID != log && done.RecordsID != records,
+		restored:     done == nil || mayHaveLost(log, done.LogID) && done.RecordsID != records,
+	}
+	if done != nil && !open {
+		facts.records = done.RecordsID
 	}
 	if first.SameStores(now) {
 		facts.first = &first.LogLast
 	}
 	return facts, nil
+}
+
+func mayHaveLost(log stores.Identity, name string) bool {
+	return name != log.Name && !log.LostNothingSince(name)
 }
 
 func (d *dutyFacts) withoutCopy() error {
@@ -70,7 +78,7 @@ func (d *dutyFacts) withoutCopy() error {
 // once the log and fan-out were asked for it, and until then the error is a *TryAgain. Whoever finds no copy asks here.
 // It looks for the copy once more after that, since the comparison can have written it after the caller looked.
 func (k *Keeper) WithoutCopy(ctx context.Context, store *stores.Store, at State, session string) error {
-	facts, err := k.comparedFor(ctx, store, session, at.Log.Name, at.RecordAt.StoreID)
+	facts, err := k.comparedFor(ctx, store, session, at.Log, at.RecordAt.StoreID)
 	if err != nil {
 		return err
 	}
@@ -88,7 +96,7 @@ func (k *Keeper) WithoutCopy(ctx context.Context, store *stores.Store, at State,
 }
 
 func (k *Keeper) copied(ctx context.Context, store *stores.Store, session string) (bool, error) {
-	at, _, err := store.ReadListCopy(ctx, session)
+	at, _, err := store.ReadListCopyAgain(ctx, session)
 	if err != nil {
 		return false, k.failed(session, "the copy of the list was not read", err)
 	}

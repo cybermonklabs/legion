@@ -308,11 +308,14 @@ func (f *answersFixture) writeEarlierNoise() {
 				       $2::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
 				from generate_series($1::int, $10::int) n
 			), written as (
-				insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-				select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at, at,
-				       array[$5 || type, $6 || session]
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at
 				from noise
 				returning id, seq, created_at
+			), delivered as (
+				insert into event_delivery_state (id, published_at, published_destinations)
+				select written.id, noise.at, array[$5 || noise.type, $6 || noise.session]
+				from written join noise on noise.n = written.seq
 			)
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 			select written.id, $7, noise.session, $8, 1, true, false, written.created_at
@@ -321,16 +324,20 @@ func (f *answersFixture) writeEarlierNoise() {
 			model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions, first+earlierNoiseBatch-1)
 	}
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.delivery', $1::jsonb,
-		       jsonb_build_object('comment_id', gen_random_uuid()::text, 'target', 'session:' || session, 'attempt', 1,
-		                          'delivery', 'steer', 'session_id', session, 'state', 'sent'),
-		       false, at, at
-		from generate_series(1, $2::int) n
-		cross join lateral (
-			select 'session-earlier-' || lpad((n % $3::int)::text, 4, '0') as session,
-			       $4::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
-		) old
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			select 0, 'comment.delivery', $1::jsonb,
+			       jsonb_build_object('comment_id', gen_random_uuid()::text, 'target', 'session:' || session, 'attempt', 1,
+			                          'delivery', 'steer', 'session_id', session, 'state', 'sent'),
+			       false, at
+			from generate_series(1, $2::int) n
+			cross join lateral (
+				select 'session-earlier-' || lpad((n % $3::int)::text, 4, '0') as session,
+				       $4::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
+			) old
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, f.encode(bob), earlierNoiseReceipts, earlierNoiseSessions, f.now)
 }
 
@@ -408,8 +415,12 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 	}
 	destinations = append(destinations, topics...)
 	f.exec(`
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		with written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations) select id, $9::timestamptz, $10::text[] from written
 	`, owner.issueKey, owner.artifactID, seq, eventType, f.encode(actor), f.encode(payload), actor.Kind == "user", at, publishedAt, destinations)
 	if sessions := publishedSessions(destinations); !f.rowless && len(sessions) > 0 && actor.Kind == "user" && slices.Contains(personWordTypes, eventType) {
 		f.exec(`

@@ -150,14 +150,12 @@ func isNoTextTreePartition(err error) bool {
 const textTreesPartitioned = 20261221081302
 
 // CheckTextTreesPartitioned refuses a database whose text_trees a rollback by hand made one plain table again.
-func CheckTextTreesPartitioned(ctx context.Context, q Queryer, _ string) error {
+func CheckTextTreesPartitioned(ctx context.Context, q Queryer) error {
 	var kind string
-	var recorded bool
-	if err := q.QueryRow(ctx, `select coalesce((select relkind::text from pg_class where oid = to_regclass('public.text_trees')), ''),
-		exists (select from public.schema_migrations where version = $1)`, textTreesPartitioned).Scan(&kind, &recorded); err != nil {
+	if err := q.QueryRow(ctx, `select coalesce((select relkind::text from pg_class where oid = to_regclass('public.text_trees')), '')`).Scan(&kind); err != nil {
 		return fmt.Errorf("read whether text_trees is partitioned: %w", err)
 	}
-	if kind == "p" || !recorded {
+	if kind == "p" {
 		return nil
 	}
 	return fmt.Errorf("text_trees is not partitioned (relkind %q) although %s records the migration %d, which partitions it: a rollback by hand ran that migration's down file, and this build stores display trees only in a partitioned text_trees. "+

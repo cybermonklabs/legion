@@ -146,7 +146,8 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 				if err := working(); err != nil {
 					return err
 				}
-				if err := pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
+				var err error
+				if write.edited, err = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
 					return err
 				}
 				return s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -172,6 +173,7 @@ type batchWrite struct {
 	prevalidated *prevalidatedBatch
 	working      stillWorking
 	asRead       *pmdoc.Node
+	edited       pmdoc.ValidDocument
 }
 
 func (w *batchWrite) run(start *batchTree) (editBatch, []model.EditBlockPrecondition, error) {
@@ -357,7 +359,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			}
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
+				if write.edited, updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
 					return
 				}
 				updateErr = s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -368,16 +370,11 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 	return write.answer(ctx, err)
 }
 
-func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument, error) {
-	if current.Node() != nil {
-		return current, nil
-	}
-	return treeOfUnshared(doc)
-}
-
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {
 	if current.Node() != nil && pmdoc.BlockIDRepairCount(current.Node()) == 0 {
-		return validatedBatchTree(current), nil
+		start := validatedBatchTree(current)
+		start.distinctIDs = true
+		return start, nil
 	}
 	tree, err := read()
 	if err != nil {

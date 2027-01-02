@@ -290,6 +290,11 @@ export class BrokerTokenClient {
     return held !== null && held.token === token ? held.renewsAt : undefined;
   }
 
+  whyNone(): unknown {
+    if (this.inHand() !== undefined) return undefined;
+    return this.#last === null ? (this.#refused ?? undefined) : this.#notYet(this.#last);
+  }
+
   async token(signal?: AbortSignal, options: TokenCallOptions = {}): Promise<BrokerToken> {
     const waitForReady = options.waitForReady === true;
     const now = this.#now();
@@ -323,6 +328,10 @@ export class BrokerTokenClient {
     if (last === null) {
       return this.#loop === null ? reason : new TradeUnansweredError(this.#outstanding());
     }
+    return this.#notYet(last);
+  }
+
+  #notYet(last: Retried): RegistrationPendingError | TradeRetryingError {
     return last.kind === "pending"
       ? new RegistrationPendingError(this.#session, last.refusal)
       : new TradeRetryingError(last.said);

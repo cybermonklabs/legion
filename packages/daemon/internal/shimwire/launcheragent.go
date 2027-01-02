@@ -55,7 +55,8 @@ const LauncherExitConversationUnknown = -4
 // Conversation is what the launcher last told the daemon in LauncherAgent. Only the program knows what
 // it means. Empty orders a new conversation, whatever the launcher has on its disk.
 //
-// Executable is the program behind an adapter. ProviderEnvDir is the directory of the pod's provider
+// Executable is the program behind an adapter. Oh My Pi has no adapter: there it is Oh My Pi's own file, by which the
+// launcher knows its process, and an order for Oh My Pi must name it. ProviderEnvDir is the directory of the pod's provider
 // keys, one file for each variable, which the launcher puts into the program's environment; it is
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
@@ -102,6 +103,11 @@ type LauncherToolServer struct {
 // says that this turn is a compaction of the conversation, in which the agent does no work. A launcher from
 // before this field leaves it out.
 //
+// Unasked says that the agent program has not asked the model in this turn yet, so the agent has heard nothing of it. The
+// launcher says the state again, without it, at the first request. A command that Claude Code answers itself, such as
+// /context, never gets there. A launcher from before this field leaves it out, and so does one whose program cannot say when
+// it asks: each turn then counts as one that asks from its start.
+//
 // EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed, which
 // waits for Dispatch's final answer to a report that the turn saved or for the daemon itself. The
 // launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
@@ -113,6 +119,7 @@ type LauncherAgent struct {
 	Turn         string `json:"turn,omitempty"`
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 	Compacting   bool   `json:"compacting,omitempty"`
+	Unasked      bool   `json:"unasked,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
@@ -168,8 +175,9 @@ type LauncherTurnEnded struct {
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
 // error: the launcher does not try again by itself. Compaction says that the turn was a compaction of the
-// conversation, in which the agent did no work. Overdue is the call for which the launcher cancelled the turn.
-// It starts a new turn that names the call.
+// conversation, in which the agent did no work. Unasked says that the turn was no work of the agent because the program asked
+// the model nothing in it. The end of a turn that a person stopped never says so. A launcher from before this field leaves it
+// out. Overdue is the call for which the launcher cancelled the turn. It starts a new turn that names the call.
 type LauncherTurnEnd struct {
 	Turn     string                 `json:"turn"`
 	Number   uint64                 `json:"number"`
@@ -185,6 +193,7 @@ type LauncherTurnEnd struct {
 	LastTry  bool                   `json:"lastTry,omitempty"`
 
 	Compaction bool                 `json:"compaction,omitempty"`
+	Unasked    bool                 `json:"unasked,omitempty"`
 	Overdue    *LauncherOverdueCall `json:"overdue,omitempty"`
 }
 
@@ -300,12 +309,12 @@ type LauncherAdmissionAnswer struct {
 
 // LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
-// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code,
-// which tells the agent itself, as agentrun.Admission says. ResultWaiting says that the end of a job, or
-// what the agent has to read about a cancelled call, waits to go into the conversation; the jobs that a
-// person's stop ended do not count, a result that waits after a person's stop counts for now, and a result
-// that only the program has stops counting once the model has read what the runner told of its job, as
-// agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
+// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code;
+// for Claude Code a job that ended counts until the model has its result, as agentrun.Admission says. ResultWaiting
+// says that the end of a job, or what the agent has to read about a cancelled call, waits to go into the
+// conversation; the jobs that a person's stop ended do not count, a result that waits after a person's stop counts for
+// now, and a result that only the program has stops counting once the model has read what the runner told of its job,
+// as agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
 // InputSinceClose says that since the close something asked for a turn: a new message, the end of a job that
 // goes in as its result, the death of the program, a new try, interrupted or cancelled work, a compaction, or
 // a turn of the program's own.

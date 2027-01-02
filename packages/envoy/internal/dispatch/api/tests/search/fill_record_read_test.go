@@ -29,7 +29,7 @@ func TestAFillReadWhoseRequestEndsStillAnswersTheNextRequest(t *testing.T) {
 			return true, nil
 		}
 		first, end := context.WithCancel(t.Context())
-		answered := make(chan core.FillStateForTest, 1)
+		answered := make(chan core.FillState, 1)
 		go func() {
 			answered <- core.FillRecordReadStateForTest(&record, first, clock.Real(), read, "read the fill's record")
 		}()
@@ -38,7 +38,7 @@ func TestAFillReadWhoseRequestEndsStillAnswersTheNextRequest(t *testing.T) {
 		close(release)
 		<-answered
 		synctest.Wait()
-		if state := core.FillRecordReadStateForTest(&record, t.Context(), clock.Real(), read, "read the fill's record"); state != core.FillDoneForTest {
+		if state := core.FillRecordReadStateForTest(&record, t.Context(), clock.Real(), read, "read the fill's record"); state != core.FillDone {
 			t.Fatalf("the request after one that ended during its read of the record answered state %d, though the record says done", state)
 		}
 	})
@@ -54,7 +54,7 @@ func TestRequestsThatArriveDuringAFillReadTakeItsAnswer(t *testing.T) {
 			<-release
 			return true, nil
 		}
-		answers := make(chan core.FillStateForTest, 2)
+		answers := make(chan core.FillState, 2)
 		for range 2 {
 			go func() {
 				answers <- core.FillRecordReadStateForTest(&record, t.Context(), clock.Real(), read, "read the fill's record")
@@ -63,7 +63,7 @@ func TestRequestsThatArriveDuringAFillReadTakeItsAnswer(t *testing.T) {
 		synctest.Wait()
 		close(release)
 		for range 2 {
-			if state := <-answers; state != core.FillDoneForTest {
+			if state := <-answers; state != core.FillDone {
 				t.Fatalf("a request that arrived while another read the record answered state %d, though that read answered done", state)
 			}
 		}
@@ -84,16 +84,16 @@ func TestAFailedFillReadAnswersUnreadUntilAReadAnswers(t *testing.T) {
 		}
 		return true, nil
 	}
-	state := func() core.FillStateForTest {
+	state := func() core.FillState {
 		return core.FillRecordReadStateForTest(&record, t.Context(), now, read, "read the fill's record")
 	}
 	first := state()
 	failing = false
-	if second := state(); first != core.FillUnreadForTest || second != core.FillUnreadForTest || reads != 1 {
+	if second := state(); first != core.FillUnread || second != core.FillUnread || reads != 1 {
 		t.Fatalf("a failed read answered state %d and the request after it %d, in %d reads; want both unread in one read", first, second, reads)
 	}
 	now.Advance(core.FillRecordRereadForTest)
-	if third := state(); third != core.FillDoneForTest || reads != 2 {
+	if third := state(); third != core.FillDone || reads != 2 {
 		t.Fatalf("a second after the failed read a request answered state %d in %d reads, want done from a second read", third, reads)
 	}
 }

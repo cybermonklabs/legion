@@ -195,6 +195,16 @@ export function readAgentStreamBackgroundJob(value: unknown): AgentStreamBackgro
   return Object.keys(job).length === 0 ? undefined : job;
 }
 
+export type AgentStreamSendState = { readonly at: number } & (
+  | { readonly name: "waiting" | "dropped" }
+  | { readonly name: "refused"; readonly reason: string }
+);
+
+export interface AgentStreamAuthor {
+  readonly kind: "user" | "session" | "system";
+  readonly id: string;
+}
+
 export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
@@ -204,6 +214,8 @@ export interface AgentStreamMessage {
   readonly streaming: boolean;
   readonly dispatchMessageId?: string;
   readonly sender?: string;
+  readonly author?: AgentStreamAuthor;
+  readonly state?: AgentStreamSendState;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly backgroundJobsTruncated?: true;
   readonly model?: string;

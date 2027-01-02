@@ -351,8 +351,8 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 				t.Fatalf("the daemon did not read the workflow of %s, so its failed read was never tried", tc.issue)
 			}
 			if !tc.writes {
-				refusedSaying(t, answer, http.StatusForbidden, "ISSUE_NOT_OWNED", "register_plan of "+tc.changes+tc.issue+" belongs to the architect of "+tc.issue+
-					", not the architect of "+tc.architect+", so register_plan changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own.")
+				refusedSaying(t, answer, http.StatusForbidden, "ISSUE_NOT_OWNED", "plan registration of "+tc.changes+tc.issue+" belongs to the architect of "+tc.issue+
+					", not the architect of "+tc.architect+", so nothing changed: an architect changes the tasks of its own issue and of a child that runs no architect of its own.")
 				requireNoTaskPlanWrite(t, writes)
 				return
 			}

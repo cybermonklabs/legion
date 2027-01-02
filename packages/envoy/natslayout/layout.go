@@ -316,6 +316,15 @@ func AccountWord(account string) string {
 	return strings.ToLower(account)
 }
 
+// WakeAdvisoriesInbox is the inbox prefix of the wake-advisories subscriber (natsgrant.WakeAdvisories),
+// _INBOX.notifications.wake-advisories: natsgrant.WakeAdvisoriesInbox with the word of JETSTREAM. It
+// lies under _INBOX.<word of JETSTREAM>, which declare streams from JETSTREAM to CLIENTS at each step,
+// so the answers to the subscriber's creates and its consumers' deliveries reach it in CLIENTS. The
+// subscriber names it as its connection's inbox prefix and puts each deliver subject under it.
+func WakeAdvisoriesInbox() string {
+	return natsgrant.WakeAdvisoriesInbox(AccountWord(JetStreamAccount))
+}
+
 // OperatorUser is the CONNECT user of the held operator's user in storeAccount.
 func OperatorUser(storeAccount string) string {
 	return natscred.OperatorUserPrefix + AccountWord(storeAccount)
