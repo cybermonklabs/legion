@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"encoding/json"
+	"errors"
 
 	"fmt"
 
@@ -177,6 +178,12 @@ type HeldRequestKey struct {
 	// AnsweredBeforeReadCheck is whether the answer went to somebody who had not been let through to the row of the
 	// path, or from whom the gate had marked it as hidden, so that it tells nothing of that row.
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
+}
+
+// ReusesKey says that err refuses a request because its Idempotency-Key belongs to another request.
+func ReusesKey(err error) bool {
+	refused, ok := errors.AsType[*apicode.Refused](err)
+	return ok && refused.Code == apicode.KeyReused
 }
 
 func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {

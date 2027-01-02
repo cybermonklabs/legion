@@ -96,7 +96,7 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
 		if launch.Retired || launch.Reported {
 			continue
 		}
-		answer, _, err := s.commitRunReport(runReportWrite{RunReportTarget: core.RunReportTarget{Issue: launch.Issue, Run: launch.Attempt}, request: r, writer: writer},
+		answer, _, err := s.commitRunReport(runReportWrite{RunReportTarget: core.RunReportTarget{Issue: launch.Issue, Run: launch.Attempt}, ctx: r.Context(), writer: writer},
 			false, func(write *runReportWrite) (any, error) { return readLaunchTask(write, launch) })
 		switch {
 		case err == nil:
@@ -119,7 +119,7 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
 // readLaunchTask gives the task of a launch to its worker and records the first read. It refuses a launch that may not
 // work on its task with core.ErrReportStale, and one whose text or inputs are not ready with errNoTaskReady.
 func readLaunchTask(write *runReportWrite, launch *workflowstore.SessionTaskLaunch) (any, error) {
-	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(write.ctx, write.writer.CallerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err
