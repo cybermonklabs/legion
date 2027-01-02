@@ -12,6 +12,7 @@ import unittest
 SCRIPT = Path(__file__).with_name('train-medium-pr.py').resolve()
 LABEL = '//pkg:go_test_shard_2'
 CASE = 'TestChanged/first'
+NEW_LABELS = ['//pkg:go_test_shard_3', '//added:go_test']
 RUNNER = '''#!/usr/bin/env python3
 import hashlib
 import json
@@ -74,11 +75,19 @@ fake_bazel.write_text(chr(10).join([
     f'shutil.rmtree({str(output_base)!r})',
 ]) + chr(10))
 fake_bazel.chmod(0o644 if variant == 'expunge-cannot-start' else 0o755)
+new_labels = ['//pkg:go_test_shard_3', '//added:go_test']
+new_variant = variant in ('new-label-fails', 'new-label-passes', 'new-labels-only', 'empty-replay-fails')
+only_new = variant in ('new-labels-only', 'empty-replay-fails')
 if replay:
     assert head == base, (head, base)
-    if variant not in ('isolation-failure', 'unrelated-replay-label', 'dealt-rows'):
+    if new_variant:
+        assert args == ['//pkg:go_test_shard_2'] * (not only_new) + new_labels, args
+    elif variant not in ('isolation-failure', 'unrelated-replay-label', 'dealt-rows'):
         assert args == ['//pkg:go_test_shard_2'], args
-    label = '//pkg:unrelated' if variant == 'unrelated-replay-label' else args[-1]
+    if variant == 'main-query-fails':
+        sys.exit(7)
+    label = ('//pkg:unrelated' if variant == 'unrelated-replay-label'
+             else '//pkg:go_test_shard_2' if new_variant else args[-1])
 else:
     assert subprocess.check_output(['git', 'show', '-s', '--format=%P', head], text=True).strip() == base
     assert Path('head.txt').read_text() == 'change'
@@ -93,6 +102,9 @@ if variant == 'empty':
     sys.exit(0)
 if variant == 'missing' and not replay:
     sys.exit(0)
+if replay and only_new:
+    (output / 'labels').write_text('')
+    sys.exit(3 if variant == 'empty-replay-fails' else 0)
 
 logs = logs_base / 'execroot/_main/bazel-out/k8-fastbuild/testlogs'
 xml = logs / 'pkg' / label.split(':')[1] / 'test.xml'
@@ -123,11 +135,13 @@ failed = (not replay and variant not in ('unsupported', 'partial', 'stale', 'con
                                          'success-false-squash', 'success-absent-squash', 'children-object',
                                          'output-false', 'failure-detail-squash', 'output-empty-item',
                                          'children-empty-identity', 'child-kind-false', 'child-unwritten',
-                                         'group-false-squash', 'output-contents', 'real-completion', 'invented-kind')
+                                         'group-false-squash', 'output-contents', 'real-completion', 'invented-kind',
+                                         'new-label-fails')
           or variant in ('inherited', 'untagged-junit', 'masked-case', 'listed-inherited', 'listed-moved-subtest',
                          'empty-list', 'renumbered-row')
           # The case passes in its own Bazel action on main and fails only when the replay narrows that action.
           or replay and variant == 'isolation-failure' and args != ['//pkg:go_test_shard_2']
+          or replay and variant == 'new-label-fails'
           or variant == 'dirty-squash' and Path('input.txt').read_text() == 'red')
 if failed:
     ET.SubElement(case, 'failure')
@@ -281,6 +295,35 @@ if variant == 'dealt-rows' and (not replay or '//pkg:go_test_shard_1' in args):
     if replay:
         code = 3
         events[-2]['finished']['exitCode'] = {'code': code, 'name': 'TESTS_FAILED'}
+if new_variant and not replay:
+    new_failed = variant != 'new-label-passes'
+    selected = ''.join(f'{name}\\n' for name in ['//pkg:go_test_shard_2'] * (not only_new) + new_labels)
+    (output / 'labels').write_text(selected)
+    (output / 'go-labels').write_text(selected)
+    if only_new:
+        events = [event for event in events if label not in json.dumps(event['id'])]
+    for new in new_labels:
+        new_xml = logs / new[2:].replace(':', '/') / 'test.xml'
+        new_xml.parent.mkdir(parents=True)
+        new_root = ET.Element('testsuites')
+        new_suite = ET.SubElement(new_root, 'testsuite', name='go_test', tests='1', errors='0',
+                                  failures=str(int(new_failed)), skipped='0')
+        new_case = ET.SubElement(new_suite, 'testcase', name='TestNew/first')
+        if new_failed:
+            ET.SubElement(new_case, 'failure')
+        write_report(new_xml, ET.tostring(new_root, encoding='unicode'))
+        new_status = 'FAILED' if new_failed else 'PASSED'
+        new_identity = dict(label=new, configuration=config)
+        events[-2:-2] = [
+            {'id': {'testResult': dict(new_identity, run=1, shard=1, attempt=1)}, 'testResult': {
+                'status': new_status, 'testAttemptStartMillisEpoch': started,
+                'testActionOutput': [{'name': 'test.xml', 'uri': new_xml.as_uri()}]}},
+            {'id': {'testSummary': new_identity}, 'testSummary': {
+                'overallStatus': new_status, 'totalRunCount': 1, 'runCount': 1, 'attemptCount': 1}},
+            {'id': {'targetCompleted': new_identity}, 'completed': {'success': True}},
+        ]
+    code = 3
+    events[-2]['finished']['exitCode'] = {'code': code, 'name': 'TESTS_FAILED'}
 # Contradictory or malformed event fields beside a passing squash (or, for -main, a passing main replay).
 if not replay and variant == 'success-false-squash' or replay and variant == 'success-false-main':
     events[-3]['completed']['success'] = False
@@ -315,6 +358,8 @@ if variant == 'real-completion':
 bep = ''.join(json.dumps(row) + '\\n' for row in events)
 if replay and variant == 'duplicate-status':
     bep = bep.replace('"status": "PASSED"', '"status": "FAILED", "status": "PASSED"', 1)
+if replay and variant == 'empty-replay-with-events':
+    (output / 'labels').write_text('')
 (output / 'bep.json').write_text(bep.replace('"OVERFLOW"', '1e309'))
 sys.exit(code)
 '''
@@ -519,7 +564,8 @@ class TrainMediumPRTest(unittest.TestCase):
 
     def test_a_failure_main_already_has_dealt_to_another_label_is_not_a_block(self):
         # Some tests deal one table of rows to several labels, so a pull request can move a row that fails on main to
-        # a label where a row of that name passed. Main replays every selected label, and its red there is seen.
+        # a label where a row of that name passed. Main replays every selected label that it has, and its red there is
+        # seen.
         record = self.run_pr('dealt-rows', 'UNKNOWN', 2)
         self.assertEqual(record['selected_labels'], ['//pkg:go_test_shard_1', LABEL])
         passed, failed = record['labels']
@@ -531,6 +577,35 @@ class TrainMediumPRTest(unittest.TestCase):
     def test_a_failing_case_blocks_when_main_passed_every_selected_label(self):
         row, = self.run_pr('untagged-regression', 'BLOCK', 1)['labels']
         self.assertEqual(len(row['passing_on_main']), 1)
+
+    def test_a_failing_label_that_main_does_not_have_blocks(self):
+        for variant, selected in (('new-label-fails', [LABEL, *NEW_LABELS]), ('new-labels-only', NEW_LABELS)):
+            with self.subTest(variant=variant):
+                record = self.run_pr(variant, 'BLOCK', 1)
+                self.assertEqual(record['selected_labels'], selected)
+                rows = {row['label']: row for row in record['labels']}
+                self.assertEqual([rows[label]['verdict'] for label in selected],
+                                 ['PASS'] * (LABEL in selected) + ['BLOCK', 'BLOCK'])
+                for label in NEW_LABELS:
+                    self.assertEqual(rows[label]['failing_tests'], ['TestNew/first'])
+                    self.assertEqual(rows[label]['also_failing_on_main'] + rows[label]['passing_on_main']
+                                     + rows[label]['unjudged_on_main'], [])
+
+    def test_a_passing_label_that_main_does_not_have_passes_and_main_judges_the_rest(self):
+        rows = {row['label']: row for row in self.run_pr('new-label-passes', 'BLOCK', 1)['labels']}
+        self.assertEqual([rows[label]['verdict'] for label in NEW_LABELS], ['PASS', 'PASS'])
+        self.assertEqual((rows[LABEL]['verdict'], rows[LABEL]['passing_on_main']), ('BLOCK', [CASE]))
+
+    def test_a_replay_that_cannot_say_which_labels_main_has_is_unknown(self):
+        row, = self.run_pr('main-query-fails', 'UNKNOWN', 2)['labels']
+        self.assertEqual(row['reason'], 'cannot compare with main: the main replay did not complete (exit 7)')
+
+    def test_a_replay_that_ran_no_label_but_reports_failed_tests_or_events_is_unknown(self):
+        for variant in ('empty-replay-fails', 'empty-replay-with-events'):
+            with self.subTest(variant=variant):
+                self.assertEqual({row['reason'] for row in self.run_pr(variant, 'UNKNOWN', 2)['labels']},
+                                 {'cannot compare with main: the main replay ran no label, but did not exit 0 or '
+                                  'wrote test events'})
 
     def bazel_calls(self, variant, verdict, code):
         calls = Path(self.env['RUNNER_TEMP'], 'bazel-calls')
@@ -587,6 +662,10 @@ with open(os.environ['BAZEL_LOG'], 'a') as log:
 command = next(argument for argument in sys.argv[1:] if not argument.startswith('-'))
 if command == 'info':
     print(os.environ['BAZEL_LOG'] + '.testlogs')
+if command == 'query' and '--output=label_kind' in sys.argv:
+    targets = os.environ.get('FAKE_TARGETS_FILE')
+    sys.stdout.write(open(targets).read() if targets else os.environ['FAKE_TARGETS'] + '\\n')
+    sys.exit(int(os.environ.get('FAKE_QUERY_EXIT', '0')))
 '''
 FAKE_SELECTOR = '''import os
 import subprocess
@@ -618,6 +697,7 @@ class TrainMediumShellTest(unittest.TestCase):
             '.github/actions/setup-bazel/day-old-release.sh': 'echo v1.0.0\n',
             'bazel/full-suite.sh': 'full_suite_resource_args() { echo --local_resources=cpu=2; }\n',
             'bazel/stage-change-base.py': 'import pathlib, sys\npathlib.Path(sys.argv[-1]).mkdir(parents=True)\n',
+            'pkg/BUILD.bazel': '',
         }
         for name, text in files.items():
             (cls.repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -643,28 +723,37 @@ class TrainMediumShellTest(unittest.TestCase):
                                 'TRAIN_MEDIUM_INVOCATION': '00000000-0000-4000-8000-000000000000',
                                 'LEGION_TESTED_BUILD_SERVICE': 'true',
                                 'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://example.invalid',
-                                'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'fixture'}
+                                'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'fixture',
+                                'FAKE_TARGETS': '\n'.join(('source file //pkg:BUILD.bazel',
+                                                           'go_test rule //pkg:go_test_shard_1',
+                                                           f'go_test rule {LABEL}',
+                                                           f'filegroup rule {NEW_LABELS[0]}'))}
 
     @classmethod
     def git(cls, *args):
         return subprocess.check_output(['git', *args], cwd=cls.repo, text=True).strip()
 
-    def bazel_calls(self, *args):
+    def shell_run(self, *args, env=()):
         scratch = Path(tempfile.mkdtemp(dir=self.root))
         work = scratch / 'work'
         work.mkdir()
         log = scratch / 'bazel.log'
+        log.touch()
         args = [str(work) if arg == 'WORK' else arg for arg in args]
         result = subprocess.run([str(self.script), self.base, *args], cwd=self.repo,
-                                env=self.env | {'BAZEL_LOG': str(log)}, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+                                env=self.env | {'BAZEL_LOG': str(log)} | dict(env), capture_output=True, text=True)
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         commands = [next(index for index, argument in enumerate(call) if not argument.startswith('-')) for call in calls]
-        return [(tuple(call[:index]), call[index], call[index + 1:]) for call, index in zip(calls, commands)]
+        return result, work, [(tuple(call[:index]), call[index], call[index + 1:]) for call, index in zip(calls, commands)]
+
+    def bazel_calls(self, *args):
+        result, _, calls = self.shell_run(*args)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        return calls
 
     def test_each_bazel_command_gives_the_same_larger_heap(self):
         for args, commands in ((('--record', 'WORK'), ['query', 'query', 'info', 'test']),
-                               (('--replay', 'WORK', LABEL), ['info', 'test']),
+                               (('--replay', 'WORK', LABEL), ['query', 'info', 'test']),
                                ((), ['query', 'test'])):
             with self.subTest(mode=args[:1]):
                 calls = self.bazel_calls(*args)
@@ -684,6 +773,104 @@ class TrainMediumShellTest(unittest.TestCase):
                     self.assertEqual([argument for argument in arguments if argument.startswith('--disk_cache')], [],
                                      command)
 
+    def test_the_replay_runs_only_the_selected_labels_that_main_has(self):
+        result, work, calls = self.shell_run('--replay', 'WORK', LABEL, *NEW_LABELS)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        queries = [arguments for _, command, arguments in calls if command == 'query']
+        self.assertEqual(queries, [['--lockfile_mode=error', '--noline_terminator_null', '--output=label_kind',
+                                    'set("//pkg:*")']])
+        test, = [arguments for _, command, arguments in calls if command == 'test']
+        self.assertEqual([argument for argument in test if argument.startswith('//')], [LABEL])
+        self.assertEqual((work / 'labels').read_text(), f'{LABEL}\n')
+        for label in NEW_LABELS:
+            self.assertIn(f'Not at main, so not replayed: {label}\n', result.stderr)
+
+    def test_a_replay_of_labels_that_main_does_not_have_runs_no_test(self):
+        for labels, commands in ((NEW_LABELS, ['query']), (NEW_LABELS[1:], [])):
+            with self.subTest(labels=labels):
+                result, work, calls = self.shell_run('--replay', 'WORK', *labels)
+                self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+                self.assertEqual([command for _, command, _ in calls], commands)
+                self.assertEqual((work / 'labels').read_text(), '')
+
+    def test_a_replay_stops_when_bazel_cannot_say_which_labels_main_has(self):
+        result, work, calls = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_QUERY_EXIT': '7'})
+        self.assertEqual(result.returncode, 7, (result.stdout, result.stderr))
+        self.assertEqual([command for _, command, _ in calls], ['query'])
+        self.assertFalse((work / 'labels').exists())
+
+    def test_a_replay_stops_when_a_target_named_star_hides_the_other_targets_of_its_package(self):
+        result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_TARGETS': 'filegroup rule //pkg:*'})
+        self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+        self.assertIn('UNKNOWN: //pkg:* is a target named *', result.stderr)
+        self.assertEqual([command for _, command, _ in calls], ['query'])
+
+    def test_a_replay_stops_when_a_build_file_is_there_but_cannot_be_read(self):
+        for package, make in (('loop', lambda path: path.symlink_to(path.name)),
+                              ('dangling', lambda path: path.symlink_to('missing')),
+                              ('folder', lambda path: path.mkdir())):
+            with self.subTest(package=package):
+                (self.repo / package).mkdir()
+                self.addCleanup(shutil.rmtree, self.repo / package)
+                make(self.repo / package / 'BUILD.bazel')
+                result, work, calls = self.shell_run('--replay', 'WORK', LABEL, f'//{package}:go_test')
+                self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+                self.assertRegex(result.stderr, rf'(?m)^UNKNOWN: .*\b{package}/BUILD\.bazel\b')
+                self.assertEqual(calls, [])
+                self.assertFalse((work / 'labels').exists())
+
+    def targets_file(self, text):
+        targets = Path(tempfile.mkdtemp(dir=self.root)) / 'targets'
+        targets.write_text(text)
+        return {'FAKE_TARGETS_FILE': str(targets)}
+
+    def test_a_replay_reads_a_query_output_larger_than_one_argument_can_hold(self):
+        text = ''.join(f'source file //pkg:generated_{index:06}.go\n' for index in range(8000))
+        result, work, calls = self.shell_run('--replay', 'WORK', LABEL,
+                                             env=self.targets_file(text + self.env['FAKE_TARGETS'] + '\n'))
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual([command for _, command, _ in calls], ['query', 'info', 'test'])
+        self.assertEqual((work / 'labels').read_text(), f'{LABEL}\n')
+
+    def test_a_replay_keeps_a_test_beside_a_target_whose_name_has_a_space(self):
+        targets = self.env['FAKE_TARGETS'] + '\nsource file //pkg:test data.txt'
+        result, work, _ = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_TARGETS': targets})
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual((work / 'labels').read_text(), f'{LABEL}\n')
+
+    def test_a_replay_stops_when_the_query_output_is_not_one_target_of_a_queried_package_per_line(self):
+        lines = self.env['FAKE_TARGETS'].split('\n')
+        printed = "UNKNOWN: the Bazel query printed '"
+        for name, text, message in (('nul', '\0'.join(lines) + '\0', 'UNKNOWN: the Bazel query printed a NUL byte'),
+                                    ('blank', '\n'.join([lines[0], '', *lines[1:]]) + '\n', printed),
+                                    ('no-kind', '\n'.join([*lines, LABEL]) + '\n', printed),
+                                    ('other-package', '\n'.join([*lines, 'go_test rule //other:go_test']) + '\n',
+                                     printed),
+                                    ('joined', '\n'.join([lines[0], f'{lines[2]} {lines[1]}', lines[3]]) + '\n',
+                                     printed)):
+            with self.subTest(output=name):
+                result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env=self.targets_file(text))
+                self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+                self.assertTrue(result.stderr.startswith(message), (result.stdout, result.stderr))
+                self.assertEqual([command for _, command, _ in calls], ['query'])
+
+    def test_a_replay_stops_when_bazel_does_not_list_the_build_file_of_a_queried_package(self):
+        result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_TARGETS': f'go_test rule {LABEL}'})
+        self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+        self.assertIn('UNKNOWN: Bazel did not list //pkg:BUILD.bazel', result.stderr)
+        self.assertEqual([command for _, command, _ in calls], ['query'])
+
+    def test_a_replay_reads_build_bazel_and_not_build_where_both_are_there(self):
+        (self.repo / 'both').mkdir()
+        self.addCleanup(shutil.rmtree, self.repo / 'both')
+        (self.repo / 'both/BUILD.bazel').write_text('')
+        (self.repo / 'both/BUILD').mkdir()
+        targets = '\n'.join((self.env['FAKE_TARGETS'], 'source file //both:BUILD.bazel', 'go_test rule //both:go_test'))
+        result, work, calls = self.shell_run('--replay', 'WORK', LABEL, '//both:go_test', env={'FAKE_TARGETS': targets})
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        query, = [arguments for _, command, arguments in calls if command == 'query']
+        self.assertEqual(query[-1], 'set("//pkg:*" "//both:*")')
+        self.assertEqual((work / 'labels').read_text(), f'{LABEL}\n//both:go_test\n')
 
 
 if __name__ == '__main__':

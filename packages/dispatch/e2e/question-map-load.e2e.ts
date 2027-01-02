@@ -801,7 +801,7 @@ test("a page load keeps live-frame ask links within the document bounds", async 
     const arrival = requests.slice(arrivalFrom);
     const carriedEnrichment = traffic.gets
       .slice(getsFrom)
-      .filter((path) => path.startsWith("/api/v1/reference-reads?"))
+      .filter((path) => path.startsWith("/api/v2/reference-reads?"))
       .flatMap((path) => new URL(path, "http://dispatch.test").searchParams.getAll("read"))
       .filter((read) => read.startsWith(`/api/v1/asks/${ask.id}`));
     expect(carriedEnrichment, "no carried detail read enriches the live ask").toEqual([]);

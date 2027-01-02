@@ -113,14 +113,26 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 					got.ClosedOnChecksAt == nil || !got.ClosedOnChecksAt.Equal(*closed.ClosedOnChecksAt) {
 					t.Fatalf("%s: want generation 2 admitted at Todo, with status %s and the verified close retained: %+v", stage, status, got)
 				}
+				var started []string
+				if status == "in_progress" {
+					started = []string{issue}
+				}
+				if held := slotHolders(t, w.pool); !slices.Equal(held, started) {
+					t.Fatalf("%s: %v hold slots, want %v", stage, held, started)
+				}
+				var moves int
+				if err := w.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
+					and payload->>'status' = 'in_progress' and payload->>'observedStatus' = 'todo'`, issue).Scan(&moves); err != nil || moves != len(started) {
+					t.Fatalf("%s: the outbox holds %d moves to in_progress, want %d, error %v", stage, moves, len(started), err)
+				}
 			}
-			listings, listedStatus := 1, "todo"
+			wanted := []string{"todo", "in_progress"}
 			if delivery == "direct" {
 				deliver(hint)
 				checkTodo("after direct delivery", "todo")
-				listings, listedStatus = 2, "in_progress"
+				wanted = []string{"in_progress", "in_progress"}
 			}
-			for listing := range listings {
+			for listing, want := range wanted {
 				listed, err := client.ListIssues(ctx, before.Project, []string{"todo"})
 				if err != nil || !slices.ContainsFunc(listed, func(row dispatch.IssueSummary) bool {
 					return row.Key == issue && row.Status == "todo" && row.Parent == nil && row.LastSeq == todo.LastSeq
@@ -134,7 +146,7 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 					t.Fatal(err)
 				}
 				(&gcRig{t: t, queue: queue}).settle()
-				checkTodo(fmt.Sprintf("after listing %d, which starts only an issue that was in the line before it", listing+1), listedStatus)
+				checkTodo(fmt.Sprintf("after listing %d, where the pass that readmits a root leaves its start to the next one, since the root first owes the return of its members", listing+1), want)
 			}
 		})
 	}

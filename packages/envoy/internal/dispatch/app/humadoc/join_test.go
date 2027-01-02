@@ -125,8 +125,8 @@ func TestTheJoinedDocumentHoldsBothParts(t *testing.T) {
 	}; !slices.Equal(stated, want) {
 		t.Errorf("the joined document states %q, want each operation of both parts once, %q", stated, want)
 	}
-	if strings.Count(string(joined), `"Note": {`) != 1 || strings.Index(string(read.Components.Schemas["Note"]), `"array"`) > strings.Index(string(read.Components.Schemas["Note"]), `"null"`) {
-		t.Errorf("the schema both parts hold is %s, want it once, from Huma's part", read.Components.Schemas["Note"])
+	if strings.Count(string(joined), `"Note": {`) != 1 || strings.Index(string(read.Components.Schemas["Note"]), `"array"`) < strings.Index(string(read.Components.Schemas["Note"]), `"null"`) {
+		t.Errorf("the schema both parts hold is %s, want it once, as the rows wrote it", read.Components.Schemas["Note"])
 	}
 	if read.Components.Schemas["Label"] == nil || !strings.HasSuffix(string(joined), "}\n") {
 		t.Errorf("the joined document holds no Label or does not end as the old one does:\n%s", joined)
@@ -136,6 +136,8 @@ func TestTheJoinedDocumentHoldsBothParts(t *testing.T) {
 func TestTheJoinRefusesWhatThePartsDisagreeOn(t *testing.T) {
 	both := notePart()
 	both.Paths["/api/v2/asks"] = map[string]json.RawMessage{"get": json.RawMessage(`{"operationId":"getApiV2Asks"}`)}
+	sameID := notePart()
+	sameID.Paths["/api/v2/labels"]["get"] = json.RawMessage(`{"operationId":"getApiV2Asks"}`)
 	changed := func(note string) Part {
 		part := notePart()
 		part.Schemas["Note"] = json.RawMessage(note)
@@ -151,6 +153,7 @@ func TestTheJoinRefusesWhatThePartsDisagreeOn(t *testing.T) {
 		says   []string
 	}{
 		{"an operation both state", both, nil, []string{"get /api/v2/asks"}},
+		{"an operation with the id of another one", sameID, nil, []string{"get /api/v2/labels has the operation id getApiV2Asks", "which get /api/v2/asks has"}},
 		{"a schema with another shape", notNull, nil, []string{"Note/properties/tags/type"}},
 		{"that schema where its place is listed", notNull, place, nil},
 		{"another place of that schema", andMore, place, []string{"Note/properties/id/type"}},
@@ -210,6 +213,25 @@ func TestTheJoinKeepsTheRecipientsThatOnePartStates(t *testing.T) {
 		} else if err := json.Unmarshal(joined, &read); err != nil || !strings.Contains(string(compact(read.Components.Schemas["Note"])), member) {
 			t.Errorf("where %s, the document states a note as %s, %v, want it with %s", test.why, read.Components.Schemas["Note"], err, member)
 		}
+	}
+}
+
+// TestTheJoinListsTheCodesOfItsPart joins a part that names codes, as the document of /api/internal
+// lists those of its own operations: the list holds the codes of both parts once, by name.
+func TestTheJoinListsTheCodesOfItsPart(t *testing.T) {
+	part := notePart()
+	part.RefusalCodes = map[string]any{"NOT_FOUND": 404, "CONFLICT": 409, "RELAYED": "*"}
+	joined, err := Join([]byte(oldDocument), part, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `    "x-refusal-codes": {
+      "CONFLICT": 409,
+      "NOT_FOUND": 404,
+      "RELAYED": "*"
+    }
+`; !strings.Contains(string(joined), want) {
+		t.Errorf("the joined document lists other codes than\n%s\n%s", want, joined)
 	}
 }
 

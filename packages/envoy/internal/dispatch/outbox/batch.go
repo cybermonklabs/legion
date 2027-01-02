@@ -210,7 +210,7 @@ const (
 	// (sendChains).
 	lost
 	// held: an earlier send of the chain failed, or the earlier event's topic send this one waited
-	// for (chainSend.after) failed or was held back itself, so this one was not made.
+	// for (chainSend.after) failed, waits or was held back itself, so this one was not made.
 	held
 	// skipped: the batch decided to make no send to this destination at all - the copy of a
 	// comment whose mention's own intent delivered it to that session (decidePostIntentCopy, D4).
@@ -366,10 +366,11 @@ type chain struct {
 // why it stays pending. A failed send holds back the rest of its chain. A send that waits for an
 // earlier event's topic send of its owner (chainSend.after) is made only once that send reached the
 // topic family or was refused for good (a refused topic send is never made again, so nothing is
-// left for the session to see first), its chain parked until then, and when the topic send failed
-// or was held back itself, the waiting send and the rest of its chain are held back by the same
-// event, as a failed send holds back the rest of its own chain. A topic send waits for no other
-// chain, so every such wait ends at an answer on the owner's topic chain, or when the batch stops.
+// left for the session to see first), its chain parked until then, and when the topic send failed,
+// waits for a later pass or was held back itself, the waiting send and the rest of its chain are
+// held back by the same event, as a failed send holds back the rest of its own chain. A topic send
+// waits for no other chain, so every such wait ends at an answer on the owner's topic chain, or
+// when the batch stops.
 // A send that meets a lost connection, a reply path the fence found shut or a passed deadline
 // (bus.ErrUnavailable, which bus.ErrReplyPathShut wraps; bus.ErrWindowDeadline, the window
 // refusing a send past the publisher hold's deadline) stops the batch: no further send of any
@@ -576,6 +577,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			if session := send.askedSession(); session != "" && send.standIn == nil {
 				send.answer = askThenPublish(ctx, deps, sender, session, send.event.project(), send.dest.subject, routed, &send.busAnswer)
 			} else {
+				// arch: sends id=dispatch-session-delivery in="Dispatch server" to="Envoy listener" via="NATS (JetStream)" crosses="Issue updates and messages addressed to sessions"
+				// arch: sends id=dispatch-daemon-issue-events in="Dispatch server" to="Legion daemon" via="NATS (JetStream)" crosses="Issue updates and changes to project priority and access" when="dispatch_url on the daemon"
+				// arch: sends id=dispatch-copier-events in="Dispatch server" to="Event copier (Redpanda Connect)" via="NATS JetStream" crosses="Dispatch application events and GitHub rate observations"
 				send.answer = publishCopy(sender, send.dest.subject, routed)
 				send.busAnswer = send.answer
 			}
@@ -587,13 +591,13 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		inflight = append(inflight, c)
 	}
 	// unpark takes on each parked chain whose topic send has its answer: on to its send when the
-	// topic send reached the topic family or was refused for good, and to its end when it failed or
-	// was held back, its sends held back by the event whose failed send stopped it, the topic send's
-	// own or the one that held it back. A batch that stopped makes no further send, so a parked
-	// chain then ends with its sends unsent: its next send waits for a topic send, so it was never
-	// launched ahead (launchAhead). The answer that ran it may also be the topic send an intent
-	// send behind a chain's next waits for, so each chain in flight then launches ahead what it now
-	// can.
+	// topic send reached the topic family or was refused for good, and to its end when it failed,
+	// waits for a later pass or was held back, its sends held back by the event whose send stopped
+	// it, the topic send's own or the one that held it back. A batch that stopped makes no further
+	// send, so a parked chain then ends with its sends unsent: its next send waits for a topic send,
+	// so it was never launched ahead (launchAhead). The answer that ran it may also be the topic send
+	// an intent send behind a chain's next waits for, so each chain in flight then launches ahead what
+	// it now can.
 	unpark := func() {
 		taken := parked
 		parked = parked[:0]
@@ -604,7 +608,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				finish(c)
 			case after.passed():
 				issue(c)
-			case after.state == failed:
+			case after.state == failed, after.state == waiting:
 				holdRest(c, after.event)
 			case after.state == held:
 				holdRest(c, after.heldBy)
@@ -723,7 +727,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.state = lost
 			send.connection = errors.Is(err, bus.ErrUnavailable)
 			stopped = true
-		case errors.Is(err, errNoRunningController):
+		case errors.Is(err, errNoRunningController), errors.Is(err, errOwnSubjectLater):
 			send.state = waiting
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server

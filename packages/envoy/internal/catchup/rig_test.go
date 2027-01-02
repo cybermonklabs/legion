@@ -414,6 +414,14 @@ func (r *replica) metric(t *testing.T, series string) float64 {
 	return value
 }
 
+func (r *replica) awaitMetric(t *testing.T, series string, want float64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s to be %g", series, want), func() (float64, bool) {
+		got := r.metric(t, series)
+		return got, got == want
+	})
+}
+
 func (r *replica) awaitUnderWay(t *testing.T, writes int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d writes to be under way", writes), func() (float64, bool) {

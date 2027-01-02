@@ -1,0 +1,14 @@
+# nats-duties-sorting-has-no-limit: where the store answers slowly, each new login begins the sorting again, and no list has its turn.
+# package: ./internal/catchup/duties/
+# must fail: TestSortingEndsWithTheNumbersThatItHas
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -223,7 +223,7 @@
+ 	for i, session := range sessions {
+ 		all[i].session = session
+ 	}
+-	ctx, cancel := clock.WithShownTimeout(c, ctx, orderFor)
++	ctx, cancel := context.WithCancel(ctx)
+ 	defer cancel()
+ 	each(ctx, len(all), func(i int) { all[i].seq = number(ctx, all[i].session) })
+ 	slices.SortStableFunc(all, func(a, b numbered) int { return cmp.Compare(a.seq-1, b.seq-1) })

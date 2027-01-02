@@ -190,7 +190,7 @@ func hiddenRowsKeyedWrites() []hiddenRowsKeyedWrite {
 
 func hiddenRowsBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, hiddenRowsBaseUsers)
+	testserver.RequireEagerUser(t, hiddenRowsBaseUsers)
 	return storetest.Filled{
 		Key: "the readable rows every hidden-rows fixture and its twin copy (writeHiddenRowsBase)",
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -206,7 +206,7 @@ func hiddenRowsBaseFilled(t testing.TB) storetest.Filled {
 
 func hiddenRowsVectorBaseFilled(t testing.TB, base storetest.Filled) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, hiddenRowsVectorUsers)
+	testserver.RequireEagerUser(t, hiddenRowsVectorUsers)
 	return storetest.Filled{
 		Key:  "the hidden-rows base with its meaning vector fill done and graphs built",
 		From: &base,
@@ -360,7 +360,7 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 	options := hiddenRowsServerOptions(t, database)
 	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	if meaning != hiddenRowsArmsOff {
-		options.MeaningVectorArms = true
+		options.MeaningVectorArms = core.MeaningVectorArmsAll
 		options.ForceMeaningVectorWalk = meaning == hiddenRowsWholeGraphs
 	}
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)

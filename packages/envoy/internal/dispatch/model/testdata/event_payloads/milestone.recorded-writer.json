@@ -4,6 +4,7 @@
     "issue": "ACME-12",
     "id": "first-eval",
     "removed": false,
-    "expected_change": { "before": "2030-04-05T12:00:00Z", "after": "2030-04-07T14:00:00Z" }
+    "expected_change": { "before": "2030-04-05T12:00:00Z", "after": "2030-04-07T14:00:00Z" },
+    "status_change": { "before": "under_way", "after": "blocked", "note_changed": true }
   }
 }

@@ -96,6 +96,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { artifactAtAddress } from "./issue-cache";
 import { everyIssueInOwnSlots, issuePage } from "./issue-pages";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -606,7 +607,11 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
   return error instanceof ApiError && error.code !== undefined && codes.has(error.code);
 }
 
-export type ArtifactOwner = { issue: string } | { project: string } | { session: string };
+type IssueOrProject = { issue: string } | { project: string };
+
+type ArtifactFilters = Query<"/api/v2/projects/{key}/artifacts", "get">;
+
+export type ArtifactOwner = IssueOrProject | { session: string };
 
 export type CreateArtifactReviewInput = Body<
   "/api/v1/artifacts/{id}/versions/{number}/reviews",
@@ -756,6 +761,26 @@ export function projectAccessPersonRequest(key: string, email: string, listed: b
 
 const marksPrefix = "/api/v2/me/marks/";
 
+export function threadMuteRequest(threadId: string, version: number) {
+  return writeRequest(
+    "patch",
+    `${marksPrefix}{kind}/{id}`,
+    { id: threadId, kind: "thread" },
+    { muted: true, version }
+  );
+}
+
+export function isThreadMute(request: { readonly body?: unknown; readonly path: string }): boolean {
+  const { body } = request;
+  return (
+    request.path.startsWith(`${marksPrefix}thread/`) &&
+    typeof body === "object" &&
+    body !== null &&
+    "muted" in body &&
+    body.muted === true
+  );
+}
+
 export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
   return writeRequest(
     "patch",
@@ -823,7 +848,7 @@ export function credentialDismissalRequest(recordId: string): WriteRequest<void>
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
+  return writeRequest("delete", "/api/v2/asks/{id}/followers/{session_id}", {
     id,
     session_id: sessionId,
   }) as WriteRequest<void>;
@@ -906,20 +931,55 @@ function blocksOf({ blocks }: ArtifactV2): ArtifactBlock[] {
   return blocks;
 }
 
-function textWithBlocks(document: ArtifactV2): ArtifactText {
-  const { asks, markdown, markdown_tree, token, unsettled, version } = document;
+function textOf(document: ArtifactV2): ArtifactText {
+  const { asks, delete_count, markdown, markdown_tree, token, unsettled, version } = document;
   if (markdown === undefined || token === undefined || unsettled === null) {
     throw new Error("the document answered no text");
   }
   return {
     asks,
-    blocks: blocksOf(document),
+    delete_count,
     markdown,
     markdown_tree,
     token,
     unsettled,
     version: version ?? null,
   };
+}
+
+function textWithBlocks(document: ArtifactV2): ArtifactText {
+  return { ...textOf(document), blocks: blocksOf(document) };
+}
+
+function documentAt(
+  rows: readonly ArtifactV2[],
+  address: string,
+  owner: IssueOrProject
+): ArtifactV2 {
+  const document = artifactAtAddress(rows, address);
+  if (document === undefined) {
+    const key = "issue" in owner ? owner.issue : owner.project;
+    const named = rows.map(({ name, slug }) => `${slug} (${name})`).join(", ");
+    throw rows.length === 0
+      ? new ApiError(404, {
+          code: "ARTIFACT_NOT_FOUND",
+          error: `No document ${address} on ${key}.`,
+        })
+      : new ApiError(400, {
+          code: "ARTIFACT_REFERENCE_AMBIGUOUS",
+          error: `"${address}" names ${rows.length} documents on ${key}; use a slug: ${named}`,
+        });
+  }
+  const { deleted_at, deleted_by, name } = document;
+  if (deleted_at !== undefined) {
+    throw new ApiError(410, {
+      code: "ARTIFACT_DELETED",
+      deleted_at,
+      deleted_by,
+      error: `${name} was deleted.`,
+    });
+  }
+  return document;
 }
 
 function versionContent(document: ArtifactReadV2): ArtifactVersionContent {
@@ -980,7 +1040,7 @@ export function retryAfterDelayMs(value: string | null | undefined): number | un
     : undefined;
 }
 
-type ReferenceReadsPage = Json200<Op<"/api/v1/reference-reads", "get">>;
+type ReferenceReadsPage = Json200<Op<"/api/v2/reference-reads", "get">>;
 
 type ReferenceReadMember = NonNullable<ReferenceReadsPage["items"]>[number];
 
@@ -1506,6 +1566,7 @@ export class DispatchApiClient {
           headers: [...sent.headers, ...page, ...(header === undefined ? [] : [header])],
         };
         const upload = uploadFor(outgoing, this.upload);
+        // arch: sends id=web-dispatch-frontdoor in="Dispatch web page" to="Other outside services" via="HTTP or HTTPS, and ws or wss" crosses="Browser page requests, API requests, and socket upgrades" direction="two-way" when="listener or publicOrigin"
         answer =
           upload === undefined
             ? await this.fetchImpl(path, outgoing)
@@ -1561,6 +1622,7 @@ export class DispatchApiClient {
     signal: AbortSignal | undefined,
     lastEventId?: string
   ): Promise<Response> {
+    // arch: sends id=web-going in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS, with server-sent events" crosses="Questions about Dispatch work and streamed answers from Going" direction="two-way" when="DISPATCH_COMMAND_BAR_MODEL_KIND"
     return this.response(
       path,
       {
@@ -1734,6 +1796,7 @@ export class DispatchApiClient {
   }
 
   async listProjects(): Promise<Project[]> {
+    // arch: sends id=web-projects in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Projects, work lists, priorities, and issue edits" direction="two-way"
     if (!this.#listsFromV2) return this.read("/api/v1/projects", {});
     const projects = await everyListRow(
       (page) => this.read("/api/v2/projects", {}, page),
@@ -1745,6 +1808,7 @@ export class DispatchApiClient {
   }
 
   getProjectAccess(project: string) {
+    // arch: sends id=web-settings in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Project membership, access, and daemon settings" direction="two-way"
     return this.read("/api/v2/projects/{key}/access", { key: project });
   }
 
@@ -1819,6 +1883,7 @@ export class DispatchApiClient {
   }
 
   getArchitecture(project: string) {
+    // arch: sends id=web-architecture in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Project component maps, repository sources, and sync requests" direction="two-way"
     return this.read("/api/v2/projects/{key}/architecture", { key: project });
   }
 
@@ -1830,6 +1895,7 @@ export class DispatchApiClient {
   }
 
   createAgentToken(input: Body<"/api/v2/me/agent-tokens", "post">, bounds: WriteBounds) {
+    // arch: sends id=web-credentials in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Agent tokens, machine logins, sign-ins, credential requests, and grant decisions" direction="two-way"
     return this.post("/api/v2/me/agent-tokens", {}, input, bounds);
   }
 
@@ -1883,15 +1949,16 @@ export class DispatchApiClient {
     options: Omit<Query<"/api/v2/search-results", "get">, "q"> = {},
     init: { signal?: AbortSignal } = {}
   ) {
+    // arch: sends id=web-search in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Search terms, filters, matches, and resolved references" direction="two-way"
     return this.read("/api/v2/search-results", {}, { q: query, ...options }, init);
   }
 
   reportOpenedHit(
     searchId: string,
-    input: Body<"/api/v2/search-records/{id}/opened-hits", "post">,
+    input: Body<"/api/internal/search-records/{id}", "patch">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v2/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
+    return this.patch("/api/internal/search-records/{id}", { id: searchId }, input, bounds);
   }
 
   getGoingCapability() {
@@ -1899,6 +1966,7 @@ export class DispatchApiClient {
   }
 
   createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
+    // arch: sends id=web-going in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS, with server-sent events" crosses="Questions about Dispatch work and streamed answers from Going" direction="two-way" when="DISPATCH_COMMAND_BAR_MODEL_KIND"
     return this.post("/api/v2/going-requests", {}, input, bounds);
   }
 
@@ -1921,16 +1989,17 @@ export class DispatchApiClient {
     );
   }
 
-  createIssue(input: Body<"/api/v1/issues", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/issues", {}, input, bounds);
+  createIssue(input: Body<"/api/v2/issues", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/issues", {}, input, bounds);
   }
 
   getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
+    // arch: sends id=web-issue in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Issue details, conversation, links, activity, and verification results" direction="two-way"
     return this.read("/api/v1/issues/{key}", { key }, query);
   }
 
   getIssueMap(key: string) {
-    return this.read("/api/v1/issues/{key}/map", { key });
+    return this.read("/api/internal/issues/{key}/map", { key });
   }
 
   getIssueSummary(key: string) {
@@ -1987,6 +2056,7 @@ export class DispatchApiClient {
       readonly shape?: "counts" | "list";
     } = {}
   ): Promise<MyInboxRead> {
+    // arch: sends id=web-inbox in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Inbox sections, unread counts, dismissals, and read state" direction="two-way"
     return this.exchange(
       routeUrl("/api/v2/me/inbox", {}, query),
       {},
@@ -2065,6 +2135,7 @@ export class DispatchApiClient {
   }
 
   listAgents() {
+    // arch: sends id=web-agents in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Agent presence, pod status, stream history, and interrupts" direction="two-way"
     return this.read("/api/v1/agents", {});
   }
 
@@ -2106,6 +2177,7 @@ export class DispatchApiClient {
   }
 
   createAsk(key: string, input: Body<"/api/v1/issues/{key}/asks", "post">, bounds: WriteBounds) {
+    // arch: sends id=web-conversations in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Questions, answers, approvals, comments, and messages" direction="two-way"
     return this.post("/api/v1/issues/{key}/asks", { key }, input, bounds);
   }
 
@@ -2172,6 +2244,7 @@ export class DispatchApiClient {
       { id },
       instructions === undefined ? undefined : { instructions }
     );
+    // arch: sends id=web-writing in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS, with server-sent events" crosses="Rewrite instructions, definition requests, and streamed text" direction="two-way" when="DISPATCH_REWRITE_DEFINE_MODEL_KIND"
     return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
@@ -2211,6 +2284,12 @@ export class DispatchApiClient {
     signal?: AbortSignal
   ) {
     return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") }, { signal });
+  }
+
+  getThreadMark(threadId: string, signal: AbortSignal) {
+    return this.get(`${marksPrefix}{kind}/{id}`, { id: threadId, kind: "thread" }, undefined, {
+      signal,
+    });
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {
@@ -2381,7 +2460,7 @@ export class DispatchApiClient {
 
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
     return this.read(
-      "/api/v1/agents/{session_id}/stream/history",
+      "/api/v2/agents/{session_id}/stream/history",
       { session_id: sessionID },
       { before },
       { signal, ...(before === AGENT_STREAM_HISTORY_PROBE && { headers: probesHistory }) }
@@ -2440,8 +2519,28 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
   }
 
-  getIssueArtifact(key: string, slug: string) {
-    return this.read("/api/v1/issues/{key}/artifacts/{slug}", { key, slug });
+  /** The one place that knows the address of the list that holds an owner's documents. */
+  #artifactsOf(owner: IssueOrProject, filters: ArtifactFilters) {
+    return "issue" in owner
+      ? this.read("/api/v2/issues/{key}/artifacts", { key: owner.issue }, filters)
+      : this.read(
+          "/api/v2/projects/{key}/artifacts",
+          { key: owner.project },
+          { issue: "none", ...filters }
+        );
+  }
+
+  /** The row alone. The list answers each document that the name can mean, and with texts asked
+   *  for, one of them outside the schema refuses the whole answer. */
+  async #documentAt(owner: IssueOrProject, address: string): Promise<ArtifactV2> {
+    const { items } = await this.#artifactsOf(owner, { include_deleted: true, slug: address });
+    return documentAt(items ?? [], address, owner);
+  }
+
+  async getIssueArtifact(key: string, slug: string) {
+    const same = sameRead();
+    const { id } = await this.#documentAt({ issue: key }, slug);
+    return same(() => this.getArtifactWithVersions(id));
   }
 
   listArtifactVersions(id: string, offset: number, signal?: AbortSignal) {
@@ -2453,8 +2552,8 @@ export class DispatchApiClient {
     );
   }
 
-  listProjectArtifacts(key: string, query: Query<"/api/v2/projects/{key}/artifacts", "get">) {
-    return this.read("/api/v2/projects/{key}/artifacts", { key }, query);
+  listProjectArtifacts(key: string, query: ArtifactFilters) {
+    return this.#artifactsOf({ project: key }, query);
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
@@ -2489,8 +2588,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/artifacts/{id}", { id });
   }
 
-  getProjectArtifact(key: string, slug: string) {
-    return this.read("/api/v1/projects/{key}/artifacts/{slug}", { key, slug });
+  getProjectArtifact(key: string, slug: string): Promise<ArtifactV2> {
+    return this.#documentAt({ project: key }, slug);
   }
 
   getProjectDocumentSummary(key: string, slug: string) {
@@ -2509,11 +2608,14 @@ export class DispatchApiClient {
   }
 
   getArtifactText(id: string) {
+    // arch: sends id=web-documents in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Specifications, plans, document versions, reviews, and uploaded files" direction="two-way"
     return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
   }
 
-  getIssueArtifactTextWithBlocks(key: string, slug: string) {
-    return this.read("/api/v1/issues/{key}/artifacts/{slug}/text", { key, slug }, { blocks: true });
+  async getIssueArtifactTextWithBlocks(key: string, slug: string): Promise<ArtifactText> {
+    const same = sameRead();
+    const { id } = await this.#documentAt({ issue: key }, slug);
+    return same(() => this.getArtifactTextWithBlocks(id));
   }
 
   async getArtifactTextWithBlocks(id: string): Promise<ArtifactText> {
@@ -2522,20 +2624,16 @@ export class DispatchApiClient {
     );
   }
 
-  ownerArtifactText(owner: { issue: string } | { project: string }, slug: string) {
-    if ("issue" in owner) {
-      return this.read(
-        "/api/v1/issues/{key}/artifacts/{slug}/text",
-        { key: owner.issue, slug },
-        undefined,
-        readsAsks
-      );
+  async ownerArtifactText(owner: IssueOrProject, slug: string): Promise<ArtifactText> {
+    const same = sameRead();
+    const { id, kind } = await this.#documentAt(owner, slug);
+    if (kind !== "doc") {
+      throw new ApiError(400, { code: "NOT_DOCUMENT", error: "artifact is not a document" });
     }
-    return this.read(
-      "/api/v1/projects/{key}/artifacts/{slug}/text",
-      { key: owner.project, slug },
-      undefined,
-      readsAsks
+    return textOf(
+      await same(() =>
+        this.read("/api/v2/artifacts/{id}", { id }, { include: ["text"] }, readsAsks)
+      )
     );
   }
 
@@ -2680,7 +2778,7 @@ export class DispatchApiClient {
     const same = sameRead();
     if (!this.#referenceReadsRouteAbsent) {
       try {
-        return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+        return await this.read("/api/v2/reference-reads", {}, { read: [...reads] });
       } catch (error) {
         if (!isNotOfferedYet(error)) throw error;
         this.#referenceReadsRouteAbsent = true;
@@ -2828,6 +2926,7 @@ export class DispatchApiClient {
   }
 
   async whoAmI(signal?: AbortSignal): Promise<AuthenticatedUser> {
+    // arch: sends id=web-session in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Sign-in session and caller identity" direction="two-way"
     const user = await this.json<AuthenticatedUser>("/auth/whoami", { signal });
     setDispatchOrigins(user.origins ?? []);
     this.#listsFromV2 = user.member_kind === "restricted";
@@ -2843,6 +2942,7 @@ export class DispatchApiClient {
   }
 
   postPushSubscription(input: Body<"/api/v2/me/push-subscriptions", "post">, bounds: WriteBounds) {
+    // arch: sends id=web-push-subscription in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Browser-created push subscription endpoint and keys submitted to Dispatch" direction="two-way" when="DISPATCH_PUSH_VAPID_KEY or DISPATCH_PUSH_VAPID_KEY_FILE"
     return this.post("/api/v2/me/push-subscriptions", {}, input, bounds);
   }
 
@@ -2868,6 +2968,7 @@ export class DispatchApiClient {
   readStream(path: string, signal: AbortSignal, lastEventId?: string): Promise<Response> {
     const headers: [string, string][] = [["Accept", "text/event-stream"]];
     if (lastEventId !== undefined) headers.push(["Last-Event-ID", lastEventId]);
+    // arch: sends id=web-writing in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS, with server-sent events" crosses="Rewrite instructions, definition requests, and streamed text" direction="two-way" when="DISPATCH_REWRITE_DEFINE_MODEL_KIND"
     return this.response(path, { cache: "no-store", headers, signal }, null);
   }
 
