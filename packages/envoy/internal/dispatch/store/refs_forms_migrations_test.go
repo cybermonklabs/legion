@@ -57,7 +57,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	facts.Settle(t, store.Pool, fixture.ask, "answered", `{"user":"bob","selected":["dispatch://CORE-1/plan"],"at":"2026-01-01T00:00:00Z"}`, nil)
 	assertOwedIn(t, store, queue, ask)
 	drain()
-	write("write the options and the answer back as they stand", `update asks set options = options, answer = answer where id = $1`, fixture.ask)
+	write("write the options back as they stand", `update asks set options = options where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue)
 
 	notes := insertReturningID(t, store, `

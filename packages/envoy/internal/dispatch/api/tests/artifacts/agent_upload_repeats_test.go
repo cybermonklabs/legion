@@ -293,9 +293,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 					if test.recoveryOnly {
 						apitest.LoseAnswer(t, rig.Database, key)
 					}
-					facts.Exec(t, rig.Database.Pool, `
-						update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
-					`, run)
+					facts.EndRequest(t, rig.Database.Pool, run, time.Now().Add(-time.Second))
 					control := rig.Serve(request(t, path, contentType, "", bytes.NewReader(body), len(body), false, run))
 					if code, _ := testserver.RefusalOf(t, control); control.Code != http.StatusNotFound || code != apicode.GoingRequestNotFound.V1Name() {
 						t.Fatalf("the ended run without a held key: status=%d body=%s, want 404 %s", control.Code, control.Body.String(), apicode.GoingRequestNotFound.V1Name())
@@ -859,9 +857,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						if state.expireAfterFailure {
 							apitest.RunWindowAhead(t, rig.Database, run)
 						} else {
-							facts.Exec(t, rig.Database.Pool, `
-							update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
-						`, run)
+							facts.EndRequest(t, rig.Database.Pool, run, time.Now().Add(-time.Second))
 						}
 						heldRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
 						heldRequest.URL.RawQuery = input.query
@@ -1013,9 +1009,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						}
 						terminalRow = keyRow(t, key)
 						if state.expireAfterFailure {
-							facts.Exec(t, rig.Database.Pool, `
-								update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
-							`, run)
+							facts.EndRequest(t, rig.Database.Pool, run, time.Now().Add(-time.Second))
 							controlRequest := request(t, bytes.NewReader(input.body), len(input.body), input.contentType, "", false)
 							controlRequest.URL.RawQuery = input.query
 							controlRequest.Header.Set(contracts.GoingRunHeader, run)

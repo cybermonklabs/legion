@@ -30,11 +30,11 @@ type standingRelation struct {
 	pointsTo    []string
 }
 
-func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[string]standingRelation {
+func readStandingRelations(t *testing.T, ctx context.Context, q Queryer) map[string]standingRelation {
 	t.Helper()
-	rows, err := db.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select c.relname, c.oid, coalesce(root.relname, c.relname), c.relkind = 'p',
-			array(select distinct r.relname::text from pg_constraint k join pg_class r on r.oid = k.confrelid where k.conrelid = c.oid and k.contype = 'f')
+			array(select r.relname::text from pg_constraint k join pg_class r on r.oid = k.confrelid where k.conrelid = c.oid and k.contype = 'f')
 		from pg_class c left join pg_class root on root.oid = pg_partition_root(c.oid)
 		where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v') and c.relname <> 'schema_migrations'`)
 	if err != nil {
@@ -101,6 +101,26 @@ func droppedRelations(t *testing.T, ctx context.Context, q Queryer, standing map
 	return dropped
 }
 
+// unlinkedRelations gives each relation that still stands the tables to which it has fewer foreign keys than before.
+func unlinkedRelations(before, after map[string]standingRelation) map[string][]string {
+	unlinked := map[string][]string{}
+	for name, relation := range before {
+		now, stands := after[name]
+		if !stands {
+			continue
+		}
+		left := slices.Clone(now.pointsTo)
+		for _, table := range relation.pointsTo {
+			if at := slices.Index(left, table); at >= 0 {
+				left = slices.Delete(left, at, at+1)
+			} else {
+				unlinked[name] = append(unlinked[name], table)
+			}
+		}
+	}
+	return unlinked
+}
+
 // saveStoppingModes are the lock modes that hold up a save, each stronger than the one before. The last stops reads too.
 var saveStoppingModes = []string{"ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
 
@@ -145,7 +165,9 @@ type lockTrace struct {
 	idle      []string
 	givenBack []string
 	dropped   map[string]bool
-	waitsFor  string
+	// unlinked are the relations that stay and lose a foreign key, each with the tables that those keys name.
+	unlinked map[string][]string
+	waitsFor string
 }
 
 // A lockProbe runs a migration alone and behind holders of its relations, and takes each run back.
@@ -213,6 +235,7 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 	}
 	after := readRelationShapes(t, p.ctx, tx)
 	trace.dropped = droppedRelations(t, p.ctx, tx, standing)
+	trace.unlinked = unlinkedRelations(standing, readStandingRelations(t, p.ctx, tx))
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
 			trace.idle = append(trace.idle, name)
@@ -307,10 +330,12 @@ func (p lockProbe) granted(pid int32) (map[string][]string, error) {
 	return locks, err
 }
 
-func heldRelationLockErrors(locks map[string][]string, existing, dropped, held map[string]bool) []string {
+// heldRelationLockErrors passes over the relations that the migration drops or unlinks: the lock of the table that they named
+// comes with that, and the lock forms judge the two together.
+func heldRelationLockErrors(locks map[string][]string, existing, released, held map[string]bool) []string {
 	var relations int
 	for relation := range locks {
-		if existing[relation] && !dropped[relation] {
+		if existing[relation] && !released[relation] {
 			relations++
 		}
 	}
@@ -319,7 +344,7 @@ func heldRelationLockErrors(locks map[string][]string, existing, dropped, held m
 	}
 	var failures []string
 	for relation, modes := range locks {
-		if existing[relation] && !dropped[relation] && held[relation] && slices.Contains(modes, "AccessExclusiveLock") {
+		if existing[relation] && !released[relation] && held[relation] && slices.Contains(modes, "AccessExclusiveLock") {
 			failures = append(failures, relation)
 		}
 	}

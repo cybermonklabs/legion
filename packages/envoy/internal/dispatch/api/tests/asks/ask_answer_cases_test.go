@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/answercases"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
@@ -53,12 +52,10 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 			requireLine(c.Name, ask.ID, "as the ask's node holds it", want)
 		}
 
-		if stored := facts.ExecItems(t, database.Pool, `
-			update asks set answer = given.answer || jsonb_build_object('selected', $2::text::jsonb, 'text', $3::text::jsonb)
-			from ask_answers given where given.ask_id = asks.id and asks.id = $1::uuid
-		`, ask.ID, string(c.Selected), string(c.Text)); stored.RowsAffected() != 1 {
-			t.Fatalf("%s: store the answer as the case writes it: %d rows, want one", c.Name, stored.RowsAffected())
-		}
+		apitest.SeedExec(t, database, c.Name+": the answer as the case writes it", `
+			select by_hand.settle(ask_id, 'answered', answer || jsonb_build_object('selected', $2::text::jsonb, 'text', $3::text::jsonb))
+			from ask_answers where ask_id = $1::uuid
+		`, ask.ID, string(c.Selected), string(c.Text))
 		requireLine(c.Name, ask.ID, "as the case stores it", want)
 	}
 }

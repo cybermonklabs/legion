@@ -289,19 +289,16 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 
 	for _, statement := range []string{
 		`alter table going_requests disable trigger user`,
-		`alter table going_events disable trigger user`,
 		`alter table graph_nodes disable trigger interaction_guard_update`,
 		`update graph_nodes set made_at = now() - interval '61 minutes' where kind = 'interaction' and id = '` + pastTheHour + `'`,
 		`update graph_nodes set attributes = jsonb_set(attributes, '{ends_at}', to_jsonb(now() - interval '1 minute')) where kind = 'interaction' and id = '` + overdue + `'`,
-		`update going_requests set author = '{"kind":"user","id":"mallory"}', project = 'WRONG', words = 'wrong', card_person = 'mallory',
-			created_at = now() + interval '1 day', ends_at = case when id = '` + live + `' then now() - interval '1 day' else now() + interval '1 day' end`,
-		`insert into going_events (request_id, sequence, name, data, created_at) select id, 101, 'end', '{"wrong":true}', 'epoch' from going_requests`,
+		`update going_requests set author = '{"kind":"user","id":"mallory"}', project = 'WRONG'`,
 	} {
 		mustExecOneSource(t, pool, statement)
 	}
 	for name, answer := range reads() {
 		if answer != before[name] {
-			t.Errorf("%s answers\n%s\nwith wrong values in the old columns, want\n%s", name, answer, before[name])
+			t.Errorf("%s answers\n%s\nwith wrong values in the rows, want\n%s", name, answer, before[name])
 		}
 	}
 	apitest.WantStatus(t, "write for the live answer", apitest.RequestForRun(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
@@ -334,7 +331,7 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 }
 
 // TestAShortAnswerWritesNoCopy holds the rule that the graph alone has the facts of a short answer:
-// its row has what the row's own table asks for, and no part has a row.
+// its row has what the row's own table asks for.
 func TestAShortAnswerWritesNoCopy(t *testing.T) {
 	t.Parallel()
 	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: pausingAnswerer{goOn: make(chan struct{})}})
@@ -370,9 +367,6 @@ func TestAShortAnswerWritesNoCopy(t *testing.T) {
 			}
 			if !reflect.DeepEqual(holds, asked.holds) {
 				t.Errorf("the row of the answer holds %q, want %q", holds, asked.holds)
-			}
-			if rows := w.count(t, `select count(*) from going_events where request_id = $1::uuid`, run); rows != 0 {
-				t.Errorf("%d parts of the answer have a row, want none", rows)
 			}
 		})
 	}

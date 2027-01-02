@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -366,7 +367,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	if firstEdit := editKeyed(edited); firstEdit.Code != http.StatusOK {
 		t.Fatalf("edit the comment under the run with %s and a key: status=%d body=%s", alice.name, firstEdit.Code, firstEdit.Body.String())
 	}
-	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run)
+	facts.EndRequest(t, database.Pool, run, time.Now().Add(-time.Second))
 	fresh := alice.Request(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "A comment written for the run once it ended.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)

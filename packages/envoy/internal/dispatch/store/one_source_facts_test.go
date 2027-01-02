@@ -77,18 +77,30 @@ func partFactSQL(id, sequence, name, data string) string {
 }
 
 const (
-	factsRequestRow = `insert into going_requests (id, author, project, words, created_at, ends_at, card_person) values
+	factsRequestRow       = `insert into going_requests (id, author, project) values ('` + factsRequest + `', '` + factsAsker + `', 'BAR');`
+	factsCopiedRequestRow = `insert into going_requests (id, author, project, words, created_at, ends_at, card_person) values
 		('` + factsRequest + `', '` + factsAsker + `', 'BAR', 'why', '` + factsAskedAt + `', '2026-12-01T10:01:00.123456Z', 'alice@example.com');`
 	factsRunRow = `insert into going_runs (id, author_login, words, created_at, conversation_id, state) values
 		('` + factsRun + `', 'alice@example.com', 'do it', '` + factsAskedAt + `', '` + factsRun + `', 'queued');`
-	factsPartRow = `insert into going_events (request_id, sequence, name, data, created_at) values ('` + factsRequest + `', 1, 'text', '{"text":"because"}', '` + factsAskedAt + `');`
+	factsCopiedPartRow = `insert into going_events (request_id, sequence, name, data, created_at) values ('` + factsRequest + `', 1, 'text', '{"text":"because"}', '` + factsAskedAt + `');`
 )
 
 func seedCommandBar(t *testing.T, database *Store) {
 	t.Helper()
+	seedCommandBarRows(t, database, factsRequestRow)
+}
+
+// seedCopiedCommandBar seeds a schema that still holds a copy of each fact of a short answer.
+func seedCopiedCommandBar(t *testing.T, database *Store) {
+	t.Helper()
+	seedCommandBarRows(t, database, factsCopiedRequestRow+factsCopiedPartRow)
+}
+
+func seedCommandBarRows(t *testing.T, database *Store, request string) {
+	t.Helper()
 	execFixture(t, t.Context(), database, "seed a short answer and a queued run", `
 		insert into projects (key, name, default_assignee) values ('BAR', 'Bar', 'alice@example.com'), ('ELSE', 'Else', 'alice@example.com');`+
-		requestNodeSQL(factsRequest)+factsRequestRow+partFactSQL(factsRequest, "1", "text", `{"text":"because"}`)+factsPartRow+
+		requestNodeSQL(factsRequest)+request+partFactSQL(factsRequest, "1", "text", `{"text":"because"}`)+
 		conversationFactSQL(factsRun, factsOther)+runNodeSQL(factsRun, factsRun)+factsRunRow)
 }
 
@@ -187,9 +199,17 @@ func commandBarOf(t *testing.T, database *Store) string {
 	if err := database.Pool.QueryRow(t.Context(), `select concat_ws(E'\n',
 		(select string_agg(to_jsonb(r)::text, E'\n' order by r.id) from going_requests r),
 		(select string_agg(to_jsonb(r)::text, E'\n' order by r.id) from going_runs r),
-		(select string_agg(to_jsonb(e)::text, E'\n' order by e.request_id, e.sequence) from going_events e),
 		(select string_agg(to_jsonb(n)::text, E'\n' order by n.id) from graph_nodes n where n.kind = 'interaction'),
 		(select string_agg(to_jsonb(f)::text, E'\n' order by f.seq) from graph_tuples f where f.from_kind = 'interaction'))`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+func copiedPartsOf(t *testing.T, database *Store) string {
+	t.Helper()
+	var stored string
+	if err := database.Pool.QueryRow(t.Context(), `select string_agg(to_jsonb(e)::text, E'\n' order by e.request_id, e.sequence) from going_events e`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	return stored
@@ -221,12 +241,12 @@ func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
 	request, run := `where id = '`+factsRequest+`'`, `where id = '`+factsRun+`'`
 	conversation := `where from_kind = 'interaction' and from_id = '` + factsRun + `' and kind = 'conversation'`
 	for _, test := range []struct{ name, write, constraint, id string }{
-		{"a short answer without a node", `insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', '{}', '', 'w', now())`, factsRequestGuard, factsNewRequest},
-		{"a new short answer with another author", requestNodeSQL(factsNewRequest) + `insert into going_requests (id, author, words, ends_at) values ('` + factsNewRequest + `', '{"kind":"user","id":"bob@example.com"}', 'w', now())`, factsRequestGuard, factsNewRequest},
-		{"a new short answer with another project", requestNodeSQL(factsNewRequest) + `insert into going_requests (id, project, words, ends_at) values ('` + factsNewRequest + `', 'ELSE', 'w', now())`, factsRequestGuard, factsNewRequest},
+		{"a short answer without a node", `insert into going_requests (id, author, project) values ('` + factsNewRequest + `', '{}', '')`, factsRequestGuard, factsNewRequest},
+		{"a new short answer with another author", requestNodeSQL(factsNewRequest) + `insert into going_requests (id, author) values ('` + factsNewRequest + `', '{"kind":"user","id":"bob@example.com"}')`, factsRequestGuard, factsNewRequest},
+		{"a new short answer with another project", requestNodeSQL(factsNewRequest) + `insert into going_requests (id, project) values ('` + factsNewRequest + `', 'ELSE')`, factsRequestGuard, factsNewRequest},
 		{"the author of a short answer", `update going_requests set author = '{"kind":"user","id":"bob@example.com"}' ` + request, factsRequestGuard, factsRequest},
 		{"the project of a short answer", `update going_requests set project = 'ELSE' ` + request, factsRequestGuard, factsRequest},
-		{"the id of a short answer", `delete from going_events; update going_requests set id = '` + factsNewRequest + `' ` + request, factsRequestGuard, factsNewRequest},
+		{"the id of a short answer", `update going_requests set id = '` + factsNewRequest + `' ` + request, factsRequestGuard, factsNewRequest},
 		{"the author on the node of a short answer", `update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}' ` + request, factsRequestGuard, factsRequest},
 		{"the project on the node of a short answer", `update graph_nodes set project_key = 'ELSE' ` + request, factsRequestGuard, factsRequest},
 		{"the node of a short answer removed", `delete from graph_nodes ` + request, factsRequestGuard, factsRequest},
@@ -384,11 +404,11 @@ func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
 	type agreement struct{ name, write, read, want string }
 	agreements := []agreement{
 		{"a short answer that says nothing gets both from its node",
-			requestNodeSQL(factsNewRequest) + `insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', null, null, 'w', now())`,
+			requestNodeSQL(factsNewRequest) + `insert into going_requests (id, author, project) values ('` + factsNewRequest + `', null, null)`,
 			`select author::text || ' ' || project from going_requests where id = '` + factsNewRequest + `'`,
 			`{"id": "s1", "kind": "session", "owner": "Alice@example.com"} BAR`},
 		{"a short answer whose node names no project gets an empty text",
-			strings.Replace(requestNodeSQL(factsNewRequest), `'BAR'`, `null`, 1) + `insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', null, null, 'w', now())`,
+			strings.Replace(requestNodeSQL(factsNewRequest), `'BAR'`, `null`, 1) + `insert into going_requests (id, author, project) values ('` + factsNewRequest + `', null, null)`,
 			`select '[' || project || ']' from going_requests where id = '` + factsNewRequest + `'`, `[]`},
 		{"a queued run that says nothing gets all three from its node",
 			runNodeSQL(factsNewRun, factsRun) + `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', null, 'w', null, null)`,
@@ -486,37 +506,6 @@ func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
 				t.Errorf("read %q, want %q", got, test.want)
 			}
 		})
-	}
-}
-
-// TestAShortAnswerWithoutWordsGetsTheSameRowKeys compares the row that a server of the release before
-// writes with the row of this release, which repeats neither the words nor the times. Its control
-// makes one key from the words.
-func TestAShortAnswerWithoutWordsGetsTheSameRowKeys(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedCommandBar(t, database)
-	differs := func(id string) string {
-		t.Helper()
-		execFixture(t, t.Context(), database, "store an answer without words", requestNodeSQL(id)+`insert into going_requests (id) values ('`+id+`');`)
-		var columns string
-		if err := database.Pool.QueryRow(t.Context(), `
-			select coalesce(string_agg(held.key, ' ' order by held.key), '')
-			from going_requests told, going_requests bare, jsonb_each(to_jsonb(told)) held
-			where told.id = $1 and bare.id = $2 and told.project_key = 'BAR' and held.value is distinct from to_jsonb(bare) -> held.key
-			  and held.key not in ('id', 'words', 'created_at', 'ends_at', 'card_person')`, factsRequest, id).Scan(&columns); err != nil {
-			t.Fatal(err)
-		}
-		return columns
-	}
-	if got := differs(factsNewRequest); got != "" {
-		t.Errorf("the row without words differs from the row with words in %q, want the same keys", got)
-	}
-	execFixture(t, t.Context(), database, "make a key from the words", `
-		create function key_from_words() returns trigger language plpgsql as $$ begin new.owner := coalesce(new.words, 'nobody'); return new; end $$;
-		create trigger zzz_key_from_words before insert on going_requests for each row execute function key_from_words();`)
-	if got := differs(factsOther); got != "owner" {
-		t.Errorf("with an owner that is made from the words, the row without words differs in %q, want owner", got)
 	}
 }
 
@@ -853,7 +842,7 @@ func (writer *factsWriter) untilItEndsOrWaits(t *testing.T, database *Store, end
 func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 	t.Parallel()
 	const (
-		newRequest = `insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', null, null, 'w', now())`
+		newRequest = `insert into going_requests (id, author, project) values ('` + factsNewRequest + `', null, null)`
 		newRun     = `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', null, 'w', null, null)`
 		newAuthor  = `update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}' where id = '` + factsNewRequest + `'`
 	)
@@ -862,7 +851,7 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 	for _, test := range []struct{ name, node, row, change, constraint, id string }{
 		{"the author on the node", requestNodeSQL(factsNewRequest), newRequest, newAuthor, factsRequestGuard, factsNewRequest},
 		{"the author on the node that a row moves to", requestNodeSQL(factsNewRequest),
-			`delete from going_events; update going_requests set id = '` + factsNewRequest + `' where id = '` + factsRequest + `'`, newAuthor, factsRequestGuard, factsNewRequest},
+			`update going_requests set id = '` + factsNewRequest + `' where id = '` + factsRequest + `'`, newAuthor, factsRequestGuard, factsNewRequest},
 		{"the node removed", requestNodeSQL(factsNewRequest), newRequest, `delete from graph_nodes where id = '` + factsNewRequest + `'`, factsRequestGuard, factsNewRequest},
 		{"a fact about the conversation", runNodeSQL(factsNewRun, factsRun), newRun, conversationFactSQL(factsNewRun, factsOther), factsRunGuard, factsNewRun},
 		{"a fact about the conversation of a short answer that gets a queued run",
@@ -923,7 +912,7 @@ func TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet(t *testing.T)
 	orders := []order{
 		{"the node is written again beside the new row, then removed", requestNodeSQL(factsNewRequest),
 			`delete from graph_nodes where id = '` + factsNewRequest + `';` + requestNodeSQL(factsNewRequest),
-			`insert into going_requests (id, author, project, words, ends_at) values ('` + factsNewRequest + `', null, null, 'w', now())`,
+			`insert into going_requests (id, author, project) values ('` + factsNewRequest + `', null, null)`,
 			strings.Repeat(`delete from graph_nodes where id = '`+factsNewRequest+`';`, 2), factsRequestGuard, factsNewRequest},
 		{"the fact of a former node is removed beside the new node and its row",
 			runNodeSQL(factsNewRun, factsNewRun) + `delete from graph_nodes where id = '` + factsNewRun + `'`, "",
@@ -1107,7 +1096,7 @@ func TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow(t *testing.T) {
 	database := openTestStore(t)
 	seedCommandBar(t, database)
 	execFixture(t, t.Context(), database, "seed a node without a row", runNodeSQL(factsNewRun, factsNewRun))
-	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind = 'interaction'; update going_requests set words = 'x'; update going_runs set words = 'x'`)
+	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind = 'interaction'; update going_requests set writer_recorded = true; update going_runs set words = 'x'`)
 	for _, test := range []struct{ name, write string }{
 		{"a fact about a short answer", conversationFactSQL(factsRequest, factsRun)},
 		{"a fact about a queued run", conversationFactSQL(factsRun, factsRun)},
@@ -1172,8 +1161,8 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := openTestStore(t)
-	seedCommandBar(t, database)
+	database := openMigratedTestStore(t, commandBarCompared)
+	seedCopiedCommandBar(t, database)
 	request, run := ` where id = '`+factsRequest+`'`, ` where id = '`+factsRun+`'`
 	partOf := func(sequence, name, data string) string {
 		return partFactSQL(factsRequest, sequence, name, data) + `insert into going_events (request_id, sequence, name, data, created_at) values ('` +
@@ -1266,7 +1255,7 @@ func TestOneSourceFactsMigrateAStoredCommandBar(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, before)
-			seedCommandBar(t, database)
+			seedCopiedCommandBar(t, database)
 			execFixture(t, t.Context(), database, "change one side", test.write)
 			if err := database.migrate(t.Context(), migrationsThrough(t, commandBarFollowsGraph)); err != nil {
 				t.Fatalf("the guards were refused: %v", err)
@@ -1274,9 +1263,9 @@ func TestOneSourceFactsMigrateAStoredCommandBar(t *testing.T) {
 			if err := commitOf(t.Context(), database, factsOlderServerWrites+runNodeSQL(factsNewRun, factsNewRun)); err != nil {
 				t.Fatalf("the older server's write beside the guards was refused: %v", err)
 			}
-			stored := commandBarOf(t, database)
+			stored := commandBarOf(t, database) + copiedPartsOf(t, database)
 			err := database.migrate(t.Context(), migrationsThrough(t, commandBarCompared))
-			if after := commandBarOf(t, database); after != stored {
+			if after := commandBarOf(t, database) + copiedPartsOf(t, database); after != stored {
 				t.Errorf("the comparison left\n%s\nwant\n%s", after, stored)
 			}
 			requireCompared(t, err, "command_bar_follows_graph", test.want)
@@ -1287,7 +1276,7 @@ func TestOneSourceFactsMigrateAStoredCommandBar(t *testing.T) {
 func TestOneSourceFactsAreComparedBesideWrites(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, migrationBefore(t, commandBarFollowsGraph))
-	seedCommandBar(t, database)
+	seedCopiedCommandBar(t, database)
 	if err := database.migrate(t.Context(), migrationsThrough(t, commandBarFollowsGraph)); err != nil {
 		t.Fatal(err)
 	}

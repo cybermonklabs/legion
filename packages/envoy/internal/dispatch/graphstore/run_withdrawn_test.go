@@ -3,6 +3,7 @@ package graphstore
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -35,9 +36,9 @@ func TestARunReadsItsMovedPostsCommentsWithTheMessageTablesGone(t *testing.T) {
 		`, body).Scan(&message); err != nil {
 			t.Fatalf("write the message %q: %v", body, err)
 		}
-		facts.Row(t, database.Pool, &request, `
-			insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"alice"}', 'CORE', 'what was said', now() + interval '1 hour') returning id::text`)
+		request = facts.AddRequest(t, database.Pool, facts.Request{
+			Author: `{"kind":"user","id":"alice"}`, Project: "CORE", Words: "what was said", CreatedAt: time.Now(), EndsAt: time.Now().Add(time.Hour),
+		})
 		exec("record the message the run read", `
 			insert into going_request_posts (request_id, message_id) values ($1::uuid, $2::uuid)`, request, message)
 		return request, message

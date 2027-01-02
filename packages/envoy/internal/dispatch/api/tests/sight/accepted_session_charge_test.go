@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -943,11 +944,9 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 		lost.pool = stored.Pool
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A status change that stopped", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
-		var run string
-		facts.Row(t, stored.Pool, &run, `
-			insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"session","owner":"alice"}'::jsonb, 'ACT', 'Start the issue.', now() + interval '1 hour') returning id::text
-		`)
+		run := facts.AddRequest(t, stored.Pool, facts.Request{
+			Author: `{"kind":"session","owner":"alice"}`, Project: "ACT", Words: "Start the issue.", CreatedAt: time.Now(), EndsAt: time.Now().Add(time.Hour),
+		})
 		const key = "a-keyed-status-change-that-stopped"
 		change := func() *http.Request {
 			req := chargedRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/status-change", token.Token,
@@ -1011,7 +1010,7 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 			repeat(t, change(), http.StatusInternalServerError)
 		})
 		t.Run("its own run ended", func(t *testing.T) {
-			facts.Exec(t, stored.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run)
+			facts.EndRequest(t, stored.Pool, run, time.Now().Add(-time.Second))
 			repeat(t, change(), http.StatusNotFound)
 		})
 	})

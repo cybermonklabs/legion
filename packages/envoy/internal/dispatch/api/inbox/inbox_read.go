@@ -408,8 +408,7 @@ func (s *Server) markInboxReadUnder(
 // No frame takes the revision fence. A run is readable for one hour; then the sweep states it
 // gone in a transaction of its own (goRunGone), in the frame's order: the run's interaction node
 // row `for no key update` (lockGoingRun), one graphstore.WriteState of that node, and then the delete of the run's
-// going_requests row, whose foreign key cascades to the going_events rows that a server of the
-// release before wrote of it. It deletes no row of graph_nodes or graph_tuples.
+// going_requests row. It deletes no row of graph_nodes or graph_tuples.
 //
 // A write made for a run (store.WithRun, which WithinGoingRun puts on a request that names its
 // run, and which every write phase built for that request carries) adds no statement and no

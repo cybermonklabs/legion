@@ -806,6 +806,7 @@ func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {
 		select ask.id::text, answered.id from ask, answered`, "ses_two_builds_without_a_project", dispatchTestLogin).Scan(&ask.id, &ask.event); err != nil {
 		t.Fatalf("store an answered question without a project: %v", err)
 	}
+	facts.Settle(t, b.database.Pool, ask.id, "answered", migrateRead[string](t, b.database, `select answer::text from asks where id = $1`, ask.id), nil)
 	facts.DropHandWrittenRows(t, b.database.Pool)
 	log := agreementLog{}
 	if err := markAnswer(older, log, agreer{login: "ada"}, ask, true); err != nil {

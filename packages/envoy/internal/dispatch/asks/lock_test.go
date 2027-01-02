@@ -96,11 +96,11 @@ func TestAWriteReadsTheStateOfAnAsksRow(t *testing.T) {
 		},
 		{
 			name: "an open ask whose row says that it closed", id: seedAsk(t, database, question("Who follows the crew?")), state: StateResolved,
-			row: `update asks set state = 'resolved', resolution = '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}' where id = $1`,
+			row: `update asks set state = 'resolved' where id = $1`,
 		},
 		{
 			name: "a closed ask whose row says that it is open", id: closed, state: StateOpen,
-			row: `update asks set state = 'open', resolution = null where id = $1`,
+			row: `update asks set state = 'open' where id = $1`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

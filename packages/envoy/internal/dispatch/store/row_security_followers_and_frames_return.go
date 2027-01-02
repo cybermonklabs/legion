@@ -24,9 +24,8 @@ set local lock_timeout = '500ms';
 // RowSecurityFollowersAndFramesReturnSQL renders the down file of the migration with which ask_followers and going_events
 // leave the key fill: the functions that stood before it, and the steps of both tables open again.
 func RowSecurityFollowersAndFramesReturnSQL() (string, error) {
-	migration := RowSecurityClasses["ask_followers"].Leaving
-	version, _, _ := strings.Cut(migration, "_")
-	changed, err := changedStatements(contentLeftThrough(migration), contentLeftThrough(version))
+	version, _, _ := strings.Cut(followersAndFramesLeave, "_")
+	changed, err := changedStatements(contentLeftThrough(followersAndFramesLeave), contentLeftThrough(version))
 	again := "--   " + strings.Replace(followersTakeTheirKeys, "\n", "\n--   ", 1)
 	return strings.Replace(followersAndFramesReturnHead, "@again", again, 1) + changed + followersTakeTheirKeys +
 		`update public.key_fills set next_block = 0, stale = 0, done_at = null where table_name in ('ask_followers', 'going_events');

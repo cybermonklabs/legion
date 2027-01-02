@@ -60,8 +60,19 @@ func readMainMeaningStatements(t *testing.T) mainMeaningStatements {
 	if err := json.NewDecoder(unzipped).Decode(&read); err != nil {
 		t.Fatalf("decode main's statements: %v", err)
 	}
+	for name, text := range read.Statements {
+		text = answerOfAPresentRow.ReplaceAllString(text, `$1(select held.answer from public.ask_answers held where held.ask_id = k.id)`)
+		read.Statements[name] = answerOfARow.ReplaceAllString(text, `(select held.answer from ask_answers held where held.ask_id = $1.id)`)
+	}
 	return read
 }
+
+// Main's statements take the answer of a question from its row. No row holds one: the view ask_answers does. At a past time
+// answerOfAPresentRow reads public.asks, which stays the present, and answerOfARow reads asks at the cut.
+var (
+	answerOfAPresentRow = regexp.MustCompile(`(on v\.body = k\.question \|\| ' ' \|\| ask_search_suffix\(k\.options, )k\.answer\b`)
+	answerOfARow        = regexp.MustCompile(`\b(k|origin_ask)\.answer\b`)
+)
 
 func (m mainMeaningStatements) statement(t *testing.T, name string) string {
 	t.Helper()
@@ -183,7 +194,8 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 				select p.issue_key, p.seq, p.type, p.author, p.payload - 'search', false, p.created_at
 				  from (select key as issue_key, 1 as seq, 'issue.created' as type, created_by as author, to_jsonb(issues) as payload, created_at from issues
-				        union all select issue_key, 2, 'ask.opened', author, to_jsonb(asks), created_at from asks
+				        union all select issue_key, 2, 'ask.opened', author, to_jsonb(asks) || jsonb_build_object('answer', held.answer), created_at
+				          from asks left join ask_answers held on held.ask_id = asks.id
 				        union all select issue_key, 3, 'comment.created', author, to_jsonb(comments), created_at from comments) p
 				 order by p.seq, p.issue_key`)
 			testserver.MakeProjectPrivate(t, database, deps, beforeArmsHidden)

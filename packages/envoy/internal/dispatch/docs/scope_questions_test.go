@@ -504,11 +504,13 @@ func TestAnAskWhoseOptionOrAnswerNamesAChangedQuestionIsReadAgain(t *testing.T) 
 			}
 			var ask string
 			if err := rig.database.Pool.QueryRow(ctx, `
-				insert into asks (issue_key, author, question, block_id, block_artifact_id, options, answer, state)
-				values ('CORE-1', '{"kind":"user","id":"alice"}', 'Ship it?', $1, $2::uuid, $3::jsonb, $4::jsonb,
-					case when $4::jsonb is null then 'open' else 'answered' end)
-				returning id::text`, block, document, row.options, row.answer).Scan(&ask); err != nil {
+				insert into asks (issue_key, author, question, block_id, block_artifact_id, options)
+				values ('CORE-1', '{"kind":"user","id":"alice"}', 'Ship it?', $1, $2::uuid, $3::jsonb)
+				returning id::text`, block, document, row.options).Scan(&ask); err != nil {
 				t.Fatalf("store the ask: %v", err)
+			}
+			if row.answer != nil {
+				facts.Settle(t, rig.database.Pool, ask, "answered", *row.answer, nil)
 			}
 			reconcileBlockIndex(t, rig.service, "")
 			linked := func() (to []string) {

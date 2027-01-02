@@ -38,40 +38,30 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 	const newVersion = `insert into artifact_versions (artifact_id, number, authors) values ($1, $2, '[{"kind":"session","id":"source-writer","owner":"dave"}]')`
 	writeAs(Viewer{Person: "dave", Sees: []string{"SOURCE"}, HeldTo: "SOURCE"}, newVersion, file, 1)
 	var run string
-	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"carol"}', 'HOME', 'source protection', now()+interval '1 hour') returning id::text`)
+	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project)
+		values ('{"kind":"user","id":"carol"}', 'HOME') returning id::text`)
 	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'document', $2)`, run, file)
-	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
-		values ($1, 1, 'item', jsonb_build_object('kind', 'document', 'id', $2::text, 'title', 'old source words'))`, run, file)
-	assert := func(project string, want []string, tables ...string) {
+	assert := func(project string, want []string) {
 		t.Helper()
 		var current string
 		if err := database.Pool.QueryRow(ctx, `select subject_project from artifacts where id=$1`, file).Scan(&current); err != nil || current != project {
 			t.Fatalf("source project=%q (%v), want %s", current, err, project)
 		}
-		for _, table := range tables {
-			var targets, copied []string
-			if err := database.Pool.QueryRow(ctx, `select target_project_keys, copied_project_keys from `+table+` where request_id=$1`, run).Scan(&targets, &copied); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Contains(copied, "SOURCE") || !slices.Equal(targets, want) {
-				t.Fatalf("%s targets=%v copied=%v, want targets=%v and retained SOURCE", table, targets, copied, want)
-			}
+		var targets, copied []string
+		if err := database.Pool.QueryRow(ctx, `select target_project_keys, copied_project_keys from going_request_sources where request_id=$1`, run).Scan(&targets, &copied); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(copied, "SOURCE") || !slices.Equal(targets, want) {
+			t.Fatalf("targets=%v copied=%v, want targets=%v and retained SOURCE", targets, copied, want)
 		}
 	}
-	assert("SOURCE", []string{"SOURCE"}, "going_request_sources", "going_events")
+	assert("SOURCE", []string{"SOURCE"})
 	writeAs(Viewer{Person: "carol", Sees: []string{"HOME", "SOURCE", "MOVED", "OTHER"}, Open: true}, newVersion, file, 2)
-	assert("MOVED", []string{"MOVED", "SOURCE"}, "going_request_sources")
-	assert("MOVED", []string{"SOURCE"}, "going_events")
-	changeRow(t, database, `update going_events set data = data || '{"writer_update":true}' where request_id=$1`, run)
-	assert("MOVED", []string{"MOVED", "SOURCE"}, "going_request_sources", "going_events")
+	assert("MOVED", []string{"MOVED", "SOURCE"})
 	changeRow(t, database, `update going_request_sources set kind='issue', item_id='OTHER-1' where request_id=$1`, run)
-	changeRow(t, database, `update going_events set data='{"kind":"issue","id":"OTHER-1","title":"replacement words"}' where request_id=$1`, run)
-	for table, want := range map[string][]string{"going_request_sources": {"OTHER"}, "going_events": {"MOVED", "OTHER", "SOURCE"}} {
-		var targets []string
-		if err := database.Pool.QueryRow(ctx, `select target_project_keys from `+table+` where request_id=$1`, run).Scan(&targets); err != nil || !slices.Equal(targets, want) {
-			t.Fatalf("replacement %s targets=%v (%v), want %v", table, targets, err, want)
-		}
+	var targets []string
+	if err := database.Pool.QueryRow(ctx, `select target_project_keys from going_request_sources where request_id=$1`, run).Scan(&targets); err != nil || !slices.Equal(targets, []string{"OTHER"}) {
+		t.Fatalf("after the replacement targets=%v (%v), want [OTHER]", targets, err)
 	}
 }
 
@@ -83,18 +73,11 @@ func TestEvidenceOfAnUnknownItemIsReadByNobody(t *testing.T) {
 	ctx := t.Context()
 	plant(t, database, "projects", map[string]any{"key": "HIDDEN", "visibility": "private", "owner": "alice"})
 	var run string
-	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"carol"}', '', 'unknown inputs', now()+interval '1 hour') returning id::text`)
+	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project)
+		values ('{"kind":"user","id":"carol"}', '') returning id::text`)
 	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values
 		($1, 'unknown', 'retained-unknown'), ($1, 'document', 'malformed-uuid'), ($1, 'issue', 'MISSING-1')`, run)
-	changeRow(t, database, `insert into going_events (request_id, sequence, name, data) values
-		($1, 1, 'item', '{"kind":"unknown","id":"retained-event"}'),
-		($1, 2, 'item', '{"kind":"document","id":null}')`, run)
-	for _, table := range []string{"going_request_sources", "going_events"} {
-		want := 3
-		if table == "going_events" {
-			want = 2
-		}
+	for table, want := range map[string]int{"going_request_sources": 3} {
 		assert := func() {
 			t.Helper()
 			var marked, visible int
@@ -132,46 +115,42 @@ func TestGoingEvidenceOldWriterAndUnfilledBackfillKeepAllowedRows(t *testing.T) 
 	plant(t, database, "issues", map[string]any{"key": "LIVE-1", "project_key": "LIVE"})
 	ctx := t.Context()
 	var run string
-	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"carol"}', '', 'earlier writer', now()+interval '1 hour') returning id::text`)
+	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project)
+		values ('{"kind":"user","id":"carol"}', '') returning id::text`)
 	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', 'LIVE-1')`, run)
-	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
-		values ($1, 1, 'item', '{"kind":"issue","id":"LIVE-1"}')`, run)
-	for _, table := range []string{"going_request_sources", "going_events"} {
-		statement, err := RowSecurityClasses.fillStatement(table)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local session_replication_role=replica`); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `update `+table+` set target_project_keys=null, copied_project_keys=null,
-				target_owner_required=null, copied_owner_required=null, target_parties=null, copied_parties=null where request_id=$1`, run)
+	statement, err := RowSecurityClasses.fillStatement("going_request_sources")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role=replica`); err != nil {
 			return err
-		}); err != nil {
-			t.Fatal(err)
 		}
-		var changed int
-		if err := database.Pool.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)").Scan(&changed); err != nil || changed != 1 {
-			t.Fatalf("%s fill changed=%d (%v), want 1", table, changed, err)
+		_, err := tx.Exec(ctx, `update going_request_sources set target_project_keys=null, copied_project_keys=null,
+			target_owner_required=null, copied_owner_required=null, target_parties=null, copied_parties=null where request_id=$1`, run)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var changed int
+	if err := database.Pool.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)").Scan(&changed); err != nil || changed != 1 {
+		t.Fatalf("the fill changed %d rows (%v), want 1", changed, err)
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+			return err
 		}
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-				return err
-			}
-			if err := SetViewer(ctx, tx, Viewer{Person: "carol", Sees: []string{"LIVE"}, Open: true}); err != nil {
-				return err
-			}
-			var n int
-			if err := tx.QueryRow(ctx, `select count(*) from `+table+` where request_id=$1`, run).Scan(&n); err != nil {
-				return err
-			} else if n != 1 {
-				t.Errorf("%s restored authorized evidence=%d, want 1", table, n)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+		if err := SetViewer(ctx, tx, Viewer{Person: "carol", Sees: []string{"LIVE"}, Open: true}); err != nil {
+			return err
 		}
+		var n int
+		if err := tx.QueryRow(ctx, `select count(*) from going_request_sources where request_id=$1`, run).Scan(&n); err != nil {
+			return err
+		} else if n != 1 {
+			t.Errorf("the reader sees %d of the restored evidence, want 1", n)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
