@@ -86,7 +86,7 @@ func (w *filteredWorld) takeAdded(t *testing.T) {
 	w.readRows(t)
 }
 
-func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string) string {
+func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string) (marks string, completes bool) {
 	t.Helper()
 	reader, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login))
 	if err != nil {
@@ -109,15 +109,17 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 		}
 	}
 	slices.Sort(counted)
-	return fmt.Sprintf("answer %q, record %q for %q, counters %v, steps %v",
+	marks = fmt.Sprintf("answer %q, record %q for %q, counters %v, steps %v",
 		got.answer.Degraded, core.Deref(got.stored.Degraded), core.Deref(got.stored.DegradedCause), counted, steps)
+	return marks, len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredComplete
 }
 
 type filteredMarks struct {
-	form  string
-	first bool
-	of    filteredSearchOf
-	marks string
+	form      string
+	first     bool
+	of        filteredSearchOf
+	marks     string
+	completes bool
 }
 
 func (w *filteredWorld) forgetSearches(t *testing.T) {
@@ -128,6 +130,7 @@ func (w *filteredWorld) forgetSearches(t *testing.T) {
 func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks {
 	t.Helper()
 	var each []filteredMarks
+	completesFrom := 0
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
 			named := filter
@@ -141,27 +144,27 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 			}{{"in every project", filter}, {"in two projects named", named}} {
 				w.forgetSearches(t)
 				form := fmt.Sprintf("a %s search with %s %s", kind, filter.name, scope.name)
-				of := filteredSearchOf{kind: kind, filter: scope.filter, stored: true}
-				first := true
-				mark := func() {
-					each = append(each, filteredMarks{form: form, first: first, of: of, marks: w.marksOf(t, of, login)})
-					first = false
+				read := func(exact, rows int) filteredMarks {
+					of := filteredSearchOf{kind: kind, filter: scope.filter, stored: true, exact: int64(exact), rows: int64(rows)}
+					marks, completes := w.marksOf(t, of, login)
+					return filteredMarks{form: form, of: of, marks: marks, completes: completes}
 				}
-				for _, of.exact = range []int64{1, 4} {
-					mark()
+				one, four := read(1, 0), read(4, 0)
+				one.first = true
+				bounded := map[int]filteredMarks{}
+				completes := func(rows int) bool {
+					if _, held := bounded[rows]; !held {
+						bounded[rows] = read(4, rows)
+					}
+					return bounded[rows].completes
 				}
-				completes := sort.Search(filteredRowsBound, func(rows int) bool {
-					bounded := of
-					bounded.rows = 1 + int64(rows)
-					got := w.search(t, bounded)
-					return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredComplete
-				})
-				if completes == 0 || completes == filteredRowsBound {
-					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
+				if completesFrom < 2 || !completes(completesFrom) || completes(completesFrom-1) {
+					completesFrom = 1 + sort.Search(filteredRowsBound, func(rows int) bool { return completes(1 + rows) })
 				}
-				for _, of.rows = range []int64{int64(completes), 1 + int64(completes)} {
-					mark()
+				if completesFrom == 1 || completesFrom > filteredRowsBound {
+					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, completesFrom, filteredRowsBound)
 				}
+				each = append(each, one, four, bounded[completesFrom-1], bounded[completesFrom])
 			}
 		}
 	}
@@ -219,7 +222,7 @@ func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
 				if want.first {
 					subject.forgetSearches(t)
 				}
-				got := subject.marksOf(t, want.of, row.login)
+				got, _ := subject.marksOf(t, want.of, row.login)
 				compared++
 				if strings.Contains(want.marks, searchkit.SearchCauseFilterBudget) {
 					marked++
