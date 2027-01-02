@@ -20,25 +20,24 @@ import (
 )
 
 type deliveryBootConfig struct {
-	ClosePullRequests              bool
-	MergeWindowRepos               []string
-	MergeWindowWorkerURL           string
-	MergeWindowContentsTokens      githubapp.RepositoryTokenSource
-	MergeWindowQueueCaps           mergewindow.QueueCaps
-	MergeWindowRunningHolderLimits mergewindow.RunningHolderLimits
-	MergeWindowCIGate              []string
-	MergeBotModes                  mergebot.Modes
-	MergeBotMainFailureDocument    string
-	MergeBotGroupSizes             mergebot.GroupSizes
-	MergeBotStacks                 mergebot.Stacks
-	MergeBotProfiles               brokertokens.MergeBotProfiles
-	MergeBotBroker                 brokertokens.Config
-	MergeGroupCancels              []mergecancel.Entry
-	CancelApp                      *auth.AppConfig
-	MergeBotNewStagingTester       string
-	MergeBotBuildTester            *mergebotbuild.Loaded
-	DeliveryReconcileInterval      time.Duration
-	ParentPullRequestReadEvery     time.Duration
+	ClosePullRequests           bool
+	MergeWindowRepos            []string
+	MergeWindowWorkerURL        string
+	MergeWindowContentsTokens   githubapp.RepositoryTokenSource
+	MergeWindowQueueCaps        mergewindow.QueueCaps
+	MergeWindowCIGate           []string
+	MergeBotModes               mergebot.Modes
+	MergeBotMainFailureDocument string
+	MergeBotGroupSizes          mergebot.GroupSizes
+	MergeBotStacks              mergebot.Stacks
+	MergeBotProfiles            brokertokens.MergeBotProfiles
+	MergeBotBroker              brokertokens.Config
+	MergeGroupCancels           []mergecancel.Entry
+	CancelApp                   *auth.AppConfig
+	MergeBotNewStagingTester    string
+	MergeBotBuildTester         *mergebotbuild.Loaded
+	DeliveryReconcileInterval   time.Duration
+	ParentPullRequestReadEvery  time.Duration
 }
 
 func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -54,12 +53,6 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		err = mergeWindowQueueCapsWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
-	if mergeWindowReposValid {
-		boot.MergeWindowRunningHolderLimits, err = mergeWindowRunningHolderLimits(env, boot.MergeWindowRepos)
-	} else {
-		err = mergeWindowRunningHolderLimitsWithoutRepos(env)
-	}
-	problems.invalid("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", err)
 	if mergeWindowReposValid {
 		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
 	} else {
@@ -164,21 +157,6 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
 	if err := mergewindow.CheckQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
-	}
-	return nil
-}
-
-func mergeWindowRunningHolderLimits(env settingValues, repos []string) (mergewindow.RunningHolderLimits, error) {
-	limits, err := mergewindow.ParseRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS"), repos)
-	if err != nil {
-		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
-	}
-	return limits, nil
-}
-
-func mergeWindowRunningHolderLimitsWithoutRepos(env settingValues) error {
-	if err := mergewindow.CheckRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS")); err != nil {
-		return fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
 	}
 	return nil
 }

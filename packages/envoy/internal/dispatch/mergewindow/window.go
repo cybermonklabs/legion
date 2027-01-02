@@ -37,8 +37,6 @@ import (
 // is one for the whole read, so a repository with no pull request, or none whose facts were read,
 // carries it too. Bot is the merge bot's facts of a repository whose bot mode is not off
 // (BotView.Facts), nil for any other; the evaluator fills it too.
-// RunningHolderLimit is the repository's running-holder limit (RunningHolderLimits.Apply).
-// A zero limit disables running holders.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -54,7 +52,6 @@ type Snapshot struct {
 	Queue                        []QueueEntry
 	QueueUnread                  string
 	QueueCap                     int
-	RunningHolderLimit           time.Duration `json:",omitempty"`
 	Unread                       string
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
@@ -284,7 +281,6 @@ type window struct {
 	// staleLandings is each landing the conflict worker could not judge because the layer's own
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
-	running       []runningHold
 	replayed      int
 	factReads     int
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
@@ -299,12 +295,6 @@ type window struct {
 	windowHooks
 }
 
-type runningHold struct {
-	ok     bool
-	checks []RunningCheck
-	ends   time.Time
-}
-
 type rankSources struct {
 	judged, holds []int
 }
@@ -314,7 +304,7 @@ func newWindow(s Snapshot) *window {
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs)), running: make([]runningHold, len(prs))}
+		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	w.strictQueueUnread = make([]bool, len(prs))
 	byHeadRef := layersByHeadRef(prs)
 	w.bases = indexedBaseHeads(prs, byHeadRef, s.DefaultBranch, s.BaseSHA)
@@ -341,7 +331,6 @@ func (w *window) readFacts(i int) {
 	w.unreadLayer[i] = unread
 	w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
 		(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
-	w.running[i] = runningHoldOf(s, p, base)
 }
 
 func (w *window) readLayer(p *PullRequest, layer Readiness) (Readiness, Readiness) {
@@ -366,7 +355,7 @@ func (w *window) bestAnswersLayer(p PullRequest, layer Readiness) Readiness {
 	}
 	s, base := w.s, w.bases[p.BaseRef]
 	best := p.withBestAnswers(layer)
-	if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" && !runningHoldOf(s, best, base).ok {
+	if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" {
 		layer = r
 		if QueuePlaceUnread(p) {
 			layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
@@ -423,17 +412,6 @@ func (p PullRequest) withBestAnswers(unread Readiness) PullRequest {
 	}
 	p.GitHubReadiness = &best
 	return p
-}
-
-func runningHoldOf(s Snapshot, p PullRequest, base string) runningHold {
-	if s.RunningHolderLimit <= 0 || p.RequiredCheckStart.IsZero() || p.RunningHolderEnded {
-		return runningHold{}
-	}
-	checks, ok := RunningHolder(p, base, s.Producer, s.Admission)
-	if !ok {
-		return runningHold{}
-	}
-	return runningHold{ok: true, checks: checks, ends: p.RequiredCheckStart.Add(s.RunningHolderLimit)}
 }
 
 // layersByHeadRef indexes prs by head branch: each pull request that keeps a HeadRef, the layer a
@@ -654,8 +632,8 @@ func (w *window) readyOnDefault(i int) bool {
 	return !w.prs[i].Draft && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
 
-// mayLendRank is whether pull request i's own facts let its rank count: it is ready, only required
-// checks that still run keep it from ready (runningHoldOf), or its readiness waits on a read.
+// mayLendRank is whether pull request i's own facts let its rank count: it is ready, or its
+// readiness waits on a read.
 func (w *window) mayLendRank(i int) bool {
 	return (!w.prs[i].IssueBacklog || w.queued(i)) && w.readinessMayLend(i)
 }
@@ -665,7 +643,7 @@ func (w *window) readinessMayLend(i int) bool {
 	if p := &w.prs[i]; p.Draft && StateUnread(*p) {
 		r = w.unreadLayer[i]
 	}
-	return r.Ready || w.running[i].ok || r.Unread != "" && (!awaitsAnswer(r) || w.unreadLayer[i].Unread != "")
+	return r.Ready || r.Unread != "" && (!awaitsAnswer(r) || w.unreadLayer[i].Unread != "")
 }
 
 func (w *window) rankReady(i int) bool {
@@ -693,23 +671,7 @@ func (w *window) botTakes(i int) bool {
 
 func (w *window) maySetRank(i int) bool {
 	return (w.rankReady(i) || w.readiness[i].Ready && len(w.chain[i]) > 1) &&
-		w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i] || w.runningCandidate(i)
-}
-
-func (w *window) runningCandidate(i int) bool {
-	return w.running[i].ok && !w.prs[i].IssueBacklog && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch &&
-		!w.stackUnread(i) && !w.queued(i) && !w.flying[i]
-}
-
-func (w *window) runningHolder(i int) bool {
-	if !w.runningCandidate(i) || w.holder(i) {
-		return false
-	}
-	if w.s.Bot == nil {
-		return len(w.running[i].checks) > 0
-	}
-	take, _ := w.botTake(i)
-	return take.Running
+		w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i]
 }
 
 func (w *window) botUnread(i int) string {
@@ -763,7 +725,7 @@ func (w *window) mayHold(i int) bool {
 	if w.ruledOut(i) {
 		return false
 	}
-	if w.queueUnread(i) || w.inFlight(i) || w.memberDraftUnread(i) || w.runningHolder(i) {
+	if w.queueUnread(i) || w.inFlight(i) || w.memberDraftUnread(i) {
 		return true
 	}
 	return w.subject(i) && (w.readiness[i].Ready || w.readiness[i].Unread != "" || w.botUnread(i) != "")
@@ -794,12 +756,8 @@ func (w *window) mayLand(i int) bool {
 }
 
 // refusedOutsideQueue is whether a refusal no read can clear keeps pull request i out of every
-// landing but the queue's. A required check that still runs is no such refusal: where only checks
-// that run keep i from ready (runningHoldOf), only the merge bot can rule it out.
+// landing but the queue's.
 func (w *window) refusedOutsideQueue(i int) bool {
-	if w.running[i].ok {
-		return w.botLeavesOut(i)
-	}
 	p := outsideQueue(w.prs[i])
 	if r := GitHubAdmission(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission); !r.Ready && r.Unread == "" {
 		return true
@@ -892,7 +850,7 @@ func (w *window) lowerTake(k int) (string, lowerWait) {
 	switch {
 	case answered && take.Unread != "":
 		return take.Unread, lowerAnswer
-	case answered || w.running[k].ok || layer.Unread == "":
+	case answered || layer.Unread == "":
 		return "", lowerNoWait
 	}
 	return layer.Unread, lowerFacts
@@ -952,17 +910,16 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 	if !w.pairs(i, x, q) || !w.peer[q] {
 		return false, false
 	}
-	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.runningHolder(q) || w.queueUnread(q)) && w.countsAgainstRun(q, ranks)
+	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.queueUnread(q)) && w.countsAgainstRun(q, ranks)
 	return byRank, byRank || w.inFlight(q) || w.memberDraftUnread(q)
 }
 
 // mayBeAsked is whether a run may ask about a conflict with pull request q at all: q holds
-// (holder), holds by its running checks (runningHolder), may hold on a fact not read
-// (holderUnread), or is in a merge group (inFlight). None of the four reads the run or the layer
-// that asks, so refreshRanks reads them once for each window, into peer, and ask and
-// completionIndex read peer for each run and layer.
+// (holder), may hold on a fact not read (holderUnread), or is in a merge group (inFlight). None of
+// the three reads the run or the layer that asks, so refreshRanks reads them once for each window,
+// into peer, and ask and completionIndex read peer for each run and layer.
 func (w *window) mayBeAsked(q int) bool {
-	return w.holder(q) || w.runningHolder(q) || w.holderUnread(q) || w.inFlight(q)
+	return w.holder(q) || w.holderUnread(q) || w.inFlight(q)
 }
 
 func (w *window) questions(i int) []question {
@@ -1500,7 +1457,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				unanswered = true
 			}
 		case answer.Verdict == conflicts.VerdictConflict:
-			if w.inFlight(q.q) || (w.holder(q.q) || w.runningHolder(q.q)) && q.byRank && w.outranks(q.q, ranks) {
+			if w.inFlight(q.q) || w.holder(q.q) && q.byRank && w.outranks(q.q, ranks) {
 				if !w.s.GiveWay {
 					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files), FileCount: max(answer.FileCount, len(answer.Files))})
 				}
