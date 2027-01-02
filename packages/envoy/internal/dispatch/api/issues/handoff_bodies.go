@@ -109,7 +109,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 }
 
 func (s *Server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

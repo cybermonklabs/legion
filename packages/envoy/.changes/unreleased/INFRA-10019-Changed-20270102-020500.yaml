@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The events of an issue and of a document, and the handoffs of an issue, are read on the server's request pool, where the row policies hold the reads while row security is on or a member is limited.
+time: 2027-01-02T02:05:00Z
+custom:
+  Issue: INFRA-10019

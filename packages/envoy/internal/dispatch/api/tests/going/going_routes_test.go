@@ -351,23 +351,14 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 
 type goingFramesReads struct{ n atomic.Int64 }
 
-func (r *goingFramesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (r *goingFramesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == apigoing.GoingEventsAfterForTest {
+		r.n.Add(1)
+	}
 	return ctx
 }
 
 func (r *goingFramesReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *goingFramesReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (r *goingFramesReads) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if data.SQL == apigoing.GoingEventsAfterForTest {
-		r.n.Add(1)
-	}
-}
-
-func (r *goingFramesReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
 	t.Parallel()

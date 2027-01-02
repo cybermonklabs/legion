@@ -17,7 +17,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).getLatestHandoff(arg0, arg1)
 	},
-	Successor: core.DeletedFor(http.MethodGet, "/issues/{key}/handoffs?phase={phase}&sort=-version&limit=1&include=body"),
-	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: documentkit.HandoffRead{}},
+	Successor:     core.DeletedFor(http.MethodGet, "/issues/{key}/handoffs?phase={phase}&sort=-version&limit=1&include=body"),
+	Read:          routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+	OnRequestPool: true,
+	Shape:         core.RouteShape{Status: http.StatusOK, Response: documentkit.HandoffRead{}},
 })

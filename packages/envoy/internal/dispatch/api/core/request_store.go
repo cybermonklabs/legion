@@ -4,15 +4,18 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type requestPoolKey struct{}
 
 // StoreOf is the store for the statements that a request's handler makes for its caller: the request pool's on a route that
-// sets OnRequestPool, and the tables' owner's on every other. What the server does for no single caller asks Deps.Store.
+// sets OnRequestPool, and the tables' owner's on every other, and for a read at a past time (asof.CutFrom), whose look-ups in
+// events a row policy keeps from their indexes. What the server does for no single caller asks Deps.Store.
 func (s *Server) StoreOf(ctx context.Context) *store.Store {
-	if onRequestPool, _ := ctx.Value(requestPoolKey{}).(bool); onRequestPool {
+	_, past := asof.CutFrom(ctx)
+	if onRequestPool, _ := ctx.Value(requestPoolKey{}).(bool); onRequestPool && !past {
 		return s.Deps.Requests
 	}
 	return s.Deps.Store

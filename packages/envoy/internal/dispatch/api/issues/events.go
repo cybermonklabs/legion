@@ -48,7 +48,7 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		basis, err := s.IssueEventBasis(r.Context(), page, arguments)
+		basis, err := s.IssueEventBasis(r.Context(), key, page, arguments)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -113,13 +113,15 @@ type EventFeedBasis struct {
 	held      bool
 }
 
-func (s *Server) IssueEventBasis(ctx context.Context, page string, arguments []any) (EventFeedBasis, error) {
+func (s *Server) IssueEventBasis(ctx context.Context, key, page string, arguments []any) (EventFeedBasis, error) {
 	query := issueEventBasisNoPage
 	if page != "" {
 		query = issueEventBasisHead + page + issueEventBasisTail
 	}
 	basis := EventFeedBasis{begun: s.Hooks.BeginListRead()}
-	err := s.Deps.Store.Pool.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes)
+	err := s.ReadOwnLog(ctx, core.IssueOwner(key), func(log store.Queryer) error {
+		return log.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EventFeedBasis{}, nil
 	}

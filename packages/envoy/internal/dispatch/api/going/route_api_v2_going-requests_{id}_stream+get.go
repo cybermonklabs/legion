@@ -8,12 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-requests/{id}/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightOwn,
+		Sight:      routing.SightOwn,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswer, store.OwnerReadsGoingReplayEvidence},
 		Read: routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory,
 			WriteNote: "When a run is a second past its ends_at without a terminal frame, the reader attempts to insert the deadline error frame into going_events; the write does nothing if another writer ended the run first."},
 		Description: fmt.Sprintf("One run's answer as server-sent events: each frame is "+

@@ -14,13 +14,14 @@ import (
 )
 
 func (s *Server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
-	artifact, owner, err := s.DocumentOwnerFromRequest(r.Context(), s.Deps.Store.Pool, r, core.ReadsDeleted)
+	pool := s.StoreOf(r.Context()).Pool
+	artifact, owner, err := s.DocumentOwnerFromRequest(r.Context(), pool, r, core.ReadsDeleted)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var lastSeq int64
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
+	if err := pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			s.WriteHandlerError(w, r, core.Errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
 			return

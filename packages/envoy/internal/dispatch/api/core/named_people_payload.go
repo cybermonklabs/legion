@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type namedPeopleFilter struct {
@@ -22,7 +23,11 @@ func (f *namedPeopleFilter) names(project string) ([]string, error) {
 		return names, nil
 	}
 	stop := AuthTimeOf(f.ctx).Span()
-	names, err := ProjectNamedPeople(f.ctx, f.q, f.viewer, project, nil)
+	var names []string
+	err := store.AsOwnerIn(f.ctx, f.q, store.OwnerReadsAccess, func(q store.Queryer) (err error) {
+		names, err = ProjectNamedPeople(f.ctx, q, f.viewer, project, nil)
+		return err
+	})
 	stop()
 	if err != nil {
 		return nil, err
@@ -40,7 +45,7 @@ func (s *Server) filterEventThreadLogins(ctx context.Context, events []model.Eve
 	if !limited {
 		return nil
 	}
-	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
+	filter := namedPeopleFilter{ctx: ctx, q: s.StoreOf(ctx).Pool, viewer: viewer}
 	for i := range events {
 		event := &events[i]
 		raw, ok := event.Payload.(json.RawMessage)

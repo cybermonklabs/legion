@@ -11,3 +11,8 @@ const OwnerReadsPostMarks OwnerRule = "read the edit and deletion marks of posts
 // OwnerCountsAskMentions counts what refers to an ask that an event of the reader's page tells of, and answers
 // the number alone. An ask has one stored count for every reader, so a route and a live view give the same one.
 const OwnerCountsAskMentions OwnerRule = "count what refers to an ask of the reader's page"
+
+// OwnerReadsOwnLog reads the event log of an issue or a document whose row the request's own role has just read: a page of its
+// events, how many there are, where it ends, and which documents the page's posts belong to. The log keeps the place of each event, so
+// the handler takes out of an event what its reader may not see, and no row policy leaves an event out.
+const OwnerReadsOwnLog OwnerRule = "read the log of an issue or a document that the caller reads"

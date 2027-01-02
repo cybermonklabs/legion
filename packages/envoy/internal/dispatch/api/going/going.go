@@ -97,14 +97,19 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 	if err != nil {
 		return GoingRequest{}, err
 	}
-	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
-		with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
-		select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
-			and (`+access.SeesEveryRowClause("reading.viewer")+` or (($3::text is null
-				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
-				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
-				and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
-	`, id, credential, access.TokenMark(caller)))
+	var request GoingRequest
+	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsOwnAnswer, func(asked store.Queryer) (err error) {
+		request, err = scanGoingRequest(asked.QueryRow(ctx, `
+			with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
+			select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
+				and (`+access.SeesEveryRowClause("reading.viewer")+` or (($3::text is null
+					or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
+					and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
+					and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
+		`, id, credential, access.TokenMark(caller)))
+		return err
+	})
+	return request, err
 }
 
 // readLiveGoingRun is the run id names as a write made for it reads it (WithinGoingRun): its
@@ -291,18 +296,18 @@ func (s *Server) ReadGoingStream(ctx context.Context, requestID string, after in
 func (s *Server) ReadGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]core.GoingEvent, GoingRunState, error) {
 	var frames []core.GoingEvent
 	var state GoingRunState
-	batch := &pgx.Batch{}
-	batch.Queue(goingEventsAfter, requestID, after).Query(func(rows pgx.Rows) error {
-		collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.GoingEvent, error) {
-			return scanGoingEvent(row)
-		})
-		frames = collected
-		return err
+	err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsOwnAnswer, func(answer store.Queryer) error {
+		rows, err := answer.Query(ctx, goingEventsAfter, requestID, after)
+		if err != nil {
+			return err
+		}
+		frames, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.GoingEvent, error) { return scanGoingEvent(row) })
+		if err != nil {
+			return err
+		}
+		return answer.QueryRow(ctx, goingRunStateOf, requestID, cut).Scan(&state.Terminal, &state.PastDeadline, &state.Withdrawn)
 	})
-	batch.Queue(goingRunStateOf, requestID, cut).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&state.Terminal, &state.PastDeadline, &state.Withdrawn)
-	})
-	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	if err != nil {
 		return nil, GoingRunState{}, err
 	}
 	return frames, state, nil
