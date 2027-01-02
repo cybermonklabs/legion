@@ -110,14 +110,17 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 			default:
 			}
 		}
-		writeBoardAdmissionSnapshot(t, r, w, issue)
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"issue": issue, "project": r.cfg.Project, "revision": 2, "repository": liveRepo,
+			"open": true, "status": "todo", "labeled": true,
+			"admission": map[string]any{"eligible": true, "blocked_by": []string{}},
+		}); err != nil {
+			t.Errorf("write workflow snapshot for %s: %v", issue, err)
+		}
 		return true
 	})
-	r.boot(func(o *overrides) {
-		o.holdOutbox = func(row record.OutboxRow) bool {
-			return row.Issue == issue && row.Kind == record.OutboxKindSupervise
-		}
-	})
+	r.boot()
 	if taskAdmissionSlot(t.Context(), t, r, issue) {
 		t.Fatalf("%s already held a slot before becoming eligible", issue)
 	}
