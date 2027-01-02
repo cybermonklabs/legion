@@ -464,7 +464,7 @@ unknown_on_all_shards() {
 }
 observe_bare_listing() {
   SELECT_BARE_NOISE=TestNotDeclared observe 1 0 "$work/select-inner" -test.run '^TestNotDeclared$' &&
-    grep -Fq 'no tests matched filter' "$work/select.err"
+    grep -Fq 'no tests matched filter' "$work/select.err" && [[ ! -s $work/select.out ]]
 }
 observe_unicode() {
   SELECT_UNDERSCORE=1 LC_ALL=C observe_run TestWith_Space 2 "$work/select-inner" \
@@ -550,8 +550,11 @@ selection_row literal-child-within-owned-prefix observe_children left \
   2 "$work/select-inner" -test.run '^TestMine$/^le' -test.run '^TestMine$/^left$'
 selection_row per-parent-child-alternatives observe_run 'TestMine TestOther' \
   2 "$work/select-inner" -test.run '^TestMine$/^left$|^TestOther$/^right$' -test.run '^Test(Mine|Other)$'
-selection_row merged-skips-keep-parent observe_children '' \
-  2 "$work/select-inner" -test.skip '^TestMine$/^left$|^TestMine$' -test.skip '^TestThird$'
+merged_skips_keep_parent() {
+  observe_children '' 2 "$work/select-inner" -test.skip '^TestMine$/^left$|^TestMine$' -test.skip '^TestThird$' &&
+    grep -qxF 'ran=TestMine TestOther' "$work/select.out"
+}
+selection_row merged-skips-keep-parent merged_skips_keep_parent
 selection_row invalid-skips-cannot-cancel observe 1 \
   2 "$work/select-inner" -test.skip '[' -test.skip ']'
 selection_row observed-foreign-case-rejected observe_foreign
