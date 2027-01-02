@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -14,6 +15,8 @@ type issueEvent struct {
 	ActorKind string
 	Status    string
 	Labels    []string
+	Changed   []string
+	LabelMove string
 }
 
 type eventBounds struct {
@@ -54,15 +57,18 @@ func walkIssueEventsWhere(events []json.RawMessage, bounds *eventBounds) iter.Se
 				return
 			}
 			var issue struct {
-				Status string   `json:"status"`
-				Labels []string `json:"labels"`
+				Status    string   `json:"status"`
+				Labels    []string `json:"labels"`
+				Changed   []string `json:"changed"`
+				LabelMove string   `json:"legion_label_change"`
 			}
 			if err := json.Unmarshal(event.Payload, &issue); err != nil {
 				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq,
 					Err: fmt.Errorf("decode Dispatch issue payload of event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
-			if !yield(issueEvent{Seq: event.Seq, Type: event.Type, ActorKind: event.Actor.Kind, Status: issue.Status, Labels: issue.Labels}, nil) {
+			if !yield(issueEvent{Seq: event.Seq, Type: event.Type, ActorKind: event.Actor.Kind, Status: issue.Status, Labels: issue.Labels,
+				Changed: issue.Changed, LabelMove: issue.LabelMove}, nil) {
 				return
 			}
 		}
@@ -105,19 +111,32 @@ func LatestArtifactReviewThrough(project, key, artifactID string, events []json.
 	return DispatchArtifact{}, nil, nil
 }
 
-// LabelledParkAt identifies a move from outside the parked statuses that stopped the labelled root.
-func LabelledParkAt(events []json.RawMessage, through int64) (int64, error) {
+// HandoverStopAt identifies the latest labelled park or label removal still holding the root.
+func HandoverStopAt(events []json.RawMessage, through int64) (int64, error) {
+	var labelStop int64
+	for event, err := range walkIssueEventsWhere(events, &eventBounds{upTo: through}) {
+		if err != nil {
+			return 0, err
+		}
+		switch {
+		case event.LabelMove == "removed":
+			labelStop = event.Seq
+		case event.ActorKind == "user" && event.Status == "todo" &&
+			slices.Contains(event.Changed, "status") && dispatch.CarriesLegionLabel(event.Labels):
+			labelStop = 0
+		}
+	}
 	park, stored, err := NewestParkUpTo(events, "", through)
 	if err != nil || park == nil || park.ManagingParentPark {
-		return 0, err
+		return labelStop, err
 	}
 	for event, err := range walkIssueEvents([]json.RawMessage{stored}) {
 		if err != nil {
 			return 0, err
 		}
 		if dispatch.CarriesLegionLabel(event.Labels) {
-			return park.Seq, nil
+			return max(labelStop, park.Seq), nil
 		}
 	}
-	return 0, nil
+	return labelStop, nil
 }

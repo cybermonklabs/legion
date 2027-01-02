@@ -280,7 +280,7 @@ func (a DispatchArtifact) WithStatusChange(events []json.RawMessage) (DispatchAr
 	}
 	a.StatusChangedSeq = changed
 	if a.StatusChangedSeq == 0 && a.MayQueueHandover() {
-		a.HandoverStopSeq, err = LabelledParkAt(events, through)
+		a.HandoverStopSeq, err = HandoverStopAt(events, through)
 	}
 	return a, err
 }
