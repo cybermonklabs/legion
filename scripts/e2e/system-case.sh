@@ -18,10 +18,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-verdict=UNKNOWN said='' judged='' model='' progress=''
-fail() { said=$*; exit 2; }
+verdict=UNKNOWN closing='' judged='' model='' progress=''
+undecided() { closing=$1; exit 2; }
 finish() {
-  local status
+  local code
   trap - EXIT
   set +e
   for each in $model $progress; do kill "$each" 2>/dev/null; done
@@ -34,19 +34,19 @@ finish() {
     fi 2>/dev/null
   fi
   case $judged in
-    0) verdict=PASS status=0 said=${said:-the case holds} ;;
-    1) verdict=FAIL status=1 said=${said:-the case does not hold} ;;
-    *) verdict=UNKNOWN status=2 said=${said:-a step of the system did not work} ;;
+    0) verdict=PASS code=0 closing=${closing:-the case holds} ;;
+    1) verdict=FAIL code=1 closing=${closing:-the case does not hold} ;;
+    *) verdict=UNKNOWN code=2 closing=${closing:-a step of the system did not work} ;;
   esac
-  printf '%s %s %s scripted-model %s\n' "$case${run:+:$run}" "$program" "$verdict" "$(tr '\n' ' ' <<<"$said" | cut -c1-400)"
-  exit "$status"
+  printf '%s %s %s scripted-model %s\n' "$case${run:+:$run}" "$program" "$verdict" "$(tr '\n' ' ' <<<"$closing" | cut -c1-400)"
+  exit "$code"
 }
 trap finish EXIT
-trap 'said="it was ended by a signal"; exit 2' INT TERM
+trap 'closing="it was ended by a signal"; exit 2' INT TERM
 
-case $program in omp | claude-code) ;; *) fail "--program is omp or claude-code" ;; esac
-[ -n "$case" ] || fail "--case is needed"
-[ -s "$binaries/commit" ] || fail "--binaries is not what agent-system-build.sh made"
+case $program in omp | claude-code) ;; *) undecided "--program is omp or claude-code" ;; esac
+[ -n "$case" ] || undecided "--case is needed"
+[ -s "$binaries/commit" ] || undecided "--binaries is not what agent-system-build.sh made"
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd)
 
@@ -59,14 +59,14 @@ else
   # shellcheck disable=SC2086 # the pattern names several files
   line=$(sed -n "s/^\(alone\|kind\) //; / --program $program / { / --case $case\( \|\$\)/p; }" "$root"/scripts/e2e/$scripts.runs |
     { if [ -n "$run" ]; then grep -E -- " --run $run( |\$)"; else sed -n 1p; fi; } | sed -n 1p)
-  [ -n "$line" ] || fail "no file scripts/e2e/agent-*.runs has the case $case${run:+ with the run $run} for $program"
+  [ -n "$line" ] || undecided "no file scripts/e2e/agent-*.runs has the case $case${run:+ with the run $run} for $program"
   script=${line%% *}
   spec=$(sed -n 's/.* --spec-file \([^ ]*\).*/\1/p' <<<"$line")
   for steps in "$root/scripts/e2e/${script%.sh}-steps/${run:-$case}-$program.json" "$root/scripts/e2e/${script%.sh}-steps/${run:-$case}.json" \
     "$root/scripts/e2e/${spec%.md}.model.json" "$root/scripts/e2e/${script%.sh}-steps/$(basename "${spec%.md}").json"; do
     [ ! -r "$steps" ] || break
   done
-  [ -r "$steps" ] || fail "no list of steps for the scripted model: $steps"
+  [ -r "$steps" ] || undecided "no list of steps for the scripted model: $steps"
   command=("$root/scripts/e2e/$script" --program "$program" --case "$case" ${run:+--run "$run"}
     ${spec:+--spec-file "$root/scripts/e2e/$spec"} --run-dir "$evidence/case")
 fi
@@ -108,7 +108,7 @@ export evidence
 # shellcheck disable=SC2016 # the inner shell reads its own arguments
 bun "$root/scripts/e2e/agent-system.ts" --binaries "$binaries" --program "$program" --settings "$settings" \
   --model http://127.0.0.1:8790 -- bash -o pipefail -c 'ran "$@"' case "${command[@]}" 2>&1 | tee "$evidence/copy.log" || true
-[ -s "$evidence/answered" ] || fail "the copy did not start: $(grep -v '^$' "$evidence/copy.log" | tail -n 2)"
+[ -s "$evidence/answered" ] || undecided "the copy did not start: $(grep -v '^$' "$evidence/copy.log" | tail -n 2)"
 judged=$(<"$evidence/answered")
-said=$(awk '/^(ok|FAIL|UNKNOWN|skipped)[ :]/ { said = $0; next } said ~ /^FAIL/ && /^[^{]/ && length(said) < 300 { said = said "; " $0 } END { print said }' "$evidence/case.log")
-[ -n "$said" ] || said=$(sed -n '$p' "$evidence/case.log")
+closing=$(awk '/^(ok|FAIL|UNKNOWN|skipped)[ :]/ { said = $0; next } said ~ /^FAIL/ && /^[^{]/ && length(said) < 300 { said = said "; " $0 } END { print said }' "$evidence/case.log")
+[ -n "$closing" ] || closing=$(sed -n '$p' "$evidence/case.log")
