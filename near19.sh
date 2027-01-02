@@ -1,0 +1,2 @@
+cd $LEGION_WORKSPACE/packages/dispatch
+bun test --parallel=1 --timeout 60000 --preload ./web/scripts/contributions/preload.ts --preload ./web/src/__tests__/register-dom.ts --preload ./web/src/__tests__/setup.ts --preload @legion/test-fixtures/row-deadline web/src/features/issue-threads web/src/components/list-pane web/src/features/doc/requirement-slots.test.ts web/src/features/project/board-model.test.ts web/src/features/agent-view/send-status.test.ts 2>&1 | grep -vE "^\(pass\)" | tail -40

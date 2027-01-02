@@ -1,0 +1,1 @@
+cd $LEGION_WORKSPACE; "$LEGION_REMOTE_TEST" --ref 9c6d01f2b9268acf76a39a95bcc9b9c38517f4c8 --browser --cpus 8 --mem 16Gi --deadline 5400 --artifacts /work/out --sh "$(cat $TMPDIR/ow/video/record.sh)" > $TMPDIR/ow/rt-vid19.log 2>&1; echo "exit $?"; grep -aE "gs://|^== |rror" $TMPDIR/ow/rt-vid19.log | tail -12 | cut -c1-260

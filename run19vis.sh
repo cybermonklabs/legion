@@ -1,0 +1,1 @@
+cd $LEGION_WORKSPACE; "$LEGION_REMOTE_TEST" --ref f91ba5ddd16b9527cba46211c51ce4c34fa19cee --browser --cpus 8 --mem 24Gi --work-disk 96Gi --deadline 5400 --artifacts /work/vis --sh "$(cat $TMPDIR/ow/visual.sh)" > $TMPDIR/ow/rt-vis19.log 2>&1; echo "exit $?"; grep -aE "gs://|passed|failed|FAIL" $TMPDIR/ow/rt-vis19.log | tail -12 | cut -c1-260
