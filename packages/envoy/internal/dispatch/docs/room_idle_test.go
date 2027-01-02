@@ -246,12 +246,12 @@ func TestACloseThatWaitsForAnotherEndsWithItsCaller(t *testing.T) {
 	service.awaitingRetirement = func(string) { signal(waiting) }
 	first := make(chan error, 1)
 	go func() {
-		_, err := service.retireRoom(withRoomClose(context.Background()), id, unused, retireOptions{})
+		_, err := service.retireRoom(context.Background(), id, unused, retireOptions{})
 		first <- err
 	}()
 	testwait.Receive(t, "the first close to hold the document's record", declined)
 
-	ctx, cancel := context.WithCancel(withRoomClose(context.Background()))
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	type answer struct {
 		closed bool
@@ -290,7 +290,7 @@ func TestNoCloseTakesADocumentFromAWrite(t *testing.T) {
 		if _, err := service.ApplyOps(ctx, id, insertAtEnd("An edit."), editingAgent, nil); err != nil {
 			return err
 		}
-		closed, err := service.retireRoom(withRoomClose(context.Background()), id, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{tryGate: true})
+		closed, err := service.retireRoom(context.Background(), id, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{tryGate: true})
 		if closed || service.srv.GetDoc(id) != live {
 			t.Error("a close whose caller allows it took the document from the write")
 		}

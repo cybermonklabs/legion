@@ -237,7 +237,7 @@ func holdAClose(t *testing.T, service *Service, id string) (waiting <-chan struc
 	service.awaitingRetirement = func(string) { signal(waits) }
 	closing, letClose := holdCloses(t, service)
 	go func() {
-		_, err := service.retireRoom(withRoomClose(context.Background()), id, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
+		_, err := service.retireRoom(context.Background(), id, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
 		ended <- err
 	}()
 	testwait.Receive(t, "the unused document to start its close", closing)

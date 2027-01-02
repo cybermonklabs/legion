@@ -113,7 +113,7 @@ func (s *Service) stopIdlePass() {
 
 func (s *Service) closeIdleRooms(now time.Time) {
 	since := now.Add(-s.srv.RoomIdleTimeout)
-	ctx := withRoomClose(poolguard.WithTransactionTracking(context.Background()))
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	for _, room := range s.openRooms() {
 		if s.stopping.Load() {
 			return

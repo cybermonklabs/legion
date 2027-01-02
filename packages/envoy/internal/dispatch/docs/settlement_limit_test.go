@@ -270,7 +270,7 @@ func TestASettlementThatWaitsPastItsLimitForItsDocumentToCloseIsStopped(t *testi
 	closing, letClose := holdCloses(t, l.service)
 	closed := make(chan error, 1)
 	go func() {
-		_, err := l.service.retireRoom(withRoomClose(context.Background()), l.document, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
+		_, err := l.service.retireRoom(context.Background(), l.document, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
 		closed <- err
 	}()
 	testwait.Receive(t, "the document to start its close", closing)
