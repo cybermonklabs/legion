@@ -3,12 +3,12 @@
 # must fail: TestTheReadServicesGrantsAreExactly
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -80,7 +80,7 @@
+@@ -104,7 +104,7 @@
+ 		subscribe = append(subscribe, call+" "+CatchupQueue)
  	}
- 	subscribe = append(subscribe, catchupMoveEnds+" "+CatchupQueue)
  	return built(Permissions{
--		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
-+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", CatchupOldMail, CatchupAnswerInbox + ".>"},
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", native.DaemonInboxPrefix + "*." + catchupReplyToken + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", native.DaemonInboxPrefix + "*." + catchupReplyToken + ".>", CatchupOldMail, CatchupAnswerInbox + ".>"},
  		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
  	})
  }

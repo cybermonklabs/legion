@@ -9,9 +9,13 @@
 // The tool that moves a session back to the old path ends its list by move_end, and hears what of its mail stays here.
 // It is answered below its own reply address alone.
 //
+// A Legion daemon reads by session_state which processes of a session are heard, and removes by session_stop the presence
+// of one that has ended. Both go by the listener's rule for private projects, and need no store of the mail.
+//
 // It uses two logins. The answering one takes the calls and answers them, and has no right on any
 // store. The storage one reads and writes, and can answer nobody. Where the streams stand on two sets of
-// NATS servers, the storage one signs in on each of them, and the answering one only where the mail stands.
+// NATS servers, each signs in on both: the answering one takes the daemons' calls where the log stands, since a daemon
+// connects there, and all others where the mail stands.
 //
 // A page of mail or of stored messages goes out only while all the connections on which it was judged still stand,
 // and only while the service knows that the answering one ends when its sign-in says. So no page outlives the login

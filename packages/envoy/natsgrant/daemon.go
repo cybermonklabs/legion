@@ -110,7 +110,8 @@ func InboxPrefix(account string) string {
 }
 
 // WithinProjects narrows the daemon grant using the account's exchange projects. For each project it adds
-// the daemon's own rights at the role service, which a daemon with an entry for every project does not get:
+// the daemon's own rights at the read service, its two calls about a session and the replies to them, and at the
+// role service. A daemon with an entry for every project gets neither. At the role service they are
 // the publish of its role send and of its question who holds a role, and the subscribe of its replies.
 // Recognize every input entry so a wider grant cannot silently enter this path.
 // A source deny that a narrowed row still reaches must stay a deny of the result, or the
@@ -193,14 +194,16 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		for _, name := range DaemonEarlierConsumers(project) {
 			pub(calls("DELETE", name))
 		}
-		role, err := roleDaemon(project)
-		if err != nil {
-			return Permissions{}, err
+		for _, service := range []func(string) (Permissions, error){roleDaemon, catchupDaemon} {
+			own, err := service(project)
+			if err != nil {
+				return Permissions{}, err
+			}
+			for _, subject := range own.Publish {
+				pub(subject)
+			}
+			out.Subscribe = append(out.Subscribe, own.Subscribe...)
 		}
-		for _, subject := range role.Publish {
-			pub(subject)
-		}
-		out.Subscribe = append(out.Subscribe, role.Subscribe...)
 	}
 	out = built(out)
 	if err := keepsSourceDenies(grant, out); err != nil {
@@ -227,6 +230,26 @@ func roleDaemon(project string) (Permissions, error) {
 		return Permissions{}, fmt.Errorf("natsgrant: the role service's replies to project %q: %w", project, err)
 	}
 	return Permissions{Publish: []string{send, question}, Subscribe: []string{replies + ".>"}}, nil
+}
+
+func catchupDaemon(project string) (Permissions, error) {
+	token, err := listenerwire.LegionProjectToken(project)
+	if err != nil {
+		return Permissions{}, err
+	}
+	var calls []string
+	for _, verb := range daemonSessionVerbs {
+		call, err := native.DaemonSessionSubject(verb, token)
+		if err != nil {
+			return Permissions{}, fmt.Errorf("natsgrant: the calls of project %q to the read service: %w", project, err)
+		}
+		calls = append(calls, call)
+	}
+	replies, err := native.DaemonSessionReplyPrefix(token)
+	if err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the read service's replies to project %q: %w", project, err)
+	}
+	return Permissions{Publish: calls, Subscribe: []string{replies + ".>"}}, nil
 }
 
 func keepsSourceDenies(source, scoped Permissions) error {

@@ -11,4 +11,4 @@
 -	catchupSessionPublish,
  	catchupOperatorPublish,
  	catchupMoveEndPublish,
- 	catchupLiveExport,
+ 	catchupDaemonPublish,

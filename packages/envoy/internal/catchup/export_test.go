@@ -390,6 +390,9 @@ func (s *Service) CloseAnsweringLogin() { s.standing().answer.Close() }
 
 func (s *Service) AnsweringLogin() *nats.Conn { return s.standing().answer.Conn }
 
+// DaemonsLogin is the login that answers the Legion daemons: the answering one, or its sign-in where the log stands.
+func (s *Service) DaemonsLogin() *nats.Conn { return s.standing().daemons.Conn }
+
 func (s *Service) StorageLogin() *nats.Conn { return s.standing().store.Conn }
 
 func (s *Service) NativeStorageLogin() *nats.Conn { return s.standing().nativeStore.Conn }

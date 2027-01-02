@@ -94,7 +94,7 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	s.countDropped(p)
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, storeTimeout)
 	defer cancel()
-	last, err := s.lastServiceRecord(ctx, p.store.Conn)
+	last, err := s.lastServiceRecord(ctx, p.store.Conn, stores.Readiness)
 	if err != nil {
 		return recordFailed, err
 	}
@@ -118,9 +118,9 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	return recordWritten, nil
 }
 
-func (s *Service) lastServiceRecord(ctx context.Context, conn *nats.Conn) (presence.ServiceRecord, error) {
-	return stores.Request(ctx, conn, s.requestPlaces, stores.Readiness, func() (presence.ServiceRecord, error) {
-		write, err := s.requestPlaces.TakeWrite(ctx, stores.Readiness)
+func (s *Service) lastServiceRecord(ctx context.Context, conn *nats.Conn, kind stores.Kind) (presence.ServiceRecord, error) {
+	return stores.Request(ctx, conn, s.requestPlaces, kind, func() (presence.ServiceRecord, error) {
+		write, err := s.requestPlaces.TakeWrite(ctx, kind)
 		if err != nil {
 			return presence.ServiceRecord{}, err
 		}

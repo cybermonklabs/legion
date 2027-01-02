@@ -41,7 +41,7 @@ func TestServiceRecordRequestsKeepTheirReadinessAndWritePlaces(t *testing.T) {
 				held = append(held, place)
 			}
 			before := conn.Stats().OutMsgs
-			_, err := service.lastServiceRecord(testnats.Context(t), conn)
+			_, err := service.lastServiceRecord(testnats.Context(t), conn, stores.Readiness)
 			require.ErrorIs(t, err, stores.ErrNoPlace)
 			require.Equal(t, before, conn.Stats().OutMsgs)
 			if kind == "write" {
@@ -52,7 +52,7 @@ func TestServiceRecordRequestsKeepTheirReadinessAndWritePlaces(t *testing.T) {
 			for _, place := range held {
 				place.Release()
 			}
-			last, err := service.lastServiceRecord(testnats.Context(t), conn)
+			last, err := service.lastServiceRecord(testnats.Context(t), conn, stores.Readiness)
 			require.NoError(t, err)
 			_, err = service.storeServiceRecord(testnats.Context(t), conn, last)
 			require.NoError(t, err)
@@ -61,11 +61,11 @@ func TestServiceRecordRequestsKeepTheirReadinessAndWritePlaces(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	before := conn.Stats().OutMsgs
-	_, err := service.lastServiceRecord(ctx, conn)
+	_, err := service.lastServiceRecord(ctx, conn, stores.Readiness)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, before, conn.Stats().OutMsgs)
 	ctx, cancel = context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	_, err = service.lastServiceRecord(ctx, conn)
+	_, err = service.lastServiceRecord(ctx, conn, stores.Readiness)
 	require.NoError(t, err)
 }
