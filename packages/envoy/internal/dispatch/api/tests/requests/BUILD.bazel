@@ -75,6 +75,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/search/searchkit",
         "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/apptest/callerfixture",
         "//packages/envoy/internal/dispatch/asks",

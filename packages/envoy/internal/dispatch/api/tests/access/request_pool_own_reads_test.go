@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -107,7 +108,7 @@ func TestAgentTokensAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, app.MountForTest),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "full", apitest.BrokerTestProject)
 	mint := func(person, name, project string) string {

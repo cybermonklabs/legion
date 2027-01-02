@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -159,7 +160,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 	var logs logtest.Buffer
 	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, logform.Options(nil)))
 	handler := http.NewServeMux()
-	testcleanup.Add(t, api.Register(handler, t.Context(), deps).Wait)
+	testcleanup.Add(t, app.MountAPI(handler, t.Context(), deps).Wait)
 
 	for _, removal := range []struct {
 		unreadable bool

@@ -144,26 +144,29 @@ const (
 	KeyAbandoned
 )
 
-// KeptCut is the answer that a repeat gives where a cut of the kept answer stored gives cut: cut, and then what stored
-// holds behind its last brace, which the encoder of a cut leaves out, so that the repeat's end does not tell that it was
+// KeptCut is the answer that a repeat gives where a cut of the kept answer stored gives cut: cut, and then the white
+// space that ends stored, which the encoder of a cut leaves out, so that the repeat's end does not tell that it was
 // cut.
 func KeptCut(stored, cut []byte) []byte {
 	if bytes.Equal(cut, stored) {
 		return cut
 	}
-	return slices.Concat(cut, stored[bytes.LastIndexByte(stored, '}')+1:])
+	return slices.Concat(cut, stored[len(bytes.TrimRight(stored, " \t\r\n")):])
 }
 
 // OutlivingTheClient is a context that a caller who leaves doesn't end. It ends where the server
 // refused the request's body.
-func OutlivingTheClient(r *http.Request) context.Context {
-	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
-		return r.Context()
+func OutlivingTheClient(r *http.Request) context.Context { return OutlivingTheClientOf(r.Context()) }
+
+// OutlivingTheClientOf is OutlivingTheClient for the request whose context is ctx.
+func OutlivingTheClientOf(ctx context.Context) context.Context {
+	if _, keyed := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
+		return ctx
 	}
-	if BodyRefused(context.Cause(r.Context())) {
-		return r.Context()
+	if BodyRefused(context.Cause(ctx)) {
+		return ctx
 	}
-	return context.WithoutCancel(r.Context())
+	return context.WithoutCancel(ctx)
 }
 
 func KeptRefusalCode(body []byte) string {
@@ -208,5 +211,5 @@ const StoredOwnRefusal = StoredSuccessorValue + "own refusal"
 const StoredWriter = StoredSuccessorValue + "writer"
 
 type KeySettlement struct {
-	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand, NeedsPoint bool
 }

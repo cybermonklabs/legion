@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,7 +28,7 @@ import (
 func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNoAnswerOfIt(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 		noneKept := func() (core.GitHubSnippetFile, bool, error) { return core.GitHubSnippetFile{}, false, nil }
 		started := make(chan struct{})
@@ -76,7 +77,7 @@ func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNo
 func TestASnippetFetchThatStartsOnceTheExitDeadlinePassedSettlesCancelledWithoutFetching(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 		api.ServerBackgroundForTest(served).ArmExit(time.Now())
 		fetched := false
@@ -95,7 +96,7 @@ func TestASnippetFetchThatStartsOnceTheExitDeadlinePassedSettlesCancelledWithout
 func TestASnippetFetchRunsOnItsStartingRequestsValuesAndCallerKind(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 		type requestValue struct{}
 		tagged := githubrate.WithCaller(context.WithValue(t.Context(), requestValue{}, "the starting request's value"), checkkit.ResultsCaller)

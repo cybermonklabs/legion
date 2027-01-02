@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,7 +43,7 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 	const ownDaemon, ownScope = "the private project's own daemon", "a token under its person's own scope"
 	var roles storetest.RequestRoles
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, app.MountForTest),
 	})
 	rig.MakePrivate(t)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
@@ -151,7 +152,7 @@ func TestTheRowPoliciesJudgeByTheCallerThatIsReadAgainAfterAWait(t *testing.T) {
 	t.Parallel()
 	var roles storetest.RequestRoles
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, app.MountForTest),
 	})
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue of the private project", nil)
 	const owner = "erin@example.com"

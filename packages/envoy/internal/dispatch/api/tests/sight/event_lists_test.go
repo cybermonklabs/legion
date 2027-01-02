@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -827,7 +827,7 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	t.Parallel()
 	const seen, other = "session-in-seen-0001", "session-in-seen-0002"
 	var roles storetest.RequestRoles
-	f := routedrives.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, api.RegisterForTest))
+	f := routedrives.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, app.MountForTest))
 	apitest.SeedExec(t, f.Rig.Database, "record the project of the hidden agent", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)
 		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, f.HiddenSession, f.Hidden.Key)
 	for _, session := range []string{seen, other} {
@@ -935,7 +935,7 @@ func TestAnAgentWithoutThePersonScopeReadsNoConversationWithAnotherPersonsHidden
 	t.Parallel()
 	const writer, own = "session-that-writes-01", "session-of-the-same-person"
 	var roles storetest.RequestRoles
-	f := routedrives.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, api.RegisterForTest))
+	f := routedrives.NewSightFixtureServing(t, besideRequests(t, &roles, storetest.Request, app.MountForTest))
 	for _, session := range []string{own, f.HiddenSession} {
 		apitest.SeedExec(t, f.Rig.Database, "place "+session+" on the hidden project", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)
 			on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, session, f.Hidden.Key)

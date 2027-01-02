@@ -162,7 +162,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 	for i := range mounts {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
-		server := api.RegisterForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
+		server := app.MountForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
 		mounted.rows = api.ServerServedOpenAPIRoutesForTest(server, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server)))
 	}
 	hooked := mounts[1].mux
@@ -191,11 +191,12 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				response := testserver.ReadServedOpenAPI(t, mounted.mux, "", "")
 				// two-servers compares the mount with hooks with a second render of its rows.
 				if !mounted.hooks {
-					want, err := api.RenderV2OpenAPIDocumentForTest(mounted.rows, false)
+					files, err := app.RenderOpenAPI()
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !bytes.Equal(response.Body.Bytes(), want) {
+					want := files[slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Path == api.OpenAPIV2DocumentPath })]
+					if !bytes.Equal(response.Body.Bytes(), want.Bytes) {
 						t.Fatal("served bytes differ from the render of the mounted routes")
 					}
 				}
@@ -269,7 +270,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 
 	t.Run("two-servers", func(t *testing.T) {
 		second := http.NewServeMux()
-		api.Register(second, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+		app.MountAPI(second, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 		for _, encoding := range []string{"", "gzip"} {
 			first := testserver.ReadServedOpenAPI(t, hooked, "", encoding)
 			other := testserver.ReadServedOpenAPI(t, second, "", encoding)

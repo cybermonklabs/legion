@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -50,7 +51,7 @@ func registeredBackground(t *testing.T, database *store.Store, broker *events.Br
 	if err != nil {
 		t.Fatal(err)
 	}
-	background := api.Register(http.NewServeMux(), t.Context(), deps)
+	background := app.MountAPI(http.NewServeMux(), t.Context(), deps)
 	t.Cleanup(background.Wait)
 	return background
 }

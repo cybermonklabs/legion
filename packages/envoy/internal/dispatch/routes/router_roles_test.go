@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -56,7 +56,7 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 				if !slices.Equal(patterns, want) {
 					t.Errorf("unexpected patterns: %q; missing patterns: %q", extraPatterns(patterns, want), extraPatterns(want, patterns))
 				}
-				handler, background := New(ctx, api.Register, set)
+				handler, background := New(ctx, app.MountAPI, set)
 				cleanupRouterBackground(t, background)
 				if !set.Has(roles.API) {
 					for _, path := range []string{"/issues/X", "/api/v1/issues/X", "/ws/live", "/auth/_dev/signin"} {
@@ -118,7 +118,7 @@ func roleTestContext(t *testing.T, hooks bool) *AppContext {
 func mountedPatterns(t *testing.T, ctx *AppContext, set roles.Set) []string {
 	t.Helper()
 	mux := &routing.RecordingMux{}
-	_, background := mountOn(ctx, mux, api.Register, set)
+	_, background := mountOn(ctx, mux, app.MountAPI, set)
 	cleanupRouterBackground(t, background)
 	var patterns []string
 	for _, mounted := range mux.Mounts {
@@ -134,7 +134,7 @@ func apiTablePatterns(t *testing.T) []string {
 	var patterns []string
 	for _, version := range []int{1, 2} {
 		var body bytes.Buffer
-		if err := api.WriteRouteIndexOf(&body, version, slices.Concat(api.Bindings(core.Deps{}), api.V1LegacyBindings(core.Deps{}))); err != nil {
+		if err := app.WriteRouteIndex(&body, version); err != nil {
 			t.Fatal(err)
 		}
 		var index struct{ Routes, Items []entry }
@@ -146,7 +146,7 @@ func apiTablePatterns(t *testing.T) []string {
 		}
 	}
 	mux := http.NewServeMux()
-	api.Register(mux, t.Context(), core.Deps{})
+	app.MountAPI(mux, t.Context(), core.Deps{})
 	for call := range internalRows(t, mux) {
 		patterns = append(patterns, call)
 	}

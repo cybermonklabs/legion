@@ -54,7 +54,7 @@ func (s *TextScope) UnmarshalJSON(data []byte) error {
 // JSONSchemaBytes is the schema of the member (the OpenAPI reflector's RawExposer): the
 // document's id or null. Absence is the member's json tag's to say.
 func (TextScope) JSONSchemaBytes() ([]byte, error) {
-	return []byte(`{"type":["string","null"]}`), nil
+	return []byte(`{"type":["null","string"]}`), nil
 }
 
 // InlineJSONSchema writes the text scope at the member that holds it.
