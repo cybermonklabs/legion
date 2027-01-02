@@ -183,7 +183,7 @@ var taskPullHeadIdentityFields = `,
 		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_repository_id, 0) end,
 		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_request_id, 0) end,
 		       case when h.signed_launch_observation is null or h.base_sha_unordered then false
-		            else h.signed_launch_observation = ` + store.PullRequestLaunchObservation + ` end
+		            else ` + store.RecordedPullRequestLaunchFacts + ` = ` + store.PullRequestLaunchFacts + ` end
 		from pull_request_heads h` + store.PullRequestRepositoryProofJoins
 
 func scanTaskPullHead(row pgx.Row) (TaskPullHead, error) {

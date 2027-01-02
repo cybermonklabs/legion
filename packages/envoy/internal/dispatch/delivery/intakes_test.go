@@ -25,6 +25,48 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+func TestSignedLaunchRecoveryContinuesPastAnUnreadablePull(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads
+		(repo, number, state, head_sha, head_ref, base_ref, event_at, pull_repository_id, pull_request_id)
+		select 'acme/widgets', n, 'open', repeat('a', 40), 'work', 'main', now(), 42, 4200 + n
+		from generate_series(1, 4) n`); err != nil {
+		t.Fatal(err)
+	}
+	in := Intake{pool: pool, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	cursor := signedLaunchCursor{recent: time.Now().Add(-time.Hour)}
+	pass, loseHold := context.WithCancel(ctx)
+	defer loseHold()
+	var visited []int
+	err := in.recoverSignedLaunchHeads(pass, &cursor, func(row context.Context, head PullRequestHead) error {
+		visited = append(visited, head.Number)
+		if deadline, ok := row.Deadline(); !ok || time.Until(deadline) > signedLaunchRecoveryRead {
+			t.Errorf("pull #%d's recovery has deadline %s, want at most %s", head.Number, deadline, signedLaunchRecoveryRead)
+		}
+		switch head.Number {
+		case 2:
+			return context.DeadlineExceeded
+		case 3:
+			loseHold()
+			return row.Err()
+		default:
+			return nil
+		}
+	})
+	if !errors.Is(err, context.Canceled) || !slices.Equal(visited, []int{1, 2, 3}) {
+		t.Fatalf("the first hold visited %v and returned %v, want [1 2 3] and cancellation", visited, err)
+	}
+	visited = nil
+	err = in.recoverSignedLaunchHeads(ctx, &cursor, func(_ context.Context, head PullRequestHead) error {
+		visited = append(visited, head.Number)
+		return nil
+	})
+	if err != nil || !slices.Equal(visited, []int{3, 4}) {
+		t.Fatalf("the next hold visited %v and returned %v, want [3 4] and success", visited, err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheStartedIntakeKeepsItsSubscription(t *testing.T) {
 	t.Parallel()

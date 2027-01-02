@@ -404,7 +404,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 func TestReviewerLaunchNamesThePullFromItsExactProducerReport(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"exact_producer", "released_producer_result", "missing_producer_launch",
-		"superseded_producer_launch", "wrong_pull", "moved_head", "replaced_pull_identity", "unattested_dependency"} {
+		"superseded_producer_launch", "wrong_pull", "moved_head", "replaced_pull_identity", "unattested_dependency", "pull_head_write_lock"} {
 		t.Run(scenario, func(t *testing.T) {
 			checkReviewerLaunchPullFromProducer(t, scenario)
 		})
@@ -523,6 +523,24 @@ func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
 		apitest.SeedExec(t, f.Database, "record a recreated pull under the same name",
 			`update pull_request_heads set pull_repository_id = pull_repository_id + 1, pull_request_id = pull_request_id + 1
 				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	}
+	if scenario == "pull_head_write_lock" {
+		writer, err := f.Database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Rollback(t.Context())
+		if _, err := writer.Exec(t.Context(), `select pg_advisory_xact_lock(`+store.PullRequestHeadLockKey+`)
+			from (values ($2::bigint)) pr(number)`, apitest.SettlementRepo, apitest.SettlementPull); err != nil {
+			t.Fatal(err)
+		}
+		refused := f.Call(t, http.MethodPut, path, f.Daemon, binding)
+		requireNoAssignedLaunch(t, f.TaskWorkflowRig, attempt)
+		apitest.RequireRefused(t, refused, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+		if err := writer.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		reads.Store(0)
 	}
 	reply := f.Call(t, http.MethodPut, path, f.Daemon, binding)
 	switch scenario {

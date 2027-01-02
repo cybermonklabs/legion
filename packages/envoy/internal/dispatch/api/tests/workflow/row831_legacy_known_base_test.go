@@ -73,6 +73,7 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 			if err := delivery.UpsertPullRequestHead(ctx, rig.Database.Pool, nil, head); err != nil {
 				t.Fatal(err)
 			}
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, number)
 			for _, n := range []int{number + 20, number + 21} {
 				other := head
 				other.Number = n
@@ -182,16 +183,17 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 			launchPath := "/runs/" + attempt + "/launches/1"
 			binding := report.Binding{TeamRun: team, Session: worker.Token, BindingID: uuid.NewString(), Revision: revision,
 				ReadinessRevision: rig.LaunchRevision(t, attempt)}
-			checkRefusal := func(boundary string, wantReads int64) {
+			checkRefusal := func(boundary string, wantReads int64, wantStatus int, wantCode string) {
 				t.Helper()
+				binding.ReadinessRevision = rig.LaunchRevision(t, attempt)
 				response := rig.Call(t, http.MethodPut, launchPath, rig.Daemon, binding)
-				if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "RUN_REPORT_CONFLICT") ||
-					apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`, rig.Issue.Key, attempt) != 0 ||
-					reads.Load() != wantReads {
-					t.Fatalf("%s: status=%d reads=%d body=%s", boundary, response.Code, reads.Load(), response.Body)
+				apitest.RequireRefused(t, response, wantStatus, wantCode)
+				requireNoAssignedLaunch(t, rig, attempt)
+				if reads.Load() != wantReads {
+					t.Fatalf("%s: read GitHub %d times, want %d", boundary, reads.Load(), wantReads)
 				}
 			}
-			checkRefusal("launch before ordinary reconciliation", 0)
+			checkRefusal("launch before ordinary reconciliation", 0, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 
 			runLegacyPullReconcile(t, rig)
 			if reads.Load() != 1 || unrelated.Load() != 0 {
@@ -216,7 +218,7 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 				if current.InRepository != nil || current.RepositoryID != repositoryID || current.PullRequestID != pullID {
 					t.Fatalf("the unavailable or replaced observation changed or proved A: %+v", current)
 				}
-				checkRefusal("launch after a refused or replacement response", 1)
+				checkRefusal("launch after a refused or replacement response", 1, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				return
 			case "deleted_head_repository", "fork_head_repository":
 				if current.InRepository == nil || *current.InRepository ||
@@ -227,13 +229,13 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 					where repo = $1 and number = $2 and task_repository_refresh_after is null`, repo, number); n != 1 {
 					t.Fatal("decided repository proof still has a recheck scheduled")
 				}
-				checkRefusal("launch after an explicit negative", 1)
+				checkRefusal("launch after an explicit negative", 1, http.StatusConflict, "RUN_REPORT_CONFLICT")
 				return
 			case "replacement_arrives_during_read":
 				if current.InRepository == nil || !*current.InRepository || current.RepositoryID != repositoryID+1 || current.PullRequestID != pullID+1 {
 					t.Fatalf("a delayed A response changed B's independent stored observation: %+v", current)
 				}
-				checkRefusal("launch with a freshly proved replacement B", 1)
+				checkRefusal("launch with a freshly proved replacement B", 1, http.StatusConflict, "RUN_REPORT_CONFLICT")
 				return
 			}
 			if current.InRepository == nil || !*current.InRepository || current.RepositoryID != repositoryID || current.PullRequestID != pullID {

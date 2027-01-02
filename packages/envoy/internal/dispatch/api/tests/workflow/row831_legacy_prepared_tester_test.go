@@ -211,10 +211,7 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 			}
 			confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch the retained tester while A is current", response, http.StatusOK))
 			p := confirmed.Placement
-			var repositoryID, pullID int64
-			if tc.bind {
-				repositoryID, pullID = originalRepoID, originalPullID
-			}
+			repositoryID, pullID := originalRepoID, originalPullID
 			if p == nil || p.Workspace != placement.Workspace || p.PlaceKey != issue.Key || p.Repository != repo || p.PullRequest != number ||
 				p.Revision != head || p.RepositoryID != repositoryID || p.PullID != pullID ||
 				count != 1 || calls != 0 {

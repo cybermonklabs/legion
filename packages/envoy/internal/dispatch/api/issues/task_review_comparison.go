@@ -111,7 +111,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		comparison = workflow.ReviewComparisonSubject(a, placement)
 		if comparison != nil {
 			reviewPlacement = placement
-			assigned = assignedReviewPull(a, opening)
+			assigned = taskLaunchAssignment(a, opening) != nil
 			if assigned {
 				if mayTakeNewTaskPlace(a, turn) && placement.RepositoryID > 0 && placement.PullID > 0 {
 					identity = &workflowstore.ReviewPullIdentity{Observed: workflowstore.ReportPullIdentity{
@@ -166,7 +166,8 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	comparison, identity := &asked.comparison, asked.identity
 	proof := reviewLaunchProof{comparison: comparison, comparisonSupported: supported}
 	compare := supported && comparison.Base != ""
-	if !compare && (asked.assigned || !identity.CanPost) {
+	post := !asked.assigned && identity.CanPost
+	if !compare && !post {
 		return proof
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -197,7 +198,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	if err != nil {
 		return proof
 	}
-	if !asked.assigned && identity.CanPost {
+	if post {
 		proved := asked.placement
 		proved.RepositoryID, proved.PullID = identity.Observed.RepositoryID, identity.Observed.PullID
 		proof.pull = &proved
@@ -228,10 +229,6 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	return proof
 }
 
-func assignedReviewPull(attempt *workflowstore.TaskAttempt, opening *report.ResultPullRequest) bool {
-	return opening == nil && attempt.Definition.PullRequest > 0
-}
-
 func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, workflow *workflowstore.TaskWorkflow,
 	attempt *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn, placement *report.Placement, opening *report.ResultPullRequest) (*report.Placement, error) {
 	if latest := attempt.LatestLaunch(); latest != nil && turn.Number <= latest.Number {
@@ -243,7 +240,7 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 	if _, production := workflow.ProductionSource(attempt); production {
 		return placement, nil
 	}
-	if assignedReviewPull(attempt, opening) && placement.RepositoryID > 0 && placement.PullID > 0 {
+	if taskLaunchAssignment(attempt, opening) != nil && placement.RepositoryID > 0 && placement.PullID > 0 {
 		return placement, nil
 	}
 	next := *placement
@@ -267,7 +264,7 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 		repositoryID, pullID = comparison.RepositoryID, write.review.comparisonPullID
 	}
 	if repositoryID > 0 {
-		current, err := readLockedTaskPullHead(ctx, write.tx, next.Repository, next.PullRequest)
+		current, err := readLockedTaskPullHeadForPull(ctx, write.tx, report.ResultPullRequest{Repository: next.Repository, Number: next.PullRequest})
 		if err != nil {
 			return nil, err
 		}

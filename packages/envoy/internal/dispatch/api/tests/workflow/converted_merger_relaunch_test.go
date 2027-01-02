@@ -53,6 +53,7 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
 			apitest.WriteHead(t, rig.Database, repo, pull, apitest.HeadCommit, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
 			team, attempt := uuid.NewString(), uuid.NewString()
 			var tasks, attempts []map[string]any
 			if tc.producer {
@@ -84,6 +85,7 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 
 			apitest.WriteHead(t, rig.Database, repo, pull, apitest.LifecycleNextHead, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
 			launch := func(stage string, at int, head string, want int) *report.Confirmation {
 				t.Helper()
 				worker := rig.Worker(t, "session-converted-merger-"+head[:8])
@@ -150,6 +152,7 @@ func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) 
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
 			apitest.WriteHead(t, rig.Database, repo, pull, apitest.HeadCommit, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
 			team, work, attempt, binding := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 			session := rig.Worker(t, "session-next-attempt-work").Token
 			place := func(head string) report.Placement {
@@ -269,6 +272,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 			approved := h.Origin.Commit(t, clone, base, "The converted work", map[string]string{"converted.txt": "work\n"})
 			h.Open(pull, issue, approved, "legion/"+issue+"-converted", "main")
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
 
 			transport := &apitest.JoinedContentGitTransport{Dir: clone, Env: h.Origin.Environment(), Compared: make(map[[2]string]int)}
 			deps := (*api.ServerDepsForTest(rig.Served))
@@ -357,6 +361,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 					map[string]string{"unapproved.txt": "unapproved\n"})
 				h.Push(pull, ordinary)
 				apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+				apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
 				apitest.RequireRefused(t, launch("the converted merger's launch 2 at the unapproved head", ordinary, http.StatusConflict),
 					http.StatusConflict, "RUN_REPORT_CONFLICT")
 
@@ -380,6 +385,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 				h.Origin.Push(t, clone, forward)
 				h.Push(pull, forward)
 				apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+				apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
 				h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, newer, repo)
 				if results, _ := read("at the merge of main", forward, newer); !results.Read || !results.AcceptancePassed || len(results.Failing) != 0 {
 					t.Fatalf("at the merge of main %s the gate answers %+v; want acceptance passed and no failure", forward, results)
@@ -659,6 +665,7 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
 			apitest.WriteHead(t, rig.Database, repo, pull, tc.launch1, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
 			team, attempt, work, prep, merger := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "converted-"+uuid.NewString()
 			var tasks, attempts []map[string]any
 			implementer := func(task, id, name string, merges, names bool) {
@@ -720,6 +727,7 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 			}
 			apitest.WriteHead(t, rig.Database, repo, pull, apitest.LifecycleNextHead, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
 
 			worker, binding := rig.Worker(t, "session-stale-merger-2"), uuid.NewString()
 			confirm := func(stage, session string, want int) {
@@ -778,6 +786,7 @@ func (p pullLaunches) see(t *testing.T, head string) {
 	t.Helper()
 	apitest.WriteHead(t, p.rig.Database, p.repo, p.pull, head, "open", p.rig.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, p.rig.Database, p.repo, p.pull)
+	apitest.HoldFixtureSignedLaunchObservation(t, p.rig.Database, p.repo, p.pull)
 }
 
 func (p pullLaunches) launch(t *testing.T, attempt, team, number, session, head string) (*httptest.ResponseRecorder, string) {

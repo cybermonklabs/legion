@@ -183,6 +183,7 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 		t.Fatal(err)
 	}
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 
 	work := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "work"))
 	implementer := f.Worker(t, "session-generated-implementer")
@@ -430,6 +431,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 	}{{apitest.SettlementPull, apitest.TaskWorkflowHead}, {secondPull, apitest.LifecycleNextHead}} {
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, item.number, item.head, "open", f.Issue.Key)
 		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, item.number)
+		apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, item.number)
 	}
 	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 		where repo = $1 and issue_key = $2`, apitest.SettlementRepo, f.Issue.Key); err != nil {
@@ -526,6 +528,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 				t.Fatal(err)
 			}
 			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+			apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 			work := f.Take(t, "work", f.Team)
 			implementer := f.Worker(t, "session-merger-test-implementer")
 			f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
@@ -703,6 +706,7 @@ func checkSeparateProtectedDeliveries(t *testing.T, siblingFirst bool, fault sep
 		t.Helper()
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, m.number, m.head, "open", f.Issue.Key)
 		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, m.number)
+		apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, m.number)
 		if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 			where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, m.number, f.Issue.Key); err != nil {
 			t.Fatal(err)
@@ -784,6 +788,7 @@ func checkSeparateProtectedDeliveries(t *testing.T, siblingFirst bool, fault sep
 		t.Helper()
 		apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, m.number, m.head, f.Issue.Key, "main", m.landed)
 		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, m.number)
+		apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, m.number)
 		if row := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !row.Delivered {
 			t.Fatalf("the test did not record the original task's protected delivery: %+v", row)
 		}
@@ -1101,6 +1106,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		t.Fatal(err)
 	}
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	join := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "join"))
 	f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	review := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "review"))
@@ -1186,6 +1192,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 			verified_head_repository = repo, verified_repository_head_sha = head_sha, verified_repository_event_at = event_at,
 			verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id
 			where repo = $1 and number = $2 and issue_key = $3`, repo, apitest.SettlementPull, f.Issue.Key)
+		apitest.HoldFixtureSignedLaunchObservation(t, f.Database, repo, apitest.SettlementPull)
 	}
 	f.SetPlan(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"),
 		map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"review"}})
@@ -1523,6 +1530,7 @@ func (r *recordsIssue) openPull(t *testing.T, number int, head string) {
 		t.Fatal(err)
 	}
 	apitest.VerifyFixturePullRepository(t, r.Database, apitest.SettlementRepo, number)
+	apitest.HoldFixtureSignedLaunchObservation(t, r.Database, apitest.SettlementRepo, number)
 }
 
 func (r *recordsIssue) launch(t *testing.T, attempt, task, kind, role string, pull int, head string) (testserver.TourCaller, string) {
@@ -1603,6 +1611,7 @@ func (r *recordsIssue) merge(t *testing.T, source string, pull int, head, merge 
 	})); err != nil {
 		t.Fatal(err)
 	}
+	apitest.HoldFixtureSignedLaunchObservation(t, r.Database, apitest.SettlementRepo, pull)
 	r.finish(t, attempt, binding, worker, report.Facts{Summary: "Merged", Commit: head,
 		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull, MergeCommit: merge}})
 	attempt = testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, retro)
