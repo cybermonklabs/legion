@@ -55,7 +55,7 @@ func TestAMentionCopyStillNeedsTheOtherHoldersSession(t *testing.T) {
 	seedIssue(t, database, "T-1", new("role:reviewer"))
 	author := backlogAlice
 	comment := seedThreadComment(t, database, "T-1", "", author, nil)
-	event := appendCommentEvent(t, database, events.NewBroker().RecordRecipients(), "comment.created", author, model.Comment{ID: comment}, roleHolder)
+	event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", author, model.Comment{ID: comment}, roleHolder)
 	if !event.Notify {
 		t.Fatal("control: the comment does not notify its route")
 	}
@@ -100,7 +100,7 @@ func TestTheBacklogCountsACopyWaitingOnARefusedRoleMention(t *testing.T) {
 	role := strings.Repeat("a", 4001)
 	target := "role:" + role
 	comment := seedThreadComment(t, database, "T-1", "", backlogAlice, nil)
-	event := appendCommentEvent(t, database, events.NewBroker().RecordRecipients(), "comment.created", backlogAlice, model.Comment{
+	event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", backlogAlice, model.Comment{
 		ID: comment, Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
 	})
 	seedDelivery(t, database, comment, target, "", model.DeliveryStatePending)

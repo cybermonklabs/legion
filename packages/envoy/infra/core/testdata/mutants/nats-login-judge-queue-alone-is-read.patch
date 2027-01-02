@@ -1,0 +1,14 @@
+# nats-login-judge-queue-alone-is-read: the reader of a hub's file takes one with the judge's queue and without its name in auth_users.
+# package: ./infra/core/
+# must fail: TestLoginLevelOf
+--- a/packages/envoy/infra/core/login_level.go
++++ b/packages/envoy/infra/core/login_level.go
+@@ -192,7 +192,7 @@
+ 			return ok
+ 		})
+ 	}
+-	if judged != judgeQueued {
++	if judged && !judgeQueued {
+ 		return 0, false, fmt.Errorf("auth.conf: it holds one of the judge's two marks without the other: the queue %q in a subscribe entry, and %q at the end of auth_users", natslevel.JudgeQueue, natslevel.JudgeName)
+ 	}
+ 	_, namesFile := read.metadata[natslayout.FileEntryKey]

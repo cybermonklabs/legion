@@ -586,6 +586,40 @@ describe("the live conversation", () => {
       ]);
       expect(statuses(state)).toEqual({ c1: "incomplete", c2: "completed", c9: "in_progress" });
     });
+
+    test("differs from one whose result says its work runs on, which reads in progress with no end time after a later turn, and its end once the result is sent again", () => {
+      const ran = (seq: number, status: "in_progress" | "completed", endedAt: number) =>
+        ({
+          kind: "tool-result",
+          result: {
+            at: 11,
+            endedAt,
+            isError: false,
+            output: "ok",
+            status,
+            toolCallId: "c1",
+            toolName: "bash",
+          },
+          seq,
+          v: 1,
+        }) satisfies AgentStreamFrame;
+      const ended = (state: AgentConversation) =>
+        toThreadMessages(state)
+          .flatMap((row) => (Array.isArray(row.content) ? row.content : []))
+          .flatMap((part) => (part.type === "tool-call" && part.toolCallId === "c1" ? [part] : []))
+          .map((part) => (part as ToolThreadPart).tool?.endedAt);
+      const running = applyFrames(EMPTY_CONVERSATION, [
+        called(1, 10, [["c1", undefined]]),
+        ran(2, "in_progress", 11),
+        asked(3, 20),
+        called(4, 30, [["c2", undefined]]),
+      ]);
+      expect(statuses(running)).toEqual({ c1: "in_progress", c2: "in_progress" });
+      expect(ended(running)).toEqual([undefined]);
+      const done = applyFrames(running, [ran(5, "completed", 90)]);
+      expect(statuses(done)).toMatchObject({ c1: "completed" });
+      expect(ended(done)).toEqual([90]);
+    });
   });
 
   test("a tool call whose title is not text is dropped with its message", () => {
@@ -1259,6 +1293,78 @@ describe("the model that produced an assistant turn", () => {
     ]);
     expect(state.messages[0]?.model).toBe("anthropic/claude-opus-5");
     expect(currentModel(state)).toBeUndefined();
+  });
+});
+
+describe("a row that was being written when the connection went", () => {
+  test("is whole once the rows of the gap are loaded", () => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "First words", true)]);
+    const joined = mergeReplay(held, [message(500, "a500", 500, "Newest", false)]);
+    const loaded = mergeHistory(joined, [
+      message(20, "a10", 10, "First words and the rest", false),
+      message(30, "a30", 30, "Between", false),
+    ]);
+    expect(loaded.messages).toEqual([
+      message(20, "a10", 10, "First words and the rest", false).message,
+      message(30, "a30", 30, "Between", false).message,
+      message(500, "a500", 500, "Newest", false).message,
+    ]);
+  });
+
+  test.each([
+    ["nothing", []],
+    ["only a row that the page has", [message(5, "a20", 20, "Known", false)]],
+  ])("is whole once it is loaded, when the replay brings %s", (_name, replay) => {
+    const held = applyFrames(EMPTY_CONVERSATION, [
+      message(1, "a10", 10, "First words", true),
+      message(5, "a20", 20, "Known", false),
+    ]);
+    const joined = mergeReplay(held, replay);
+    expect(mergeReplay(joined, replay)).toBe(joined);
+    const loaded = mergeHistory(joined, [message(4, "a10", 10, "First words and the rest", false)]);
+    expect(loaded.messages[0]).toEqual(
+      message(4, "a10", 10, "First words and the rest", false).message
+    );
+  });
+
+  test("is whole once it is loaded and keeps why its reply failed, whenever that was told", () => {
+    const failure = { title: "The reply failed", words: "Network error" };
+    const cut = message(5, "a10", 10, "First words", true);
+    const failed = { ...cut, message: { ...cut.message, failure, streaming: false } };
+    const whole = message(6, "a10", 10, "First words and the rest", false);
+    const held = applyFrames(EMPTY_CONVERSATION, [cut]);
+    const joined = mergeReplay(held, []);
+    for (const [told, state] of Object.entries({
+      "before the connection went": mergeReplay(applyFrames(held, [failed]), []),
+      "by a frame": applyFrames(joined, [failed]),
+      "by a replay": mergeReplay(joined, [failed]),
+      "by the first replay": mergeReplay(held, [failed]),
+    }))
+      expect([told, mergeHistory(state, [whole]).messages]).toEqual([
+        told,
+        [{ ...whole.message, failure }],
+      ]);
+  });
+
+  test("keeps what came since, also when the loaded copy is older", () => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "First words", true)]);
+    const joined = mergeReplay(held, [message(500, "a500", 500, "Newest", false)]);
+    const live = applyFrames(joined, [message(600, "a10", 10, "First words and the rest", true)]);
+    expect(mergeHistory(live, [message(20, "a10", 10, "First words and", true)])).toBe(live);
+  });
+
+  test.each(["a10", "a5"])("goes on when a replay with %s and the loaded copy are older", (id) => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(10, "a10", 10, "Newest", true)]);
+    const joined = mergeReplay(held, [message(5, id, 5, "New", false)]);
+    const loaded = mergeHistory(joined, [message(8, "a10", 10, "Newe", false)]);
+    expect(loaded).toBe(joined);
+    const next = message(11, "a10", 10, "Newest words", true);
+    expect(applyFrames(loaded, [next]).messages.at(-1)).toEqual(next.message);
+  });
+
+  test("stays as it is when it was complete", () => {
+    const held = applyFrames(EMPTY_CONVERSATION, [message(5, "a10", 10, "All of it", false)]);
+    expect(mergeHistory(held, [message(1, "a10", 10, "All", false)])).toBe(held);
   });
 });
 
