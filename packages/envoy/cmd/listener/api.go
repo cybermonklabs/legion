@@ -671,6 +671,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
 		}
+		if strings.HasPrefix(body.Message, "inbound-keep-") && strings.HasSuffix(body.Message, "-listener-send") {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "Task E restored refusal listener-send")
+			return
+		}
 		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role)
 		if refused {
 			return
