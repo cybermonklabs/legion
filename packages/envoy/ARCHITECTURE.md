@@ -2354,7 +2354,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The start of a command run has one, because a run can be about a project: its repeat gets the kept answer only while its caller can read the run (`RequireStartedRun`).
   Where the answer also holds the run's plan, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
   On the fourteen graph write routes, a kept success goes back only while a fresh read gives its caller each live node that it names (`WithholdsStoredSuccess`, `graphkit.WithholdsStoredGraphNodes`); otherwise the repeat answers `ANSWER_NOT_KEPT` at the first answer's status and writes nothing again.
-  Those routes keep no 4xx under the key (`RouteRow.ReleasesRefusals`), because a refusal can name a node that another caller of the key may not read, so the repeat of a refused request runs again as a new request does.
+  Those routes keep no 4xx under the key (`ApiRoute.ReleasesRefusals`), because a refusal can name a node that another caller of the key may not read, so the repeat of a refused request runs again as a new request does.
   The removal of a document leaves no row for the gate in front to judge its repeat by, so whoever removed the document under that key passes before the gate (`ownRemovalFirst`, `internal/dispatch/api/sight.go`).
   The key is read before the row, so that neither the answer nor its time tells a removed document from a hidden one.
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
@@ -2583,8 +2583,8 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).
   An address with cases states none: each case is paged in the orders of its own entry.
-  The decoder opens the page that the query names in such an order, and refuses a `page_token` of another list or other filters before the handler runs (`openPage` in `internal/dispatch/api/usecases`).
-  A list that Huma reads opens it in its handler, which refuses the same (`internal/dispatch/platform/resource`).
+  The server opens the page that the query names in such an order before the handler runs, whether its decoder or Huma read the query, and refuses a `page_token` of another list or other filters (`OpenPage` in `internal/dispatch/api/core`).
+  A list of an operation takes that page in its handler (`internal/dispatch/platform/resource`).
   The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
   `OwnPage` on the row names the queries whose page the list reads itself: an issue list's `changed_after`, and the token of a continued list.
 

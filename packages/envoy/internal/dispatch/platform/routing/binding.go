@@ -19,6 +19,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
@@ -31,7 +32,8 @@ import (
 //
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
 // request the decoder does not read. ErrorWriter answers an error as the server's error writer
-// does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
+// does, for WriteError. Page is the page that the decoder opened for a list that declares its orders
+// (Policy.Orders), and OpenPage opens it where Huma read the query, for Chain.Page. Problem is the server's refusal for an error that a typed handler returned,
 // for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
 // typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
 // server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
@@ -44,6 +46,8 @@ type Request struct {
 	Body        any
 	Members     map[string]json.RawMessage
 	Raw         []byte
+	Page        *keyset.Page
+	OpenPage    func(own func(url.Values) bool, order keyset.Order, limit int) (*keyset.Page, error)
 	File        *UploadFile
 	MediaType   string
 	PathValue   func(name string) string
@@ -154,13 +158,38 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
+//
+// WithholdsStoredSuccess gets the stored body before AuthorizeStoredSuccess does, and says whether it names something
+// that the caller cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
+// write does not run again. An error refuses the request: one of package api or of the store, since any other, a ready
+// *Problem too, is answered as a 500. The server keeps no 4xx answer of an operation with this hook under the key,
+// since a refusal can name the same thing, so a repeat of a refused write runs again.
+//
+// KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
+// without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, or the rule is not
+// Unkeyed, the other hooks are the rule. The hook finds the body in request.Body and its members in request.Members,
+// whether the server's decoder reads the address (ReadByDecoder) or Huma does (ReadByHuma). A sensitive body is not
+// there: where Huma reads it, the hook has request.Raw alone, for ReadJSON, and a body that it cannot read selects
+// nothing, since Huma refuses the request next.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
 	Recovery               *Recovery
+	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
+}
+
+// KeyedRule is the rule for a repeat that KeyedFor selects for one request, in the place of the binding's own hooks.
+//
+// Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
+// write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
+// a step takes its key, and the binding's own hooks are its rule.
+type KeyedRule struct {
+	Unkeyed           bool
+	KeyedInInvocation bool
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
@@ -201,6 +230,14 @@ func (binding Binding) AtServedAddress() Binding {
 	return binding
 }
 
+// HumaReadsV2 is binding at a served address, whose /api/v2 requests Huma reads from now on, with the
+// codes of a new address, while the decoder goes on reading those of /api/v1. So an operation of both
+// versions need not wait for the end of /api/v1.
+func (binding Binding) HumaReadsV2() Binding {
+	binding.facts.ServedBefore, binding.facts.HumaReadsV2 = true, true
+	return binding
+}
+
 // Bind binds a typed operation to its handler, which reads only its input and returns its output or an
 // error. The handler does not see who read the input (OperationFacts.Reader).
 func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error), hooks Hooks) Binding {
@@ -231,7 +268,12 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 	}
 	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
-			return handle(ctx, input, shape.complete)
+			return handle(ctx, input, func(value reflect.Value, request *Request) error {
+				if err := shape.complete(value, request); err != nil {
+					return err
+				}
+				return shape.openPage(facts.Policy, value, request)
+			})
 		}, func(ctx context.Context) (*O, error) {
 			return handle(ctx, new(I), shape.fill)
 		})
@@ -367,13 +409,13 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	if facts.Reader == ReadByHuma {
 		registered.Huma.MaxBodyBytes = -1
 		registered.Huma.RejectUnknownQueryParameters = true
-		registered.Huma.Middlewares = append(huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+		registered.Huma.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
 				_ = huma.WriteErr(api, ctx, http.StatusBadRequest, err.Error(), err)
 				return
 			}
 			next(ctx)
-		}}, registered.Huma.Middlewares...)
+		}}
 	}
 	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
@@ -483,8 +525,8 @@ type Raw struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               []byte
 }
 
@@ -495,8 +537,8 @@ type RawOrJSON[T any] struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               any
 }
 
