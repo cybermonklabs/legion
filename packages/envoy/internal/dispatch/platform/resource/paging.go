@@ -57,9 +57,9 @@ type TokenPage struct {
 
 // PlacePage is one page of a list, and the order that the list is read in. The list's query, as Read writes it,
 // reads the Fetch rows Behind the page's place, and keyset.Cut gives those that the page answers and the address
-// of the next one. The query leaves out each row that is not in the caller's list, here and for total, so each page but the
-// last holds as many rows as its limit. Where SQL cannot say which rows those are, Go leaves them out of the
-// whole list, and keyset.Sort cuts it.
+// of the next one. The query leaves out each row that is not in the caller's list, here and for total, so each
+// page but the last holds as many rows as its limit. Where SQL cannot say which rows those are, Go leaves them
+// out of the whole list, and keyset.Sort cuts it.
 type PlacePage struct {
 	keyset.Page
 	Order keyset.Order
