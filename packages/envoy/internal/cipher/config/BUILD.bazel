@@ -72,6 +72,7 @@ go_test(
         "nats_clickhouse_test.go",
         "nats_hold_readers_test.go",
         "nats_intake_test.go",
+        "nats_login_account_test.go",
         "nats_login_database_test.go",
         "nats_services_test.go",
         "nats_session_path_test.go",

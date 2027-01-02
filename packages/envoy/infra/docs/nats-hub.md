@@ -880,10 +880,9 @@ The auth service decides a login at the hub by tables of its own: the row of the
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
 list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
 accounts, paths, tokens, credentials and bindings whose connections are cut.
-Three more tables stand beside them, and nothing uses them yet.
+Three more tables stand beside them.
 `login_database` has one row with the id of the database, and each new database gets an id of its own.
-`login_contacts` is for the addresses at which a copy of the login has asked the broker.
-`old_path` has one row, for the time at which the old mail path ends for every session.
+`login_contacts` is for the addresses at which a copy of the login has asked the broker, and `old_path` has one row, for the time at which the old mail path ends for every session: nothing uses these two yet.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that all these tables stand in.
 Unset, they stand in the broker's own database, and rows that are there stay.
 
@@ -917,6 +916,9 @@ Unset, they stand in the broker's own database, and rows that are there stay.
   seconds for the database, so that a rollout does not take logins from the older pods too soon.
   Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
   connection. Only where tables have to be made can a try last longer (below).
+- **Which database a broker uses** is in its log: a line `the NATS login's database` with `id`, once after each start, also where the address is unset.
+  It comes when the broker has read the key of the labels there for the first time.
+  A broker that cannot read the id warns once and tries again every 2 seconds, and sign-ins do not wait for it.
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
   `path`, `project_list`, `label_key` or `end` is the login's own database, and under `token` the
   broker's.
@@ -1330,9 +1332,10 @@ labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record b
 `token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod`, `path` and
 `list`, the list of projects that the session's connections on the new path hold. A
 `registration` is one session's own, also where several sessions share a pod or a machine. The digits
-are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
-the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
-stack to stack. An operator that signs in before the broker has read that key carries no label.
+are a keyed hash of the record's id, for a `person` the address in lower case.
+A `person` is the one who signed in, and on a connection of a machine that acts for a person, that person.
+The key belongs to the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from stack to stack.
+An operator that signs in before the broker has read that key carries no label.
 A connection of the operator, a session or a service without a label is cut with the first right that ends, whoever's it is, since nothing tells whose the connection is.
 Its program signs in again at once, but a running `envoy-infra` command stops with an error: start it again.
 

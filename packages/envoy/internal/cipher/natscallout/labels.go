@@ -70,11 +70,16 @@ func (d Deps) labelsWhereRead(records ...record) (labels []string, unread ReadRe
 
 func sessionRecords(answer oauthwire.Introspection, link string) []record {
 	holder, name, _ := strings.Cut(sessionpath.HolderOf(answer.Person, answer.Service), ":")
+	_, behind, _ := strings.Cut(sessionpath.HolderOf(answer.HoldPerson, ""), ":")
+	if holder == "person" && behind == name {
+		behind = ""
+	}
 	return []record{
 		{"token", answer.Records.Request},
 		{"credential", answer.Records.Credential},
 		{"signin", answer.Records.SignIn},
 		{"registration", answer.Records.Registration},
+		{"person", behind},
 		{"pod", answer.Records.Pod},
 		{"service", answer.Records.Account},
 		{holder, name},
