@@ -339,7 +339,7 @@ func submitProducerForFirstApproval(t *testing.T, fixture testserver.TaskWorkflo
 	}
 	implementation := testserver.TakeDispositionTask(t, fixture, apitest.TaskSlotIn(t, read(), "work"), team)
 	worker := fixture.Worker(t, "session-implementation")
-	binding := fixture.Confirm(t, implementation, team, worker)
+	binding := fixture.ConfirmAuthor(t, implementation, team, worker)
 	// The producer starts before the project adopts a design gate. Its existing grant remains valid.
 	requireFirstApproval()
 	apitest.WantStatus(t, "record the producer's result at the pull head",
@@ -348,7 +348,7 @@ func submitProducerForFirstApproval(t *testing.T, fixture testserver.TaskWorkflo
 		}), http.StatusOK)
 	check := testserver.TakeDispositionTask(t, fixture, apitest.TaskSlotIn(t, read(), "review"), team)
 	reviewer := fixture.Worker(t, "session-independent-review")
-	binding = fixture.Confirm(t, check, team, reviewer)
+	binding = fixture.ConfirmAuthor(t, check, team, reviewer)
 	apitest.WantStatus(t, "record the independent review at the produced head",
 		fixture.Submit(t, check, binding, reviewer, report.Facts{
 			Summary: "Reviewed the produced change.", Commit: head, Verdict: "pass", Body: "{}",

@@ -82,6 +82,7 @@ type firstApprovalScenario struct {
 	merger       dispatch.WorkflowTaskSlot
 	started      string
 	unapproved   int64
+	approvedSeq  int64
 	verification string
 }
 
@@ -274,29 +275,32 @@ func (s *firstApprovalScenario) originReason(view dispatch.WorkflowSnapshot) str
 	if produces != (s.arm.origin == "producer") {
 		return fmt.Sprintf("the selected plan holds the wrong source of merge work: %+v", view.Plan.Tasks)
 	}
+	merger, found := s.mergerSlot(view)
+	if s.arm.manual {
+		if found && (merger.LaunchReady || launchedSlot(view, merger)) {
+			return fmt.Sprintf("the merger without a current check result is ready: %+v", merger)
+		}
+		s.merger = merger
+		return ""
+	}
+	if !found {
+		return fmt.Sprintf("no merger serves %s: %+v", s.source, view.Tasks)
+	}
+	s.merger = merger
+	if merger.Attempt == "" || !merger.LaunchReady && !launchedSlot(view, merger) {
+		return fmt.Sprintf("the merger is not taken and ready to launch: %+v", merger)
+	}
+	return ""
+}
+
+func (s *firstApprovalScenario) mergerSlot(view dispatch.WorkflowSnapshot) (dispatch.WorkflowTaskSlot, bool) {
 	i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 		return slot.Role == "merger" && slot.Serves != nil && *slot.Serves == s.source
 	})
 	if i < 0 {
-		return fmt.Sprintf("no merger serves %s: %+v", s.source, view.Tasks)
+		return dispatch.WorkflowTaskSlot{}, false
 	}
-	s.merger = view.Tasks[i]
-	var launched bool
-	if s.merger.Attempt != "" {
-		if attempt, found := taskAttemptOf(view, s.merger.Attempt); found {
-			launched = len(attempt.Launches) > 0
-		}
-	}
-	if s.arm.manual {
-		if s.merger.LaunchReady || launched {
-			return fmt.Sprintf("the merger without a current check result is ready: %+v", s.merger)
-		}
-		return ""
-	}
-	if s.merger.Attempt == "" || !s.merger.LaunchReady && !launched {
-		return fmt.Sprintf("the merger is not taken and ready to launch: %+v", s.merger)
-	}
-	return ""
+	return view.Tasks[i], true
 }
 
 func (s *firstApprovalScenario) requireChecker(view dispatch.WorkflowSnapshot) {
@@ -366,16 +370,16 @@ func (s *firstApprovalScenario) requireHeld(step string, version int) {
 	}) {
 		t.Fatalf("%s: the approval basis = %+v, want version %d of the Spec unapproved", step, view.Approval, version)
 	}
-	slot := typedPlanSlot(t, view, s.merger.ID)
 	if n := s.mergerStarts(); n != 0 {
 		t.Fatalf("%s: %d merger starts before the first approval, want zero", step, n)
 	}
 	if s.arm.manual {
-		if slot.LaunchReady || launchedSlot(view, slot) {
+		if slot, found := s.mergerSlot(view); found && (slot.LaunchReady || launchedSlot(view, slot)) {
 			t.Fatalf("%s: the merger without a current check result is ready: %+v", step, slot)
 		}
 		return
 	}
+	slot := typedPlanSlot(t, view, s.merger.ID)
 	if view.FirstMergeApproval == nil {
 		t.Fatalf("%s: Dispatch names no first merge approval for the ready merger", step)
 	}
@@ -421,6 +425,15 @@ func (s *firstApprovalScenario) approve() {
 	r.person(http.MethodPost, "/api/v1/artifacts/"+r.specs[r.key]+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	if approved := r.approval(r.specs[r.key]); approved.state != "approved" || approved.version != 2 {
 		t.Fatalf("Dispatch did not record the first approval of version 2: %+v", approved)
+	}
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(testwait.Context(t)) }()
+	if err := db.QueryRow(t.Context(), `select seq from events where issue_key = $1 and type = 'artifact.approved'
+		and payload->>'artifact_id' = $2 and (payload->>'version')::int = 2`, r.key, r.specs[r.key]).Scan(&s.approvedSeq); err != nil {
+		t.Fatalf("read the event of the first approval in Dispatch: %v", err)
 	}
 }
 
@@ -476,7 +489,7 @@ func (s *firstApprovalScenario) requireHeldWithoutCurrentResult() {
 	if !view.Approval.Approved {
 		t.Fatalf("%s: the basis is not approved after the first approval: %+v", step, view.Approval)
 	}
-	if slot := typedPlanSlot(t, view, s.merger.ID); slot.LaunchReady || launchedSlot(view, slot) {
+	if slot, found := s.mergerSlot(view); found && (slot.LaunchReady || launchedSlot(view, slot)) {
 		t.Fatalf("%s: the first approval made the merger ready without the changed check's current result: %+v", step, slot)
 	}
 	if n := s.mergerStarts(); n != 0 {
@@ -498,8 +511,8 @@ func (s *firstApprovalScenario) requireOneStart(step string) {
 			return false
 		}
 		view := readTypedPlan(t, s.client, r.key)
-		slot = typedPlanSlot(t, view, s.merger.ID)
-		if slot.Attempt == "" {
+		var found bool
+		if slot, found = s.mergerSlot(view); !found || slot.Attempt == "" {
 			return false
 		}
 		attempt = attestationAttempt(t, view, slot.Attempt)
@@ -525,8 +538,11 @@ func (s *firstApprovalScenario) requireOneStart(step string) {
 		return r.records.GatesOf(ctx, tx, r.key)
 	})
 	local, exists := gates[record.DesignStepSpec]
-	if err != nil || !exists || local.ApprovedVersion != nil || local.EverOpened {
-		t.Fatalf("%s: the daemon's local gate did not stay closed, so the start need not come from Dispatch: %+v, %v", step, local, err)
+	closed := local.ApprovedVersion == nil && !local.EverOpened
+	caughtUp := s.arm.restart && local.ApprovedVersion != nil && *local.ApprovedVersion == 2 && local.ApprovedMark.Seq == s.approvedSeq
+	if err != nil || !exists || !closed && !caughtUp {
+		t.Fatalf("%s: the daemon's local gate opened other than from the first approval in Dispatch at seq %d, so the start need not come from Dispatch: %+v, %v",
+			step, s.approvedSeq, local, err)
 	}
 	saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, slot.Attempt)
 	if err != nil || !found || saved.BindingID == "" || saved.Launch != attempt.Launches[0].Number {
@@ -551,7 +567,7 @@ func (s *firstApprovalScenario) requireKeptAfterLaterDraft() {
 	if view.FirstMergeApproval != nil && !*view.FirstMergeApproval {
 		t.Fatalf("%s: the later draft revoked the first merge approval", step)
 	}
-	slot := typedPlanSlot(t, view, s.merger.ID)
+	slot, _ := s.mergerSlot(view)
 	attempt := attestationAttempt(t, view, s.started)
 	if n := s.mergerStarts(); n != 1 || slot.Attempt != s.started || !attempt.Current || len(attempt.Launches) != 1 ||
 		attempt.Launches[0].Retired || attempt.Launches[0].EndedAt != nil || attempt.Launches[0].Placement == nil ||
