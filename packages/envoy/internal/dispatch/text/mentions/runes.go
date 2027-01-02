@@ -378,8 +378,7 @@ func cutReferences(body string, origins text.Origins) []cutReference {
 			add(start, start+len(raw), ref)
 		}
 	}
-	candidates, _, _ := bareCandidates(body, spans)
-	for _, candidate := range candidates {
+	for _, candidate := range bareCandidates(body, spans) {
 		if candidate.key != "" {
 			add(candidate.offset, candidate.offset+len(candidate.key),
 				text.Ref{Kind: "issue", IssueKey: candidate.key, ID: candidate.key})
