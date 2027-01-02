@@ -106,7 +106,8 @@ At commit PostgreSQL advances each issue's `verification_owed` generation once i
 An open input transaction can queue marks without locking another open input transaction's issue mark.
 A change to head ownership or membership marks the affected issues, including the issues of other open pull requests at the old and new heads.
 Head branch changes also mark the pull request's own head, and a stacked pull request is marked when its base pull request opens or closes.
-A reopened head with a stored success and no issue owner gets its own owed mark at commit.
+When membership changes at a published head, the writer also queues the head if any pull request stays open there.
+A change to a task report's decision wakes its issue even when the report's state and pull request stay the same.
 
 The writer records the id and generation of each due mark and settles only that version.
 It deletes a served mark and leaves a superseded post due for another pass.
