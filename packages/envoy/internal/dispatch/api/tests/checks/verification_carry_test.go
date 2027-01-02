@@ -26,23 +26,17 @@ import (
 )
 
 const (
-	// carryTrunk is the commit of main that Dispatch holds for the settlement repository.
-	carryTrunk = "5555555555555555555555555555555555555555"
-	// carryStackedHead is the stored head of the pull request whose head branch #70's base is.
-	carryStackedHead = "6666666666666666666666666666666666666666"
-	carryResolved    = "7777777777777777777777777777777777777777"
-	carryMovedTip    = "8888888888888888888888888888888888888888"
-	carryZero        = "0000000000000000000000000000000000000000"
-	carryStackedRef  = "legion/base"
-	carryContents    = "ghs_carry_contents"
-	// The answers that carried.answer names, in the words of the conflict worker's answer.
+	carryTrunk            = "5555555555555555555555555555555555555555"
+	carryStackedHead      = "6666666666666666666666666666666666666666"
+	carryResolved         = "7777777777777777777777777777777777777777"
+	carryMovedTip         = "8888888888888888888888888888888888888888"
+	carryZero             = "0000000000000000000000000000000000000000"
+	carryStackedRef       = "legion/base"
+	carryContents         = "ghs_carry_contents"
 	carryForwardMergeOnly = "forward_merge_only"
 	carryBaseMergesOnly   = "base_merges_only"
 )
 
-// carryWorker is a conflict worker that answers each pair of a forward-merge request with
-// answer(pair), the JSON object of one answer, and keeps each request it took. Where status is set,
-// it answers each request with that HTTP status and no answer.
 type carryWorker struct {
 	mu       sync.Mutex
 	requests []conflicts.ForwardMergeRequest
@@ -85,7 +79,6 @@ func serveCarryWorker(t *testing.T, deps *core.Deps, answer func(conflicts.Forwa
 	return worker
 }
 
-// fail has the worker answer each later request with status.
 func (w *carryWorker) fail(status int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -98,8 +91,6 @@ func (w *carryWorker) taken() []conflicts.ForwardMergeRequest {
 	return slices.Clone(w.requests)
 }
 
-// requireOneRead fails unless the worker took exactly one request: for the settlement repository,
-// against base, with the repository's contents token, asking pairs.
 func (w *carryWorker) requireOneRead(t *testing.T, base string, pairs ...conflicts.ForwardMergePair) {
 	t.Helper()
 	taken := w.taken()
@@ -117,9 +108,6 @@ func (w *carryWorker) requireNoRead(t *testing.T, why string) {
 	}
 }
 
-// serveContentsToken has the fake GitHub mint a token scoped to the settlement repository with the
-// permissions each mint asks, as GitHub does for an App granted them; a mint for no repository
-// keeps the fixture's installation token.
 func (r taskVerificationRig) serveContentsToken(t *testing.T) {
 	t.Helper()
 	r.answerTokenMints(t, false)
@@ -164,8 +152,6 @@ func (r taskVerificationRig) answerTokenMints(t *testing.T, refuseContents bool)
 	})
 }
 
-// holdTrunk stores main as the settlement repository's default branch at commit, as the merge
-// window's repository read does.
 func (r taskVerificationRig) holdTrunk(t *testing.T, commit string) {
 	t.Helper()
 	if _, err := r.Database.Pool.Exec(t.Context(), `
@@ -176,9 +162,6 @@ func (r taskVerificationRig) holdTrunk(t *testing.T, commit string) {
 	}
 }
 
-// passEveryTaskAtTheHead passes join, review and accept of #70 at taskVerificationHead, holds main
-// and the contents token, and gives Dispatch a conflict worker that answers with answer; the
-// decision passes at that head with no worker read, as nothing needs a carry there.
 func passEveryTaskAtTheHead(t *testing.T, answer func(conflicts.ForwardMergePair) map[string]any) (taskVerificationRig, *carryWorker) {
 	t.Helper()
 	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
@@ -195,7 +178,6 @@ func passEveryTaskAtTheHead(t *testing.T, answer func(conflicts.ForwardMergePair
 	return r, worker
 }
 
-// answering answers each pair with fields, echoing the pair as the worker does.
 func answering(fields map[string]any) func(conflicts.ForwardMergePair) map[string]any {
 	return func(pair conflicts.ForwardMergePair) map[string]any {
 		answer := map[string]any{"pair": pair}
@@ -290,8 +272,6 @@ func TestTheVerificationDecisionCarriesNothingWithNoConflictWorker(t *testing.T)
 	}
 }
 
-// decidedRetry decides #70 at its stored head as GET /api/v2/verification does, through the served
-// deps, and answers the decision's Retry: what a writer reads to store and post nothing for now.
 func (r taskVerificationRig) decidedRetry(t *testing.T) string {
 	t.Helper()
 	var head, headRef string
@@ -409,8 +389,6 @@ func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *te
 	}
 }
 
-// holdRowBase stores sha as the base commit on #70's row, read at its current head, base branch
-// and event: the four conditions under which the task evidence trusts that commit.
 func (r taskVerificationRig) holdRowBase(t *testing.T, sha string) {
 	t.Helper()
 	r.exec(t, `update pull_request_heads
@@ -480,15 +458,11 @@ func (r taskVerificationRig) exec(t *testing.T, statement string, args ...any) {
 	}
 }
 
-// onStackedBase stores #70 on the base branch carryStackedRef.
 func (r taskVerificationRig) onStackedBase(t *testing.T) {
 	t.Helper()
 	apitest.WriteHeadOnBase(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key, carryStackedRef)
 }
 
-// stackedPull stores number, an open pull request of the settlement repository at carryStackedHead
-// on main, whose head branch is carryStackedRef and whose head repository a read proved to be
-// headRepository.
 func (r taskVerificationRig) stackedPull(t *testing.T, number int, headRepository string) {
 	t.Helper()
 	apitest.WriteHeadOnBase(t, r.Database, apitest.SettlementRepo, number, carryStackedHead, "open", "", "main")
@@ -497,7 +471,6 @@ func (r taskVerificationRig) stackedPull(t *testing.T, number int, headRepositor
 		apitest.SettlementRepo, number, carryStackedRef, headRepository)
 }
 
-// cleanMerge answers each pair as a clean merge of main.
 var cleanMerge = answering(map[string]any{"forward_merge_only": true, "base_merges_only": true, "conflict_merges": []string{}})
 
 // TestTheVerificationDecisionNamesEachReportPastADeliveryReportThatDoesNotReachTheHead passes every

@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// taskEvidence decides the task evidence in two passes of MergeEvidence, which reads only the
-// workflow snapshot and its reads: the first answers every carry read true and records its range, so
-// the one Carries call asks exactly the ranges the second pass can read, and the second decides with
-// the worker's answers.
 func (d *decider) taskEvidence() error {
 	w := d.workflow
 	recorded := &taskReads{d: d, record: true}
@@ -59,8 +55,6 @@ func (d *decider) taskEvidence() error {
 			record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
 			acceptances = append(acceptances, record)
 		case acceptance && d.took(a, decided.Producer):
-			// The attempt's inputs stand in for a pull request only at the commit it accepted: an
-			// acceptance carries to a later head only where it names the pull request (spec R24 (3)).
 			refused = fmt.Sprintf("task %s (acceptance): report %s names no pull request, so it counts at %s alone and does not carry to %s",
 				task.ID, deciding.Receipt, short(deciding.Commit), d.head10())
 		case acceptance:
@@ -70,8 +64,6 @@ func (d *decider) taskEvidence() error {
 			record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+role+") attests "+strings.Join(task.Attests, ", ")+": pass"
 			d.count(record)
 		case record.Carried != nil:
-			// The merge gate carries every task report across a merge of the base; a check's pass
-			// counts only through a result recorded at the head (spec R41, R25 (1)).
 			d.miss(KindCheck, "task %s (%s): report %s passed at %s, and a check's pass counts at %s only through a result recorded there",
 				task.ID, role, deciding.Receipt, short(deciding.Commit), d.head10())
 		default:
@@ -88,8 +80,6 @@ func (d *decider) taskEvidence() error {
 	}
 	for _, item := range workflowstore.ValidMissingEvidence(decided.Missing) {
 		if item.Kind == workflowstore.MissingJoinedMergeContent {
-			// The merge candidate's tree is the merge gate's GitHub read, which this decision does
-			// not make (spec R32); taskReads answers none, so the item names nothing missing here.
 			continue
 		}
 		detail := evidenceDetail(w, item)
@@ -120,8 +110,6 @@ func (d *decider) taskEvidence() error {
 	return nil
 }
 
-// uncarriedAcceptances names each standing report at an earlier commit, of an acceptance task that
-// the merge gate reads for producer's work, that the worker's answer did not carry to the head.
 func (d *decider) uncarriedAcceptances(producer *workflowstore.TaskAttempt) []string {
 	var refused []string
 	w := d.workflow
@@ -170,10 +158,6 @@ func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) []
 	return elsewhere
 }
 
-// refusedElsewhere is the first pull request of elsewhere that decides nothing for the pull request:
-// a report whose report or launch names a pull request counts only where that pull request is the
-// decided one, or the own pull request of every task the attesting task attests (spec R25 (2)), so
-// a report that also names a third pull request counts nothing (spec R25).
 func (d *decider) refusedElsewhere(task workflowstore.PlanTask, elsewhere []*report.ResultPullRequest, producer *workflowstore.TaskAttempt) *report.ResultPullRequest {
 	for _, pull := range elsewhere {
 		if !attester(task) || !d.attestsInputsOn(task, pull, producer) {
@@ -183,9 +167,6 @@ func (d *decider) refusedElsewhere(task workflowstore.PlanTask, elsewhere []*rep
 	return nil
 }
 
-// attestsInputsOn reports whether every task that task attests is an input of producer's work, not
-// producer itself, whose own report or launch names pull. A task that the work needs runs on its own
-// pull request, and its attestation there counts for the pull request that joins it (spec R25 (2)).
 func (d *decider) attestsInputsOn(task workflowstore.PlanTask, pull *report.ResultPullRequest, producer *workflowstore.TaskAttempt) bool {
 	if producer == nil || len(task.Attests) == 0 {
 		return false
@@ -271,8 +252,6 @@ func (d *decider) unattestedWork(w *workflowstore.TaskWorkflow, producer *workfl
 	}
 }
 
-// reportSource names who made the report and from what: its session, the plan and the version of
-// it that its attempt was made from, its launch, attempt and receipt (spec R31, R41).
 func reportSource(a *workflowstore.TaskAttempt, deciding workflowstore.DecidingReport) string {
 	source := fmt.Sprintf("plan %s version %d, launch %d, attempt %s, report %s", orNone(a.PlanID), a.PlanVersion,
 		deciding.Launch, deciding.Attempt, deciding.Receipt)

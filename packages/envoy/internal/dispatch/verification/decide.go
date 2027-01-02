@@ -101,11 +101,7 @@ type Reader interface {
 	LegionPR(ctx context.Context, issueKey string, pr PR, steps []workflowstore.StepRead) (bool, error)
 	Attestations(ctx context.Context, issueKey string) ([]workflowstore.Attestation, error)
 	TaskWorkflow(ctx context.Context, issueKey string) (*workflowstore.TaskWorkflow, error)
-	// CarryBase answers the base that a carry to pr.Head is read against, or why it is unread.
 	CarryBase(ctx context.Context, pr PR) (Base, error)
-	// Carries answers the conflict worker's answer for each range of pairs in repo against base,
-	// in one call of conflicts.Client.ForwardMerges. A failed or refused call answers each pair
-	// unread, with no error: an error is a read of Dispatch's own records that failed.
 	Carries(ctx context.Context, repo, base string, pairs []conflicts.ForwardMergePair) (map[conflicts.ForwardMergePair]CarryAnswer, error)
 }
 
@@ -199,9 +195,7 @@ type decider struct {
 	workflow *workflowstore.TaskWorkflow
 	base     *Base
 	answers  map[conflicts.ForwardMergePair]CarryAnswer
-	// own is, under a plan of steps, the tasks whose daemon run names the pull request: their
-	// attestations must name it, while a task they need may be attested on its own pull request.
-	own map[string]bool
+	own      map[string]bool
 }
 
 func (d *decider) classify() error {
@@ -313,9 +307,6 @@ func (d *decider) legionEvidence() error {
 	return nil
 }
 
-// wantedAttestation is the newest attestation record of one attester of one task that counts for
-// the pull request, nil where there is none. noAttesters marks a task whose plan records no
-// attesters, so its item keeps its place in task order.
 type wantedAttestation struct {
 	task        string
 	attester    workflowstore.PlanAttester
@@ -446,8 +437,6 @@ func (d *decider) attestation(sessions map[string]string, want wantedAttestation
 		d.miss(KindAttestation, "task %s: %s has no attestation record at %s", task, step, d.head10())
 		return
 	}
-	// R25 (2) asks for a passing attestation: the newest pass that reaches the head decides, past a
-	// newer pass at a commit the head does not hold, and a newer failure still fails.
 	var newest *workflowstore.Attestation
 	var carried *Carry
 	for _, record := range want.records {
@@ -466,8 +455,6 @@ func (d *decider) attestation(sessions map[string]string, want wantedAttestation
 		return
 	}
 	at := attestedHead(newest)
-	// The source names the plan generation as well as the step, so a read of the stored decision
-	// identifies the record after the plan changes (spec R31).
 	source := "step " + newest.Step + ", plan generation " + strconv.FormatInt(newest.Generation, 10)
 	if session := sessions[newest.Step]; session != "" {
 		source = "session " + session + " (" + source + ")"
@@ -482,8 +469,6 @@ func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 		if !d.names(a.PullRequest) && !needed {
 			return false
 		}
-		// The attesting run read its pull request's checks: one on a pull request that is neither
-		// this one nor the needed task's own that the attestation names decides nothing (spec R25).
 		for _, step := range d.steps {
 			if step.ID == a.Step && step.PullRequest != nil && !d.names(step.PullRequest) &&
 				!(needed && step.PullRequest.Number == a.PullRequest.Number && strings.EqualFold(step.PullRequest.Repo, a.PullRequest.Repo)) {
@@ -505,11 +490,6 @@ func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 	return attesterRead && taskNamesPR
 }
 
-// namesNeededTasksPull reports whether a, an attestation of a task that the pull request's own tasks
-// need but that is none of them, names that task's own pull request: one that a daemon run of the
-// task in a's plan generation names. Such a task runs on its own pull request, and its attestation
-// there counts for the pull request whose task needs it (spec R25 (2)). An own task's attestation
-// must name the pull request itself, and a third pull request decides nothing.
 func (d *decider) namesNeededTasksPull(a *workflowstore.Attestation) bool {
 	if d.own[a.Task] {
 		return false
@@ -534,10 +514,6 @@ func newerAttestation(a, b *workflowstore.Attestation) bool {
 	return cmp.Or(a.WrittenAt.Compare(b.WrittenAt), cmp.Compare(a.Attempt, b.Attempt), cmp.Compare(a.Entry, b.Entry)) > 0
 }
 
-// acceptance reads the acceptance that pr needs: accepted reports whether its accepted commit is to
-// be judged, and refused names why it is missing where none names pr or where it accepts nothing.
-// The caller lists refused after the attestations' items, so the acceptance is read before the one
-// carry read and listed last.
 func (d *decider) acceptance() (step workflowstore.Step, commit string, accepted bool, refused string) {
 	step, found := workflowstore.AcceptanceOf(d.steps, d.decision.LegionPR, d.plan(), d.pr.Repo, d.pr.Number)
 	if !found {
@@ -550,8 +526,6 @@ func (d *decider) acceptance() (step workflowstore.Step, commit string, accepted
 	return step, commit, accepted, refused
 }
 
-// assigneeAcceptance decides the acceptance off Legion: the assignee's acceptance of the head, or
-// of an earlier commit that the worker's answer carries to the head.
 func (d *decider) assigneeAcceptance() error {
 	step, commit, accepted, refused := d.acceptance()
 	if accepted {
@@ -563,8 +537,6 @@ func (d *decider) assigneeAcceptance() error {
 	return nil
 }
 
-// judgeAcceptance lists the acceptance's refusal, or counts it where it accepts the head or an
-// earlier commit that the worker's answer carries there.
 func (d *decider) judgeAcceptance(step workflowstore.Step, commit string, accepted bool, refused string) {
 	switch {
 	case refused != "":

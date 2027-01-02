@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
 
-// keptPublisher keeps each run the writer hands it and answers it posted, so a pass of the writer
-// settles its marks without a GitHub of its own.
 type keptPublisher struct {
 	mu    sync.Mutex
 	posts []mergewindow.HeadPost
@@ -33,7 +31,6 @@ func (p *keptPublisher) Publish(_ context.Context, _ *pgxpool.Conn, _ string, po
 	return mergewindow.PublishOutcome{Complete: true}, nil
 }
 
-// postedAt answers the last run the writer handed the publisher at head.
 func (p *keptPublisher) postedAt(t *testing.T, head string) mergewindow.HeadPost {
 	t.Helper()
 	p.mu.Lock()
@@ -47,9 +44,6 @@ func (p *keptPublisher) postedAt(t *testing.T, head string) mergewindow.HeadPost
 	return mergewindow.HeadPost{}
 }
 
-// writerCarryRig is the carry rig of results_carry_test.go, #70 of apitest.CarryIssue at FormerA
-// with the checks k1 and k2, and the verification writer of its repository, which reads the
-// server's own records through the route's reader.
 type writerCarryRig struct {
 	*testserver.MarksRig
 	writer    *verification.Writer
@@ -71,8 +65,6 @@ func newWriterCarryRig(t *testing.T) writerCarryRig {
 		Repos: verification.RepoEntries{{Repo: apitest.MarksOwnRepo, Project: apitest.MarksProject}}}}
 }
 
-// storedK1 owes the writer the issue, runs one pass of it, and answers k1's counted records in
-// the newest decision the writer stored for #70 at head.
 func (r writerCarryRig) storedK1(t *testing.T, head string) []verificationCounted {
 	t.Helper()
 	ctx := t.Context()

@@ -49,9 +49,6 @@ type verificationRecordV2 struct {
 	Carried *verificationCarryV2 `json:"carried"`
 }
 
-// verificationCarryV2 names the earlier commit a counted record was made at and the answer that
-// carries it to the head: forward_merge_only or base_merges_only from the conflict worker, or agent
-// for a result recorded with its carried_from.
 type verificationCarryV2 struct {
 	From   string `json:"from"`
 	Answer string `json:"answer"`

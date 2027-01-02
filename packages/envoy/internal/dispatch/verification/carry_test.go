@@ -12,16 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// headC is a commit that the fixtures take as an earlier head of the pull request.
 const headC = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
 func rangeTo(from, to string) conflicts.ForwardMergePair {
 	return conflicts.ForwardMergePair{From: from, To: to}
 }
 
-// carriedReader is legionReader moved to headB by a merge of main: k1 passes at headB through a
-// result recorded there, and every attestation and the acceptance are at headA. answer is the
-// worker's answer for the range from headA to headB.
 func carriedReader(answer CarryAnswer) *fakeReader {
 	r := legionReader()
 	r.checks = []Check{agentPass("k1", headB)}
@@ -129,9 +125,6 @@ func TestDecideCarriesAnAcceptanceAcrossAMergeOfMain(t *testing.T) {
 	}
 }
 
-// ownPullReader is legionReader at headB, a merge of main into headC that the worker answers
-// ForwardMergeOnly: k1, impl's attestation and the acceptance name #7 at headB, and base's
-// attestation names #8 at headC. impl, whose runs name #7, needs base.
 func ownPullReader() *fakeReader {
 	r := carriedReader(CarryAnswer{})
 	r.answers = map[conflicts.ForwardMergePair]CarryAnswer{rangeTo(headC, headB): {ForwardMergeOnly: true}}
@@ -334,8 +327,6 @@ func TestDecideNamesARetryWhereACarryReadFailedForNow(t *testing.T) {
 			}
 		})
 	}
-	// A read that failed for now and that no missing item rests on asks for no retry: every record
-	// is at the head, so the decision asks the worker nothing.
 	at := legionReader()
 	at.answers = map[conflicts.ForwardMergePair]CarryAnswer{rangeTo(headA, headB): {Unread: "the conflict worker did not answer", Retry: true}}
 	if d := decide(t, at, headA); !d.Pass || d.Retry != "" {

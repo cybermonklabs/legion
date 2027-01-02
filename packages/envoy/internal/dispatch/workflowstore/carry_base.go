@@ -23,15 +23,6 @@ type CarryBase struct {
 	Retry  bool
 }
 
-// carryBaseQuery reads, for the stored head row of $1#$2 (one row, whatever the case spelling of its
-// repository: pull_request_heads_one_row): its base branch; whether two events of one second named
-// different base branches of it (base_sha_unordered); the base commit on the row where the row read
-// it at its current head, base branch and event, the four conditions that taskPullEvidenceQuery
-// trusts it under; the repository's default branch; that branch's commit as the readiness reader
-// takes it (workflow_task_readiness_base_tip: the window's base_sha unless a newer pushed tip of the
-// branch is kept); whether a pushed tip of the base branch is kept and which; and the heads of the
-// open pull requests of the repository whose head branch is the base branch and whose row holds a
-// repository proof at its current head and event.
 const carryBaseQuery = `
 	with pr as (
 		select h.repo, h.base_ref, h.base_sha_unordered,

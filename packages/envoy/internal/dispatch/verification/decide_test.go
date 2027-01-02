@@ -38,13 +38,10 @@ type fakeReader struct {
 	workflow     *workflowstore.TaskWorkflow
 	fail         string
 	reads        map[string]int
-	// base is the carry base; its zero value reads main at trunk. answers holds the worker's answer
-	// for a range; a range it lacks is answered as an ordinary commit: it does not carry. asked holds
-	// the pairs of each Carries call.
-	base     *Base
-	answers  map[conflicts.ForwardMergePair]CarryAnswer
-	asked    [][]conflicts.ForwardMergePair
-	leaveOut bool
+	base         *Base
+	answers      map[conflicts.ForwardMergePair]CarryAnswer
+	asked        [][]conflicts.ForwardMergePair
+	leaveOut     bool
 }
 
 func (f *fakeReader) err(read string) error {

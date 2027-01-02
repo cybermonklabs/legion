@@ -543,8 +543,6 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		}
 		return pass, nil
 	}
-	// With EachItemReads, a delivery head that does not reach head is one missing item among the
-	// others, which the decision still reads, so each is named.
 	var headMissed []MissingEvidence
 	if pass, err := carries(producer, false); err != nil || !pass {
 		decided.Missing = []MissingEvidence{NewMissingDeliveryHead(producer.TaskKey, head, producer.Report.Commit)}

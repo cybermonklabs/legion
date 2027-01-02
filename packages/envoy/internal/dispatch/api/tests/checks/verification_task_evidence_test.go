@@ -97,8 +97,6 @@ func (r taskVerificationRig) gated(t *testing.T) mergebot.IssueResults {
 	return results
 }
 
-// gatedAt is the merge gate at head against base, asking the conflict worker that Dispatch holds
-// now, as the served gate does; the rig's own gate has no worker.
 func (r taskVerificationRig) gatedAt(t *testing.T, head, base string) (mergebot.IssueResults, error) {
 	t.Helper()
 	deps := api.ServerDepsForTest(r.Served)
@@ -507,9 +505,6 @@ func TestTheVerificationDecisionCountsNoAcceptanceOfWorkItDidNotTake(t *testing.
 	}
 }
 
-// sourceOf is the source the decision names for the report receipt of attempt, made in session: the
-// plan and the version of it that the attempt was made from, its first launch, the attempt and the
-// receipt (spec R31).
 func (r taskVerificationRig) sourceOf(t *testing.T, attempt, receipt, session string) string {
 	t.Helper()
 	a := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
@@ -519,8 +514,6 @@ func (r taskVerificationRig) sourceOf(t *testing.T, attempt, receipt, session st
 	return fmt.Sprintf("session %s (plan %s version %d, launch 1, attempt %s, report %s)", session, a.PlanID, a.PlanVersion, attempt, receipt)
 }
 
-// atTheHeadAlone answers each revision question of the task evidence no, so a report counts only at
-// the head, as the decision counts it where no answer of the conflict worker carries it.
 type atTheHeadAlone struct{}
 
 func (atTheHeadAlone) Carries(context.Context, string, string) (bool, error) { return false, nil }
@@ -548,7 +541,6 @@ func (r taskVerificationRig) evidence(t *testing.T) workflowstore.MergeEvidence 
 	return r.evidenceAt(t, taskVerificationHead)
 }
 
-// evidenceAt is the task evidence of #70 at head with no carry.
 func (r taskVerificationRig) evidenceAt(t *testing.T, head string) workflowstore.MergeEvidence {
 	t.Helper()
 	evidence, err := r.workflow(t).MergeEvidence(t.Context(), atTheHeadAlone{}, head, apitest.SettlementRepo, "", apitest.SettlementPull)

@@ -78,8 +78,6 @@ func (d *decider) carryPair(from string) conflicts.ForwardMergePair {
 	return conflicts.ForwardMergePair{From: from, To: d.pr.Head}
 }
 
-// readBase reads the pull request's base once. A base whose commit is not a full commit, or is the
-// all-zero commit that a push deleting the branch writes, is unread.
 func (d *decider) readBase() (Base, error) {
 	if d.base != nil {
 		return *d.base, nil
@@ -95,11 +93,6 @@ func (d *decider) readBase() (Base, error) {
 	return base, nil
 }
 
-// ask reads the conflict worker's answer for every range of pairs, each from an earlier commit to
-// the head, in one Carries call in the order of their commits' text, so one decision always makes
-// the same request, and records each answer. A pair the reader leaves out is unread, as a read that
-// failed for now. Where the base is unread, every pair is unread, for now where the base is, and
-// the worker is not asked.
 func (d *decider) ask(pairs []conflicts.ForwardMergePair) error {
 	if d.answers == nil {
 		d.answers = make(map[conflicts.ForwardMergePair]CarryAnswer, len(pairs))
@@ -135,9 +128,6 @@ func (d *decider) ask(pairs []conflicts.ForwardMergePair) error {
 	return nil
 }
 
-// carry answers whether a record at commit counts at the head: at the head it does, and at an
-// earlier commit only where the worker's answer for the range carries it. A commit that is not a
-// full commit is never asked about and counts nothing.
 func (d *decider) carry(commit string) (*Carry, bool) {
 	if commit == d.pr.Head {
 		return nil, true
@@ -149,9 +139,6 @@ func (d *decider) carry(commit string) (*Carry, bool) {
 	return &Carry{From: commit, Answer: answer.Name()}, true
 }
 
-// noCarry names why what, a record at commit, does not count at the head. Each caller lists what it
-// names as a missing item, so where a read that failed for now is why, noCarry keeps the first such
-// item as the decision's Retry (spec R27).
 func (d *decider) noCarry(what, commit string) string {
 	answer, asked := d.answers[d.carryPair(commit)]
 	switch {
@@ -171,7 +158,6 @@ func (d *decider) noCarry(what, commit string) string {
 	return fmt.Sprintf("%s at %s does not reach %s by merges of %s alone", what, short(commit), d.head10(), orNone(ref))
 }
 
-// addPair adds the range from commit to the head to pairs where commit is an earlier full commit.
 func (d *decider) addPair(pairs []conflicts.ForwardMergePair, commit string) []conflicts.ForwardMergePair {
 	if commit == d.pr.Head || !commitid.Valid(commit) {
 		return pairs
@@ -182,14 +168,6 @@ func (d *decider) addPair(pairs []conflicts.ForwardMergePair, commit string) []c
 	return pairs
 }
 
-// taskReads answers TaskWorkflow.MergeEvidence's revision reads for Decide with the carry of spec
-// R41 alone: a report at an earlier commit counts at the head only where the conflict worker's answer
-// for the range from its commit to the head carries it, a joined component's report included. It
-// makes none of the merge gate's GitHub reads of the joined head and its merge candidate (spec R32),
-// so it answers no joined tree, and Decide does not ask for one (taskEvidence). It is EachItemReads,
-// so a delivery report that does not reach the head does not hide the other items (spec R25). With
-// record set, it answers each carry read true and records its range, so a first pass of
-// MergeEvidence names every range the decision can ask, for one Carries call.
 type taskReads struct {
 	d      *decider
 	record bool
