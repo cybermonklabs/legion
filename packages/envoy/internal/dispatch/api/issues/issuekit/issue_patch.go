@@ -247,12 +247,6 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.DueDate, read.DueDateProvided, err = ParseIssueDueDate(input.DueDate); err != nil {
 		return core.IssueWriteRead{}, err
 	}
-	if input.ExternalLinks != nil {
-		for i := range *input.ExternalLinks {
-			link := &(*input.ExternalLinks)[i]
-			link.Kind = lineending.ToLF(link.Kind)
-		}
-	}
 	if read.Parent != nil {
 		read.ParentKey = *read.Parent
 	}
@@ -1910,9 +1904,6 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
-// githubIssueLinkPattern captures the GitHub repository, repository name, number and trailing slash.
-var githubIssueLinkPattern = regexp.MustCompile(`^(?i:https?://github\.com/)((?:` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `))/(?i:issues|pull)/([1-9][0-9]*)(/?)$`)
-
 type githubExternalLink struct {
 	lockKey    string
 	comparison string
@@ -1923,23 +1914,16 @@ type githubExternalLink struct {
 // githubLinkForms identifies the GitHub number and both URL forms. The comparison retains the
 // scheme, trailing slash and exact suffix, and the stored link keeps its original spelling.
 func githubLinkForms(linkURL string) (githubExternalLink, bool) {
-	end := strings.IndexAny(linkURL, "?#")
-	if end < 0 {
-		end = len(linkURL)
-	}
-	address, suffix := linkURL[:end], linkURL[end:]
-	match := githubIssueLinkPattern.FindStringSubmatch(address)
-	if match == nil || match[2] == "." || match[2] == ".." {
+	address, ok := model.ParseGitHubNumberAddress(linkURL)
+	if !ok {
 		return githubExternalLink{}, false
 	}
-	scheme, _, _ := strings.Cut(address, "://")
-	base, path := scheme+"://github.com/"+match[1]+"/", match[3]+match[4]
-	issuesURL := base + "issues/" + path
+	base := address.Scheme + "://github.com/" + address.Repo + "/"
 	return githubExternalLink{
-		lockKey:    githubIssueLockKey(match[1], match[3]),
-		comparison: strings.ToLower(issuesURL) + suffix,
-		issuesURL:  issuesURL + suffix,
-		pullURL:    base + "pull/" + path + suffix,
+		lockKey:    githubIssueLockKey(address.Repo, address.Number),
+		comparison: strings.ToLower(base+"issues/"+address.Number) + address.End,
+		issuesURL:  base + "issues/" + address.Number + address.End,
+		pullURL:    base + "pull/" + address.Number + address.End,
 	}, true
 }
 
