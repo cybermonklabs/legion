@@ -70,7 +70,7 @@ func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error
 	read, err := askRoleService(ctx, r, r.service.Read, request, native.DecodeRoleLeaseRead)
 	switch {
 	case err != nil:
-	case read.Result == native.LeaseResultNoLease, read.Result == native.LeaseResultLease && read.Holder == nil:
+	case read.Result != native.LeaseResultNotAllowed && read.Holder == nil:
 		return RoleHolder{}, nobodyHolds(role)
 	case read.Result == native.LeaseResultLease:
 		return RoleHolder{
