@@ -65,7 +65,6 @@ type WindowFacts struct {
 	SuccessfulChecks     []string
 	EventCIEvidence      bool
 	NotPassedChecks      map[string]string
-	RequiredCheckStart   time.Time
 	CheckRuns            []mergewindow.CheckRun
 	ChecksHead           string
 	StackHead, StackBase string
@@ -742,13 +741,12 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var queueWaits, checksUnread bool
 		var settlement []byte
 		var causes map[string]string
-		var requiredCheckStart *time.Time
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &p.readOwedAt,
-			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&f.Labels, &f.GitHubReadiness, &f.ReadinessBeforePush); err != nil {
 			return p, err
 		}
@@ -763,9 +761,6 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		}
 		if checksHead != nil {
 			f.ChecksHead = *checksHead
-			if requiredCheckStart != nil {
-				f.RequiredCheckStart = *requiredCheckStart
-			}
 			if f.EventCIEvidence {
 				var view cievents.WindowChecks
 				if err := json.Unmarshal(settlement, &view); err != nil {
@@ -834,7 +829,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number and (d.read_owed or d.reason <> 'mergeable')),
-			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving, first.required_check_started_at,
+			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving,
 			` + linkedFrom + `, ` + claim + `,
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
@@ -862,7 +857,6 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			select head_sha, settlement, unread from candidate
 			where case when mode.serving then ci_window_evidence_current($1, head_sha, settlement) else true end
 		) c on true
-		left join pull_request_window_check_first_reads first on first.repo = $1 and first.number = h.number and first.head_sha = c.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }
 
