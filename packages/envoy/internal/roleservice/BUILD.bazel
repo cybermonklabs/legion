@@ -26,6 +26,7 @@ go_library(
         "records.go",
         "send.go",
         "signals.go",
+        "stands.go",
         "stores.go",
         "tidy.go",
     ],

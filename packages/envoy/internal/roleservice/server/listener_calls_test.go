@@ -58,10 +58,10 @@ func startGranted(t *testing.T, small, rest roles.Group) *service {
 	trusted := TrustedScopes{{native.RoleCallerDaemon, "acme"}: behind("daemon:acme", named("ACME"))}
 	return startServiceOn(t, cluster, hub.Admin, trusted, loginLeft, func(s *service, shifts *Shifts) {
 		shifts.Options.PassEvery = time.Hour
-		shifts.Calls = func() (*nats.Conn, error) {
+		shifts.Calls = func(context.Context) (*nats.Conn, error) {
 			return nats.Connect(s.url, nats.UserInfo(natscred.RoleServiceUser, "service"), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
 		}
-		shifts.Stores = func() (*nats.Conn, error) {
+		shifts.Stores = func(context.Context) (*nats.Conn, error) {
 			return nats.Connect(s.url, nats.UserInfo(natscred.RoleStorageUser, "service"), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox), nats.NoReconnect())
 		}
 		rolestoretest.Private(t, s.admin, "PRIV")

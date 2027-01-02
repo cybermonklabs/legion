@@ -151,7 +151,7 @@ func TestAClockOfTheAuthServiceThatRunsAheadKeepsTheServiceReady(t *testing.T) {
 				deps.Now = func() time.Time { return time.Now().Add(ahead) }
 			})
 			shifts := inMemory(hub.URL(), roleservice.SideService)
-			dial := func() (*nats.Conn, error) {
+			dial := func(context.Context) (*nats.Conn, error) {
 				return nats.Connect(hub.URL(), nats.UserInfo("role-service", "service"), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
 			}
 			shifts.Calls, shifts.Stores, shifts.Left = dial, dial, loginLeft
@@ -202,7 +202,7 @@ func TestASendThatRunsWhileTheNextShiftFollowsIsAnswered(t *testing.T) {
 	dials := make(chan *nats.Conn, 64)
 	shifts := inMemory(url, roleservice.SideListener)
 	shifts.Left = leaves(4 * time.Second)
-	shifts.Calls = func() (*nats.Conn, error) {
+	shifts.Calls = func(context.Context) (*nats.Conn, error) {
 		conn, err := nats.Connect(url, nats.NoReconnect())
 		if err == nil {
 			dials <- conn
@@ -283,9 +283,24 @@ func TestTheServiceSignsInOnceItsTokenIsThereAndNamesTheStoreItMisses(t *testing
 
 func TestTheServiceStopsWithNoNATSServer(t *testing.T) {
 	t.Parallel()
-	base, stop := startServer(t, "nats://"+testport.Refused(t))
-	awaitReady(t, base, http.StatusServiceUnavailable)
-	require.NoError(t, stop())
+	var silent []string
+	for range 3 {
+		listener, err := testport.ListenLoopback()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = listener.Close() })
+		silent = append(silent, "nats://"+listener.Addr().String())
+	}
+	for name, urls := range map[string]string{
+		"nobody listens":                  "nats://" + testport.Refused(t),
+		"each of three addresses is mute": strings.Join(silent, ","),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			base, stop := startServer(t, urls)
+			awaitReady(t, base, http.StatusServiceUnavailable)
+			require.NoError(t, stop())
+		})
+	}
 }
 
 func TestAServiceWithNoTrustedScopesTakesDispatchsSends(t *testing.T) {
@@ -338,11 +353,11 @@ func TestTheServiceIsNotReadyWhereNATSRefusesItsSubscription(t *testing.T) {
 			hub, url := testnats.StartConfig(t, config(row.subscribe), []string{"-js"}, false)
 			dials := make(chan *nats.Conn, 64)
 			shifts := inMemory(url, roleservice.SideListener)
-			shifts.Stores = func() (*nats.Conn, error) {
+			shifts.Stores = func(context.Context) (*nats.Conn, error) {
 				return nats.Connect(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
 			}
-			shifts.Calls = func() (*nats.Conn, error) {
-				conn, err := shifts.Stores()
+			shifts.Calls = func(ctx context.Context) (*nats.Conn, error) {
+				conn, err := shifts.Stores(ctx)
 				if err == nil {
 					dials <- conn
 				}
@@ -370,7 +385,7 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	shifts := inMemory(url, roleservice.SideListener)
-	shifts.Calls = func() (*nats.Conn, error) { return conn, nil }
+	shifts.Calls = func(context.Context) (*nats.Conn, error) { return conn, nil }
 	base, stop, ended := runShifts(t, shifts)
 	awaitReady(t, base, http.StatusOK)
 	held, answer := make(chan struct{}), accepted()

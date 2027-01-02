@@ -37,24 +37,27 @@ func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger
 		return err
 	}
 	defer listener.Close()
-	calls := func(urls []string) func() (*nats.Conn, error) {
-		return func() (*nats.Conn, error) {
+	calls := func(urls []string) func(context.Context) (*nats.Conn, error) {
+		return func(ctx context.Context) (*nats.Conn, error) {
 			option, _ := natscred.RoleService(values.credential)
-			return connect("envoy-role-service", urls, option, natsgrant.RoleServiceInbox, logger)
+			return connect(ctx, "envoy-role-service", urls, option, natsgrant.RoleServiceInbox, logger)
 		}
 	}
 	shifts := &Shifts{
 		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
 		Calls:  calls(values.NATSURLs),
-		Stores: func() (*nats.Conn, error) { return ConnectStores(values, logger) },
+		Stores: func(ctx context.Context) (*nats.Conn, error) { return ConnectStores(ctx, values, logger) },
 		Hub:    HubServes,
 		Open:   rolestore.Open,
 	}
 	if len(values.NativeNATSURLs) > 0 {
+		shifts.Open = rolestore.OpenLog
 		shifts.Native = &NativeServers{
-			Calls:  calls(values.NativeNATSURLs),
-			Stores: func() (*nats.Conn, error) { return connectStores(values, values.NativeNATSURLs, logger) },
-			Open:   rolestore.OpenSets,
+			Calls: calls(values.NativeNATSURLs),
+			Stores: func(ctx context.Context) (*nats.Conn, error) {
+				return connectStores(ctx, values, values.NativeNATSURLs, logger)
+			},
+			Open: rolestore.OpenNative,
 		}
 	}
 	return RunOn(ctx, listener, shifts, failing, logger)
@@ -65,18 +68,19 @@ func HubServes(ctx context.Context, conn *nats.Conn) error {
 	return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn }).Serving(ctx)
 }
 
-// ConnectStores signs in to NATS by the login that writes the role stores. The connection is never made again.
-func ConnectStores(values Values, logger *slog.Logger) (*nats.Conn, error) {
-	return connectStores(values, values.NATSURLs, logger)
+// ConnectStores signs in to NATS by the login that writes the role stores. The connection is never made again. The end
+// of ctx ends the sign-in alone.
+func ConnectStores(ctx context.Context, values Values, logger *slog.Logger) (*nats.Conn, error) {
+	return connectStores(ctx, values, values.NATSURLs, logger)
 }
 
-func connectStores(values Values, urls []string, logger *slog.Logger) (*nats.Conn, error) {
+func connectStores(ctx context.Context, values Values, urls []string, logger *slog.Logger) (*nats.Conn, error) {
 	option, _ := natscred.RoleStorage(values.credential)
-	return connect("envoy-role-service-stores", urls, option, natsgrant.RoleStorageInbox, logger)
+	return connect(ctx, "envoy-role-service-stores", urls, option, natsgrant.RoleStorageInbox, logger)
 }
 
-func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
-	return bus.DialOnce(urls, nats.Name(name), credential, nats.CustomInboxPrefix(inbox),
+func connect(ctx context.Context, name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
+	return bus.DialOnce(ctx, urls, nats.Name(name), credential, nats.CustomInboxPrefix(inbox),
 		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2), nats.FlusherTimeout(5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			logger.Error("NATS reports an error on a connection", "connection", name, "error", err)
