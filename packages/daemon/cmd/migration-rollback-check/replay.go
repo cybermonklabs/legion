@@ -45,6 +45,28 @@ const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + 
 const replayIndexManifest = ".rollback-indexes.json"
 const replayWaysBack = ".rollback-ways-back.json"
 
+// replayStillRecorded names the file, beside the candidate migrations, of each candidate migration that
+// a database still records after the candidate's ways back, with its cause: noWayBackCause or
+// keepsItsRowCause. writeReplayWaysBack writes it, rollbackReplayNewer reads it, and replaySchemas gives
+// it to compareReplay. No other cause leaves a candidate migration recorded by design.
+const replayStillRecorded = ".rollback-still-recorded.json"
+
+// noWayBackCause is the cause of a candidate migration that carries no way back.
+var noWayBackCause = migrations.ErrNoWayBack.Error()
+
+// keepsItsRowCause is the cause of a candidate migration whose way back keeps its schema_version row.
+const keepsItsRowCause = "its way back keeps its schema_version row"
+
+// The reason with which rollbackReplayNewer skips a previous test on the candidate-migrated run, where
+// its database still records a migration of replayStillRecorded, is replayNotCovered, then
+// replayStillRecords, then each such migration as "<name> (<cause>)" separated by ", ", then
+// replayRefused. keptByDesign reads it back.
+const (
+	replayNotCovered   = "rollback replay: not covered: "
+	replayStillRecords = "after the candidate's ways back the database still records "
+	replayRefused      = "; the previous release's ways-back runner refuses such a database, and no operator can take it back to that release"
+)
+
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
 	if dsn == "" {
@@ -258,7 +280,8 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
 // the candidate-migrated one, and compares the runs. added holds each column that the candidate
 // migrations add, as <table>.<column>. On the candidate-migrated schema it leaves out each subtest one
-// level below a test that newColumnSubtests names, and says so.
+// level below a test that newColumnSubtests names, and says so. It gives the comparison the candidate
+// migrations that a database still records after their ways back (replayStillRecorded).
 func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
@@ -268,13 +291,46 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 	for _, column := range skip {
 		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched %s schema\n", column, release)
 	}
-	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
+	still, stillErr := readReplayStillRecorded(migrationsDir)
+	migrated.stillRecorded = still
+	return errors.Join(baselineErr, migratedErr, stillErr, compareReplay(out, release, baseline, migrated))
+}
+
+// replayKept is a candidate migration that a database still records after the candidate's ways back,
+// and its cause (replayStillRecorded).
+type replayKept struct {
+	Version int    `json:"version"`
+	Name    string `json:"name"`
+	Cause   string `json:"cause"`
+}
+
+// readReplayStillRecorded reads replayStillRecorded in dir as each migration's name and its cause. A
+// dir without that file gives none, so the comparison then leaves out no test that skips.
+func readReplayStillRecorded(dir string) (map[string]string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, replayStillRecorded))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var kept []replayKept
+	if err == nil {
+		err = json.Unmarshal(data, &kept)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the candidate migrations that a database still records after their ways back: %w", err)
+	}
+	still := map[string]string{}
+	for _, migration := range kept {
+		still[migration.Name] = migration.Cause
+	}
+	return still, nil
 }
 
 // writeReplayWaysBack writes, beside the candidate migrations, the way back of each one the previous
 // release lacks, newest first: the ways back an operator runs before the previous release's own. It
-// marks each way back that keeps its migration's schema_version row. The template's applier reads the
-// whole candidate set through migrations.Load; this reads only its new files.
+// marks each way back that keeps its migration's schema_version row. It also writes, with its cause,
+// each of those migrations that a database still records after the ways back (replayStillRecorded):
+// one that carries no way back, and one whose way back keeps its row. The template's applier reads
+// the whole candidate set through migrations.Load; this reads only its new files.
 func writeReplayWaysBack(candidateDir, previousDir string) error {
 	previous, err := filepath.Glob(filepath.Join(previousDir, "*.up.sql"))
 	if err != nil {
@@ -312,22 +368,35 @@ func writeReplayWaysBack(candidateDir, previousDir string) error {
 		Block       string `json:"block"`
 		KeepsItsRow bool   `json:"keepsItsRow"`
 	}
-	newer := []wayBack{}
+	newer, kept := []wayBack{}, []replayKept{}
 	for _, migration := range added {
 		block, err := migrations.WayBackOf(migration)
 		if errors.Is(err, migrations.ErrNoWayBack) {
+			kept = append(kept, replayKept{migration.Version, migration.Name, noWayBackCause})
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("read the candidate's way back of %s: %w", migration.Name, err)
 		}
-		newer = append(newer, wayBack{migration.Version, migration.Name, block, keepsItsRow(migration.Version, block)})
+		keeps := keepsItsRow(migration.Version, block)
+		newer = append(newer, wayBack{migration.Version, migration.Name, block, keeps})
+		if keeps {
+			kept = append(kept, replayKept{migration.Version, migration.Name, keepsItsRowCause})
+		}
 	}
-	data, err := json.Marshal(newer)
-	if err != nil {
-		return err
+	for _, file := range []struct {
+		name  string
+		value any
+	}{{replayWaysBack, newer}, {replayStillRecorded, kept}} {
+		data, err := json.Marshal(file.value)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(candidateDir, file.name), data, 0o600); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(filepath.Join(candidateDir, replayWaysBack), data, 0o600)
+	return nil
 }
 
 // keepsItsRow reports whether the way back of version leaves its migration's schema_version row. A way
@@ -694,9 +763,9 @@ func injectReplayDatabases(source string) (string, error) {
 
 // injectReplayWaysBack starts the previous release's chain of ways back with the candidate's own, as
 // an operator rolls back a database the candidate migrated. It starts testrollback.Newer the same way
-// where the previous release has it: the tests of that release's ways-back runner take their database
-// back through it before the runner reads what the database records. A release before the runner has
-// no Newer.
+// where the previous release has it (rollbackReplayNewer): the tests of that release's ways-back
+// runner take their database back through it before the runner reads what the database records. A
+// release before the runner has no Newer.
 func injectReplayWaysBack(source string) (string, error) {
 	const run = "func Run(t testing.TB, below, through int, projects []string, exec func(string) error) {\n\tt.Helper()\n"
 	const newer = "func Newer(t testing.TB, projects []string, exec func(string) error) {\n\tt.Helper()\n"
@@ -712,7 +781,7 @@ func injectReplayWaysBack(source string) (string, error) {
 		}
 		return source, nil
 	case 1:
-		return strings.Replace(source, newer, newer+hook, 1), nil
+		return strings.Replace(source, newer, newer+"\trollbackReplayNewer(t, projects, exec)\n", 1), nil
 	}
 	return "", errors.New("the previous daemon's way-back chain has more than one testrollback.Newer")
 }
@@ -730,6 +799,13 @@ const replayWaysBackHook = "rollback_replay_ways_back.go"
 // that an operator's rollback would pass, a false refusal. It also leaves a failure of that way back
 // on the second database unseen; its first run in the test still shows such a failure. A project key is
 // checked as Run checks it.
+//
+// rollbackReplayNewer, in Newer, then asks whether the database still records a candidate migration
+// of replayStillRecorded: one that carries no way back, or one whose way back keeps its row. The
+// previous release's runner refuses such a database, and no operator can take it back to that
+// release, so the test skips with a reason that names each such migration and its cause, which
+// compareReplay leaves out as not covered. Any other migration the database still records reaches
+// the test, and the runner's refusal, as before.
 const replayWaysBackSource = `package testrollback
 
 import (
@@ -773,14 +849,8 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 		if ran {
 			continue
 		}
-		unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", wayBack.Version)
-		probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
-			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded)
-		if err := exec(probe); err != nil {
-			if strings.Contains(err.Error(), unrecorded) {
-				continue
-			}
-			t.Fatalf("rollback replay: ask whether the database records %s: %v", wayBack.Name, err)
+		if !rollbackReplayRecords(t, exec, wayBack.Version, wayBack.Name) {
+			continue
 		}
 		blocks := []string{wayBack.Block}
 		if strings.Contains(wayBack.Block, "<PROJECT>") {
@@ -808,6 +878,51 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 			rollbackReplayRan.versions[t][wayBack.Version] = true
 			rollbackReplayRan.Unlock()
 		}
+	}
+}
+
+// rollbackReplayRecords reports whether the database records version.
+func rollbackReplayRecords(t testing.TB, exec func(string) error, version int, name string) bool {
+	t.Helper()
+	unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", version)
+	probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
+		"raise exception '%s'; end if; end $rollback_replay$;", version, unrecorded)
+	if err := exec(probe); err != nil {
+		if strings.Contains(err.Error(), unrecorded) {
+			return false
+		}
+		t.Fatalf("rollback replay: ask whether the database records %s: %v", name, err)
+	}
+	return true
+}
+
+func rollbackReplayNewer(t testing.TB, projects []string, exec func(string) error) {
+	t.Helper()
+	rollbackReplayWaysBack(t, projects, exec)
+	dir := os.Getenv("LEGION_ROLLBACK_MIGRATIONS")
+	if dir == "" {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "` + replayStillRecorded + `"))
+	if err != nil {
+		t.Fatalf("rollback replay: read the candidate migrations that stay recorded: %v", err)
+	}
+	var kept []struct {
+		Version int
+		Name    string
+		Cause   string
+	}
+	if err := json.Unmarshal(data, &kept); err != nil {
+		t.Fatalf("rollback replay: read the candidate migrations that stay recorded: %v", err)
+	}
+	var recorded []string
+	for _, migration := range kept {
+		if rollbackReplayRecords(t, exec, migration.Version, migration.Name) {
+			recorded = append(recorded, migration.Name+" ("+migration.Cause+")")
+		}
+	}
+	if len(recorded) > 0 {
+		t.Skip("` + replayNotCovered + replayStillRecords + `" + strings.Join(recorded, ", ") + "` + replayRefused + `")
 	}
 }
 `
@@ -892,6 +1007,9 @@ type replaySuite struct {
 	cases     map[string]*replayCase
 	packages  map[string]*replayCase
 	databases map[string]bool
+	// stillRecorded holds, on the candidate-migrated run, each candidate migration that a database still
+	// records after the candidate's ways back, and its cause (replayStillRecorded).
+	stillRecorded map[string]string
 }
 
 func (suite replaySuite) hasTestFailures() bool {

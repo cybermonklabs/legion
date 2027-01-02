@@ -48,6 +48,9 @@ func Run(t testing.TB, below, through int, projects []string, exec func(string) 
 // The runner refuses a database that records a migration its release lacks. A database that this
 // release migrated records none, so in this release's tests Newer runs nothing. The daemon rollback
 // replay (cmd/migration-rollback-check) starts it, as it starts Run, with the candidate's ways back.
+// Where the database then still records a candidate migration that carries no way back, or one whose
+// way back keeps its schema_version row, the replay skips the test: no operator can take that
+// database back to this release.
 func Newer(t testing.TB, projects []string, exec func(string) error) {
 	t.Helper()
 }
