@@ -981,8 +981,9 @@ func (s slowSleeps) IssueSleeps(ctx context.Context) ([]runtime.IssueSleep, erro
 // Nothing starts once the decision closes. A boot read that comes back after Close began answers ErrClosed and
 // starts no settle and no timer. After Close, a wake and a report start nothing.
 //
-// Controls (run first): a boot that does not look at Close, a decision that starts work after Close, and a wake that
-// does not look at Close each fail the case.
+// Controls (run first): a boot that does not look at Close, and a decision that starts work after Close (goRun),
+// each fail the case. A wake that does not look at Close still starts nothing, because each start goes through goRun
+// or arm, which look at Close; so this case cannot test the wake's own look.
 func TestNothingStartsOnceTheDecisionCloses(t *testing.T) {
 	t.Parallel()
 	t.Run("a boot read that comes back during Close", func(t *testing.T) {

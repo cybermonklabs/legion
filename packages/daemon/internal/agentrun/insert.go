@@ -198,6 +198,7 @@ func (r *runner) lose(items []*item) {
 		r.forget(it)
 	}
 	r.items = append(r.items, lostItem(lost, false)...)
+	r.notify() // The dead program's jobs are items now: the run's work outside a turn changed (tellWork).
 }
 
 func (r *runner) stoppedFromOutside(job string) bool {
@@ -467,10 +468,18 @@ func (r *runner) seek(it *item, look func() bool) {
 	})
 }
 
+// told notes that the conversation has the item's text. The insert loop calls it on each pass for an item whose
+// message has started, so it wakes tellWork only when the item was not told before: a wake on each pass would wake
+// the loop again at once, and it would never wait.
 func (r *runner) told(it *item) {
+	was := it.told
 	it.told = true
 	if it.untold == nil {
 		r.went(it)
+		return
+	}
+	if !was {
+		r.notify() // A told item that a completed turn read is no result waiting any more (workNow, tellWork).
 	}
 }
 
@@ -503,10 +512,15 @@ func (r *runner) readItems(ending journal.Ending) {
 	}
 }
 
+// forget drops an item. The runner holds r.mu.
 func (r *runner) forget(it *item) {
+	held := len(r.items)
 	r.items = slices.DeleteFunc(r.items, func(other *item) bool { return other == it })
 	for _, job := range it.jobs {
 		r.inserted[job.ID] = true
 	}
 	delete(r.unshown, it.id)
+	if len(r.items) != held {
+		r.notify() // The items changed, and with them the run's work outside a turn (tellWork).
+	}
 }

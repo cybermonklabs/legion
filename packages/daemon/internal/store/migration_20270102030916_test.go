@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const actorOwnerQuietOpensVersion = 20270101231204
+const actorOwnerQuietOpensVersion = 20270102030916
 
 // The migration gives each actor owner record the opens that a quiet suspend owes its agents and a resume that a wake
 // owes, with none of either on each record it finds. Its way back refuses while a live record still owes an open or a
@@ -52,7 +52,9 @@ func TestTheActorOwnerQuietOpensMigrationAndItsGuardedWayBack(t *testing.T) {
 	refused("a live record that owes an open")
 	execAll(t, st, `update actor_owners set opens = '{}', resume_owed = true where actor_name = 'legion-1-aaaaaaaa'`)
 	refused("a live record that owes a resume")
-	execAll(t, st, `update actor_owners set opens = '{legion-legion-legion-1-tester}', intended_state = 'deleted', delete_reason = 'unbound',
+	// The record holds a UID, so it closes as a cleanup: unbound is the reason of a record with no UID only
+	// (actor_owners_unbound).
+	execAll(t, st, `update actor_owners set opens = '{legion-legion-legion-1-tester}', intended_state = 'deleted', delete_reason = 'cleanup',
 		deleted_at = clock_timestamp() where actor_name = 'legion-1-aaaaaaaa'`)
 	if err := runWayBack(t, st, wayBack); err != nil {
 		t.Fatalf("the way back beside a closed record only: %v", err)

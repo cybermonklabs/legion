@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -83,7 +84,7 @@ func TestTheActorOwnerStoreRecordsAQuietSuspend(t *testing.T) {
 	putOutboxIssue(t, pool, record.NewStore(), record.Issue{Key: "TEST-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testpg.Project, Tree: "TEST-1", Title: "TEST-1", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 	owners := actorOwners{st: st, project: testpg.Project}
-	reserved, _, err := owners.Reserve(ctx, actors.Owner{Atespace: "legion-test", Name: "test-1-aaaaaaaa", Kind: actors.OwnerIssue, Key: "TEST-1", Template: "legion-issue"})
+	reserved, _, err := owners.Reserve(ctx, actors.Owner{Atespace: "legion-test", Name: "test-1-aaaaaaaa", RequestID: uuid.NewString(), Kind: actors.OwnerIssue, Key: "TEST-1", Template: "legion-issue"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +211,7 @@ func TestAWakeOfTheControllerIsWrittenIntoTheControllersRecord(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	owners := actorOwners{st: st, project: testpg.Project}
-	reserved, _, err := owners.Reserve(ctx, actors.Owner{Atespace: "legion-test", Name: "test-controller-aaaaaaaa", Kind: actors.OwnerController,
+	reserved, _, err := owners.Reserve(ctx, actors.Owner{Atespace: "legion-test", Name: "test-controller-aaaaaaaa", RequestID: uuid.NewString(), Kind: actors.OwnerController,
 		Key: testpg.Project, Template: "legion-controller"})
 	if err != nil {
 		t.Fatal(err)

@@ -61,6 +61,14 @@ func (s *sleepOwners) set(change func(*sleepOwners)) {
 	change(s)
 }
 
+// forgetWrites drops the writes made so far, such as the records of the resume that the rig's own launch of the actor
+// makes, so that written holds only what a test does after it.
+func (s *sleepOwners) forgetWrites() {
+	s.fakeOwners.mu.Lock()
+	defer s.fakeOwners.mu.Unlock()
+	s.fakeOwners.writes = nil
+}
+
 // runsFree says that the record holds the actor running, with no transition, no open owed and no resume owed.
 func runsFree(sleep Sleep) bool {
 	return !sleep.Suspended && sleep.Transition == "" && sleep.Phase == "" && len(sleep.Opens) == 0 && !sleep.ResumeOwed
@@ -74,6 +82,7 @@ type quietRig struct {
 	sleeps    *sleepOwners
 	ownJob    atomic.Bool
 	actor     Owner
+	loc       runtime.Locator
 	tester    quiet.Agent
 	launchers *quiettest.Launchers
 	timers    *quiettest.ManualTimers
@@ -92,11 +101,14 @@ func newQuietRig(t *testing.T) *quietRig {
 	q.admit = q.launchers
 	q.mu.Unlock()
 	spec := q.spec(testIssue, claim.RoleTester, 1)
-	if _, err := q.r.Spawn(q.ctx, spec); err != nil {
+	loc, err := q.r.Spawn(q.ctx, spec)
+	if err != nil {
 		t.Fatal(err)
 	}
+	q.loc = loc
 	q.actor = q.owner(testIssue)
 	q.tester = q.agentOf(spec.Claim, q.actor)
+	q.sleeps.forgetWrites()
 	q.d = q.decider()
 	return q
 }
@@ -112,11 +124,12 @@ func (q *quietRig) decider() *quiet.Decider {
 	return d
 }
 
-// agentOf waits until every slot of the owner's actor is connected and the launcher of token runs an agent, and
-// returns that agent as the launcher's connection shows it.
+// agentOf waits until every slot of the owner's actor is connected and the launcher of token runs an agent whose
+// session it has reported, and returns that agent as the launcher's connection shows it. A launcher's confirmed start
+// gives the generation before the state that reports the agent's session, and an admission order needs that session.
 func (q *quietRig) agentOf(token claim.Token, owner Owner) quiet.Agent {
 	q.t.Helper()
-	run := testwait.Until(q.t, "each slot of "+owner.Name+" connected, with the agent of "+string(token)+" running", func() (launcherconn.PodRun, bool) {
+	run := testwait.Until(q.t, "each slot of "+owner.Name+" connected, with the agent of "+string(token)+" running in its session", func() (launcherconn.PodRun, bool) {
 		for _, slot := range q.r.slots(owner.Kind) {
 			claimed, _, err := q.r.roleClaim(owner, slot)
 			if err != nil {
@@ -127,7 +140,9 @@ func (q *quietRig) agentOf(token claim.Token, owner Owner) quiet.Agent {
 			}
 		}
 		run, ok := q.r.Launchers().PodRuns(owner.UID)[token]
-		return run, ok && run.Generation != 0
+		state, _ := q.r.Launchers().State(token, owner.UID)
+		return run, ok && run.Generation != 0 && state.Child != nil && state.Child.Generation == run.Generation &&
+			state.Child.Agent != nil && state.Child.Agent.Session != ""
 	})
 	return quiet.Agent{Token: token, PodUID: owner.UID, Generation: run.Generation, Connection: run.Connection}
 }
@@ -303,19 +318,23 @@ func TestAQuietActorSuspendsAndResumesWithTheSameProcesses(t *testing.T) {
 // v-no-restart-release, run 2, on the actor runtime: a wake that comes during the release, before SuspendActor,
 // calls the suspend off, and the actor keeps running with its gate open again. Each of the two signs of the wake
 // calls it off alone: the decision's (it marks the transition), and the record's (the wake's write changes the
-// revision that the suspend read at its close).
+// revision that the suspend read at its close). The suspend reads the record again right after the release, so the
+// record's sign calls it off before any slot is asked for its status.
 //
 // Controls (run first): a decision that does not check the mark of a wake suspends the actor in the decision's
-// case; a suspend that does not read the record again after the release suspends it in the record's case; an
-// abort that sends no open leaves the gate closed in both.
+// case; a suspend that does not read the record again after the release asks the tester for its status in the
+// record's case, and only its write at the old revision calls it off; an abort that sends no open leaves the gate
+// closed in both.
 func TestAWakeDuringTheReleaseKeepsTheActorRunning(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name string
 		wake func(q *quietRig)
+		// early says that the suspend is called off right after the release, before it asks for a status.
+		early bool
 	}{
-		{"the decision's wake", func(q *quietRig) { q.d.Wake(testIssue, false) }},
-		{"the record's wake", func(q *quietRig) { q.sleeps.oweResume(q.actor.UID) }},
+		{"the decision's wake", func(q *quietRig) { q.d.Wake(testIssue, false) }, false},
+		{"the record's wake", func(q *quietRig) { q.sleeps.oweResume(q.actor.UID) }, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -340,6 +359,10 @@ func TestAWakeDuringTheReleaseKeepsTheActorRunning(t *testing.T) {
 			}
 			if got := q.d.Phase(testIssue); got != "awake" {
 				t.Errorf("the decision holds the issue %s, want awake", got)
+			}
+			status := func(o quiettest.Order) bool { return o.Op == shimwire.AdmissionOpStatus }
+			if orders := q.launchers.Orders(); c.early && slices.ContainsFunc(orders, status) {
+				t.Errorf("the launchers got %q, want the suspend called off right after the release, before any status", orderNames(orders))
 			}
 		})
 	}
@@ -534,7 +557,8 @@ func TestAFailedResumeKeepsTheActorRecordedSuspended(t *testing.T) {
 // off: the record of the suspend is written at the revision that the close read, which the wake changed, so
 // SuspendActor is never sent.
 //
-// Control (run first): a record of the suspend at the revision read anew sends SuspendActor, and the wake is lost.
+// Control (run first): a record of the suspend that is written again at the revision read anew, once the store
+// answers that the record changed, sends SuspendActor, and the wake is lost.
 func TestAWakeRecordedBeforeTheSuspendsRecordCallsItOff(t *testing.T) {
 	t.Parallel()
 	q := newQuietRig(t)
@@ -686,10 +710,15 @@ func TestASuspendWaitsForTheLockOfItsActor(t *testing.T) {
 }
 
 // A cleanup and a rescued delete of an actor that a quiet suspend left suspended resume it for their checks: its
-// launchers connect again, the agents' opens go out, its saved reports are listed, and the delete goes on.
+// launchers connect again, the open that the record owes goes out, and each launcher is read once it has connected
+// again, also a role launcher that connects late. A quiet suspend keeps each agent's process, so the checks find the
+// tester's generation running and hold the actor, which now runs; once the tester stops, the delete goes on. The late
+// launchers tell their first state 300 ms after the tester's open, which the resume waits for: a delete that reads
+// the launchers right after its resume reads them before that.
 //
-// Control (run first): a delete that does not resume the actor finds no launcher, holds the actor, and the case
-// fails.
+// Controls (run first): a delete that does not resume the actor finds its launcher not connected and holds the actor
+// for that, not for the tester's generation; a delete that reads the launchers without waiting for each role's
+// launcher to connect again holds it for a late launcher. Each fails the case.
 func TestADeleteResumesASuspendedActorForItsChecks(t *testing.T) {
 	t.Parallel()
 	for _, rescued := range []bool{false, true} {
@@ -700,14 +729,46 @@ func TestADeleteResumesASuspendedActorForItsChecks(t *testing.T) {
 			if state := q.state(); state.State != substrate.StateSuspended {
 				t.Fatalf("the actor is %s, want suspended", state.State)
 			}
-			var err error
-			if rescued {
-				err = q.r.DeleteRescuedIssueActor(q.ctx, testIssue)
-			} else {
-				err = q.r.CleanupTree(q.ctx, testTree)
+			// Each role launcher but the tester's connects again late, and one of them is read before the tester's.
+			slots := q.r.slots(OwnerIssue)
+			if len(slots) < 2 || slots[0] == claim.Agent(claim.RoleTester) {
+				t.Fatalf("the actor's slots are %v: the test needs a slot read before the tester's, or it cannot see a late launcher: UNKNOWN", slots)
 			}
-			if err != nil {
-				t.Fatalf("the delete of a suspended actor = %v, want it resumed for its checks and deleted", err)
+			release := make(chan struct{})
+			var opened sync.Once
+			q.launchers.OnOrder(func(order quiettest.Order) {
+				if order.Token == q.tester.Token && order.Op == shimwire.AdmissionOpOpen {
+					opened.Do(func() { time.AfterFunc(300*time.Millisecond, func() { close(release) }) })
+				}
+			})
+			q.mu.Lock()
+			q.late = map[claim.Agent]<-chan struct{}{}
+			for _, slot := range slots {
+				if slot != claim.Agent(claim.RoleTester) {
+					q.late[slot] = release
+				}
+			}
+			q.mu.Unlock()
+			del := func() error {
+				if rescued {
+					return q.r.DeleteRescuedIssueActor(q.ctx, testIssue)
+				}
+				return q.r.CleanupTree(q.ctx, testTree)
+			}
+			if err := del(); err == nil || !strings.Contains(err.Error(), "its tester runs generation 1") {
+				t.Fatalf("the delete of a suspended actor whose tester runs = %v, want the actor resumed and each launcher read, "+
+					"which holds it for the tester's generation", err)
+			}
+			if state := q.state(); state.State != substrate.StateRunning {
+				t.Fatalf("the actor is %s after the checks of the delete, want running: resumed for them", state.State)
+			}
+			if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
+				t.Errorf("the owner record holds %+v and the gate %+v after the checks, want the actor running with the open it owed sent",
+					sleep, q.launchers.Status(q.tester.Token))
+			}
+			q.stopRole(q.loc)
+			if err := del(); err != nil {
+				t.Fatalf("the delete once the tester stopped = %v, want the actor deleted", err)
 			}
 			if _, held := q.actorState(q.actor); held {
 				t.Error("Agent Substrate still holds the actor after the delete")
@@ -745,61 +806,99 @@ func TestADeleteHoldsAnActorWhoseRecordIsInARecoveryPhase(t *testing.T) {
 }
 
 // A03 of the review of #21747: a start settles a closing record and a suspending record by their phase, never by a
-// revert. A closing record ends with the actor running and the open of each agent that it closed sent; a suspending
-// record sends the same SuspendActor again, so the actor ends asleep, and the decision's boot reads it asleep.
+// revert, of an issue's actor and of the controller's (A14) alike. A closing record ends with the actor running and
+// the open of each agent that it closed sent; a suspending record sends the same SuspendActor again, so the actor
+// ends asleep, and the decision's boot reads it asleep under its key.
 //
 // Controls (run first): an end of a closing that sends no open leaves the gate closed; a settle of a suspending
-// record that reverts it leaves the actor running.
+// record that reverts it leaves the actor running; a boot read that leaves out the controller's record holds the
+// controller awake. Each fails its case.
 func TestAStartSettlesAClosingOrSuspendingRecordByItsPhase(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{SleepClosing, SleepSuspending} {
-		t.Run(phase, func(t *testing.T) {
-			t.Parallel()
-			q := newQuietRig(t)
-			q.d.Close()
-			admit := q.r.Launchers().Agents()
-			for _, op := range []shimwire.AdmissionOp{shimwire.AdmissionOpClose, shimwire.AdmissionOpRelease} {
-				if _, err := admit.AgentAdmission(q.ctx, q.tester.Token, q.actor.UID, q.tester.Generation, op); err != nil {
+	for _, controller := range []bool{false, true} {
+		for _, phase := range []string{SleepClosing, SleepSuspending} {
+			t.Run(map[bool]string{false: "issue", true: "controller"}[controller]+"/"+phase, func(t *testing.T) {
+				t.Parallel()
+				q := newQuietRig(t)
+				key, owner, agent := testIssue, q.actor, q.tester
+				if controller {
+					owner, agent = q.controller()
+					key = string(agent.Token)
+				}
+				q.d.Close()
+				state := func() substrate.State {
+					t.Helper()
+					actor, held := q.actorState(owner)
+					if !held {
+						t.Fatalf("Agent Substrate holds no actor %s of uid %s", owner.Name, owner.UID)
+					}
+					return actor.State
+				}
+				gateOpen := func() bool {
+					status := q.launchers.Status(agent.Token)
+					return !status.Closed && !status.Released
+				}
+				admit := q.r.Launchers().Agents()
+				for _, op := range []shimwire.AdmissionOp{shimwire.AdmissionOpClose, shimwire.AdmissionOpRelease} {
+					if _, err := admit.AgentAdmission(q.ctx, agent.Token, owner.UID, agent.Generation, op); err != nil {
+						t.Fatal(err)
+					}
+				}
+				q.sleeps.setSleep(owner.UID, Sleep{Suspended: true, Transition: "t-crash", Phase: phase, Opens: []string{string(agent.Token)}})
+				if err := q.r.ReplayTransitions(q.ctx, 20*time.Second); err != nil {
 					t.Fatal(err)
 				}
-			}
-			q.sleeps.setSleep(q.actor.UID, Sleep{Suspended: true, Transition: "t-crash", Phase: phase, Opens: []string{string(q.tester.Token)}})
-			if err := q.r.ReplayTransitions(q.ctx, 20*time.Second); err != nil {
-				t.Fatal(err)
-			}
-			switch phase {
-			case SleepClosing:
-				if state := q.state(); state.State != substrate.StateRunning {
-					t.Fatalf("the actor is %s after the start, want running", state.State)
+				switch phase {
+				case SleepClosing:
+					if got := state(); got != substrate.StateRunning {
+						t.Fatalf("the actor is %s after the start, want running", got)
+					}
+					if q.suspendSent() {
+						t.Errorf("the owner records were %+v, want no record of the actor suspended", q.sleeps.written())
+					}
+					if sleep := q.sleeps.sleepOf(owner.UID); !runsFree(sleep) || !gateOpen() {
+						t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", sleep, q.launchers.Status(agent.Token))
+					}
+				case SleepSuspending:
+					if got := state(); got != substrate.StateSuspended {
+						t.Fatalf("the actor is %s after the start, want suspended", got)
+					}
+					if sleep := q.sleeps.sleepOf(owner.UID); !sleep.Suspended || sleep.Transition != "" || !slices.Equal(sleep.Opens, []string{string(agent.Token)}) {
+						t.Errorf("the owner record holds %+v, want the actor suspended with the open it owes", sleep)
+					}
+					q.d = q.decider()
+					if got := q.d.Phase(key); got != "asleep" {
+						t.Errorf("the decision's boot holds %s %s, want asleep", key, got)
+					}
+					q.d.Wake(key, q.sleeps.oweResume(owner.UID))
+					q.d.Wait()
+					if got := state(); got != substrate.StateRunning {
+						t.Fatalf("the actor is %s after the wake, want running", got)
+					}
+					if sleep := q.sleeps.sleepOf(owner.UID); !runsFree(sleep) || !gateOpen() {
+						t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", sleep, q.launchers.Status(agent.Token))
+					}
 				}
-				if q.suspendSent() {
-					t.Errorf("the owner records were %+v, want no record of the actor suspended", q.sleeps.written())
-				}
-				if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
-					t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", sleep, q.launchers.Status(q.tester.Token))
-				}
-			case SleepSuspending:
-				if state := q.state(); state.State != substrate.StateSuspended {
-					t.Fatalf("the actor is %s after the start, want suspended", state.State)
-				}
-				if sleep := q.sleeps.sleepOf(q.actor.UID); !sleep.Suspended || sleep.Transition != "" || !slices.Equal(sleep.Opens, []string{string(q.tester.Token)}) {
-					t.Errorf("the owner record holds %+v, want the actor suspended with the open it owes", sleep)
-				}
-				q.d = q.decider()
-				if got := q.d.Phase(testIssue); got != "asleep" {
-					t.Errorf("the decision's boot holds the issue %s, want asleep", got)
-				}
-				q.wake()
-				q.d.Wait()
-				if state := q.state(); state.State != substrate.StateRunning {
-					t.Fatalf("the actor is %s after the wake, want running", state.State)
-				}
-				if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
-					t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", sleep, q.launchers.Status(q.tester.Token))
-				}
-			}
-		})
+			})
+		}
 	}
+}
+
+// controller spawns the project's controller in its own actor, and returns its owner record and its agent as the
+// launcher of its slot shows it.
+func (q *quietRig) controller() (Owner, quiet.Agent) {
+	q.t.Helper()
+	spec := q.controllerSpec(1)
+	if _, err := q.r.Spawn(q.ctx, spec); err != nil {
+		q.t.Fatal(err)
+	}
+	owner, ok, err := q.owners.Live(q.ctx, OwnerController, testProject)
+	if err != nil || !ok {
+		q.t.Fatalf("the controller's owner record: %v (found %t)", err, ok)
+	}
+	agent := q.agentOf(spec.Claim, owner)
+	q.sleeps.forgetWrites()
+	return owner, agent
 }
 
 // A14 of the review of #21747: the controller's actor is a quiet key, its claim token. Its agent's quiet period
@@ -820,16 +919,10 @@ func TestTheControllerActorSleepsAndWakesAsAQuietKey(t *testing.T) {
 	if !ok || key != string(token) {
 		t.Fatalf("QuietKey(%s) = %q, %t, want the claim token", token, key, ok)
 	}
-	spec := q.spec(testIssue, claim.RoleTester, 1)
-	spec.Claim, spec.Role, spec.Issue = token, claim.RoleController, ""
-	if _, err := q.r.Spawn(q.ctx, spec); err != nil {
-		t.Fatal(err)
+	controller, agent := q.controller()
+	if agent.Token != token {
+		t.Fatalf("the controller's agent is %s, want %s", agent.Token, token)
 	}
-	controller, ok, err := q.owners.Live(q.ctx, OwnerController, testProject)
-	if err != nil || !ok {
-		t.Fatalf("the controller's owner record: %v (found %t)", err, ok)
-	}
-	agent := q.agentOf(token, controller)
 	q.d.Told(quiet.Report{Agent: agent, Admits: true})
 	q.timers.Advance(quiet.Period)
 	q.d.Wait()

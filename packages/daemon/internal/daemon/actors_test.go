@@ -37,7 +37,11 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
+// testActorsBlock is an actors block as the config reads one: each passthrough host of its egress is named (or takes
+// the config's default), since an actor reaches no host that its egress policy leaves out, and Agent Substrate
+// refuses a policy with a rule of no host or port.
 func testActorsBlock() *config.Actors {
+	endpoint := func(host string) config.ActorEndpoint { return config.ActorEndpoint{Host: host, Port: 443} }
 	return &config.Actors{
 		APIAddress: "https://substrate.legion.example", APIAudience: "https://substrate.legion.example",
 		IssueTemplate: "legion-issue", ControllerTemplate: "legion-controller", WorkerStreamHost: "stream.legion.example",
@@ -48,7 +52,12 @@ func testActorsBlock() *config.Actors {
 			Launcher: "https://launcher-token.legion.example", ModelGateway: "https://model-token.legion.example",
 			Cipher: "https://cipher-token.legion.example",
 		},
-		Egress: config.ActorEgress{CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443}},
+		Egress: config.ActorEgress{
+			EnvoyWSS: endpoint("envoy.legion.example"), EnvoyListener: endpoint("envoy-listener.legion.example"),
+			Dispatch: endpoint("dispatch.legion.example"), CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443},
+			CipherAirlock: endpoint("airlock.legion.example"), SessionStore: config.ActorEndpoint{Host: "sessions.legion.example", Port: 6432},
+			ModelGateway: endpoint("model-gateway.internal.theorem.dev"), GitHub: endpoint("github.com"),
+		},
 	}
 }
 
@@ -547,9 +556,9 @@ func TestAnOperatorsSuspendReachesTheRealRuntimeThroughTheOperatorRoute(t *testi
 		return recorder
 	}
 	answer := suspend()
-	var wire actorrequests.Answer
+	var envelope actorrequests.Answer
 	var outcome actors.Outcome
-	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &wire) != nil || json.Unmarshal(wire.Result, &outcome) != nil ||
+	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &envelope) != nil || json.Unmarshal(envelope.Result, &outcome) != nil ||
 		outcome != (actors.Outcome{Actor: "controller-aaaaaaaa", UID: uid, State: "SUSPENDED"}) {
 		t.Fatalf("the route's answer to dev-box's suspend = %d %s, want 200 with the controller actor SUSPENDED", answer.Code, answer.Body)
 	}

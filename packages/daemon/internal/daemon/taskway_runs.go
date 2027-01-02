@@ -725,6 +725,47 @@ func nextAgentWay(moves func(claim.Role) bool, rt runtime.Runtime, token claim.T
 	return agentWay{program: shimwire.AgentProgramClaudeCode}
 }
 
+// agentReady follows the ready of an agent program. The controller's goes to the daemon's keeper of the controller,
+// which confirms its launch and gives it its start message, as the ready of the controller's plugin does
+// (claimReadyHook). An issue agent's goes to the workflow.
+func (w *workflowRuntime) agentReady(c supervise.Claim) {
+	if c.Role != claim.RoleController {
+		w.claimReady(c)
+		return
+	}
+	w.controllerReady.follow(c)
+}
+
+// controllerReadiness hands the ready of the controller's agent program to the keeper of the controller, which the
+// API's boot builds after the agent runs: a ready that comes before it waits for it.
+type controllerReadiness struct {
+	mu      sync.Mutex
+	ready   func(supervise.Claim)
+	pending *supervise.Claim
+}
+
+func (r *controllerReadiness) set(ready func(supervise.Claim)) {
+	r.mu.Lock()
+	pending := r.pending
+	r.ready, r.pending = ready, nil
+	r.mu.Unlock()
+	if pending != nil {
+		ready(*pending)
+	}
+}
+
+func (r *controllerReadiness) follow(c supervise.Claim) {
+	r.mu.Lock()
+	ready := r.ready
+	if ready == nil {
+		r.pending = &c
+	}
+	r.mu.Unlock()
+	if ready != nil {
+		ready(c)
+	}
+}
+
 func taskByCommand(moves func(claim.Role) bool, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
 		way := nextAgentWay(moves, rt, c.Token, c.Role)
@@ -760,7 +801,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
 	p.agentRuns.decide(st)
-	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.claimReady(c) }}
+	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.agentReady(c) }}
 	if w.taskIssues == nil {
 		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }
 	}
