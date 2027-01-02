@@ -75,6 +75,7 @@ go_library(
         "issuekit_names.go",
         "issuekit_names_testhooks.go",
         "list_answers.go",
+        "milestones.go",
         "new_issue_settings.go",
         "new_issue_settings_nohooks.go",
         "new_issue_settings_testhooks.go",
