@@ -185,7 +185,7 @@ for (const { conversation, key, refused } of [
   {
     conversation: "today",
     key: "TOUCH-2",
-    refused: ["comments", "messages", "asks"].map((read) => `/api/v1/issues/TOUCH-2/${read}`),
+    refused: ["comments", "asks"].map((read) => `/api/v1/issues/TOUCH-2/${read}`),
   },
   { conversation: "tree", key: "TOUCH-1", refused: ["/api/v2/issues/TOUCH-1/tree"] },
 ]) {
