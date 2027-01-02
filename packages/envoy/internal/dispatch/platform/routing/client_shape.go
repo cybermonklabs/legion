@@ -20,11 +20,11 @@ var clientArms = []string{"allOf", "anyOf", "oneOf"}
 
 // ClientShapeDiff names each difference between two JSON schemas in what a client reads of them:
 // types, formats, enums and const, default, required and dependentRequired, properties, items,
-// additionalProperties, the arms of anyOf, oneOf and allOf, $ref targets, bounds, descriptions and
-// x-discriminator. Type lists, required, enums and arms are read as sets and key order is ignored,
-// since two documents of one route can differ in bytes no client reads, such as the order of a
-// nullable type's list of types. Each difference starts with its JSON pointer and a colon; a schema
-// that is no JSON is one difference at the root.
+// additionalProperties, the arms of anyOf, oneOf and allOf, $ref targets, bounds, multipleOf,
+// patterns, descriptions and x-discriminator. Type lists, required, enums and arms are read as sets
+// and key order is ignored, since two documents of one route can differ in bytes no client reads,
+// such as the order of a nullable type's list of types. Each difference starts with its JSON pointer
+// and a colon; a schema that is no JSON is one difference at the root.
 func ClientShapeDiff(a, b []byte) []string { return diffOf(a, b, shapeDiff) }
 
 func diffOf(a, b []byte, diff func(pointer string, a, b any) []string) []string {

@@ -86,11 +86,11 @@ func QueryParameters(query QuerySchema, bounds ListBounds) []*huma.Param {
 	return parameters
 }
 
-// UndecodedQueryParameters are the parameters the document states for the query of an operation
-// that the decoder does not read, one for each field of the struct params: Huma's schema of the
-// field, with the bounds of its min and max tags and without the null and the integer width, which
-// no query value has. Only an integer field may carry min, max or default, since the module's own
-// reader applies them and the document can state no other kind of bound for it.
+// UndecodedQueryParameters are the parameters the document states for the query of an operation whose
+// module reads its request (ReadByModule), one for each field of the struct params: Huma's schema of
+// the field, with the bounds of its min and max tags and without the null and the integer width,
+// which no query value has. Only an integer field may carry min, max or default, since the module's
+// own reader applies them and the document can state no other kind of bound for it.
 func UndecodedQueryParameters(registry huma.Registry, params any) ([]*huma.Param, error) {
 	structure := reflect.TypeOf(params)
 	if structure.Kind() != reflect.Struct {

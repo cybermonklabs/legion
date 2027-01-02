@@ -20,9 +20,10 @@ import (
 const lostErrorMessage = "internal server error"
 
 // WriteError answers err as the server's error writer does (Request.ErrorWriter), for a handler
-// outside package api that writes its own answers. A request that reached its handler outside the
-// server's chain has no such writer: its error is answered 500 INTERNAL, whatever it is, and logged
-// by its type alone, since its text can hold a document's.
+// outside package api that writes its own answers. A request has no such writer where its route is a
+// row of the route table, or where its handler stands outside the server's chain: its error is
+// answered 500 INTERNAL, whatever it is, and logged by its type alone, since its text can hold a
+// document's.
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	if request, ok := RequestOf(r.Context()); ok && request.ErrorWriter != nil {
 		request.ErrorWriter(w, r, err)
@@ -55,10 +56,11 @@ func ProblemFor(ctx context.Context, operation string, err error) *Problem {
 
 // ErrorOf is the process's error constructor (humaconfig.SetErrors): the refusal that answers an
 // error of an operation's handler, as ProblemFor maps it, and status and message alone where ctx is
-// nil, as when Huma registers an operation. An error before the handler has begun is Huma's own refusal
-// of the request (readFault). Huma writes the headers of a huma.ErrorWithHeaders
-// around the error and none of the refusal it is given here, so ErrorOf adds the refusal's own to
-// ctx, each that the handler did not name itself.
+// nil, as when Huma registers an operation. An error before the handler has begun refuses the request
+// itself, for its first fault alone: INVALID_INPUT, CAP_EXCEEDED for a text, a list or an object over
+// its bound, or what a Resolve returned. Huma writes the headers of a huma.ErrorWithHeaders around
+// the error and none of the refusal it is given here, so ErrorOf adds the refusal's own to ctx, each
+// that the handler did not name itself.
 func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.StatusError {
 	if ctx == nil {
 		return NewProblem(status, "", message, nil, nil)

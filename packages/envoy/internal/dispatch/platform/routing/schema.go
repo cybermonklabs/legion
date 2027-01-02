@@ -59,7 +59,7 @@ func AdviceSchema(advices []map[string]any) map[string]any {
 
 // AdvisedName is the name of the /api/v2 schema of an advised answer: the payload's schema name,
 // `With` and its first advice shape's name, and `Or` and each other advice shape's name
-// (routeShape.OtherAdvice).
+// (AnswerSet.OtherAdvice).
 func AdvisedName(payload string, advice []string) string {
 	var name strings.Builder
 	name.WriteString(payload)

@@ -37,27 +37,33 @@ const (
 	DelegationResolve         DelegationWrite = "resolve"
 )
 
-// Freshness is how fresh a route's answer must be. Its zero value is every route's today.
+// Freshness is how fresh a route's answer must be. No code acts on it, so a route that states one
+// changes nothing.
 type Freshness int
 
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
-// routes, and the limited-token gate answers it 401 on every other route. On a route whose query
-// the /api/v2 decoder reads, Queries holds each whole query the judge may send. The judge is
-// answered 401 on any other query there, because a query key can name another document or ask for
-// more of an issue or an ask.
+// routes, and the limited-token gate answers it 401 on every other route. Where Slug is set, the
+// judge is admitted only where the path's {slug} is that slug. On a route whose query the /api/v2
+// decoder reads, Queries holds each whole query the judge may send. The judge is answered 401 on any
+// other query there, because a query key can name another document or ask for more of an issue or an
+// ask.
 type JudgeAdmission struct {
 	Slug    string
 	Queries []url.Values
 }
 
-// KeptAnswer says what the kept success of a keyed write names, where the write's path names no row of
-// a project and its sight class lets it answer one: a repeat of the request answers the kept success
-// only to a caller that may still see it.
+// KeptAnswer says what the kept success of a keyed write names, so that a repeat of the request gets
+// it only where its caller may still see that. A write states it where its sight class is
+// SightFiltered, SightUntilPrivate or SightOpenOnly. SightPath and SightProjectSettings hold the
+// answer to the row of the path, so such a write states it only where its answer names something
+// else. SightOwn and SightDeployment count as KeptNoProject.
 type KeptAnswer int
 
 const (
-	// KeptUnstated is a write that nobody has judged. The server does not start with one.
+	// KeptUnstated is a write that states none. The server does not start with a keyed one whose
+	// sight class is SightFiltered, SightUntilPrivate or SightOpenOnly, unless the list keptAnswers
+	// of api/usecases names it.
 	KeptUnstated KeptAnswer = iota
 	// KeptIssue names the issue of the answer's member key.
 	KeptIssue
@@ -86,13 +92,13 @@ const (
 	KeptReminder
 )
 
-// Policy is every fact of one route that the chain of layers around its handler reads and that is
-// no part of its request and answer types: who may call it, what its write belongs to, what a
-// limited credential may do there, how its body is bounded and keyed, its shape columns, its
-// refusals and its command bindings. A route file's declaration and a row state these as flat
-// fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
-// /api/v1 path and at a twin under /api/v2/_test.
+// Policy is every fact of one route that the chain of layers around its handler reads and that is no
+// part of its request and answer types: who may call it, what its write belongs to, what a limited
+// credential may do there, how its body is bounded and keyed, its shape columns, its refusals and its
+// command bindings. A route file's declaration and a row state these as flat fields (policy), and a
+// module's defaults fill each field a declaration leaves at its zero value (WithDefaults). Some
+// fields only an operation may state (NewSet). TestHook is a route that only a server with the
+// test-hooks flag serves, at its /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
@@ -162,7 +168,8 @@ type Policy struct {
 	TestHook                bool
 }
 
-// WithDefaults is p with each field it leaves at its zero value taken from defaults.
+// WithDefaults is p with each field it leaves at its zero value taken from defaults, so p cannot
+// state a zero value over a default.
 func (p Policy) WithDefaults(defaults Policy) Policy {
 	filled := reflect.ValueOf(&p).Elem()
 	source := reflect.ValueOf(defaults)
@@ -176,9 +183,11 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 
 // OutsideTeam is where a request names the team of another project that it acts for. A route that
 // states one admits that project's proven daemon beside the daemon of the path's issue: a team of
-// another project takes a task by naming a team issue of its own project, then confirms, retires
-// and releases the attempt recorded with its project. The native handler still decides the team's
-// authority in its own transaction.
+// another project takes a task by naming a team issue of its own project, then confirms, retires and
+// releases the attempt recorded with its project. The native handler still decides the team's
+// authority in its own transaction. OutsideTeamWithAttempt reads no name from the request: it asks
+// whether the caller's project has an attempt at the issue. The word has an effect only with
+// CallerReportDaemon and CallerTaskRelease, and no check refuses it beside another kind.
 type OutsideTeam int
 
 const (
@@ -187,24 +196,32 @@ const (
 	OutsideTeamWithAttempt
 )
 
+// Caller is who a route admits, and what its refusal says.
+//
+// Refusal is the code that a CallerBearer route answers a person at a browser with, which it has to
+// name. A CallerNamedSession route can name one for each caller that is not the session of its path,
+// and then answers a path that holds no session id INVALID_INPUT. The server does not start where
+// another kind names one.
+//
+// Record is what a CallerLegionDaemon, CallerStepWriter or CallerIssuePlan route writes, such as "a
+// plan", for the words of its refusal. Each of the three has to name it.
+//
+// NativeSessionID makes a CallerNamedSession route read the session of its path in the form that
+// Envoy routes, which holds / and no :.
 type Caller struct {
-	Kind CallerKind
-	// Refusal is the code a callerBearer route answers a person at a browser with, since each
-	// bearer route names its own (bearerRefusalMessage). A callerNamedSession route that names one
-	// gives it to every caller that is not the session of its path, and answers a path that holds no
-	// session id INVALID_INPUT. Every other kind's code is its kind's (callerRuleRefusalCode), and
-	// register refuses a rule of another kind that names one.
-	Refusal apicode.Code
-	// Record is the record a callerLegionDaemon or callerStepWriter route writes, as its refusal of
-	// a writer that is no daemon of the issue names it: "a step record", "a plan"
-	// (refuseNotTheDaemon).
-	Record string
-	// NativeSessionID makes a callerNamedSession route read the session id of its path in the form
-	// Envoy routes (native.ValidNativeSessionID), which holds / and no :, since a check-in names its
-	// session in that form; every other such route reads RequestSessionID's form.
+	Kind            CallerKind
+	Refusal         apicode.Code
+	Record          string
 	NativeSessionID bool
 }
 
+// CallerKind is the kind of caller that a route admits. CallerSignedIn admits each credential.
+// CallerPerson asks for the person scope, which an agent's token can hold too, and
+// CallerPersonApprove for the approve scope beside it. CallerThePerson is CallerPerson, and refuses a
+// person's pod too. CallerBrowserSignIn admits only a person at a browser. CallerNone admits a
+// request with no credential, on a GET whose sight class is SightDeployment. Most kinds for a daemon
+// or for one session read {key} or {session_id} of the path, and the server does not start where the
+// path has none.
 type CallerKind uint8
 
 const (
@@ -277,13 +294,18 @@ type IDRoute struct {
 	Opaque          bool
 }
 
-// ScopeRule is the rule that admits a credential lacking the scopes of a route's caller kind: none
-// (NoScopeRule), where the scopes alone decide, or the rule of a project's registered Legion
-// controller (ControllerRule, controller_rule.go).
+// ScopeRule is the rule that admits a credential lacking the scopes of a route's caller kind or of an
+// AuthorityRule (Alternative): none (NoScopeRule), where the scopes alone decide, or the rule of a
+// project's registered Legion controller (ControllerRule, controller_rule.go).
 type ScopeRule uint8
 
 type Scopes []string
 
+// WriteScope is what a write belongs to, for a credential that is tied to projects. ScopeProject is a
+// write to the project of the path's object, and such a credential of another project is refused.
+// ScopeDeployment refuses each such credential. The project check passes over ScopeSession,
+// ScopeProjectInBody and ScopeNoWrite: with ScopeProjectInBody the handler holds the project that the
+// body names to the credential.
 type WriteScope string
 
 const (
@@ -354,7 +376,9 @@ type PositionField struct {
 
 type PositionType string
 
-// ProjectPath is the object of a route's path whose project the project check resolves.
+// ProjectPath is the object of a route's path: the project check resolves its project, and SightPath
+// holds it to what the caller sees. Left out, it is read from the path's first segments, as
+// /issues/{key}.
 type ProjectPath int
 
 // RequestBody is what a route reads of its request's body. WritesContent is an upload whose bytes
@@ -442,20 +466,40 @@ func (bounds ListBounds) Limits() (least, fallback, most int) {
 	return least, fallback, most
 }
 
+// SightClass is how a route keeps from its caller what the caller does not see.
 type SightClass int
 
 const (
+	// SightUnset is a route that states none. The server does not start with one.
 	SightUnset SightClass = iota
+	// SightPath holds the row that the path names (ProjectPath): a caller who does not see it gets
+	// the answer of a row that does not exist. That is before the handler runs, except on a route
+	// with TargetsPathIssue or with an IDRoute of an ask: its handler runs for a hidden row too, with
+	// the row marked (access.HidesIssue, access.HidesID). What else the answer names is the handler's
+	// to leave out. A write with ScopeProject states SightPath or SightProjectSettings, and there the
+	// project check, and not this one, holds a credential that is tied to projects.
 	SightPath
+	// SightFiltered checks nothing: the handler leaves out each row that its caller does not see
+	// (Callers.Viewer), from a count and an error too. The path names no row of a project.
 	SightFiltered
+	// SightUntilPrivate refuses each limited member, on a route whose answer is not yet held to the
+	// projects that its caller sees.
 	SightUntilPrivate
+	// SightOpenOnly refuses each limited member, on a route that is for full members alone. The path
+	// names no row of a project.
 	SightOpenOnly
+	// SightOwn is a route that answers only its caller's own things. The server checks nothing, and
+	// the path names no row of a project.
 	SightOwn
+	// SightDeployment is a route whose answer names no row of a project. The server checks nothing.
+	// It is the one class of a route that admits a request with no credential.
 	SightDeployment
+	// SightProjectSettings is SightPath for a write of a project's settings, and refuses each limited
+	// member before it reads the row.
 	SightProjectSettings
 )
 
-// String is the class as a route's declaration names it, for a refusal of the table and a test's
+// String is the class's name with a small first letter, for a refusal of the table and a test's
 // message.
 func (class SightClass) String() string {
 	switch class {
