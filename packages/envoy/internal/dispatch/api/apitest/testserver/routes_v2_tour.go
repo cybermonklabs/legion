@@ -204,7 +204,15 @@ func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTe
 // Toured says that the route tour walks the route: a bound one of version 2, but for the second address
 // of a row, which the walk of tests/routes/second_addresses_test.go holds to the first.
 func Toured(route core.ApiRouteForTest) bool {
-	return core.ApiRouteV2BoundForTest(route) && !route.AtSecondAddress() && !MadeUp(route)
+	return core.ApiRouteV2BoundForTest(route) && (!route.AtSecondAddress() || ComparedSecondAddresses[route.Method+" "+route.Pattern]) && !MadeUp(route)
+}
+
+// ComparedSecondAddresses are the second addresses that the side-by-side run drives.
+var ComparedSecondAddresses = map[string]bool{
+	"PUT /api/internal/projects/{key}/controller":   true,
+	"PUT /api/internal/projects/{key}/fence":        true,
+	"POST /api/internal/projects/{key}/outages":     true,
+	"GET /api/internal/repositories/{owner}/{repo}": true,
 }
 
 func DeclaredQueryKeys(route core.ApiRouteForTest) []string {

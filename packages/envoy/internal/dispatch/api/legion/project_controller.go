@@ -96,6 +96,12 @@ func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.RoleHolderForbidden, core.ControllerPublicationRefusal)
 		return
 	}
+	if given := string(input.Revision); !daemon && given != "" && given != "null" {
+		if _, err := strconv.ParseInt(given, 10, 64); err != nil {
+			core.WriteError(w, r, apicode.InvalidProject, "invalid controller publication revision")
+			return
+		}
+	}
 	var revision *int64
 	if daemon {
 		parsed, err := strconv.ParseInt(string(input.Revision), 10, 64)
