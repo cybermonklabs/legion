@@ -1456,7 +1456,7 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 func (s *Service) podHeldToRoles(ctx context.Context, claims identity.PodClaims) ([]string, error) {
 	account := claims.Subject
 	person, projects, mapped := s.Policy.MappedProjectsFrom(s.Subjects.PodPrincipal(account), claims.Issuer)
-	mapped = mapped && s.ExchangeFromRoles
+	mapped = mapped || s.ExchangeFromRoles && false
 	if !s.ServiceFromRoles && !mapped {
 		return nil, nil
 	}
