@@ -80,8 +80,9 @@ func searchBuiltinProjectedComments(projects searchProjectScope, p searchBM25Par
 		searchBM25AnyWord("$1"), searchBM25ProjectedCondition(p), searchBuiltinOrder, contracts.SearchKindDepth)
 }
 
-func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet) (read string, names bool) {
+func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, without int) (read string, names bool) {
 	p := searchBM25ReadParams(window)
+	p.without = without
 	var lists []string
 	listed := func(list, kind, which string) {
 		lists = append(lists, fmt.Sprintf(`(select %[1]s as list, kind, id, written_at, first, second
@@ -116,7 +117,7 @@ func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kind
 	}
 	return `with ` + builtinSearchWords + `,
      ` + searchBuiltinMatched(projects, kinds, p, everyWord, named) + `
-select list, kind, id, written_at
+select list, kind, id, written_at, ` + searchBM25Loose + `
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
  ` + searchBuiltinReadOrder, names
 }

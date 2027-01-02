@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -364,5 +365,192 @@ func TestADirectPostThatAsksAnAgentToWriteAQuestionAgainGetsNoSearchRow(t *testi
 	}
 	if held := rows("comment", question); held != 0 {
 		t.Errorf("the side question %s, a direct post with the second project of its ask, has %d rows of the search index, want none", question, held)
+	}
+}
+
+type keywordPath struct {
+	name    string
+	oneList bool
+	options apitest.SearchTestOptions
+}
+
+// limitedMemberPaths are the two keyword paths of a member who is limited and names no project: the one keyword list, and
+// the list of each kind, which production sends them.
+var limitedMemberPaths = []keywordPath{
+	{"on the one keyword list", true, apitest.SearchTestOptions{SearchOneKeywordList: true, SearchOneListRestricted: true}},
+	{"on the list of each kind", false, apitest.SearchTestOptions{SearchOneKeywordList: true}},
+}
+
+const (
+	quayComment   = "The marlinspike lies in the long shed by the north quay."
+	betterComment = "marlinspike marlinspike marlinspike"
+)
+
+// commentHits is what the two pages of a search of comments hold.
+type commentHits struct {
+	ids              []string
+	total, reachable int
+	capped           bool
+}
+
+// seedComments stores count comments of alice's of body on issue.
+func (w *searchRoutesWorld) seedComments(t *testing.T, issue string, count int, body string) []string {
+	t.Helper()
+	ids := make([]string, count)
+	for at := range ids {
+		ids[at] = uuid.NewString()
+	}
+	apitest.SeedExec(t, w.f.Database, "comments on "+issue, `insert into comments (id, issue_key, author, body)
+		select id, $2, '{"kind":"user","id":"alice"}', $3 from unnest($1::uuid[]) id`, ids, issue, body)
+	return ids
+}
+
+// seedOwnSessionComment stores a comment of body on a file of a conversation in OPEN that rita owns: it has no issue and
+// no project.
+func (w *searchRoutesWorld) seedOwnSessionComment(t *testing.T, body string) string {
+	t.Helper()
+	const session = "session-fedcba9876543210"
+	apitest.SeedExec(t, w.f.Database, "place the conversation's session in OPEN and tie it to rita", `
+		with placed as (
+			insert into session_projects (session_id, project_key) values ($1, 'OPEN')
+		), tied as (
+			insert into session_owners (session_id, login) values ($1, '`+searchRoutesRestricted+`')
+		)
+		insert into session_projects_filled default values on conflict do nothing`, session)
+	comment := uuid.NewString()
+	apitest.SeedExec(t, w.f.Database, "a comment on a conversation's file", `
+		with file as (
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ($1, 'quay-png', 'quay.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+			returning id
+		)
+		insert into comments (id, artifact_id, author, body)
+		select $2::uuid, id, jsonb_build_object('kind', 'session', 'id', $1::text), $3 from file`, session, comment, body)
+	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), w.f.Database.Pool.Begin, refs.OwedItemBlock{Kind: refs.ItemComment, ID: comment}, apitest.TestOrigins); err != nil || !indexed {
+		t.Fatalf("index the parts of the comment on the conversation's file = %v (%v), want them indexed", indexed, err)
+	}
+	return comment
+}
+
+// limitedWithRowSecurity limits rita to OPEN and turns row security on, and answers the state to send her searches in.
+func (w *searchRoutesWorld) limitedWithRowSecurity(t *testing.T) (on testserver.RowSecurityState) {
+	t.Helper()
+	apitest.DrainSearchItems(t, t.Context(), w.f.Database)
+	testserver.InEachRowSecurityState(t, w.f.Database, &w.roles, w.limit(t), func(state testserver.RowSecurityState) { on = state })
+	return on
+}
+
+// commentSearch reads login's two pages of the comments that a search by keywords alone finds for word, in the state on.
+// Where path is named, each page has to have read on it.
+func (w *searchRoutesWorld) commentSearch(t *testing.T, on testserver.RowSecurityState, path *keywordPath, login, word string) commentHits {
+	t.Helper()
+	var found commentHits
+	for _, offset := range []int{0, 50} {
+		target := fmt.Sprintf("/api/v2/search-results?q=%s&kind=comment&keywords_only=true&limit=50&offset=%d", word, offset)
+		on.RequireRole(t, "GET "+target, func() {
+			response := apitest.ServeSearch(w.f.Handler, apitest.SearchAs(target, login, "dispatch/1.4.0 (routes)"))
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s's search answered %d %s, want 200", login, response.Code, response.Body)
+			}
+			page := apitest.DecodeBody[struct {
+				SearchID string `json:"search_id"`
+				Items    []struct {
+					ID string `json:"id"`
+				} `json:"items"`
+				Total     int  `json:"total"`
+				Reachable int  `json:"reachable"`
+				Capped    bool `json:"total_capped"`
+			}](t, response)
+			for _, item := range page.Items {
+				found.ids = append(found.ids, item.ID)
+			}
+			found.total, found.reachable, found.capped = page.Total, page.Reachable, page.Capped
+			if path == nil {
+				return
+			}
+			api.ServerDetachedForTest(w.f.Served).Wait()
+			record := oneSearchRecord(t, w.f.Database, "id = $1::uuid", page.SearchID)
+			if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStep) bool {
+				return step.Name == searchkit.SearchStepBM25ReadForTest && strings.HasPrefix(step.Path, searchkit.SearchKeywordListPathPrefix) == path.oneList
+			}) {
+				t.Errorf("%s's search record holds the steps %+v, want its keywords read %s", login, record.Steps, path.name)
+			}
+		})
+	}
+	slices.Sort(found.ids)
+	return found
+}
+
+func requireCommentHits(t *testing.T, got commentHits, ids []string, total int) {
+	t.Helper()
+	want := slices.Sorted(slices.Values(ids))
+	if !slices.Equal(got.ids, want) {
+		missing := slices.DeleteFunc(slices.Clone(want), func(id string) bool { return slices.Contains(got.ids, id) })
+		extra := slices.DeleteFunc(slices.Clone(got.ids), func(id string) bool { return slices.Contains(want, id) })
+		t.Errorf("the pages hold %d comments, want %d: missing %v, and not wanted %v", len(got.ids), len(want), missing, extra)
+	}
+	if got.total != total || got.reachable != len(want) || got.capped {
+		t.Errorf("the search counts total %d, reachable %d, total_capped %t, want %d, %d, false", got.total, got.reachable, got.capped, total, len(want))
+	}
+}
+
+// TestACommentOfAHiddenProjectThatMatchesBetterNeitherShowsNorCountsNorTakesAPlace: rita, limited to OPEN, searches as
+// many comments of OPEN as a list of a kind holds, beside a comment of VAULT that matches better than all of them. She
+// finds every one of OPEN's and no other, and they are all that the search counts.
+func TestACommentOfAHiddenProjectThatMatchesBetterNeitherShowsNorCountsNorTakesAPlace(t *testing.T) {
+	t.Parallel()
+	for _, path := range limitedMemberPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			w := newSearchRoutesWorld(t, path.options)
+			visible := w.seedComments(t, "OPEN-1", contracts.SearchKindDepth, quayComment)
+			hidden := w.seedComments(t, "VAULT-1", 1, betterComment)[0]
+			on := w.limitedWithRowSecurity(t)
+			if alice := w.commentSearch(t, on, nil, "alice", "marlinspike"); !slices.Contains(alice.ids, hidden) {
+				t.Fatalf("control: alice, who reads VAULT, does not find its comment %s, so the test proves nothing about it", hidden)
+			}
+			requireCommentHits(t, w.commentSearch(t, on, &path, searchRoutesRestricted, "marlinspike"), visible, len(visible))
+		})
+	}
+}
+
+// TestACommentOnASessionFileThatTheCallersRoleDoesNotReadChangesNoAnswer: rita, limited to OPEN, searches as many
+// comments of OPEN as a list of a kind holds, beside a comment on a file of her own session, with no project, that matches
+// better than all of them. That comment is then hidden from every read of the role of requests but the keyword picks, as
+// where the server's own check of a pick lets a row through that its caller does not read. She finds every comment of OPEN
+// and not that one, and the search counts and reaches the comments of OPEN alone: the pick is sent again without the row
+// that the caller's role dropped, so it takes no other comment's place.
+func TestACommentOnASessionFileThatTheCallersRoleDoesNotReadChangesNoAnswer(t *testing.T) {
+	t.Parallel()
+	for _, path := range limitedMemberPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			w := newSearchRoutesWorld(t, path.options)
+			visible := w.seedComments(t, "OPEN-1", contracts.SearchKindDepth, quayComment)
+			hidden := w.seedOwnSessionComment(t, betterComment)
+			on := w.limitedWithRowSecurity(t)
+			if before := w.commentSearch(t, on, &path, searchRoutesRestricted, "marlinspike"); !slices.Contains(before.ids, hidden) || before.reachable != len(visible) {
+				t.Fatalf("control: before it is hidden, rita's search holds the comment on her session's file = %t and reaches %d, want true and %d",
+					slices.Contains(before.ids, hidden), before.reachable, len(visible))
+			}
+			storetest.HideFromRequests(t, w.f.Database, "comments",
+				`id = '`+hidden+`'::uuid and strpos(current_query(), `+store.QuoteLiteral(searchkit.SearchBM25LooseForTest)+`) = 0`)
+			requireCommentHits(t, w.commentSearch(t, on, &path, searchRoutesRestricted, "marlinspike"), visible, len(visible))
+		})
+	}
+}
+
+// TestAKeywordPageWhoseOnlyHitIsACommentOnASessionFileCountsOne: rita, limited to OPEN, searches for a word that one
+// comment holds, on a file of her own session, with no project. The page holds it and counts one.
+func TestAKeywordPageWhoseOnlyHitIsACommentOnASessionFileCountsOne(t *testing.T) {
+	t.Parallel()
+	for _, path := range limitedMemberPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			w := newSearchRoutesWorld(t, path.options)
+			own := w.seedOwnSessionComment(t, "The holystone sits in the east shed.")
+			on := w.limitedWithRowSecurity(t)
+			requireCommentHits(t, w.commentSearch(t, on, &path, searchRoutesRestricted, "holystone"), []string{own}, 1)
+		})
 	}
 }

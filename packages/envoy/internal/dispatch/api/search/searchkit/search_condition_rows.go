@@ -198,12 +198,12 @@ func searchConditionRowsListed(kind string, listed int) string {
 		kind, listed/searchConditionDocumentsShare, listed, searchConditionRowsOf(kind))
 }
 
-func searchConditionRowsMatches(kind string, listed int) string {
+func searchConditionRowsMatches(kind string, listed int, without string) string {
 	quoted := store.QuoteLiteral(kind)
 	return fmt.Sprintf(`condition_%s as materialized (
   select s.kind, s.id, s.written_at, s.ctid as item, s.name
     from search_items s
-   where %s and s.ctid = any(array(select c.item from %s)))`, kind, searchConditionRowsListed(quoted, listed), searchConditionRowsOf(quoted))
+   where %s and s.ctid = any(array(select c.item from %s))%s)`, kind, searchConditionRowsListed(quoted, listed), searchConditionRowsOf(quoted), without)
 }
 
 func searchConditionRowsTests(kind, tests string) string {

@@ -2,6 +2,7 @@ package searchkit
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -9,66 +10,76 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const searchCallerCandidatesSQL = `select a.place::int
-  from unnest($1::text[], $2::text[]) with ordinality as a(kind, id, place)
- where case a.kind
-         when 'comment' then exists (select from public.comments seen where seen.id = case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
-         when 'ask' then exists (select from public.asks seen where seen.id = case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
-         else true end`
+const searchCallerCandidatesSQL = `select 'comment', seen.id::text from public.comments seen where seen.id = any($1::uuid[])
+union all
+select 'ask', seen.id::text from public.asks seen where seen.id = any($2::uuid[])`
 
-func readCallerBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (searchBM25Read, error) {
-	read, err := readBM25By(ctx, tx, parameters, deadline, reset)
-	if err != nil {
-		return read, err
-	}
-	return keepCallerCandidates(ctx, tx, read)
+type searchDropped struct {
+	kinds, ids []string
 }
 
-func callerReadsCandidates(ctx context.Context, tx pgx.Tx, read searchBM25Read) (searchBM25Read, int, error) {
-	var places []int
-	var kinds, ids []string
-	for place, kind := range read.kinds {
-		if kind == "comment" || kind == "ask" {
-			places, kinds, ids = append(places, place), append(kinds, kind), append(ids, read.ids[place])
+func (d searchDropped) after(arguments []any) []any {
+	return slices.Concat(arguments, []any{d.kinds, d.ids})
+}
+
+func callerReadsCandidates(ctx context.Context, tx pgx.Tx, read searchBM25Read) (searchBM25Read, searchDropped, error) {
+	asked := map[string][]string{}
+	for place, loose := range read.loose {
+		if loose {
+			asked[read.kinds[place]] = append(asked[read.kinds[place]], read.ids[place])
 		}
 	}
-	if len(places) == 0 {
-		return read, 0, nil
+	if len(asked) == 0 {
+		return read, searchDropped{}, nil
 	}
-	rows, err := tx.Query(ctx, searchCallerCandidatesSQL, kinds, ids)
+	rows, err := tx.Query(ctx, searchCallerCandidatesSQL, asked["comment"], asked["ask"])
 	if err != nil {
-		return read, 0, err
+		return read, searchDropped{}, err
 	}
-	kept, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
-		return read, 0, err
+	kept := map[[2]string]bool{}
+	var kind, id string
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+		kept[[2]string{kind, id}] = true
+		return nil
+	}); err != nil {
+		return read, searchDropped{}, err
 	}
-	if len(kept) == len(places) {
-		return read, 0, nil
-	}
-	dropped := make(map[int]bool, len(places))
-	for _, place := range places {
-		dropped[place] = true
-	}
-	for _, place := range kept {
-		delete(dropped, places[place-1])
-	}
-	left := read
-	left.lists, left.kinds, left.ids, left.written = nil, nil, nil, nil
+	left, gone := read, searchDropped{}
+	left.lists, left.kinds, left.ids, left.written, left.loose = nil, nil, nil, nil, nil
 	for place := range read.ids {
-		if dropped[place] {
+		if read.loose[place] && !kept[[2]string{read.kinds[place], read.ids[place]}] {
+			gone.kinds, gone.ids = append(gone.kinds, read.kinds[place]), append(gone.ids, read.ids[place])
 			continue
 		}
 		left.lists, left.kinds = append(left.lists, read.lists[place]), append(left.kinds, read.kinds[place])
 		left.ids, left.written = append(left.ids, read.ids[place]), append(left.written, read.written[place])
+		left.loose = append(left.loose, read.loose[place])
 	}
-	return left, len(dropped), nil
+	if len(gone.ids) == 0 {
+		return read, searchDropped{}, nil
+	}
+	return left, gone, nil
 }
 
-func keepCallerCandidates(ctx context.Context, tx pgx.Tx, read searchBM25Read) (searchBM25Read, error) {
+func keepCallerCandidates(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, again searchPick, deadline time.Time) (searchBM25Read, error) {
 	if !store.RunsAsRequest(tx) {
 		return read, nil
 	}
-	kept, _, err := callerReadsCandidates(ctx, tx, read)
-	return kept, err
+	var dropped searchDropped
+	for {
+		kept, gone, err := callerReadsCandidates(ctx, tx, read)
+		if err != nil {
+			return searchBM25Read{path: read.path}, err
+		}
+		if len(gone.ids) == 0 {
+			return kept, nil
+		}
+		dropped.kinds, dropped.ids = append(dropped.kinds, gone.kinds...), append(dropped.ids, gone.ids...)
+		if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+			return searchBM25Read{path: read.path}, err
+		}
+		if read, err = again(ctx, tx, dropped); err != nil {
+			return read, err
+		}
+	}
 }

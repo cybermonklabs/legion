@@ -538,7 +538,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
-		read, err = readCallerBM25(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+core.SearchCustomPlans)
+		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+core.SearchCustomPlans)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return searchPage{}, SearchEndedAt(err, bound)

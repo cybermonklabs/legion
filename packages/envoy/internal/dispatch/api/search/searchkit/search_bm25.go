@@ -32,9 +32,9 @@ const (
 const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top, addIssue, count, vectors int
-	rerank                                                                                 bool
-	lists                                                                                  SearchKeywordLists
+	words, must, status, author, since, until, seen, viewer, top, addIssue, count, vectors, without int
+	rerank                                                                                          bool
+	lists                                                                                           SearchKeywordLists
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
@@ -84,7 +84,14 @@ func searchBM25FiltersBy(owner string, p searchBM25Params, vector string) string
 	if vector != "" {
 		filter += "\n     and " + searchBM25Condition(p, vector)
 	}
-	return filter + "\n     and " + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+	return filter + "\n     and " + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen)) + searchBM25Without(p)
+}
+
+func searchBM25Without(p searchBM25Params) string {
+	if p.without == 0 {
+		return ""
+	}
+	return "\n     and (s.kind, s.id) not in (select dropped.kind, dropped.id from unnest(" + searchParam(p.without) + "::text[], " + searchParam(p.without+1) + "::text[]) dropped(kind, id))"
 }
 
 func searchBM25WrittenIn(p searchBM25Params, written string) string {
@@ -177,9 +184,10 @@ func searchBM25DocumentVector() string {
                 from artifacts a where a.id = ` + store.CastableUUID("s.id") + `) n)`
 }
 
-func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (read string, names bool) {
+func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths, without int) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
+	p.without = without
 	viewer := searchParam(p.viewer)
 	rawComment := " and not " + searchBM25StatusComment(viewer)
 	filters, unkinded := searchBM25Filters(projects, kinds, p), searchBM25Filters(projects, 0, p)
@@ -266,12 +274,14 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 	if len(ctes) > 0 {
 		with = "with " + strings.Join(ctes, ",\n     ") + "\n"
 	}
-	return with + `select list, kind, id, written_at
+	return with + `select list, kind, id, written_at, ` + searchBM25Loose + `
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
  ` + searchBM25ReadOrder, titles && len(scans) > 0
 }
 
 const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
+
+const searchBM25Loose = `case when lists.kind in ('comment', 'ask') then exists (select from search_items loose where loose.kind = lists.kind and loose.id = lists.id and coalesce(loose.project_key, '') = '') else false end as loose`
 
 func searchBM25Label(projects searchProjectScope) string {
 	return "(" + projects.of("s.project_key") + ") is true"

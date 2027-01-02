@@ -115,15 +115,15 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
 	if builtin {
 		for projects := range pair.builtinRead {
 			for window := range pair.builtinRead[projects] {
-				pair.builtinRead[projects][window], pair.builtinReadNames = searchBuiltinReadSQL(searchProjectScope(projects), searchWindow(window), k, missing)
+				pair.builtinRead[projects][window], pair.builtinReadNames = searchBuiltinReadSQL(searchProjectScope(projects), searchWindow(window), k, missing, 0)
 			}
 		}
 	} else {
 		read := func(projects searchProjectScope, window searchWindow, path searchBM25Path) (string, bool) {
 			if lists == SearchOneKeywordList {
-				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, SearchWordsAlone, false)
+				return searchKeywordListReadSQL(projects, window, k, missing, path, searchKeywordListProductionDepths, SearchWordsAlone, false, 0)
 			}
-			return searchBM25ReadSQL(projects, window, k, missing, path, searchBM25ProductionDepths)
+			return searchBM25ReadSQL(projects, window, k, missing, path, searchBM25ProductionDepths, 0)
 		}
 		for path := range searchBM25Paths {
 			pair.bm25Read[path], pair.bm25ReadNames[path] = read(searchOneProject, searchSince, path)
@@ -133,7 +133,7 @@ func (pair *searchStatements) build(key searchStatementsAroundKey) {
 		}
 		if lists == SearchOneKeywordList && searchKeywordListCounts(k, missing, searchBM25Wide) {
 			for projects := range pair.keywordListCounted {
-				pair.keywordListCounted[projects], _ = searchKeywordListReadSQL(searchProjectScope(projects), searchSince, k, missing, searchBM25Wide, searchKeywordListCountedDepths, SearchWordsAlone, false)
+				pair.keywordListCounted[projects], _ = searchKeywordListReadSQL(searchProjectScope(projects), searchSince, k, missing, searchBM25Wide, searchKeywordListCountedDepths, SearchWordsAlone, false, 0)
 			}
 		}
 	}
