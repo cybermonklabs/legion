@@ -1,0 +1,111 @@
+import { strict as assert } from "node:assert";
+import { A_LOSS, AFTER_A_KILL_MS, arrives, asks, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
+import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
+import { type Json, Refusal, until } from "./host-records-runtime";
+
+/** Long enough for a stored message to reach the program behind its running turn. */
+const REACHES_MS = 10_000;
+
+/**
+ * Two messages of an agent come during a turn, so the plugin or the program keeps them. Then the person stops the turn, or the program is killed.
+ * Each of the two shows once after that, the agent reads it, and the next message still comes.
+ */
+export async function keepsCards(session: NativeSession, then: "stop" | "kill"): Promise<void> {
+  const { relay } = session;
+  await session.begin();
+  const id = session.id();
+  await arrives(session, marker("handled-before-the-turn"));
+  await asks(session);
+  const stores = await storesOf(session);
+  const words = [marker("kept-first"), marker("kept-second")];
+  const unwatch = relay.watchTurns(id);
+  const recordsBefore = (await session.records(id)).length;
+  const places = async (): Promise<Json> => {
+    const lines = ((await session.heldLines?.(id)) ?? []).join("\n");
+    return { rows: await Promise.all(words.map((each) => rowsWith(session, id, each))), heldByTheProgram: words.map((each) => lines.includes(each)), read: words.map((each) => session.requests(each)) };
+  };
+  let goesOn = (): void => undefined;
+  let found: Json = {};
+  try {
+    const turnFrom = Date.now();
+    goesOn = await session.heldTurn();
+    const { turnId } = (await relay.heldTurn({ id, launchedAt: turnFrom })).frame;
+    const ids: string[] = [];
+    for (const each of words) {
+      const sent = (await relay.publish(id, each)) as unknown as Json | undefined;
+      ids.push(String(sent?.event_id ?? (sent?.envelope as Json | undefined)?.event_id ?? ""));
+      await inTheMailbox(stores, each);
+    }
+    await Bun.sleep(REACHES_MS);
+    const kept = await places();
+    const written = (await session.records(id)).slice(recordsBefore).map((row) => JSON.stringify(row).slice(0, 400));
+    found = { then, ids, kept, written };
+    if ((kept.rows as number[]).some((count) => count > 0) || (kept.read as number[]).some((count) => count > 0)) throw new Refusal(`A message does not wait behind the turn: ${JSON.stringify(kept)}`);
+    if (then === "stop") {
+      found.stopped = await relay.interrupt(id, turnId);
+      goesOn();
+      await Bun.sleep(LATE_COPY_MS);
+    } else {
+      await session.kill();
+      goesOn();
+      found.atTheKill = await places();
+      await session.resume();
+    }
+  } finally {
+    goesOn();
+    unwatch();
+  }
+  found.beforeAnybodyTypes = await places();
+  const late = marker("after-it");
+  await arrives(session, late, AFTER_A_KILL_MS);
+  await asks(session);
+  const readAfterMs = await until("the agent to read both", () => (words.every((each) => session.requests(each) > 0) ? Date.now() : undefined), MAIL_MS, session.log).then(() => true, () => false);
+  await Bun.sleep(LATE_COPY_MS);
+  await session.capture("final-native");
+  const atTheEnd = await places();
+  const said = await told(session);
+  judged(session, "kept-cards.jsonl", "native-kept-card", { ...found, readBoth: readAfterMs, atTheEnd, late: await rowsWith(session, id, late), said, losses: lossesIn(A_LOSS, said) });
+  assert(readAfterMs, "The agent never reads a message that was kept during the turn");
+  assert.deepEqual(atTheEnd.rows, [1, 1], "A message that was kept during the turn does not show once");
+  assert.equal(await rowsWith(session, id, late), 1, "The next message does not show once");
+  if (then === "stop") assert.deepEqual(lossesIn(A_LOSS, said), [], "The agent is told of a loss although nothing was lost");
+}
+
+/** The agent follows a topic and is stopped. Somebody posts on the topic, and the agent starts again. The post shows once, and the topic is still followed. */
+export async function followsWhileStopped(session: NativeSession): Promise<void> {
+  const { relay } = session;
+  await session.begin();
+  const id = session.id();
+  const issue = await relay.ensureIssue("NAT", "A topic of a session that is stopped");
+  await session.prompt(`HOST-RECORDS-FOLLOW:notifications.dispatch.issue.NAT.${issue}.comment.created`);
+  const stores = await storesOf(session);
+  const isListed = async (): Promise<true | undefined> => ((await stores.list())?.includes(issue) ? true : undefined);
+  await until("the list to name the topic", isListed, MAIL_MS, session.log);
+  const posts = [marker("posted-while-it-runs"), marker("posted-while-it-is-stopped"), marker("posted-after-the-start")] as const;
+  await relay.commentIssue(issue, posts[0]);
+  await shows(session, posts[0], MAIL_MS).catch((error: unknown) => {
+    throw new Refusal(`The agent gets no post of the topic while it runs: ${String(error).slice(0, 900)}`);
+  });
+  await asks(session);
+  const stopped = await session.stopInOrder();
+  await relay.commentIssue(issue, posts[1]);
+  await inTheMailbox(stores, posts[1]);
+  await Bun.sleep(REACHES_MS);
+  const before = await rowsWith(session, id, posts[1]);
+  if (before > 0) throw new Refusal("The post shows before the start");
+  await session.resume();
+  await shows(session, posts[1], AFTER_A_KILL_MS);
+  await relay.commentIssue(issue, posts[2]);
+  await shows(session, posts[2], MAIL_MS);
+  await asks(session);
+  await Bun.sleep(LATE_COPY_MS);
+  await session.capture("final-native");
+  const counts = await Promise.all(posts.map((each) => rowsWith(session, id, each)));
+  const said = await told(session);
+  const found = { stopped, counts, read: posts.map((each) => session.requests(each) > 0), isListed: (await isListed()) === true, said, losses: lossesIn(A_LOSS, said) };
+  judged(session, "follows-while-stopped.jsonl", "native-follows-while-stopped", found);
+  assert.deepEqual(counts, [1, 1, 1], "A post does not show once");
+  assert(found.read.every(Boolean), "The agent does not read each post");
+  assert(found.isListed, "The topic is no longer followed after the start");
+  assert.deepEqual(found.losses, [], "The agent is told of a loss although nothing was lost");
+}

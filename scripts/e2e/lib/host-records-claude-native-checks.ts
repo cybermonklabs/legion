@@ -6,6 +6,7 @@ import { PLUGIN_DIR_DATA } from "./host-records-claude-sessions";
 import { claudeProcess } from "./host-records-claude-stop";
 import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
+import { followsWhileStopped, keepsCards } from "./host-records-native-kept";
 import { clearsAfterASecondProgram, diesInTheClear, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, type NativeSession, originOnNative, rowsWith, storesOf } from "./host-records-native-checks";
 import { commandsAroundAClear, commandsOnTheRelay, commandsUnderAnotherId } from "./host-records-native-commands";
@@ -286,6 +287,8 @@ export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Prom
 export const claudeGoesBackInNewPrograms = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for each");
 export const claudeGoesBackInANewProgram = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for the newer one");
 export const claudeClearsAfterASecondProgram = (scenarios: Scenarios, dir: string): Promise<void> => clearsAfterASecondProgram(claudeNative(scenarios, dir));
+export const claudeKeepsCards = (then: "stop" | "kill") => (scenarios: Scenarios, dir: string): Promise<void> => keepsCards(claudeNative(scenarios, dir), then);
+export const claudeFollowsWhileStopped = (scenarios: Scenarios, dir: string): Promise<void> => followsWhileStopped(claudeNative(scenarios, dir));
 export const claudeGoesBackOnceAnswered = (how: WayBack) => (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), how, true);
 
 const SETTLES_MS = 10_000;
