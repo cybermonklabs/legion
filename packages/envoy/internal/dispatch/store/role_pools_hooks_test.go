@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
+	"github.com/sjawhar/envoy/dispatchsettings/roles/rolestest"
 )
 
 func TestTheTestHooksListenerNamesItsConnection(t *testing.T) {

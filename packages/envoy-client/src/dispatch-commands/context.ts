@@ -5,9 +5,8 @@ import type {
   IssueComponentsMode,
   IssuePriority,
   Sleep,
-  WhoamiResponse,
 } from "@legion/contracts";
-import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactUploadV2, MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { urlForText } from "@legion/contracts/log-text";
 import type { ActiveDispatchConfig } from "../dispatch-config";
@@ -146,7 +145,7 @@ export interface CheckedCall {
   readonly pictures: LocalPicture[];
 }
 
-export type WhoamiOriginsFn = () => Promise<Pick<WhoamiResponse, "origins">>;
+export type WhoamiOriginsFn = () => Promise<Pick<MeV2, "origins">>;
 
 export interface DispatchCallCheckInput
   extends Pick<ExecuteDispatchToolInput, "tool" | "args" | "cwd" | "env" | "exec"> {

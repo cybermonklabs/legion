@@ -67,6 +67,7 @@ def publish_order_selection():
             "$${TEST_SRCDIR}/_main/$(rootpath :publish_order_ci_graph)",
             "$${TEST_SRCDIR}/_main/$(rootpath :publish_order_ci_targets)",
         ] + [name + "=$${TEST_SRCDIR}/_main/$(rootpath :" + query + ")" for name, query in queries],
+        command_case = True,
         data = [
             "check-publish-order-selection.py",
             "publish-order-ci-targets.txt",
