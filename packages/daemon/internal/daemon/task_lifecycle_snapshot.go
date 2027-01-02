@@ -40,20 +40,7 @@ func workflowReadmissionForIssue(snapshot dispatch.WorkflowSnapshot, local *reco
 
 func withoutWorkflowReadmission(snapshot dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot {
 	lifecycle := *snapshot.Lifecycle
-	if snapshot.ReadReadmission == nil {
-		snapshot.ReadReadmission = lifecycle.Readmission
-	}
 	lifecycle.Readmission = nil
-	snapshot.Lifecycle = &lifecycle
-	return snapshot
-}
-
-func workflowAsRead(snapshot dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot {
-	if snapshot.ReadReadmission == nil || snapshot.Lifecycle == nil || snapshot.Lifecycle.Readmission != nil {
-		return snapshot
-	}
-	lifecycle := *snapshot.Lifecycle
-	lifecycle.Readmission = snapshot.ReadReadmission
 	snapshot.Lifecycle = &lifecycle
 	return snapshot
 }
