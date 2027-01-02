@@ -20,7 +20,10 @@ go_library(
 
 go_test(
     name = "dispatchcli_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "main_test.go",
+        "migration_test.go",
+    ],
     embed = [":dispatchcli"],
     deps = [
         "//packages/envoy/clikit",
