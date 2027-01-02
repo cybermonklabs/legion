@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 |`ap2m`|`4ef2423d4a99`|`20270102T072920Z-4ef2423d4a99-05fb`|153 unit tests, types, lint, checks|152 pass; the red type check is repaired in `409d0eb5`|
 |`ap2n`|`4ef2423d4a99`|`20270102T073100Z-4ef2423d4a99-7a2d`|20 browser parts|20 pass|
-|`ap2q`|`92f60707e9b0`|started at 07:49 UTC|21: what replays the recordings, lint, and the browser parts that count reads|none when this note was written|
-|`ap2s`|`409d0eb55b39`|started at 08:07 UTC|4: the type check of the tests, the composer's tests, lint, format|none when this note was written|
+|`ap2q`|`92f60707e9b0`|`20270102T080824Z-92f60707e9b0-c2e7`|21: what replays the recordings, lint, and the browser parts that count reads|none when this note was written|
+|`ap2s`|`409d0eb55b39`|started again at 08:31 UTC; the first start was stopped in its setup, before any test ran|4: the type check of the tests, the composer's tests, lint, format|none when this note was written|
 
 `409d0eb5` differs from `4ef2423d` only in the five recordings and in one line of `MentionComposer.test.tsx`.
