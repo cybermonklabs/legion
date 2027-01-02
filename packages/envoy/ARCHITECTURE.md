@@ -6054,6 +6054,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A trade reads the counts of the people and the projects that it asks Dispatch about.
   The transaction that stores its token compares those of the token's person, of the person it is held for and of its projects.
   Where one has gone up, it stores nothing and has the caller ask again.
+  A trade that cannot read its counts could store nothing either, so it asks Dispatch nothing more, begins no transaction and is answered 503 (`accesscount.Seen.Unread`).
   It does not compare the person of the entry of the machine that a sign-in acts through: what that entry admits ends after five minutes in any case.
   It compares no two times: they would come from the clocks of two machines, and an answer can be on its way for any time that its caller waits.
   A loss takes a lock for each of its names alone, and the trades of a name share it, so a loss finds each token that was stored before it, and a trade that comes after it finds the count.
@@ -6129,6 +6130,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No other route uses that connection, so nothing stands in front of an end.
   No transaction spans both and no queue brings a missing half: the call answers 503 and says what is not confirmed, and the operator sends it again.
   Where the broker cuts no connection, nobody reads the login's half, so the call stores the broker's alone and answers 409.
+
+- Some work of the broker has connections beside its pool (`Store.besidePool`), since token requests can hold each connection of the pool.
+  The serving clock's beat, the look for ended rights and a loss of access have one each.
+  A loss waits on its own connection for the trades that share its locks, so nothing else may wait for that one.
+  The short reads have two (`oauthstore.WithShortReads`): what a sign-in at the hub reads of its token and its person, whether the caller of `POST /v1/access-losses` has ended, and the ping of `GET /healthz`.
+  Nothing may wait long for a lock on these two, since every sign-in at the hub needs one of them.
+  So a write that a sign-in waits for gives a lock 200 milliseconds (`shortLockWait`), and a write that goes on after the answer uses the pool.
+  The signing keys are always read over them, whoever asks first, since each sign-in waits for that read once the keys in memory are a minute old.
+  A revocation that somebody sends stays in the pool: it answers only once it is stored, so its caller sees a failure.
 
 - The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
   The end is stored first, and waits for no lock that a request can hold: the ended one can keep its own row busy, and a renewal that waits for that row has the lock of the end already.
@@ -6216,7 +6226,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The triggers on a deletion run as its transaction commits, and each first takes the one advisory lock they share.
   It is the last lock a deleting transaction waits for, so two that delete tokens of the same sessions in opposite order cannot deadlock.
   A migration that deletes tokens runs `set constraints all immediate` after it: PostgreSQL refuses to alter a table with a trigger pending, and the broker applies its pending migrations in one transaction.
-  The broker changes a token's stored request only to write its mail path and programs; that keeps the token's facts at once, not at the commit, and takes the lock then.
+  A change of a token's stored request keeps the facts that it replaces at once, not at the commit, and takes the lock then.
+  One that changes none of the facts keeps nothing and takes no lock, since the row still says them.
+  The broker makes only such changes: it writes the mail path and the programs of a token that it has just stored.
 
 - `sessions_before_token_facts` holds the sessions the broker knew when it began to keep facts, since a token of theirs can be gone without one.
   Its sources are the tables that had a column for a session's name when the migration ran, and the three token tables, whose stored request holds one.

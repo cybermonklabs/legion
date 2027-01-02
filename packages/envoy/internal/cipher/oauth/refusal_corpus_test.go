@@ -50,6 +50,7 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees every public project; try again.", nil, "member_word.go"},
 	{oauth2.ErrInvalidRequest, "Send %s=true exactly once to ask for the word member of the token's rights.", []any{oauthwire.FormMember}, "member_word.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Access to a project was lost while this request was decided; try again.", nil, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "How often access was lost could not be read; try again.", nil, "provider.go"},
 	{oauth2.ErrInvalidRequest, "The sign-in names no project, and its person %s is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as '%s'.", []any{corpusPerson, oauthwire.FormProjects}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "Claim 'iss' from token names no issuer this broker's exchange takes.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.", nil, "exchange.go"},

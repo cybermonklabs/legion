@@ -112,7 +112,6 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 		loginKeyPrefix:    edgeLoginKeyPrefix,
 		loginKeyByAddress: true,
 		verificationURI:   edge.VerificationURL,
-		pingLogsItself:    true,
 		clock:             deps.timers(),
 	}
 	for _, route := range routes() {
