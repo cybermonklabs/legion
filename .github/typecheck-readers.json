@@ -79,6 +79,7 @@
   "packages/pi-legion/scripts/skill-scenarios/run-names": ["//packages/pi-legion:typecheck"],
   "packages/pi-shared": [
     "//packages/claude-envoy:typecheck",
+    "//packages/envoy-client:typecheck",
     "//packages/pi-envoy:typecheck",
     "//packages/pi-legion:typecheck",
     "//plugins/pi-dispatch:typecheck",

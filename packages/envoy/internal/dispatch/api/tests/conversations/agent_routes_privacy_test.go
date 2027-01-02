@@ -140,15 +140,10 @@ func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, lo
 func (f *agentRoutesFixture) deliver(t *testing.T, sight *routedrives.SightFixture, agent, message, reply string) {
 	t.Helper()
 	apitest.SeedExec(t, sight.Rig.Database, "a taken attempt of a message", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', $2, 'sent')`, message, agent)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:' || $2, 2, 'btw', $2, 'sent')`, message, agent)
 	apitest.SeedExec(t, sight.Rig.Database, "the agent's reply", `
-		with reply as (
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text, target, id from messages where id = $1 returning *
-		)
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key, parties)
-		select 'message', reply.id::text, 'message', 'project', 'live', reply.created_at, reply.author, 0, asked.project_key, asked.parties
-		from reply join graph_nodes asked on asked.kind = 'message' and asked.id = reply.in_reply_to::text`, message, agent, reply)
+		insert into comments (issue_key, direct_session_id, reply_to, answers, author, body)
+		select issue_key, direct_session_id, id, id, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text from comments where id = $1`, message, agent, reply)
 }
 
 func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *routedrives.SightFixture, agent, issue, words string) {
@@ -455,7 +450,7 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			}
 			testserver.AwaitIntentsSettled(t, f.Rig.Database, toPrivate.ID, toUnknown.ID)
 			var settled string
-			if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1`, toPrivate.ID).Scan(&settled); err != nil {
+			if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select coalesce(error, '') from comment_deliveries where comment_id = $1 and attempt = 1`, toPrivate.ID).Scan(&settled); err != nil {
 				t.Fatalf("read the settled attempt: %v", err)
 			}
 			if !strings.Contains(settled, attempt) {
@@ -603,8 +598,8 @@ func TestARefusedMentionOfAPrivateProjectsAgentDoesNotTellItsTitle(t *testing.T)
 	} {
 		t.Run(reason.name, func(t *testing.T) {
 			if reason.stored != "" {
-				apitest.SeedExec(t, f.Rig.Database, "store the mention's reason", `update comment_deliveries set error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, reason.stored)
-				apitest.SeedExec(t, f.Rig.Database, "store the message's reason", `update message_deliveries set error = $2 where message_id = $1`, message, reason.stored)
+				apitest.SeedChange(t, f.Rig.Database, "store the mention's reason", `update comment_deliveries set error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, reason.stored)
+				apitest.SeedChange(t, f.Rig.Database, "store the message's reason", `update comment_deliveries set error = $2 where comment_id = $1`, message, reason.stored)
 			}
 			for _, path := range []string{
 				"/api/v1" + on + "/comments", "/api/v2" + on + "/comments", "/api/v2/comments/" + comment.ID,

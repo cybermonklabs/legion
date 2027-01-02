@@ -23,12 +23,6 @@ ALONE = [
     "TestTheRowsOfAnEventWithManyRecipientsDoNotHoldUpItsBatch",
 ]
 
-# The one test of outbox_test that reads source files outside this package:
-# TestNoDispatchServerPathWritesExpectsReplyFalse (expects_reply_never_false_test.go) reads the API
-# modules of packages/contracts/src. outbox_test skips it, and outbox_expects_reply_test runs it
-# with those files, so an edit there runs this test again, not outbox_test.
-EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
-
 # keep
 PUBLISH_ORDER_MODEL = ["TestTheOutboxKeepsTheModelsPublishOrder"]
 
@@ -215,6 +209,7 @@ ROLE_ONCE = {
 # keep
 ROLE_ORDERS = {
     "outbox_role_orders_messages_test": "TestNoOrderLosesOrRepeatsARolesMessage",
+    "outbox_role_orders_carried_messages_test": "TestNoOrderLosesOrRepeatsARolesCarriedMessage",
     "outbox_role_orders_beside_follower_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
     "outbox_role_orders_beside_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
     "outbox_role_orders_beside_route_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
@@ -438,11 +433,7 @@ go_test(
         "recipients_forms_test.go",
         "record_batch_lock_order_test.go",
         "refused_test.go",
-        "release1_copies_test.go",
-        "release1_drivers_test.go",
-        "release1_race_test.go",
-        "release1_seed_test.go",
-        "release1_senders_test.go",
+        "release_one_sender_test.go",
         "replaced_sessions_test.go",
         "role_address_bound_test.go",
         "role_ends_owner_lock_hooks_test.go",
@@ -450,6 +441,7 @@ go_test(
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
         "role_expiry_hold_test.go",
+        "role_expiry_kept_end_test.go",
         "role_expiry_terminal_test.go",
         "role_expiry_test.go",
         "role_forward_late_test.go",
@@ -500,7 +492,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
+        anchored(ALONE + DELIVERY_COST + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -521,7 +513,7 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
     # The two shards can run in different CI legs. Time-sensitive cases still run serially in
-    # outbox_alone_test, and outbox_expects_reply_test reuses the shards' compiled binary.
+    # outbox_alone_test.
     shards = 2,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
@@ -601,7 +593,6 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -675,23 +666,6 @@ go_test_part(
     )
     for name, tests in SMALL_PARTS.items()
 ]
-
-# The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only
-# this test reads: the API modules of packages/contracts/src. The test opens no database, so the
-# part starts no Postgres.
-# keep
-go_test_part(
-    name = "outbox_expects_reply_test",
-    of = "outbox_test",
-    args = [
-        "-test.run",
-        anchored(EXPECTS_REPLY),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_expects_reply_test.tsv",
-    data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
-    services = [],
-    shared = True,
-)
 
 # keep
 go_tagged_test(

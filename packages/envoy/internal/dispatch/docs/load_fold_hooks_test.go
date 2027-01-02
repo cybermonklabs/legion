@@ -26,6 +26,18 @@ import (
 
 func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) {
 	t.Parallel()
+	requireLoadsReadOneState(t, 0)
+}
+
+func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamedPartTwo(t *testing.T) {
+	t.Parallel()
+	requireLoadsReadOneState(t, 1)
+}
+
+// requireLoadsReadOneState stores and loads every second history from first on. Two tests share the histories,
+// so that each stays under the limit of 60 seconds for one test on a busy runner.
+func requireLoadsReadOneState(t *testing.T, first int) {
+	t.Helper()
 	fixtures := readHistoryFixtures(t)
 	parked, lost, gone := parkedHistory(t)
 	unfoldable, _ := unfoldableHistory()
@@ -54,15 +66,16 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 	// The modes differ only in how a load folds the stored rows, and a load reads them in a read-only
 	// transaction. So each fixture's history is stored once, and both modes read the same rows.
 	storing := NewPgVersioned(database)
-	histories := make([]foldedFixture, len(fixtures))
-	for index, fixture := range fixtures {
+	var histories []foldedFixture
+	for index := first; index < len(fixtures); index += 2 {
+		fixture := fixtures[index]
 		history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
 		handed := cloneHistory(history)
 		artifactID := stored(t, storing, handed)
 		if changed := changedUpdate(handed, history); changed >= 0 {
 			t.Fatalf("%s: storing the history changed update %d of the %d handed in", fixture.Name, changed, len(history))
 		}
-		histories[index] = foldedFixture{name: fixture.Name, artifactID: artifactID, rows: len(history), want: readMerged(t, history)}
+		histories = append(histories, foldedFixture{name: fixture.Name, artifactID: artifactID, rows: len(history), want: readMerged(t, history)})
 	}
 	for _, mode := range []struct {
 		name  string

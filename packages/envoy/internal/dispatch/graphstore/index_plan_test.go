@@ -1305,6 +1305,11 @@ var laterGraphTuplesIndexes = []requiredGraphIndex{
 		predicate: "to_kind <> 'value' and from_kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')",
 	},
 	{
+		name: "graph_tuples_moved_links_in", table: "graph_tuples",
+		keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc",
+		predicate: "to_kind <> 'value' and from_kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')",
+	},
+	{
 		name: repeatIndex, table: "graph_tuples", unique: true,
 		keys: "source_event, " + repeatDigest(""), predicate: "source_event <> 0",
 	},

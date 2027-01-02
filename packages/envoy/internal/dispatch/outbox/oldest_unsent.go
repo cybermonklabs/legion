@@ -7,14 +7,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // OldestUnsentMetric is the gauge of the age, in whole seconds, of the oldest thing the outbox
 // still owes: a committed event it has not published, a pending delivery intent, or a role's
 // expired copy it has yet to keep again. The last two can outlast their event, so each counts from
-// its own row. An intent that a later release sends is not owed here (model.LaterReleaseIntentSQL).
+// its own row.
 // Each process that runs the outbox with NATS serves it, whether or not it holds the publisher hold:
 // while NATS is down no process holds it.
 const OldestUnsentMetric = "envoy_dispatch_outbox_oldest_unsent_seconds"
@@ -24,11 +23,10 @@ const (
 	oldestUnsentStale     = 30 * time.Second
 )
 
-var readOldestUnsentSQL = `
+const readOldestUnsentSQL = `
 	select least(
 		(select created_at from event_delivery_outstanding order by created_at, id limit 1),
-		(select min(d.created_at) from delivery_intents d where d.state = 'pending'
-		   and not ` + model.LaterReleaseIntentSQL("d") + `),
+		(select min(created_at) from delivery_intents where state = 'pending'),
 		(select min(received_at) from outbox_role_copy_expiries where settled_at is null))
 `
 
