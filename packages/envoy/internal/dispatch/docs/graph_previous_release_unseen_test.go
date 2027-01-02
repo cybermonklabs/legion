@@ -27,8 +27,8 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 	}
 	storeSeededRows(t, database, service)
 
-	if tick := awaitedBlockIndexTick(t, service); tick.AnotherBuild || tick.Events != 0 {
-		t.Fatalf("the tick with this build serving alone read %d event(s) and found another build %t, want neither", tick.Events, tick.AnotherBuild)
+	if tick := awaitedBlockIndexTick(t, service); tick.Events != 0 {
+		t.Fatalf("the tick with this build serving alone read %d event(s), want none", tick.Events)
 	}
 
 	registerProcess(t, database, "")
@@ -44,8 +44,8 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 	previousLeaves()
 
 	tick := awaitedBlockIndexTick(t, service)
-	t.Logf("the first tick after the previous release left read %d event(s), marked %d document(s), indexed %d, another build %t",
-		tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild)
+	t.Logf("the first tick after the previous release left read %d event(s), marked %d document(s), indexed %d",
+		tick.Events, tick.Marked, tick.Documents)
 	drainBlockIndex(t, service, "after the previous release left")
 
 	for _, written := range []string{document, created, spec} {

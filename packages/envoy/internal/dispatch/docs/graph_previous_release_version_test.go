@@ -54,9 +54,9 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	}
 
 	tick := awaitedBlockIndexTick(t, service)
-	if tick.AnotherBuild || tick.Events != 0 || tick.Marked != 0 {
-		t.Errorf("the tick with this build serving alone read %d event(s), marked %d document(s) and found another build %t, want none of them",
-			tick.Events, tick.Marked, tick.AnotherBuild)
+	if tick.Events != 0 || tick.Marked != 0 {
+		t.Errorf("the tick with this build serving alone read %d event(s) and marked %d document(s), want neither",
+			tick.Events, tick.Marked)
 	}
 	cursor := blockIndexEventCursor(t, database, "")
 
@@ -83,9 +83,9 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	newest := max(rolledEvent, createdEvent, issueEvent)
 	pending := countEventsAfter(t, database, cursor)
 	tick = awaitedBlockIndexTick(t, service)
-	if !tick.AnotherBuild || pending == 0 || tick.Events != pending || tick.Marked != 3 || tick.Documents != 3 {
-		t.Errorf("the tick with another build serving read %d event(s), marked %d document(s), indexed %d and found another build %t; want the %d event(s) after the cursor read, the three documents marked and indexed, and another build found",
-			tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild, pending)
+	if pending == 0 || tick.Events != pending || tick.Marked != 3 || tick.Documents != 3 {
+		t.Errorf("the tick with another build serving read %d event(s), marked %d document(s) and indexed %d; want the %d event(s) after the cursor read and the three documents marked and indexed",
+			tick.Events, tick.Marked, tick.Documents, pending)
 	}
 	if cursor = blockIndexEventCursor(t, database, ""); cursor < newest {
 		t.Errorf("the cursor stands at %d after the tick, want it at or past the newest of the previous release's events, %d",
@@ -103,9 +103,9 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 
 	pending = countEventsAfter(t, database, cursor)
 	tick = awaitedBlockIndexTick(t, service)
-	if tick.AnotherBuild || pending == 0 || tick.Events != pending || tick.Marked != 1 || tick.Documents != 1 {
-		t.Errorf("the first tick with this build serving alone read %d event(s), marked %d document(s), indexed %d and found another build %t; want the %d event(s) after the cursor read, the one document marked and indexed, and no other build",
-			tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild, pending)
+	if pending == 0 || tick.Events != pending || tick.Marked != 1 || tick.Documents != 1 {
+		t.Errorf("the first tick with this build serving alone read %d event(s), marked %d document(s) and indexed %d; want the %d event(s) after the cursor read and the one document marked and indexed",
+			tick.Events, tick.Marked, tick.Documents, pending)
 	}
 	if cursor = blockIndexEventCursor(t, database, ""); cursor < lateEvent {
 		t.Errorf("the cursor stands at %d after the tick, want it at or past the version's event %d", cursor, lateEvent)
@@ -114,16 +114,16 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	requireCensusReadsZero(t, database, "after this build's first tick serving alone")
 
 	tick = awaitedBlockIndexTick(t, service)
-	if tick.AnotherBuild || tick.Events != 0 || tick.Marked != 0 {
-		t.Errorf("the second tick with this build serving alone read %d event(s), marked %d document(s) and found another build %t, want none of them",
-			tick.Events, tick.Marked, tick.AnotherBuild)
+	if tick.Events != 0 || tick.Marked != 0 {
+		t.Errorf("the second tick with this build serving alone read %d event(s) and marked %d document(s), want neither",
+			tick.Events, tick.Marked)
 	}
 
 	appended := appendIssueEvent(t, database)
 	tick = awaitedBlockIndexTick(t, service)
-	if tick.AnotherBuild || tick.Events != 1 || tick.Marked != 0 {
-		t.Errorf("the tick after an event naming no document read %d event(s), marked %d document(s) and found another build %t, want that one event read and nothing marked",
-			tick.Events, tick.Marked, tick.AnotherBuild)
+	if tick.Events != 1 || tick.Marked != 0 {
+		t.Errorf("the tick after an event naming no document read %d event(s) and marked %d document(s), want that one event read and nothing marked",
+			tick.Events, tick.Marked)
 	}
 	if cursor = blockIndexEventCursor(t, database, ""); cursor < appended {
 		t.Errorf("the cursor stands at %d after the tick, want it moved past event %d", cursor, appended)
@@ -135,14 +135,12 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 // stops that release before it starts this build again - reaches the store, and the census
 // reaches zero.
 //
-// Neither end of such a deploy has two builds serving at once, so no tick of this build ever
-// finds another build serving: its last tick before the rollback found it alone, and so does the
-// first tick after it starts again. Were finding another build a reason to read the event log,
-// that first tick would read nothing and move the cursor to the horizon over the version the
-// previous release wrote, whose rows name no node, and nothing would reach them. Every tick reads
-// the events after its build's cursor instead (readEventsAfterCursor), so the first tick of the
-// new process reads from where its build's cursor stood through the newest event, and the process
-// here is a new Service of the same commit, as the same build returns.
+// No tick of this build runs while that release serves. Were the first tick after this build starts
+// again to move the cursor to the horizon, it would pass over the version the previous release
+// wrote, whose rows name no node, and nothing would reach them. Every tick reads the events after
+// its build's cursor instead (readEventsAfterCursor), so the first tick of the new process reads
+// from where its build's cursor stood through the newest event, and the process here is a new
+// Service of the same commit, as the same build returns.
 func TestAVersionThePreviousReleaseWritesWhileThisBuildIsStoppedReachesTheStore(t *testing.T) {
 	t.Parallel()
 	requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t, "")
@@ -188,9 +186,9 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 
 	thisStops := registerProcess(t, database, "")
 	tick := awaitedBlockIndexTick(t, stopped)
-	if tick.AnotherBuild || tick.Events != 0 || tick.Marked != 0 {
-		t.Errorf("the last tick before the rollback read %d event(s), marked %d document(s) and found another build %t, want none of them",
-			tick.Events, tick.Marked, tick.AnotherBuild)
+	if tick.Events != 0 || tick.Marked != 0 {
+		t.Errorf("the last tick before the rollback read %d event(s) and marked %d document(s), want neither",
+			tick.Events, tick.Marked)
 	}
 	left := blockIndexEventCursor(t, database, "")
 	thisStops()
@@ -214,9 +212,9 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	start := left
 	pending := countEventsAfter(t, database, start)
 	tick = awaitedBlockIndexTick(t, process)
-	if tick.AnotherBuild || pending == 0 || tick.Events != pending || tick.Marked != 1 || tick.Documents != 1 {
-		t.Errorf("the new process's first tick read %d event(s), marked %d document(s), indexed %d and found another build %t; want the %d event(s) after event %d read (the stopped build's cursor %d), the one document marked and indexed, and no other build",
-			tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild, pending, start, left)
+	if pending == 0 || tick.Events != pending || tick.Marked != 1 || tick.Documents != 1 {
+		t.Errorf("the new process's first tick read %d event(s), marked %d document(s) and indexed %d; want the %d event(s) after event %d read (the stopped build's cursor %d) and the one document marked and indexed",
+			tick.Events, tick.Marked, tick.Documents, pending, start, left)
 	}
 	if cursor := blockIndexEventCursor(t, database, started); cursor < event {
 		t.Errorf("the cursor of build %q stands at %d after its first tick, want it at or past the version's event %d",
@@ -227,9 +225,9 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 
 	appended := appendIssueEvent(t, database)
 	tick = awaitedBlockIndexTick(t, process)
-	if tick.AnotherBuild || tick.Events != 1 || tick.Marked != 0 {
-		t.Errorf("the new process's second tick read %d event(s), marked %d document(s) and found another build %t, want the one event written since read and nothing marked",
-			tick.Events, tick.Marked, tick.AnotherBuild)
+	if tick.Events != 1 || tick.Marked != 0 {
+		t.Errorf("the new process's second tick read %d event(s) and marked %d document(s), want the one event written since read and nothing marked",
+			tick.Events, tick.Marked)
 	}
 	if cursor := blockIndexEventCursor(t, database, started); cursor < appended {
 		t.Errorf("the cursor of build %q stands at %d after the second tick, want it moved past event %d",
@@ -454,8 +452,8 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	previousLeaves()
 
 	tick := awaitedBlockIndexTick(t, service)
-	t.Logf("the first tick after the previous release left read %d event(s), marked %d document(s), indexed %d, another build %t",
-		tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild)
+	t.Logf("the first tick after the previous release left read %d event(s), marked %d document(s), indexed %d",
+		tick.Events, tick.Marked, tick.Documents)
 	if tick.Marked != 1 {
 		t.Errorf("the first tick after the previous release left marked %d document(s), want the one whose version only drops a block", tick.Marked)
 	}

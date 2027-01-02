@@ -92,7 +92,6 @@ type BlockIndexTick struct {
 	Events               int
 	Marked               int
 	Comments             int
-	AnotherBuild         bool
 	OwedDocuments        int
 	OwedTexts            int
 	OwedItems            int
@@ -168,15 +167,14 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	tick.Full = tick.Full || repairFull
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
-		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
+		tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
 		!tick.OldestOwedDocumentAt.Equal(logged.OldestOwedDocumentAt) {
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
-			"comments", tick.Comments,
-			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
+			"comments", tick.Comments, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
 			"oldest_owed_at", refs.OwedTimeText(tick.OldestOwedDocumentAt),

@@ -2,8 +2,8 @@ package graphstore
 
 import (
 	"context"
-	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -228,8 +228,8 @@ func TestANodeCannotMoveProject(t *testing.T) {
 		}
 		err = Write(ctx, tx, []Node{write}, nil)
 		_ = tx.Rollback(ctx)
-		if !errors.Is(err, ErrProjectMoved) {
-			t.Errorf("a write moving %s answered %v, want ErrProjectMoved", name, err)
+		if err == nil || !strings.Contains(err.Error(), "a node's project never moves") {
+			t.Errorf("a write moving %s answered %v, want it refused, since a node's project never moves", name, err)
 		}
 	}
 	requireProjectRow(t, ctx, database, node.Type.Kind(), node.ID, "CORE", nil)

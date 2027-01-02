@@ -294,8 +294,6 @@ const (
 
 var baseAttributes = [...]string{AttributeVisibility, AttributeState, AttributeProject, AttributeParties}
 
-var ErrProjectMoved = errors.New("a node's project never moves")
-
 func IsBaseAttribute(kind string) bool { return slices.Contains(baseAttributes[:], kind) }
 
 const (
@@ -429,8 +427,8 @@ func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tu
 			case err != nil:
 				return err
 			}
-			return fmt.Errorf("write graph node %s/%s in project %s, which the store holds in %s: %w",
-				kind, id, named, held, ErrProjectMoved)
+			return fmt.Errorf("write graph node %s/%s in project %s, which the store holds in %s: a node's project never moves",
+				kind, id, named, held)
 		})
 	}
 	move := nodeMove

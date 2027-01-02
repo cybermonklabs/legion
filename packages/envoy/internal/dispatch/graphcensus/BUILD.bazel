@@ -55,7 +55,6 @@ go_test(
         "census_tuples_test.go",
         "census_visibility_state_test.go",
         "delegation_test.go",
-        "export_test.go",
         "issue_resolved_test.go",
         "misnamed_absent_test.go",
         "owed_copies_test.go",
