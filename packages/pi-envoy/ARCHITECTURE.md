@@ -573,6 +573,7 @@ claude-envoy is the same design for Claude Code.
   On the native path envoy-client's mail host holds the messages (`turnAdmission`, "Session mail host" in its `ARCHITECTURE.md`), and Envoy keeps each of them open.
   A session that moves between the paths meanwhile leaves its held messages to the other path, which holds them too.
   Every other Envoy turn start (a card wake, an ask self-check or reminder, a failure notice, a subagent revival, a hand-back of a card that starts a turn) waits in the gate until `open`, and counts as busy meanwhile.
+  A card wake that waited is left out where the person has left its conversation or emptied it with `/clear` in the meantime.
   Only the top-level session serves the socket; each subagent session's instance reports its own host work to it over one `BroadcastChannel` (`src/actor-work.ts`), and a subagent that does not answer makes the answer an error, never idle.
 
 ## Build and deploy
