@@ -454,7 +454,7 @@ insert into public.key_fills (table_name, started_at, done_at) values ('check_in
 const (
 	userAgentsMigration        = "20270102043727_user_agents"
 	userAgentsRowSecurityStart = "-- Each row belongs to the person who made the marks.\n"
-	userAgentsRowSecurityEnd   = "\n-- The triggers that carry each mark to the older tables and back.\n"
+	userAgentsRowSecurityEnd   = "\n-- A person has two rows where an older build wrote their login in two spellings. The later time wins.\n"
 )
 
 func userAgentsRowSecuritySQL() (string, error) { return newTableRowSecuritySQL("user_agents") }
