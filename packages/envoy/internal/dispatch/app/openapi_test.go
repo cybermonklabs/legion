@@ -4,19 +4,24 @@ package app_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -243,4 +248,51 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 			t.Errorf("%s is not the bytes package api renders", file.Path)
 		}
 	}
+}
+
+type scratchDraft struct {
+	Words string `json:"words"`
+}
+
+// TestTheDocumentStatesAnAnswerOfJSONOrEvents, of which the operation says nothing: the JSON with its schema,
+// and the event stream beside it with none.
+func TestTheDocumentStatesAnAnswerOfJSONOrEvents(t *testing.T) {
+	t.Parallel()
+	set := routing.NewSet("drafts", routing.Policy{Resource: "scratch-drafts"})
+	binding := routing.Bind(routing.Declare(set, routing.Operation[struct{}, routing.JSONOrEvents[scratchDraft]]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch/draft", Description: "Read a draft."},
+		Policy: routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindSingleton,
+			Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}, Versions: routing.OnlyV2,
+		},
+	}), func(context.Context, *struct{}) (*routing.JSONOrEvents[scratchDraft], error) {
+		return routing.AsJSON(scratchDraft{}), nil
+	}, routing.Hooks{})
+	files, err := app.BuildSets(append(app.Modules(), apptest.Serving("drafts", binding)), append(humadoc.Sets(), set), everyRouteDeps).RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		read, stated := readDocument(t, file.Bytes).Paths["/api/v2/scratch/draft"]["get"]
+		if !stated {
+			continue
+		}
+		var operation statedOperation
+		if err := json.Unmarshal(read, &operation); err != nil {
+			t.Fatal(err)
+		}
+		var success struct {
+			Description string                    `json:"description"`
+			Content     map[string]map[string]any `json:"content"`
+		}
+		if err := json.Unmarshal(operation.Responses["200"], &success); err != nil {
+			t.Fatal(err)
+		}
+		events, streams := success.Content[routing.EventStreamType]
+		if len(success.Content) != 2 || success.Content["application/json"]["schema"] == nil || !streams || len(events) != 0 || !strings.Contains(success.Description, routing.EventStreamType) {
+			t.Errorf("%s states %+v, want the JSON with its schema and the event stream with none", file.Path, success)
+		}
+		return
+	}
+	t.Error("no document states the operation")
 }
