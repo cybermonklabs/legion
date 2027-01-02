@@ -1450,7 +1450,15 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 						slog.String("role", role), slog.Uint64("sequence", retry.Through))
 					continue
 				}
-				err = nil
+				if err := lane.end(ctx, retry.Through); err != nil {
+					result.end, err = roleKeepWriteFailed(err)
+					return result, err
+				}
+				result.ended++
+				scanned++
+				cfg.logger.Error("listener retired an owed role copy the stream no longer holds",
+					slog.String("role", role), slog.Uint64("sequence", retry.Through))
+				continue
 			} else if err == nil && stored.Subject != keptLane.subject() {
 				cfg.logger.Error("listener owed sequence now names another subject",
 					slog.String("role", role), slog.Uint64("sequence", retry.Through), slog.String("subject", stored.Subject))
