@@ -37,7 +37,7 @@ func TestAnImportedStartWhoseWorkerTheBootExhaustedTellsTheArchitect(t *testing.
 	if _, err := st.PutClaim(ctx, exhausted); err != nil {
 		t.Fatal(err)
 	}
-	w := &workflowRuntime{bootStore: st, pool: st.Pool(), records: record.NewStore(), dispatch: &taskConfirmationTestClient{team: take.TeamRun},
+	w := &workflowRuntime{bootStore: st, pool: st.Pool(), records: record.NewStore(), dispatch: &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
 		dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger()}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
