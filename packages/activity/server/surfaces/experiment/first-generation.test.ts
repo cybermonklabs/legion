@@ -665,7 +665,7 @@ test("the v2 item withholds saved tool slices and derived cost after a privacy f
       const page = await read();
       expect(page.total).toMatchObject({ tools: [], tools_unknown: unverified });
       expect(page.cost).toMatchObject({ usd: null, usd_unknown: unverified });
-      expect(page.per_proof.usd).toBeNull();
+      expect([page.per_proof.points.usd, page.per_proof.functions.usd]).toEqual([null, null]);
       expect(
         page.roles.flatMap(({ tools, top }) => [...tools, ...top.flatMap((row) => row.tools)])
       ).toEqual([]);

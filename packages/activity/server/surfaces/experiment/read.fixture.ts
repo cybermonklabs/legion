@@ -10,7 +10,7 @@ import type { StoreReader } from "../../sources/store";
 import { type Experiment, experimentSchema } from "./contract";
 import { migrations } from "./index";
 import { mergeFactsSurface } from "./merges";
-import { merge, modified } from "./merges.fixture";
+import { merge } from "./merges.fixture";
 import { experimentMessageRefresh, messageHoursSql } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment } from "./read";
 import { withExperimentSelection } from "./window";
@@ -23,7 +23,7 @@ const configured: ExperimentConfiguration = { project: fixtureProject };
 export const day = { from: at("2026-12-26T00:00:00Z"), to: at("2026-12-27T00:00:00Z") };
 
 /**
- * The record's six metrics, from the shared cases' expected record, not from this package's
+ * The record's eleven metrics, from the shared cases' expected record, not from this package's
  * code. The parse refuses a name the answer would refuse.
  */
 export const caseMetrics = experimentSchema.shape.record.shape.metrics.parse(
@@ -244,8 +244,9 @@ export function recordStored(model: Model, record: StoredRecord = {}) {
   );
 }
 
-export function proofMerged(model: Model, number: number, mergedAt: number) {
-  merge(model.db, number, mergedAt, [modified("F/Proof.lean", 1, 0)], {
+/** A merged pull request of `forest-exp-a`, in the merge facts read `mergesRead` keeps. */
+export function pullMerged(model: Model, number: number, mergedAt: number) {
+  merge(model.db, number, mergedAt, {
     experiment: "forest-exp-a",
     since: readSince,
     factRepo: repo,

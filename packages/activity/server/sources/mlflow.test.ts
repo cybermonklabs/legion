@@ -324,7 +324,7 @@ test("refuses an ID that breaks the launcher's rule, such as one with a quote, b
   expect(sent).toEqual([]);
 });
 
-test("reads the run's six histories into readings by time, oldest first, values as recorded", async () => {
+test("reads the run's eleven histories and its two push marks into readings by time, oldest first, values as recorded", async () => {
   const { record, sent } = read();
   expect(await record).toStrictEqual({
     experiment,
@@ -402,7 +402,11 @@ test("reads the run's six histories into readings by time, oldest first, values 
     run_view_type: "ACTIVE_ONLY",
     max_results: 2,
   });
-  expect(history).toHaveLength(6);
+  expect(history.map(({ url: address }) => address.searchParams.get("metric_key"))).toEqual([
+    ...recordMetrics,
+    "sample.revision12",
+    "ci.not_graded",
+  ]);
   for (const { url: address } of history) {
     expect(address.pathname).toBe("/api/2.0/mlflow/metrics/get-history");
     expect(address.searchParams.get("run_id")).toBe(runId);
@@ -413,6 +417,28 @@ test("reads the run's six histories into readings by time, oldest first, values 
     expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${idToken}`);
     expect(init.redirect).toBe("manual");
   }
+});
+
+test("a push is a reading of the recorder's revision or not-graded mark, also with no metric beside it", async () => {
+  const t5 = t4 + 3_600_000;
+  const t6 = t5 + 3_600_000;
+  const { record } = read({
+    histories: {
+      ...histories,
+      "sample.revision12": series("sample.revision12", [[t5, 0xabcdef012345]]),
+      "ci.not_graded": series("ci.not_graded", [[t6, 1]]),
+    },
+  });
+  const answer = await record;
+  if (answer.state !== "read") throw new Error("Expected a read record.");
+  expect(answer.readings.slice(-2)).toStrictEqual([
+    { at: t5, step: t5, values: { "sample.revision12": 0xabcdef012345 } },
+    { at: t6, step: t6, values: { "ci.not_graded": 1 } },
+  ]);
+  // Control: without the marks, the run holds no reading at t5 or t6.
+  const control = await read().record;
+  if (control.state !== "read") throw new Error("Expected a read record.");
+  expect(control.readings.map(({ at }) => at)).toEqual([t1, t2, t3, t4]);
 });
 
 /** Runs `use` with a token file holding `contents`, or with a path to no file when it is null. */
@@ -947,7 +973,7 @@ test("a key with no history never appears in a reading", async () => {
   ]);
 });
 
-test("reads the six histories in parallel", async () => {
+test("reads the thirteen histories in parallel", async () => {
   let open = 0;
   let most = 0;
   const { record } = read({
@@ -962,10 +988,10 @@ test("reads the six histories in parallel", async () => {
     },
   });
   expect(await record).toMatchObject({ state: "read" });
-  expect(most).toBe(6);
+  expect(most).toBe(13);
 });
 
-test("when one history read fails, the read aborts the other five", async () => {
+test("when one history read fails, the read aborts the other twelve", async () => {
   const held: AbortSignal[] = [];
   const { record } = read({
     answer: (address, init) => {
@@ -981,7 +1007,7 @@ test("when one history read fails, the read aborts the other five", async () => 
     },
   });
   expect(await record).toEqual(unknown("read", expect.stringMatching(/\b500\b/), theRun));
-  expect(held.map((signal) => signal.aborted)).toEqual([true, true, true, true, true]);
+  expect(held.map((signal) => signal.aborted)).toEqual(Array(12).fill(true));
 });
 
 test("a value that is not a finite number is unknown, not a reading, and names the run", async () => {

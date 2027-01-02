@@ -29,8 +29,8 @@ import {
   measured,
   mergesRead,
   prepared,
-  proofMerged,
   provedExperimentModel,
+  pullMerged,
 } from "./read.fixture";
 import { experimentSurface } from "./storage";
 import { experimentTimeSplitRefresh } from "./time-split-refresh";
@@ -679,7 +679,7 @@ function provedComparisonModel(lastHour: Partial<Records> = {}, callsThrough = d
   let number = 1;
   for (const offset of [0, 4])
     for (let merged = 1; merged <= 20; merged += 1)
-      proofMerged(model, number++, day.from + offset * hour + merged * minute);
+      pullMerged(model, number++, day.from + offset * hour + merged * minute);
   return model;
 }
 

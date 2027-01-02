@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ExactMs } from "../../shared/experiment-window";
-import {
-  type ComparisonRequest,
-  type Design,
-  type MeasureResult,
-  design as shippedDesign,
-} from "./method";
+import { type ComparisonRequest, type Design, design as shippedDesign } from "./method";
 import {
   type ComparisonAnswer,
   type ItemNumbers,
@@ -33,7 +28,19 @@ const hour = 3_600_000;
 const t0 = Date.parse("2026-12-27T00:00:00Z");
 const iso = (ms: number) => new Date(ms).toISOString();
 const design: Design = { ...shippedDesign, calibration: [] };
-const proofDetection = "Detection has not been measured for proof rates.";
+const noGraderMinimum = "There is no measured minimum for grader counts.";
+const proofRates = [
+  "points_per_agent_hour",
+  "points_per_dollar",
+  "functions_per_agent_hour",
+  "functions_per_dollar",
+];
+const mergeRate = "merged_pulls_per_agent_hour";
+/** The grader's counts as the item route gives them: twice as many proved functions as points. */
+const graded = (points: number | null, reason: string | null = null): ItemNumbers["proofs"] => ({
+  points: { added: points, reason },
+  functions: { added: points === null ? null : 2 * points, reason },
+});
 const noCalibration =
   "False alarms and detection have not been measured for this measure, form and period length.";
 
@@ -63,22 +70,33 @@ function sources(over: Partial<ItemSources> = {}): ItemSources {
 
 /**
  * The item answer for a window, summed from per-hour figures. In hour h after t0, with
- * f = -1, 0, 0, 1 for h mod 4 = 0, 1, 2, 3: 5 + f delivered proofs; 10 h of agent time open; work
- * 8 + 0.2f h, of it model work 5 + 0.1f h; waiting 2 - 0.2f h; bash calls open 4 + 0.2f h with
- * 2 + 0.1f h of tool work, and edit calls open 3 h with 1 h of tool work; the implementer's work
- * 6 + 0.2f h and the reviewer's 2 h; $100 + 10f. Build waits are null, and each other part of the
- * 20 parts of the API design is 0, so the work and the waiting fill the agent time open. A whole
- * 4-hour selection holds 20 proofs, 40 h open, 32 h of work (20 h model work), 8 h of waiting,
- * bash work 8 h (16 h open), edit work 4 h (12 h open), the implementer 24 h, the reviewer 8 h,
- * and $400.
+ * f = -1, 0, 0, 1 for h mod 4 = 0, 1, 2, 3: 5 + f point theorems and twice as many proved
+ * functions, as the grader counts them; 10 h of agent time open; work 8 + 0.2f h, of it model
+ * work 5 + 0.1f h; waiting 2 - 0.2f h; bash calls open 4 + 0.2f h with 2 + 0.1f h of tool work,
+ * and edit calls open 3 h with 1 h of tool work; the implementer's work 6 + 0.2f h and the
+ * reviewer's 2 h; $100 + 10f; 2 + f merged pull requests. Build waits are null, and each other part
+ * of the 20 parts of the API design is 0, so the work and the waiting fill the agent time open. A
+ * whole 4-hour selection holds 20 point theorems and 40 proved functions, 8 merged pull requests,
+ * 40 h open, 32 h of work (20 h model work), 8 h of waiting, bash work 8 h (16 h open), edit work
+ * 4 h (12 h open), the implementer 24 h, the reviewer 8 h, and $400.
  */
 function item(from: number, to: number, over: Partial<ItemNumbers> = {}): ItemNumbers {
-  const sum = { proofs: 0, work: 0, model: 0, waiting: 0, bash: 0, implementer: 0, usd: 0 };
+  const sum = {
+    points: 0,
+    merges: 0,
+    work: 0,
+    model: 0,
+    waiting: 0,
+    bash: 0,
+    implementer: 0,
+    usd: 0,
+  };
   const hours = (to - from) / hour;
   for (let start = from; start < to; start += hour) {
     const h = Math.round((start - t0) / hour);
     const f = [-1, 0, 0, 1][((h % 4) + 4) % 4] as number;
-    sum.proofs += 5 + f;
+    sum.points += 5 + f;
+    sum.merges += 2 + f;
     sum.work += 8 + 0.2 * f;
     sum.model += 5 + 0.1 * f;
     sum.waiting += 2 - 0.2 * f;
@@ -87,7 +105,8 @@ function item(from: number, to: number, over: Partial<ItemNumbers> = {}): ItemNu
     sum.usd += 100 + 10 * f;
   }
   return {
-    delivered: { proofs: sum.proofs, reason: null },
+    proofs: graded(sum.points, null),
+    merged_pulls: { merges: sum.merges, reason: null },
     total: {
       open_ms: 10 * hour * hours,
       open_ms_unknown: null,
@@ -132,7 +151,7 @@ function item(from: number, to: number, over: Partial<ItemNumbers> = {}): ItemNu
   };
 }
 
-/** Before and after at 04:00Z: the smallest number is 20, and each selection holds 20. */
+/** Before and after at 04:00Z: each selection holds 20 point theorems. */
 const beforeAfter = {
   baseline: { ref: "x", from: t0, to: t0 + 4 * hour },
   compared: { ref: "x", from: t0 + 4 * hour, to: t0 + 8 * hour },
@@ -242,6 +261,7 @@ describe("readComparison", () => {
           false_alarm: { events: 1, total: 20 },
           detection: { events: 15, total: 25 },
           reason: null,
+          unjudged_experiments: [],
         },
         {
           measure: "part_share:waiting",
@@ -251,6 +271,7 @@ describe("readComparison", () => {
           false_alarm: { events: 1, total: 40 },
           detection: { events: 12, total: 24 },
           reason: null,
+          unjudged_experiments: [],
         },
       ],
     };
@@ -359,6 +380,7 @@ describe("readComparison", () => {
           false_alarm: { events: 1, total: 20 },
           detection: { events: 10, total: 20 },
           reason: null,
+          unjudged_experiments: [],
         },
       ],
     };
@@ -450,6 +472,7 @@ describe("readComparison", () => {
             false_alarm: { events: 1, total: 20 },
             detection: { events: 10, total: 20 },
             reason: null,
+            unjudged_experiments: [],
           },
         ],
       }
@@ -470,8 +493,9 @@ describe("readComparison", () => {
   });
 
   /**
-   * The item route for two experiments whose answers differ: `exp-alpha-01` delivers 10 proofs in
-   * each hour, every other experiment the proofs of `item`. Each read is logged in `calls`.
+   * The item route for two experiments whose answers differ: the grader counts 10 point theorems
+   * of `exp-alpha-01` in each hour, and for every other experiment the counts of `item`. Each read
+   * is logged in `calls`.
    */
   const twoExperiments =
     (calls: string[]): ReadItem =>
@@ -481,7 +505,7 @@ describe("readComparison", () => {
       if (ref !== "exp-alpha-01") return Promise.resolve(one);
       return Promise.resolve({
         ...one,
-        delivered: { proofs: (10 * (to - from)) / hour, reason: null },
+        proofs: graded((10 * (to - from)) / hour, null),
       });
     };
 
@@ -511,12 +535,12 @@ describe("readComparison", () => {
       "EXP/experiment:exp-alpha-02",
       "exp-alpha-01",
     ]);
-    expect(a?.proofs).toBe(20);
+    expect(a?.points).toBe(20);
     expect(a?.work_ms).toBeCloseTo(32 * hour, 3);
     expect(a?.usd).toBe(400);
-    expect(a?.periods.map((p) => p.proofs)).toEqual([4, 5, 5, 6]);
-    expect([b?.proofs, b?.usd]).toEqual([40, 400]);
-    expect(b?.periods.map((p) => p.proofs)).toEqual([10, 10, 10, 10]);
+    expect(a?.periods.map((p) => p.points)).toEqual([4, 5, 5, 6]);
+    expect([b?.points, b?.usd]).toEqual([40, 400]);
+    expect(b?.periods.map((p) => p.points)).toEqual([10, 10, 10, 10]);
     const first = item(t0, t0 + hour);
     expect(a?.periods[0]?.parts).toEqual(first.total.parts);
     expect(a?.periods[0]?.tools).toEqual(first.total.tools);
@@ -528,11 +552,12 @@ describe("readComparison", () => {
     expect(a?.periods[0]?.open_ms_unknown).toBeNull();
     expect(a?.periods[0]?.tools_unknown).toBeNull();
     expect(a?.periods[0]?.tools_work_unknown).toBeNull();
-    // Two selections: the smallest number is 40, so 20 proofs give no verdict.
-    expect(answer.method).toMatchObject({ periods: 4, smallest_proofs: 40 });
+    // Two selections: the proof rates have no measured minimum, so they give no verdict.
+    expect(answer.method).toMatchObject({ periods: 4 });
+    expect(answer.method).not.toHaveProperty("smallest_proofs");
     expect(answer.form).toBe("two_selections");
     expect(answer.change_at).toBeNull();
-    expect(words(find(answer, "proofs_per_agent_hour").reason)).toContain("40");
+    expect(find(answer, "points_per_agent_hour").reason).toBe(noGraderMinimum);
   });
 
   test("two experiments over the same window: each selection is read with its own experiment and holds its own numbers", async () => {
@@ -553,7 +578,7 @@ describe("readComparison", () => {
       ].sort()
     );
     expect(
-      answer.selections.map((s) => [s.experiment, s.proofs, s.periods.map((p) => p.proofs)])
+      answer.selections.map((s) => [s.experiment, s.points, s.periods.map((p) => p.points)])
     ).toEqual([
       ["EXP/experiment:exp-alpha-02", 20, [4, 5, 5, 6]],
       ["exp-alpha-01", 40, [10, 10, 10, 10]],
@@ -562,8 +587,8 @@ describe("readComparison", () => {
 
   test("an 8-hour selection is read as its whole window and 4 periods of 2 hours, each period over its whole window", async () => {
     // The framework, "The spread": 4 periods of equal length, each a quarter of the selection. Each
-    // 2-hour period holds 20 h of agent time open (10 h in each hour) and the proofs of its two
-    // hours: 4 + 5 = 9 in the first and third, 5 + 6 = 11 in the second and fourth.
+    // 2-hour period holds 20 h of agent time open (10 h in each hour) and the point theorems of its
+    // two hours: 4 + 5 = 9 in the first and third, 5 + 6 = 11 in the second and fourth.
     const calls: string[] = [];
     const answer = await readComparison(
       (_ref, from, to) => {
@@ -585,9 +610,9 @@ describe("readComparison", () => {
       [answer.selections[0], t0],
       [answer.selections[1], t0 + 8 * hour],
     ] as const) {
-      expect([s?.open_ms, s?.proofs]).toEqual([80 * hour, 40]);
+      expect([s?.open_ms, s?.points]).toEqual([80 * hour, 40]);
       expect(
-        s?.periods.map((p) => [Date.parse(p.from), Date.parse(p.to), p.open_ms, p.proofs])
+        s?.periods.map((p) => [Date.parse(p.from), Date.parse(p.to), p.open_ms, p.points])
       ).toEqual(
         [9, 11, 9, 11].map((proofs, i) => [
           start + 2 * i * hour,
@@ -712,7 +737,9 @@ describe("readComparison", () => {
     );
     // Each of the 20 parts, the 2 tool classes and the 2 roles, each with no minimum.
     expect(answer.method.smallest_open_hours).toEqual(noMinimum);
-    const shares = answer.measures.filter((m) => !m.measure.startsWith("proofs_"));
+    const shares = answer.measures.filter(
+      (m) => !proofRates.includes(m.measure) && m.measure !== mergeRate
+    );
     expect(shares).toHaveLength(24);
     const reasons: Record<string, string> = {
       "part_share:build_wait": "No build wait facts yet.",
@@ -727,15 +754,27 @@ describe("readComparison", () => {
       expect(m.verdict).toBe("not_verifiable");
       expect(m.reason).toBe(reasons[m.measure] ?? "The spread is 0.");
     }
-    expect(find(answer, "proofs_per_agent_hour")).toMatchObject({
+    expect(find(answer, "points_per_agent_hour")).toMatchObject({
       baseline: 0.625,
       verdict: "not_verifiable",
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
-    expect(find(answer, "proofs_per_dollar")).toMatchObject({
+    expect(find(answer, "points_per_dollar")).toMatchObject({
       baseline: 0.05,
       verdict: "not_verifiable",
-      reason: proofDetection,
+      reason: noGraderMinimum,
+    });
+    // 1, 2, 2 and 3 merged pull requests in 7.8, 8, 8 and 8.2 h of work in each selection: 8 in
+    // 32 h (0.25) in both wholes, and in the before periods a range of 3/8.2 - 1/7.8 = 380/1599.
+    // With no calibration record, the merge rate has no spread threshold and no verdict.
+    expect(find(answer, mergeRate)).toMatchObject({
+      baseline: 0.25,
+      compared: 0.25,
+      difference: 0,
+      spread: expect.closeTo(380 / 1599, 12),
+      spread_threshold: null,
+      verdict: "not_verifiable",
+      reason: noCalibration,
     });
   });
 
@@ -743,7 +782,7 @@ describe("readComparison", () => {
     ["before_after", beforeAfter.changeAt],
     ["two_selections", null],
   ] as const) {
-    test(`equal proofs per dollar in each period give zero spread with large decimal costs (${form})`, async () => {
+    test(`equal points per dollar in each period give zero spread with large decimal costs (${form})`, async () => {
       const periods = [
         [9, 3_600_000_000.000144],
         [10, 4_000_000_000.00016],
@@ -762,7 +801,7 @@ describe("readComparison", () => {
             throw new Error(`Unexpected comparison window ${from} to ${to}`);
           const [proofs, usd] = inputs;
           return item(from, to, {
-            delivered: { proofs: compared ? 2 * proofs : proofs, reason: null },
+            proofs: graded(compared ? 2 * proofs : proofs, null),
             cost: {
               usd,
               usd_unknown: null,
@@ -772,7 +811,7 @@ describe("readComparison", () => {
         },
         { ...beforeAfter, changeAt }
       );
-      const rate = find(answer, "proofs_per_dollar");
+      const rate = find(answer, "points_per_dollar");
       expect(answer.form).toBe(form);
       expect(rate).toMatchObject({
         difference: null,
@@ -780,7 +819,8 @@ describe("readComparison", () => {
         spread_reason: null,
         verdict: "not_verifiable",
       });
-      expect(rate.reason).toContain("exact model cost");
+      expect(rate.reason).toBe(noGraderMinimum);
+      expect(rate.baseline_reason).toContain("exact model cost");
     });
 
     for (const [mode, wholeExact, periodExact] of [
@@ -807,7 +847,7 @@ describe("readComparison", () => {
             if (!inputs) throw new Error(`Unexpected comparison window ${from} to ${to}`);
             const [proofs, amount] = inputs;
             return item(from, to, {
-              delivered: { proofs: compared ? 2 * proofs : proofs, reason: null },
+              proofs: graded(compared ? 2 * proofs : proofs, null),
               cost: {
                 usd: Number(amount),
                 usd_unknown: null,
@@ -817,7 +857,7 @@ describe("readComparison", () => {
           },
           { ...beforeAfter, changeAt }
         );
-        const rate = find(answer, "proofs_per_dollar");
+        const rate = find(answer, "points_per_dollar");
         expect(answer.form).toBe(form);
         expect(typeof answer.selections[0].usd).toBe("number");
         expect(rate.verdict).toBe("not_verifiable");
@@ -837,7 +877,7 @@ describe("readComparison", () => {
           const usd = whole ? 4 : costs[((from - t0) / hour) % 4];
           if (usd === undefined) throw new Error(`Unexpected comparison window ${from} to ${to}`);
           return item(from, to, {
-            delivered: { proofs: (compared ? 20 : 10) * (whole ? 4 : 1), reason: null },
+            proofs: graded((compared ? 20 : 10) * (whole ? 4 : 1), null),
             cost: { usd, usd_unknown: null },
           });
         },
@@ -847,13 +887,14 @@ describe("readComparison", () => {
         expect(selection.usd).toBe(4);
         expect(selection.periods.map((period) => period.usd)).toEqual([1, 1, 1, 1]);
       }
-      const rate = find(answer, "proofs_per_dollar");
+      const rate = find(answer, "points_per_dollar");
       expect(rate).toMatchObject({
         baseline: 10,
         compared: 20,
         spread: 0,
         verdict: "not_verifiable",
-        reason: "The spread is 0.",
+        spread_reason: null,
+        reason: noGraderMinimum,
         detection_rate: null,
         detection_rate_reason: "The detection rate has not been measured.",
       });
@@ -870,7 +911,7 @@ describe("readComparison", () => {
             const whole = to - from === 4 * hour;
             const usd_decimal = from === t0 ? first : second;
             return item(from, to, {
-              delivered: { proofs: (compared ? 20 : 10) * (whole ? 4 : 1), reason: null },
+              proofs: graded((compared ? 20 : 10) * (whole ? 4 : 1), null),
               cost: { usd: Number(usd_decimal), usd_unknown: null, usd_decimal },
             });
           },
@@ -882,19 +923,15 @@ describe("readComparison", () => {
             Array(4).fill(Number(second))
           );
         }
-        const rate = find(answer, "proofs_per_dollar");
+        const rate = find(answer, "points_per_dollar");
         expect(rate).toMatchObject({
           baseline: null,
           compared: null,
           spread: null,
           verdict: "not_verifiable",
         });
-        for (const reason of [
-          rate.reason,
-          rate.baseline_reason,
-          rate.compared_reason,
-          rate.spread_reason,
-        ]) {
+        expect(rate.reason).toBe(noGraderMinimum);
+        for (const reason of [rate.baseline_reason, rate.compared_reason, rate.spread_reason]) {
           expect(reason).toContain("8,589,934,592 USD");
         }
       });
@@ -910,14 +947,14 @@ describe("readComparison", () => {
         async (_ref, from, to) => item(from, to, { cost }),
         beforeAfter
       );
-      expect(find(answer, "proofs_per_dollar")).toMatchObject({
+      expect(find(answer, "points_per_dollar")).toMatchObject({
         baseline: -20,
         baseline_reason: null,
         compared: -20,
         compared_reason: null,
         spread: 2,
         verdict: "not_verifiable",
-        reason: proofDetection,
+        reason: noGraderMinimum,
       });
     }
   });
@@ -934,11 +971,12 @@ describe("readComparison", () => {
         async (_ref, from, to) => item(from, to, { cost: { usd, usd_unknown: null, usd_decimal } }),
         beforeAfter
       );
-      const rate = find(answer, "proofs_per_dollar");
+      const rate = find(answer, "points_per_dollar");
       expect(rate.baseline !== null).toBe(hasRate);
       if (!hasRate) {
         expect(rate.verdict).toBe("not_verifiable");
-        expect(rate.reason).toContain("8,589,934,592 USD");
+        expect(rate.reason).toBe(noGraderMinimum);
+        expect(rate.baseline_reason).toContain("8,589,934,592 USD");
       }
     }
   });
@@ -965,9 +1003,10 @@ describe("readComparison", () => {
           }),
         beforeAfter
       );
-      const rate = find(answer, "proofs_per_dollar");
+      const rate = find(answer, "points_per_dollar");
       expect(rate).toMatchObject({ baseline: null, verdict: "not_verifiable" });
-      expect(rate.reason).toContain("invalid exact decimal model cost");
+      expect(rate.reason).toBe(noGraderMinimum);
+      expect(rate.baseline_reason).toContain("invalid exact decimal model cost");
     }
   });
 
@@ -979,9 +1018,10 @@ describe("readComparison", () => {
         }),
       beforeAfter
     );
-    const rate = find(answer, "proofs_per_dollar");
+    const rate = find(answer, "points_per_dollar");
     expect(rate.verdict).toBe("not_verifiable");
-    expect(rate.reason).toContain("invalid exact decimal model cost");
+    expect(rate.reason).toBe(noGraderMinimum);
+    expect(rate.baseline_reason).toContain("invalid exact decimal model cost");
   });
 
   test("conflicting exact costs give a reason and leave the displayed cost numeric", async () => {
@@ -994,10 +1034,11 @@ describe("readComparison", () => {
         beforeAfter
       );
       expect(answer.selections[0].usd).toBe(usd);
-      const rate = find(answer, "proofs_per_dollar");
+      const rate = find(answer, "points_per_dollar");
       expect(rate).toMatchObject({ baseline: null, verdict: "not_verifiable" });
-      expect(rate.reason).toContain("does not match");
-      expect(rate.reason).toContain("six decimal places");
+      expect(rate.reason).toBe(noGraderMinimum);
+      expect(rate.baseline_reason).toContain("does not match");
+      expect(rate.baseline_reason).toContain("six decimal places");
     }
   });
 
@@ -1012,7 +1053,7 @@ describe("readComparison", () => {
       );
       const displayed = Number(usd_decimal);
       expect(answer.selections[0].usd).toBe(displayed);
-      expect(find(answer, "proofs_per_dollar").baseline).toBeCloseTo(20 / displayed, 12);
+      expect(find(answer, "points_per_dollar").baseline).toBeCloseTo(20 / displayed, 12);
     }
   });
 
@@ -1023,7 +1064,7 @@ describe("readComparison", () => {
       beforeAfter
     );
     expect(answer.selections[0].usd).toBe(2.5);
-    expect(find(answer, "proofs_per_dollar").baseline).toBe(8);
+    expect(find(answer, "points_per_dollar").baseline).toBe(8);
   });
 
   test("nullable, non-finite and stale model costs keep their source reasons with decimal text", async () => {
@@ -1041,7 +1082,7 @@ describe("readComparison", () => {
           }),
         beforeAfter
       );
-      const rate = find(answer, "proofs_per_dollar");
+      const rate = find(answer, "points_per_dollar");
       expect(rate.verdict).toBe("not_verifiable");
       const reason = usd === 1 ? rate.compared_reason : rate.baseline_reason;
       expect(reason).toContain(expected);
@@ -1209,15 +1250,15 @@ describe("readComparison", () => {
     });
   });
 
-  describe("a short read of the merge facts decides a proof rate only at case 4, after the proof minimum", () => {
-    // API design, "The comparison": case 3 for a proof rate is the
-    // baseline's and then the compared selection's `proofs` null or under `smallest_proofs`, and a
-    // short read keeps `proofs` as read and decides only at case 4. Two selections and the shipped
-    // design: 40 delivered proofs. The baseline runs from 00:00Z to 04:00Z, and its merge facts are
-    // read only through 02:30Z, inside it, unless `readShort` is false; the compared selection runs
-    // from 08:00Z to 12:00Z and is read through its end. Each whole holds the count given here.
-    const short = "the merge facts stopped early";
-    const two = (baselineProofs: number, comparedProofs: number, readShort = true) =>
+  describe("a short read of the record readings keeps a grader count as read, and the proof rate's reason stays the grader-count reason", () => {
+    // A proof rate has no measured minimum for grader counts, so its reason is that, unless the
+    // change time crosses a selection. A short read keeps the count as read, and its reason shows
+    // in the number's own reason, beside the rate's reason. Two selections: the baseline runs from
+    // 00:00Z to 04:00Z, and its record readings are read only through 02:30Z, inside it, unless
+    // `readShort` is false; the compared selection runs from 08:00Z to 12:00Z and is read through
+    // its end. Each whole holds the count given here.
+    const short = "the record readings stopped early";
+    const two = (baselinePoints: number, comparedPoints: number, readShort = true) =>
       readComparison(
         (_ref, from, to) => {
           const one = item(from, to);
@@ -1225,10 +1266,10 @@ describe("readComparison", () => {
           const read =
             compared || !readShort
               ? one
-              : { ...one, sources: sources({ merges: source(t0 + 2.5 * hour, short) }) };
+              : { ...one, sources: sources({ record: source(t0 + 2.5 * hour, short) }) };
           if (to - from !== 4 * hour) return Promise.resolve(read);
-          const proofs = compared ? comparedProofs : baselineProofs;
-          return Promise.resolve({ ...read, delivered: { proofs, reason: null } });
+          const points = compared ? comparedPoints : baselinePoints;
+          return Promise.resolve({ ...read, proofs: graded(points, null) });
         },
         {
           baseline: { ref: "x", from: t0, to: t0 + 4 * hour },
@@ -1236,38 +1277,41 @@ describe("readComparison", () => {
           changeAt: null,
         }
       );
-    const rates = (answer: ComparisonAnswer) =>
-      ["proofs_per_agent_hour", "proofs_per_dollar"].map((name) => find(answer, name));
 
-    test("a baseline of 40 read short and a compared selection of 39: the reason names the compared selection's 39, fewer than 40", async () => {
+    test("a baseline read short keeps its count as read, with the short read in the number's reason", async () => {
+      const shortRead = `The record readings are read only through ${iso(t0 + 2.5 * hour)}: ${short}.`;
       const answer = await two(40, 39);
-      expect(answer.selections[0]?.proofs).toBe(40);
-      expect(answer.selections[0]?.proofs_reason).toContain(short);
-      for (const m of rates(answer)) {
+      const baseline = answer.selections[0];
+      expect([baseline?.points, baseline?.functions]).toEqual([40, 80]);
+      expect(baseline?.points_reason).toBe(shortRead);
+      expect(baseline?.functions_reason).toBe(shortRead);
+      expect(answer.selections[1]?.points_reason).toBeNull();
+      for (const name of proofRates) {
+        const m = find(answer, name);
         expect(m.verdict).toBe("not_verifiable");
-        expect(words(m.reason)).toEqual(expect.arrayContaining(["compared", "39", "40"]));
-        expect(m.reason).not.toContain(short);
-        expect(m.baseline_reason).toContain(short);
+        expect(m.reason).toBe(noGraderMinimum);
+        expect(m.baseline).toBeNull();
+        expect(m.baseline_reason).toBe(shortRead);
+        expect(m.compared).not.toBeNull();
+        expect(m.compared_reason).toBeNull();
+      }
+      // Control: read through its end, the baseline's rates are known, and the reason is the same.
+      for (const name of proofRates) {
+        const m = find(await two(40, 39, false), name);
+        expect(m.baseline).not.toBeNull();
+        expect(m.baseline_reason).toBeNull();
+        expect(m.reason).toBe(noGraderMinimum);
       }
     });
 
-    test("a baseline of 39 read short: the reason is its 39 delivered proofs, fewer than 40, not unknown proofs", async () => {
-      for (const m of rates(await two(39, 40))) {
-        expect(m.verdict).toBe("not_verifiable");
-        expect(words(m.reason)).toEqual(expect.arrayContaining(["baseline", "39", "40"]));
-        expect(m.reason).not.toContain("unknown");
-        expect(m.reason).not.toContain(short);
-      }
-    });
-
-    test("a baseline of 39 read short and a compared selection of 45: case 3 gives the baseline's count as read, and each number keeps its own reason", async () => {
+    test("a baseline read short: each period keeps its own reason, and the spread names the first period read short", async () => {
       const answer = await two(39, 45);
       const baseline = answer.selections[0];
-      expect(baseline?.proofs).toBe(39);
-      expect(baseline?.proofs_reason).toContain(short);
-      // The merge facts are read through 02:30Z: the first two periods are covered, and the last
-      // two are read short.
-      expect(baseline?.periods.map((p) => p.proofs_reason)).toEqual([
+      expect(baseline?.points).toBe(39);
+      expect(baseline?.points_reason).toContain(short);
+      // The record readings are read through 02:30Z: the first two periods are covered, and the
+      // last two are read short.
+      expect(baseline?.periods.map((p) => p.points_reason)).toEqual([
         null,
         null,
         expect.stringContaining(short),
@@ -1279,15 +1323,10 @@ describe("readComparison", () => {
         t0 + 2 * hour,
         t0 + 3 * hour,
       ]);
-      for (const m of rates(answer)) {
-        // Case 3 decides: the baseline's 39 delivered proofs, as read, are fewer than 40.
+      for (const name of proofRates) {
+        const m = find(answer, name);
         expect(m.verdict).toBe("not_verifiable");
-        expect(words(m.reason)).toEqual(expect.arrayContaining(["baseline", "39", "40"]));
-        expect(m.reason).toContain("fewer than 40");
-        expect(words(m.reason)).not.toContain("compared");
-        // Beside it, each number keeps its own reason: the baseline's whole is read short to the
-        // time its merge facts give, the compared selection's is known, and the spread is unknown
-        // at the first period read short.
+        expect(m.reason).toBe(noGraderMinimum);
         expect(m.baseline).toBeNull();
         expect(m.baseline_reason).toContain(short);
         expect(m.baseline_reason).toContain(iso(t0 + 2.5 * hour));
@@ -1298,27 +1337,12 @@ describe("readComparison", () => {
       }
     });
 
-    test("at or above 40, the short read still blocks both proof rates, at case 4", async () => {
-      // Case 4 of the framework: a number the measure needs was read only to a time before the end
-      // of the window. The reason names the source and the time it was read through, then the
-      // source's own reason, then the item route's reason for the number, which a known count
-      // does not have.
-      const shortRead = `The merge facts are read only through ${iso(t0 + 2.5 * hour)}: ${short}.`;
-      for (const baseline of [40, 45]) {
-        for (const m of rates(await two(baseline, 40))) {
-          expect(m.verdict).toBe("not_verifiable");
-          expect(m.reason).toBe(shortRead);
-          expect(m.baseline_reason).toBe(shortRead);
-        }
-      }
-      // A null cost whose model calls were read short: 40 proofs in each selection, read through
-      // the end, so case 4 decides the proofs per dollar with the cost's two reasons, the short
-      // read first and the item route's after it.
+    test("a null cost whose model calls were read short keeps both reasons in the number, not in the rate's reason", async () => {
       const calls = "the model calls stopped early";
       const costAnswer = await readComparison(
         (_ref, from, to) => {
-          const proofs = to - from === 4 * hour ? 40 : 10;
-          const one = { ...item(from, to), delivered: { proofs, reason: null } };
+          const points = to - from === 4 * hour ? 40 : 10;
+          const one = { ...item(from, to), proofs: graded(points, null) };
           if (from >= t0 + 8 * hour) return Promise.resolve(one);
           return Promise.resolve({
             ...one,
@@ -1332,17 +1356,20 @@ describe("readComparison", () => {
           changeAt: null,
         }
       );
-      const dollar = find(costAnswer, "proofs_per_dollar");
       const costReason = `The model calls are read only through ${iso(t0 + 2.5 * hour)}: ${calls}. COST-NOT-IN-STORE`;
-      expect([dollar.verdict, dollar.reason, dollar.baseline_reason]).toEqual([
-        "not_verifiable",
-        costReason,
-        costReason,
-      ]);
-      for (const m of rates(await two(40, 40, false))) {
-        expect(m.baseline).not.toBeNull();
-        expect(m.baseline_reason).toBeNull();
-        expect(m.reason).toBe(proofDetection);
+      for (const name of ["points_per_dollar", "functions_per_dollar"]) {
+        const dollar = find(costAnswer, name);
+        expect([dollar.verdict, dollar.reason, dollar.baseline_reason]).toEqual([
+          "not_verifiable",
+          noGraderMinimum,
+          costReason,
+        ]);
+      }
+      for (const name of ["points_per_agent_hour", "functions_per_agent_hour"]) {
+        expect(find(costAnswer, name)).toMatchObject({
+          baseline_reason: null,
+          reason: noGraderMinimum,
+        });
       }
     });
 
@@ -1353,7 +1380,7 @@ describe("readComparison", () => {
           const one = item(from, to);
           return Promise.resolve({
             ...one,
-            delivered: { ...one.delivered, reason: "PROOFS-NOTE" },
+            proofs: graded(one.proofs.points.added, "POINTS-NOTE"),
             cost: { ...one.cost, usd_unknown: "USD-NOTE" },
             total: { ...one.total, open_ms_unknown: "OPEN-NOTE" },
           });
@@ -1362,8 +1389,8 @@ describe("readComparison", () => {
         met
       );
       for (const name of [
-        "proofs_per_agent_hour",
-        "proofs_per_dollar",
+        "points_per_agent_hour",
+        "points_per_dollar",
         "part_share:work",
         "tool_share:bash",
       ]) {
@@ -1372,15 +1399,15 @@ describe("readComparison", () => {
         expect([m.baseline_reason, m.compared_reason, m.reason]).toEqual([
           null,
           null,
-          name.startsWith("proofs_") ? proofDetection : noCalibration,
+          proofRates.includes(name) ? noGraderMinimum : noCalibration,
         ]);
       }
-      // A note beside a known number is no reason of it, so `proofs_reason` and `usd_reason` stay
+      // A note beside a known number is no reason of it, so `points_reason` and `usd_reason` stay
       // null. The API keeps the agent time's note in `open_ms_unknown`, as the item route gives it,
       // and `open_ms_reason` names only a short read.
       expect(
         noted.selections.map((s) => [
-          s.proofs_reason,
+          s.points_reason,
           s.usd_reason,
           s.open_ms_unknown,
           s.open_ms_reason,
@@ -1392,95 +1419,60 @@ describe("readComparison", () => {
     });
   });
 
-  describe("a short read of the model calls decides the proof rate per dollar only at case 4, after the proof minimum", () => {
-    // API design, "The comparison": case 3 for a proof rate is the baseline's and then the compared
-    // selection's `proofs` null or under `smallest_proofs`, and a short read keeps the cost as read
-    // and decides only at case 4. Two selections and the shipped design: 40 delivered proofs. The
-    // baseline runs from 00:00Z to 04:00Z and the compared selection from 08:00Z to 12:00Z; the
-    // model calls of the selection that `short` names are read only through 2 hours after its
-    // start, so its third and fourth periods are read short too. Each whole holds the count given.
+  describe("a short read of the model calls stays in the proof rates per dollar's own numbers", () => {
+    // Two selections: the baseline runs from 00:00Z to 04:00Z and the compared selection from
+    // 08:00Z to 12:00Z; the model calls of the selection that `short` names are read only through 2
+    // hours after its start, so its third and fourth periods are read short too. A proof rate's
+    // reason is the grader-count reason; the short read shows in the number, the spread, and no
+    // rate per agent hour.
     const calls = "the model calls stopped early";
-    const two = (baselineProofs: number, comparedProofs: number, short: "baseline" | "compared") =>
-      readComparison(
-        (_ref, from, to) => {
-          const compared = from >= t0 + 8 * hour;
-          const start = compared ? t0 + 8 * hour : t0;
-          const one = item(from, to);
-          const read =
-            compared === (short === "compared")
-              ? { ...one, sources: sources({ calls: source(start + 2 * hour, calls) }) }
-              : one;
-          if (to - from !== 4 * hour) return Promise.resolve(read);
-          const proofs = compared ? comparedProofs : baselineProofs;
-          return Promise.resolve({ ...read, delivered: { proofs, reason: null } });
-        },
-        {
-          baseline: { ref: "x", from: t0, to: t0 + 4 * hour },
-          compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour },
-          changeAt: null,
-        }
-      );
-    const fewer = (name: string, proofs: number) =>
-      `The ${name} selection has ${proofs} delivered proofs, fewer than 40, the smallest number for the two-selection form.`;
     const starts = { baseline: t0, compared: t0 + 8 * hour };
-    const shortRead = (short: "baseline" | "compared") =>
-      `The model calls are read only through ${iso(starts[short] + 2 * hour)}: ${calls}.`;
-    const spreadReason = (short: "baseline" | "compared") => {
-      const from = new Date(starts[short] + 2 * hour).toISOString().replace(".000Z", "Z");
-      const to = new Date(starts[short] + 3 * hour).toISOString().replace(".000Z", "Z");
-      return `The spread is unknown: the period from ${from} to ${to} has no value (${shortRead(short)}).`;
-    };
-    const reasons = (m: MeasureResult) => ({
-      verdict: m.verdict,
-      baseline_reason: m.baseline_reason,
-      compared_reason: m.compared_reason,
-      spread_reason: m.spread_reason,
-      reason: m.reason,
-    });
 
-    test("a baseline of 39 delivered proofs gives its case-3 reason, whichever selection's calls are read short", async () => {
+    test("whichever selection's calls are read short, the short read is in that selection's number and the spread", async () => {
       for (const short of ["baseline", "compared"] as const) {
-        const answer = await two(39, 45, short);
-        expect(reasons(find(answer, "proofs_per_dollar"))).toEqual({
-          verdict: "not_verifiable",
-          baseline_reason: short === "baseline" ? shortRead(short) : null,
-          compared_reason: short === "compared" ? shortRead(short) : null,
-          spread_reason: spreadReason(short),
-          reason: fewer("baseline", 39),
-        });
-        expect(find(answer, "proofs_per_agent_hour").reason).toBe(fewer("baseline", 39));
-      }
-    });
-
-    test("a compared selection of 39 delivered proofs gives its case-3 reason, whichever selection's calls are read short", async () => {
-      for (const short of ["baseline", "compared"] as const) {
-        const answer = await two(40, 39, short);
-        expect(reasons(find(answer, "proofs_per_dollar"))).toEqual({
-          verdict: "not_verifiable",
-          baseline_reason: short === "baseline" ? shortRead(short) : null,
-          compared_reason: short === "compared" ? shortRead(short) : null,
-          spread_reason: spreadReason(short),
-          reason: fewer("compared", 39),
-        });
-        expect(find(answer, "proofs_per_agent_hour").reason).toBe(fewer("compared", 39));
-      }
-    });
-
-    test("at 40 delivered proofs in each selection, the short read decides the proof rate per dollar at case 4, and only it", async () => {
-      for (const short of ["baseline", "compared"] as const) {
-        const answer = await two(40, 40, short);
-        expect(reasons(find(answer, "proofs_per_dollar"))).toEqual({
-          verdict: "not_verifiable",
-          baseline_reason: short === "baseline" ? shortRead(short) : null,
-          compared_reason: short === "compared" ? shortRead(short) : null,
-          spread_reason: spreadReason(short),
-          reason: shortRead(short),
-        });
-        expect(find(answer, "proofs_per_agent_hour")).toMatchObject({
-          baseline_reason: null,
-          compared_reason: null,
-          reason: proofDetection,
-        });
+        const answer = await readComparison(
+          (_ref, from, to) => {
+            const compared = from >= t0 + 8 * hour;
+            const one = item(from, to);
+            return Promise.resolve(
+              compared === (short === "compared")
+                ? { ...one, sources: sources({ calls: source(starts[short] + 2 * hour, calls) }) }
+                : one
+            );
+          },
+          {
+            baseline: { ref: "x", from: t0, to: t0 + 4 * hour },
+            compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour },
+            changeAt: null,
+          }
+        );
+        const shortRead = `The model calls are read only through ${iso(starts[short] + 2 * hour)}: ${calls}.`;
+        const from = new Date(starts[short] + 2 * hour).toISOString().replace(".000Z", "Z");
+        const to = new Date(starts[short] + 3 * hour).toISOString().replace(".000Z", "Z");
+        for (const name of ["points_per_dollar", "functions_per_dollar"]) {
+          const m = find(answer, name);
+          expect({
+            verdict: m.verdict,
+            baseline_reason: m.baseline_reason,
+            compared_reason: m.compared_reason,
+            spread_reason: m.spread_reason,
+            reason: m.reason,
+          }).toEqual({
+            verdict: "not_verifiable",
+            baseline_reason: short === "baseline" ? shortRead : null,
+            compared_reason: short === "compared" ? shortRead : null,
+            spread_reason: `The spread is unknown: the period from ${from} to ${to} has no value (${shortRead}).`,
+            reason: noGraderMinimum,
+          });
+        }
+        for (const name of ["points_per_agent_hour", "functions_per_agent_hour"]) {
+          expect(find(answer, name)).toMatchObject({
+            baseline_reason: null,
+            compared_reason: null,
+            spread_reason: null,
+            reason: noGraderMinimum,
+          });
+        }
       }
     });
   });
@@ -1495,12 +1487,14 @@ describe("readComparison", () => {
       expect(method.periods).toBe(4);
       expect(method.rule).toContain("issue-assigned shares");
       expect(method.rule).toContain("5% false-alarm limit in every held-out experiment");
-      expect(method.rule).toContain("at least half of the doubled shares");
+      expect(method.rule).toContain(
+        "merged pull requests per agent hour is real when its absolute value exceeds the calibrated multiplier times the spread"
+      );
+      expect(method.rule).toContain("at least half of the doubled values");
       expect(method.rule).toContain("crosses the change");
     }
     expect(before.method.rule).toContain("four equal periods of the before selection");
     expect(two.method.rule).toContain("larger of the two within-selection ranges");
-    expect([before.method.smallest_proofs, two.method.smallest_proofs]).toEqual([20, 40]);
   });
 
   test("the item route's parts always hold the part work: a null work keeps the route's reason, in the whole and in a role", async () => {
@@ -1542,7 +1536,7 @@ describe("readComparison", () => {
       work_ms: null,
       work_ms_reason: "ROLE-NULL",
     });
-    expect(find(answer, "proofs_per_agent_hour").baseline_reason).toBe("WORK-NULL");
+    expect(find(answer, "points_per_agent_hour").baseline_reason).toBe("WORK-NULL");
     expect(find(answer, "role_share:reviewer").baseline_reason).toBe("ROLE-NULL; WORK-NULL");
     expect(find(answer, "role_share:implementer").baseline_reason).toBe("WORK-NULL");
   });
@@ -1552,13 +1546,12 @@ describe("readComparison", () => {
       (_ref, from, to) => Promise.resolve(item(from, to)),
       beforeAfter
     );
-    expect(answer.method.smallest_proofs).toBe(20);
     expect(answer.form).toBe("before_after");
     // The request's change time, 04:00Z.
     expect(answer.change_at).toBe("2026-12-27T04:00:00Z");
     // 20 / 32 h = 0.625 in both selections.
-    expect(find(answer, "proofs_per_agent_hour").baseline).toBeCloseTo(0.625, 12);
-    expect(find(answer, "proofs_per_agent_hour").reason).toBe(proofDetection);
+    expect(find(answer, "points_per_agent_hour").baseline).toBeCloseTo(0.625, 12);
+    expect(find(answer, "points_per_agent_hour").reason).toBe(noGraderMinimum);
   });
 
   test("a change time at a minute is shown at that minute", async () => {
@@ -1726,19 +1719,20 @@ describe("readComparison", () => {
       (_ref, from, to) => Promise.resolve(item(from, to, { sources: sources({ calls: behind }) })),
       beforeAfter
     );
-    const perDollar = find(answer, "proofs_per_dollar");
+    const perDollar = find(answer, "points_per_dollar");
     expect(perDollar.verdict).toBe("not_verifiable");
     expect(perDollar.compared).toBeNull();
-    expect(perDollar.reason).toContain("the store's model calls are behind");
+    expect(perDollar.reason).toBe(noGraderMinimum);
+    expect(perDollar.compared_reason).toContain("the store's model calls are behind");
     // The baseline's hours end at 04:00Z, before the calls' read at 06:00Z: 20 / $400 = 0.05.
     expect(perDollar.baseline).toBeCloseTo(20 / 400, 12);
     // The selection shows the item route's own number; its sources show the calls' age.
     expect(answer.selections[1]?.usd).toBe(400);
     expect(answer.selections[1]?.sources.calls).toEqual(behind);
-    expect(find(answer, "proofs_per_agent_hour")).toMatchObject({
+    expect(find(answer, "points_per_agent_hour")).toMatchObject({
       compared: 0.625,
       compared_reason: null,
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
   });
 
@@ -1752,20 +1746,22 @@ describe("readComparison", () => {
       beforeAfter,
       met
     );
-    for (const name of [
-      "proofs_per_agent_hour",
-      "part_share:work",
-      "tool_share:bash",
-      "role_share:reviewer",
-    ]) {
+    for (const name of ["part_share:work", "tool_share:bash", "role_share:reviewer"]) {
       expect(find(answer, name).verdict).toBe("not_verifiable");
       expect(find(answer, name).reason).toContain("the session records were never read");
     }
+    for (const name of ["points_per_agent_hour", "functions_per_agent_hour"]) {
+      const m = find(answer, name);
+      expect(m.verdict).toBe("not_verifiable");
+      expect(m.reason).toBe(noGraderMinimum);
+      expect(m.baseline_reason).toContain("the session records were never read");
+      expect(m.compared_reason).toContain("the session records were never read");
+    }
     expect(answer.selections[0]?.work_ms).toBeCloseTo(32 * hour, 3);
-    expect(find(answer, "proofs_per_dollar")).toMatchObject({
+    expect(find(answer, "points_per_dollar")).toMatchObject({
       baseline: 0.05,
       baseline_reason: null,
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
   });
 
@@ -1783,35 +1779,36 @@ describe("readComparison", () => {
       beforeAfter,
       met
     );
-    for (const name of [
-      "proofs_per_agent_hour",
-      "part_share:work",
-      "tool_share:bash",
-      "role_share:implementer",
-    ]) {
+    for (const name of ["part_share:work", "tool_share:bash", "role_share:implementer"]) {
       expect(find(answer, name).verdict).toBe("not_verifiable");
       expect(find(answer, name).reason).toContain("SESSIONS-TO-06");
     }
+    expect(find(answer, "points_per_agent_hour")).toMatchObject({
+      verdict: "not_verifiable",
+      baseline_reason: null,
+      compared_reason: expect.stringContaining("SESSIONS-TO-06"),
+      reason: noGraderMinimum,
+    });
     // 20 / 32 h before.
-    expect(find(answer, "proofs_per_agent_hour").baseline).toBeCloseTo(0.625, 12);
+    expect(find(answer, "points_per_agent_hour").baseline).toBeCloseTo(0.625, 12);
   });
 
-  test("merge facts not read through a window's end make each proof rate not verifiable", async () => {
-    // Each selection holds 20 proofs as read. The short read affects the proof rates alone.
-    const behind = source(t0 + 6 * hour, "the merge facts are behind");
+  test("record readings not read through a window's end put the short read in each proof rate's number, and nowhere else", async () => {
+    // Each selection holds 20 point theorems as read. The short read affects the proof rates alone.
+    const behind = source(t0 + 6 * hour, "the record readings are behind");
     const answer = await readComparison(
-      (_ref, from, to) => Promise.resolve(item(from, to, { sources: sources({ merges: behind }) })),
+      (_ref, from, to) => Promise.resolve(item(from, to, { sources: sources({ record: behind }) })),
       beforeAfter,
       met
     );
-    // The compared selection ends at 08:00Z, after the merge facts' read at 06:00Z.
-    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
+    // The compared selection ends at 08:00Z, after the record's read at 06:00Z.
+    for (const name of proofRates) {
       const m = find(answer, name);
       expect(m.verdict).toBe("not_verifiable");
+      expect(m.reason).toBe(noGraderMinimum);
       expect(m.baseline_reason).toBeNull();
-      expect(m.compared_reason).toBe(m.reason);
-      expect(m.reason).toContain(behind.observed_at as string);
-      expect(m.reason).toContain("the merge facts are behind");
+      expect(m.compared_reason).toContain(behind.observed_at as string);
+      expect(m.compared_reason).toContain("the record readings are behind");
     }
     for (const [name, compared] of [
       ["part_share:work", 0.8],
@@ -1823,8 +1820,9 @@ describe("readComparison", () => {
         compared_reason: null,
         reason: noCalibration,
       });
-    expect(answer.selections[1]?.proofs).toBe(20);
-    expect(answer.selections[1]?.proofs_reason).toContain("the merge facts are behind");
+    expect(answer.selections[1]?.points).toBe(20);
+    expect(answer.selections[1]?.points_reason).toContain("the record readings are behind");
+    expect(answer.selections[1]?.functions_reason).toContain("the record readings are behind");
   });
 
   test("a source read exactly at a window's end covers that window, and one read 1 ms before its end does not", async () => {
@@ -1834,10 +1832,10 @@ describe("readComparison", () => {
         Promise.resolve(item(from, to, { sources: sources({ calls: source(t0 + 8 * hour) }) })),
       beforeAfter
     );
-    expect(find(answer, "proofs_per_dollar")).toMatchObject({
+    expect(find(answer, "points_per_dollar")).toMatchObject({
       compared: 0.05,
       compared_reason: null,
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
     expect(answer.selections[1]?.usd_reason).toBeNull();
     // Read through 07:59:59.999Z, 1 ms before the compared selection's end: the compared whole and
@@ -1851,37 +1849,96 @@ describe("readComparison", () => {
     const [, compared] = early.selections;
     expect([compared?.usd, compared?.usd_reason]).toEqual([400, shortRead]);
     expect(compared?.periods.map((p) => p.usd_reason)).toEqual([null, null, null, shortRead]);
-    const dollar = find(early, "proofs_per_dollar");
+    const dollar = find(early, "points_per_dollar");
     expect([dollar.verdict, dollar.compared_reason, dollar.reason]).toEqual([
       "not_verifiable",
       shortRead,
-      shortRead,
+      noGraderMinimum,
     ]);
   });
 
-  test("the grade facts and the record read short, or never read, change no number, reason or verdict", async () => {
-    // API design, `sources`: `calls` gives the cost, `merges` the delivered proofs and `sessions`
-    // the agent time, the parts, the tools and the roles; `grades` and `record` give no number of
-    // the comparison. Each window shows its sources as read.
-    const late = sources({
-      grades: source(t0 + hour, "GRADES-SHORT"),
-      record: source(null, "RECORD-NEVER"),
-    });
+  test("the grade facts read short change no number, reason or verdict, and the merge facts never read change only the merges' reasons and the merge rate", async () => {
+    // API design, `sources`: `calls` gives the cost, `record` the grader's counts, `merges` the
+    // merged pull requests, and `sessions` the agent time, the parts, the tools and the roles;
+    // `grades` gives no number of the comparison. Each window shows its sources as read.
+    const gradesLate = sources({ grades: source(t0 + hour, "GRADES-SHORT") });
+    const unmerged = sources({ merges: source(null, "MERGES-NEVER") });
     const read = (given: ItemSources) =>
       readComparison(
         (_ref, from, to) => Promise.resolve(item(from, to, { sources: given })),
         beforeAfter,
         met
       );
-    const [short, all] = [await read(late), await read(sources())];
+    const [grades, merges, all] = [
+      await read(gradesLate),
+      await read(unmerged),
+      await read(sources()),
+    ];
     const withoutSources = (answer: ComparisonAnswer) =>
       answer.selections.map(({ sources: _s, periods, ...s }) => ({
         ...s,
         periods: periods.map(({ sources: _p, ...p }) => p),
       }));
-    expect(withoutSources(short)).toEqual(withoutSources(all));
-    expect(short.measures).toEqual(all.measures);
-    for (const w of windowsOf(short)) expect(w.sources).toEqual(late);
+    expect(withoutSources(grades)).toEqual(withoutSources(all));
+    expect(grades.measures).toEqual(all.measures);
+    for (const w of windowsOf(grades)) expect(w.sources).toEqual(gradesLate);
+    // Each window keeps its merges as read, with the merge facts' reason beside them, and every
+    // other number and reason as with each source read through the window's end.
+    const never = "The merge facts are never read: MERGES-NEVER.";
+    const withoutMergeReasons = (answer: ComparisonAnswer) =>
+      withoutSources(answer).map(({ merges_reason: _s, periods, ...s }) => ({
+        ...s,
+        periods: periods.map(({ merges_reason: _p, ...p }) => p),
+      }));
+    expect(withoutMergeReasons(merges)).toEqual(withoutMergeReasons(all));
+    expect(windowsOf(merges).map((w) => [w.merges, w.merges_reason])).toEqual([
+      [8, never],
+      [1, never],
+      [2, never],
+      [2, never],
+      [3, never],
+      [8, never],
+      [1, never],
+      [2, never],
+      [2, never],
+      [3, never],
+    ]);
+    expect(windowsOf(all).map((w) => w.merges_reason)).toEqual(Array(10).fill(null));
+    for (const w of windowsOf(merges)) expect(w.sources).toEqual(unmerged);
+    // The merge rate reads the merges, so it has no value in any window, and its baseline's reason
+    // decides its verdict. Every other measure is as with each source read through its window's end.
+    const others = (answer: ComparisonAnswer) =>
+      answer.measures.filter((m) => m.measure !== mergeRate);
+    expect(others(merges)).toEqual(others(all));
+    expect(find(merges, mergeRate)).toEqual({
+      measure: mergeRate,
+      baseline: null,
+      baseline_reason: never,
+      compared: null,
+      compared_reason: never,
+      difference: null,
+      spread: null,
+      spread_reason: `The spread is unknown: the period from 2026-12-27T00:00:00Z to 2026-12-27T01:00:00Z has no value (${never}).`,
+      issue_difference: null,
+      issue_threshold: null,
+      spread_threshold: null,
+      false_alarm_rate: null,
+      false_alarm_rate_reason: "The false-alarm rate has not been measured.",
+      detection_rate: null,
+      detection_rate_reason: "The detection rate has not been measured.",
+      unjudged_experiments: [],
+      verdict: "not_verifiable",
+      reason: never,
+    });
+    // The control: read through each window's end, the merge rate has its values.
+    expect(find(all, mergeRate)).toMatchObject({
+      baseline: 0.25,
+      baseline_reason: null,
+      compared: 0.25,
+      compared_reason: null,
+      spread_reason: null,
+      reason: noCalibration,
+    });
   });
 
   test("a source behind gives its reason before the item route's tool reasons, and keeps both", async () => {
@@ -1991,21 +2048,25 @@ describe("readComparison", () => {
     }
   });
 
-  test("unknown delivered proofs carry the item route's reason into each proof rate", async () => {
-    // The time shares' inputs are independent of the proof count.
-    const reason = "no merge facts in the store yet";
+  test("unknown grader counts carry the item route's reason into each proof rate's numbers", async () => {
+    // The time shares' inputs are independent of the grader's counts.
+    const reason = "no graded commit in the window";
     const answer = await readComparison(
-      (_ref, from, to) => Promise.resolve(item(from, to, { delivered: { proofs: null, reason } })),
+      (_ref, from, to) => Promise.resolve(item(from, to, { proofs: graded(null, reason) })),
       beforeAfter,
       met
     );
-    expect(answer.selections[0]?.proofs).toBeNull();
-    expect(answer.selections[0]?.proofs_reason).toBe(reason);
-    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
+    expect(answer.selections[0]?.points).toBeNull();
+    expect(answer.selections[0]?.points_reason).toBe(reason);
+    expect(answer.selections[0]?.functions).toBeNull();
+    expect(answer.selections[0]?.functions_reason).toBe(reason);
+    for (const name of proofRates) {
       const m = find(answer, name);
       expect(m.verdict).toBe("not_verifiable");
-      expect(words(m.reason)).toContain("baseline");
-      expect(m.reason).toContain(reason);
+      expect(m.reason).toBe(noGraderMinimum);
+      expect(m.baseline).toBeNull();
+      expect(m.baseline_reason).toContain(reason);
+      expect(m.compared_reason).toContain(reason);
     }
     expect(find(answer, "part_share:work")).toMatchObject({ baseline: 0.8, reason: noCalibration });
     expect(find(answer, "role_share:implementer")).toMatchObject({
@@ -2156,15 +2217,15 @@ describe("readComparison", () => {
   describe("each selection and period gives a reason beside each null number, and none beside a known one", () => {
     const fields = [
       {
-        field: "proofs",
-        reasonField: "proofs_reason",
+        field: "points",
+        reasonField: "points_reason",
         unknown: (one: ItemNumbers, reason: string | null): ItemNumbers => ({
           ...one,
-          delivered: { proofs: null, reason },
+          proofs: graded(null, reason),
         }),
         noted: (one: ItemNumbers): ItemNumbers => ({
           ...one,
-          delivered: { ...one.delivered, reason: "a note beside a known count" },
+          proofs: graded(one.proofs.points.added, "a note beside a known count"),
         }),
       },
       {
@@ -2199,6 +2260,18 @@ describe("readComparison", () => {
         noted: (one: ItemNumbers): ItemNumbers => ({
           ...one,
           cost: { ...one.cost, usd_unknown: "a note beside a known cost" },
+        }),
+      },
+      {
+        field: "merges",
+        reasonField: "merges_reason",
+        unknown: (one: ItemNumbers, reason: string | null): ItemNumbers => ({
+          ...one,
+          merged_pulls: { merges: null, reason },
+        }),
+        noted: (one: ItemNumbers): ItemNumbers => ({
+          ...one,
+          merged_pulls: { ...one.merged_pulls, reason: "a note beside a known count" },
         }),
       },
     ] as const;
@@ -2247,24 +2320,30 @@ describe("readComparison", () => {
 
   test("a count, a cost, an agent time or a work that the item route leaves out is null with a reason, never shown as it came", async () => {
     // The API design: a number that is not known is null, with its reason beside it. Each window's
-    // answer here leaves out `delivered.proofs`, `cost.usd`, `total.open_ms` and the part `work`.
+    // answer here leaves out the grader's counts, `cost.usd`, `total.open_ms` and the part `work`.
     const answer = await readComparison((_ref, from, to) => {
       const one = item(from, to);
       const { work: _work, ...parts } = one.total.parts;
       return Promise.resolve({
         ...one,
-        delivered: { reason: null },
+        proofs: { points: { reason: null }, functions: { reason: null } },
         cost: { usd_unknown: null },
         total: { ...one.total, open_ms: undefined, parts },
       } as unknown as ItemNumbers);
     }, beforeAfter);
     expect(windowsOf(answer)).toHaveLength(10);
     for (const w of windowsOf(answer)) {
-      for (const n of [w.proofs, w.usd, w.open_ms, w.work_ms]) expect(n).toBeNull();
-      for (const reason of [w.proofs_reason, w.usd_reason, w.open_ms_unknown, w.work_ms_reason])
+      for (const n of [w.points, w.functions, w.usd, w.open_ms, w.work_ms]) expect(n).toBeNull();
+      for (const reason of [
+        w.points_reason,
+        w.functions_reason,
+        w.usd_reason,
+        w.open_ms_unknown,
+        w.work_ms_reason,
+      ])
         expectReason(reason);
     }
-    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar", "part_share:waiting"]) {
+    for (const name of [...proofRates, "part_share:waiting"]) {
       const m = find(answer, name);
       expect(m.verdict).toBe("not_verifiable");
       expect(m.baseline).toBeNull();
@@ -2282,12 +2361,28 @@ describe("readComparison", () => {
     const at = t0 + 6 * hour;
     const cases = [
       {
+        source: "record",
+        names: "record",
+        field: "points",
+        reasonField: "points_reason",
+        asRead: (one: ItemNumbers) => one.proofs.points.added,
+        measures: ["points_per_agent_hour", "points_per_dollar"],
+      },
+      {
+        source: "record",
+        names: "record",
+        field: "functions",
+        reasonField: "functions_reason",
+        asRead: (one: ItemNumbers) => one.proofs.functions.added,
+        measures: ["functions_per_agent_hour", "functions_per_dollar"],
+      },
+      {
         source: "merges",
         names: "merge",
-        field: "proofs",
-        reasonField: "proofs_reason",
-        asRead: (one: ItemNumbers) => one.delivered.proofs,
-        measures: ["proofs_per_agent_hour", "proofs_per_dollar"],
+        field: "merges",
+        reasonField: "merges_reason",
+        asRead: (one: ItemNumbers) => one.merged_pulls.merges,
+        measures: ["merged_pulls_per_agent_hour"],
       },
       {
         source: "calls",
@@ -2295,7 +2390,7 @@ describe("readComparison", () => {
         field: "usd",
         reasonField: "usd_reason",
         asRead: (one: ItemNumbers) => one.cost.usd,
-        measures: ["proofs_per_dollar"],
+        measures: ["points_per_dollar", "functions_per_dollar"],
       },
       {
         source: "sessions",
@@ -2304,7 +2399,9 @@ describe("readComparison", () => {
         reasonField: "work_ms_reason",
         asRead: (one: ItemNumbers) => one.total.parts.work ?? null,
         measures: [
-          "proofs_per_agent_hour",
+          "points_per_agent_hour",
+          "functions_per_agent_hour",
+          "merged_pulls_per_agent_hour",
           "part_share:work",
           "tool_share:bash",
           "role_share:reviewer",
@@ -2363,7 +2460,8 @@ describe("readComparison", () => {
           expect(m.verdict).toBe("not_verifiable");
           expect(m.compared).toBeNull();
           expect(m.compared_reason).toContain(why);
-          expect(m.reason).toContain(why);
+          if (proofRates.includes(name)) expect(m.reason).toBe(noGraderMinimum);
+          else expect(m.reason).toContain(why);
           expect(m.baseline_reason).toBeNull();
         }
       });
@@ -2371,24 +2469,31 @@ describe("readComparison", () => {
 
     test("each short read changes the reasons only for numbers and measures that use its source", async () => {
       // The framework, "The verdict": the session records give the time, the model calls the cost,
-      // and the merge facts the delivered proofs. The API design: a short read of the model cost
-      // alone touches none of the agent time, the parts and the tools; each number stays as read.
+      // and the experiment's record the grader's counts. The API design: a short read of the model
+      // cost alone touches none of the agent time, the parts and the tools; each number stays as
+      // read. The merge facts give the merged pull requests, and the grade facts give no number.
       const feeds = {
-        merges: {
-          reasons: ["proofs_reason"],
+        record: {
+          reasons: ["points_reason", "functions_reason"],
           roles: false,
-          uses: (name: string) => name.startsWith("proofs_per_"),
+          uses: (name: string) => proofRates.includes(name),
         },
         calls: {
           reasons: ["usd_reason"],
           roles: false,
-          uses: (name: string) => name === "proofs_per_dollar",
+          uses: (name: string) => name.endsWith("_per_dollar"),
         },
         sessions: {
           reasons: ["work_ms_reason", "open_ms_reason", "parts_reason", "tools_reason"],
           roles: true,
-          uses: (name: string) => name !== "proofs_per_dollar",
+          uses: (name: string) => !name.endsWith("_per_dollar"),
         },
+        merges: {
+          reasons: ["merges_reason"],
+          roles: false,
+          uses: (name: string) => name === mergeRate,
+        },
+        grades: { reasons: [], roles: false, uses: (_name: string) => false },
       } as const;
       const read = (over: Partial<ItemSources>) =>
         readComparison(
@@ -2398,7 +2503,9 @@ describe("readComparison", () => {
         );
       const fresh = await read({});
       const reasonFields = [
-        "proofs_reason",
+        "points_reason",
+        "functions_reason",
+        "merges_reason",
         "work_ms_reason",
         "usd_reason",
         "open_ms_reason",
@@ -2421,7 +2528,9 @@ describe("readComparison", () => {
             w.roles.map(() => short && feed.roles)
           );
           const numbers = (x: WindowAnswer) => [
-            x.proofs,
+            x.points,
+            x.functions,
+            x.merges,
             x.work_ms,
             x.usd,
             x.open_ms,
@@ -2433,10 +2542,12 @@ describe("readComparison", () => {
         for (const m of answer.measures) {
           const same = find(fresh, m.measure);
           if (feed.uses(m.measure)) {
-            // A missing baseline value takes precedence over a short read of the compared whole.
+            // A missing baseline value takes precedence over a short read of the compared whole,
+            // and a proof rate's reason is the grader-count reason.
             expect([name, m.measure, m.verdict]).toEqual([name, m.measure, "not_verifiable"]);
             expect(m.compared_reason).toContain("BEHIND");
-            if (same.baseline_reason !== null) expect(m.reason).toBe(same.reason);
+            if (same.baseline_reason !== null || proofRates.includes(m.measure))
+              expect(m.reason).toBe(same.reason);
             else expect(m.reason).toContain("BEHIND");
           } else expect([name, m]).toEqual([name, same]);
         }
@@ -2510,18 +2621,25 @@ describe("readComparison", () => {
       measures: string[];
     }[] = [
       {
-        number: "the delivered proofs",
+        number: "the grader's counts",
+        source: "record",
+        route: (one) => ({ ...one, proofs: graded(null, "ROUTE-REASON") }),
+        shown: (w) => [w.points_reason, w.functions_reason],
+        measures: [...proofRates],
+      },
+      {
+        number: "the merged pull requests",
         source: "merges",
-        route: (one) => ({ ...one, delivered: { proofs: null, reason: "ROUTE-REASON" } }),
-        shown: (w) => [w.proofs_reason],
-        measures: ["proofs_per_agent_hour", "proofs_per_dollar"],
+        route: (one) => ({ ...one, merged_pulls: { merges: null, reason: "ROUTE-REASON" } }),
+        shown: (w) => [w.merges_reason],
+        measures: [mergeRate],
       },
       {
         number: "the model cost",
         source: "calls",
         route: (one) => ({ ...one, cost: { usd: null, usd_unknown: "ROUTE-REASON" } }),
         shown: (w) => [w.usd_reason],
-        measures: ["proofs_per_dollar"],
+        measures: ["points_per_dollar"],
       },
       {
         number: "the agent time open",
@@ -2547,7 +2665,7 @@ describe("readComparison", () => {
           },
         }),
         shown: (w) => [w.work_ms_reason],
-        measures: ["proofs_per_agent_hour", "part_share:work"],
+        measures: ["points_per_agent_hour", mergeRate, "part_share:work"],
       },
       {
         number: "a part",
@@ -2616,14 +2734,15 @@ describe("readComparison", () => {
         for (const name of c.measures) {
           const m = find(answer, name);
           expect(m.verdict).toBe("not_verifiable");
-          expectBoth(m.reason, why, "ROUTE-REASON");
+          if (proofRates.includes(name)) expect(m.reason).toBe(noGraderMinimum);
+          else expectBoth(m.reason, why, "ROUTE-REASON");
           if (c.divisor) expect(m.compared_reason).toContain(why);
           else expectBoth(m.compared_reason, why, "ROUTE-REASON");
         }
       });
     }
 
-    test("a short read of the model calls alone affects only the cost and proofs per dollar", async () => {
+    test("a short read of the model calls alone affects only the cost and the proof rates per dollar", async () => {
       // API design, "The comparison": the agent time open,
       // the parts and the tool list come from the session records alone, so a short read of the
       // model calls touches none of them. Each window's numbers and reasons come from its own read.
@@ -2644,25 +2763,32 @@ describe("readComparison", () => {
         [null, null, null, null, null],
         [shortRead, null, null, shortRead, shortRead],
       ]);
-      // The delivered proofs come from the merge facts, and the agent time, the parts, the tools and
-      // each role's work from the session records: no other reason of any window names the calls.
+      // The grader's counts come from the record, the merged pull requests from the merge facts,
+      // and the agent time, the parts, the tools and each role's work from the session records: no
+      // other reason of any window names the calls.
       for (const w of windowsOf(short)) {
         expect([
-          w.proofs_reason,
+          w.points_reason,
+          w.functions_reason,
+          w.merges_reason,
           w.work_ms_reason,
           w.open_ms_reason,
           w.parts_reason,
           w.tools_reason,
-        ]).toEqual([null, null, null, null, null]);
+        ]).toEqual([null, null, null, null, null, null, null]);
         expect(w.roles.map((r) => r.work_ms_reason)).toEqual([null, null]);
       }
-      const perDollar = find(short, "proofs_per_dollar");
-      expect(perDollar.verdict).toBe("not_verifiable");
-      expect([perDollar.compared_reason, perDollar.reason]).toEqual([shortRead, shortRead]);
-      expect(find(fresh, "proofs_per_dollar").compared).toBe(0.05);
-      const others = fresh.measures.filter((m) => m.measure !== "proofs_per_dollar");
+      const perDollar = ["points_per_dollar", "functions_per_dollar"];
+      for (const name of perDollar) {
+        const m = find(short, name);
+        expect(m.verdict).toBe("not_verifiable");
+        expect([m.compared_reason, m.reason]).toEqual([shortRead, noGraderMinimum]);
+      }
+      expect(find(fresh, "points_per_dollar").compared).toBe(0.05);
+      expect(find(fresh, "functions_per_dollar").compared).toBe(0.1);
+      const others = fresh.measures.filter((m) => !perDollar.includes(m.measure));
       expect(find(fresh, "part_share:work").compared).toBe(0.8);
-      expect(short.measures.filter((m) => m.measure !== "proofs_per_dollar")).toEqual(others);
+      expect(short.measures.filter((m) => !perDollar.includes(m.measure))).toEqual(others);
     });
   });
 
@@ -2670,19 +2796,19 @@ describe("readComparison", () => {
     test("a null part keeps the source's reason in each number and the verdict", async () => {
       const answer = await readComparison((_ref, from, to) => {
         const one = item(from, to);
-        const proofs = (one.delivered.proofs ?? 0) - (to - from) / hour;
-        return Promise.resolve({ ...one, delivered: { proofs, reason: null } });
+        const points = (one.proofs.points.added ?? 0) - (to - from) / hour;
+        return Promise.resolve({ ...one, proofs: graded(points, null) });
       }, beforeAfter);
       const m = find(answer, "part_share:build_wait");
       expect(m.verdict).toBe("not_verifiable");
       expect(m.reason).toBe("No build wait facts yet.");
       for (const reason of [m.baseline_reason, m.compared_reason, m.spread_reason])
         expect(reason).toContain("No build wait facts yet.");
-      // The proof minimum decides each proof rate; its numbers are known, so beside them is no
-      // reason: 16 / 32 h = 0.5.
-      const rate = find(answer, "proofs_per_agent_hour");
+      // The grader-count reason decides each proof rate; its numbers are known, so beside them is
+      // no reason: 16 / 32 h = 0.5.
+      const rate = find(answer, "points_per_agent_hour");
       expect(rate.verdict).toBe("not_verifiable");
-      expect(words(rate.reason)).toContain("16");
+      expect(rate.reason).toBe(noGraderMinimum);
       expect(rate.baseline).toBeCloseTo(0.5, 12);
       expect([rate.baseline_reason, rate.compared_reason, rate.spread_reason]).toEqual([
         null,
@@ -2755,8 +2881,8 @@ describe("readComparison", () => {
         (_ref, from, to) => Promise.resolve(item(from, to, { sources: { ...sources(), extra } })),
         beforeAfter
       );
-      expect(find(answer, "proofs_per_agent_hour").baseline).toBe(0.625);
-      expect(find(answer, "proofs_per_dollar").baseline).toBe(0.05);
+      expect(find(answer, "points_per_agent_hour").baseline).toBe(0.625);
+      expect(find(answer, "points_per_dollar").baseline).toBe(0.05);
       for (const w of windowsOf(answer)) expect(w.sources).toEqual({ ...sources(), extra });
     });
 
@@ -2767,22 +2893,22 @@ describe("readComparison", () => {
         { observed_at: "yesterday", version: null, reason: null },
         { observed_at: t0 + 48 * hour, version: null, reason: null },
       ] as unknown as ItemSource[];
-      for (const merges of broken) {
+      for (const record of broken) {
         const answer = await readComparison(
-          (_ref, from, to) => Promise.resolve(item(from, to, { sources: sources({ merges }) })),
+          (_ref, from, to) => Promise.resolve(item(from, to, { sources: sources({ record }) })),
           beforeAfter
         );
-        for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
+        for (const name of proofRates) {
           const m = find(answer, name);
           expect(m.verdict).toBe("not_verifiable");
           expect(m.baseline).toBeNull();
-          // The reason names the merge facts, and no time that is not one.
-          expect(words(m.reason)).toContain("merge");
-          expect(m.reason).not.toMatch(/undefined|NaN|Invalid/);
-          expect(words(m.baseline_reason)).toContain("merge");
+          expect(m.reason).toBe(noGraderMinimum);
+          // The reason names the record readings, and no time that is not one.
+          expect(words(m.baseline_reason)).toContain("record");
           expect(m.baseline_reason).not.toMatch(/undefined|NaN|Invalid/);
         }
-        expect(words(answer.selections[0]?.proofs_reason)).toContain("merge");
+        expect(words(answer.selections[0]?.points_reason)).toContain("record");
+        expect(words(answer.selections[0]?.functions_reason)).toContain("record");
       }
     });
 
@@ -2797,8 +2923,12 @@ describe("readComparison", () => {
       const window = [
         "from",
         "to",
-        "proofs",
-        "proofs_reason",
+        "points",
+        "points_reason",
+        "functions",
+        "functions_reason",
+        "merges",
+        "merges_reason",
         "work_ms",
         "work_ms_reason",
         "usd",
@@ -2818,13 +2948,7 @@ describe("readComparison", () => {
         "sources",
       ];
       expect(keys(shown)).toEqual(["change_at", "form", "measures", "method", "selections"]);
-      expect(keys(shown.method)).toEqual([
-        "margin",
-        "periods",
-        "rule",
-        "smallest_open_hours",
-        "smallest_proofs",
-      ]);
+      expect(keys(shown.method)).toEqual(["margin", "periods", "rule", "smallest_open_hours"]);
       expect(shown.selections).toHaveLength(2);
       for (const s of shown.selections) {
         expect(keys(s)).toEqual([...window, "experiment", "periods"].sort());
@@ -2843,8 +2967,9 @@ describe("readComparison", () => {
         for (const s of Object.values(w.sources))
           expect(keys(s)).toEqual(["observed_at", "published_at", "reason", "version"]);
       }
-      // 2 proof rates, and the shares of the 20 parts, the 2 tool classes and the 2 roles.
-      expect(shown.measures).toHaveLength(26);
+      // 4 proof rates, the merge rate, and the shares of the 20 parts, the 2 tool classes and the 2
+      // roles.
+      expect(shown.measures).toHaveLength(29);
       for (const m of shown.measures)
         expect(keys(m)).toEqual([
           "baseline",
@@ -2862,6 +2987,8 @@ describe("readComparison", () => {
           "reason",
           "spread",
           "spread_reason",
+          "spread_threshold",
+          "unjudged_experiments",
           "verdict",
         ]);
     });
@@ -2879,22 +3006,31 @@ describe("readComparison", () => {
         (_ref, from, to) =>
           Promise.resolve(
             item(from, to, {
-              sources: sources({ sessions: atEnd(to), calls: atEnd(to), merges: atEnd(to) }),
+              sources: sources({
+                sessions: atEnd(to),
+                calls: atEnd(to),
+                merges: atEnd(to),
+                record: atEnd(to),
+              }),
             })
           ),
         beforeAfter
       );
       for (const w of windowsOf(answer))
         expect([
-          w.proofs_reason,
+          w.points_reason,
+          w.functions_reason,
+          w.merges_reason,
           w.work_ms_reason,
           w.usd_reason,
           w.open_ms_reason,
           w.parts_reason,
           w.tools_reason,
-        ]).toEqual([null, null, null, null, null, null]);
-      expect(find(answer, "proofs_per_agent_hour").baseline).toBe(0.625);
-      expect(find(answer, "proofs_per_dollar").baseline).toBe(0.05);
+        ]).toEqual([null, null, null, null, null, null, null, null]);
+      expect(find(answer, "points_per_agent_hour").baseline).toBe(0.625);
+      expect(find(answer, "points_per_dollar").baseline).toBe(0.05);
+      expect(find(answer, "functions_per_agent_hour").baseline).toBe(1.25);
+      expect(find(answer, mergeRate).baseline).toBe(0.25);
     });
 
     describe("a source read short gives its reason in the framework's words, with its note after a colon", () => {
@@ -2954,7 +3090,8 @@ describe("readComparison", () => {
       const feeds = [
         ["sessions", "session records", (w: WindowAnswer) => w.open_ms_reason],
         ["calls", "model calls", (w: WindowAnswer) => w.usd_reason],
-        ["merges", "merge facts", (w: WindowAnswer) => w.proofs_reason],
+        ["merges", "merge facts", (w: WindowAnswer) => w.merges_reason],
+        ["record", "record readings", (w: WindowAnswer) => w.points_reason],
       ] as const;
       for (const [form, state] of forms)
         test(`the form "${state}"`, async () => {
@@ -2981,10 +3118,10 @@ describe("readComparison", () => {
 
     describe("a time of reading is an RFC 3339 time, read strictly", () => {
       // Before and after at 2026-02-27T04:00Z, and two selections over the same windows. Each hour
-      // holds 10 h of agent time open, all of it work, and $10 of model cost; the baseline's hours
-      // deliver 9, 10, 10 and 11 proofs, the compared selection's 20 each. Each proof rate is 1
-      // before and 2 after; its spread is 0.2 (0.9 to 1.1 over the baseline's periods, and 0 over
-      // the compared selection's) and its difference is 1.
+      // holds 10 h of agent time open, all of it work, and $10 of model cost; the grader counts 9,
+      // 10, 10 and 11 point theorems over the baseline's hours, and 20 over each of the compared
+      // selection's. Each point rate is 1 before and 2 after; its spread is 0.2 (0.9 to 1.1 over
+      // the baseline's periods, and 0 over the compared selection's) and its difference is 1.
       const start = Date.parse("2026-02-27T00:00:00Z");
       const beforeAfterAt = {
         baseline: { ref: "x", from: start, to: start + 4 * hour },
@@ -2992,7 +3129,7 @@ describe("readComparison", () => {
         changeAt: start + 4 * hour,
       };
       const forms = [beforeAfterAt, { ...beforeAfterAt, changeAt: null }];
-      const rates = ["proofs_per_agent_hour", "proofs_per_dollar"];
+      const rates = ["points_per_agent_hour", "points_per_dollar"];
       const readAt = (observed_at: string): ItemSource => ({
         observed_at,
         version: null,
@@ -3001,17 +3138,17 @@ describe("readComparison", () => {
       });
       /** The item route for the windows here, with `over` as its sources, fresh where not given. */
       const witness =
-        (over: Partial<ItemSources>, baselineProofs = [9, 10, 10, 11]): ReadItem =>
+        (over: Partial<ItemSources>, baselinePoints = [9, 10, 10, 11]): ReadItem =>
         (_ref, from, to) => {
           const one = item(from, to);
-          let proofs = 0;
+          let points = 0;
           for (let at = from; at < to; at += hour) {
             const h = Math.round((at - start) / hour);
-            proofs += h < 4 ? (baselineProofs[h] ?? Number.NaN) : 20;
+            points += h < 4 ? (baselinePoints[h] ?? Number.NaN) : 20;
           }
           return Promise.resolve({
             ...one,
-            delivered: { proofs, reason: null },
+            proofs: graded(points, null),
             total: { ...one.total, parts: { ...one.total.parts, work: 10 * (to - from) } },
             cost: { usd: (10 * (to - from)) / hour, usd_unknown: null },
             sources: sources(over),
@@ -3019,11 +3156,11 @@ describe("readComparison", () => {
         };
       const impossible = "2026-02-30T12:00:00Z";
 
-      test("merge facts read at 2026-03-02T12:00Z cover the windows and give both proof rates", async () => {
+      test("record readings read at 2026-03-02T12:00Z cover the windows and give both point rates", async () => {
         // The control: the time a forgiving parser makes of 30 February 2026.
         for (const request of forms) {
           const answer = await readComparison(
-            witness({ merges: readAt("2026-03-02T12:00:00Z") }),
+            witness({ record: readAt("2026-03-02T12:00:00Z") }),
             request
           );
           for (const name of rates)
@@ -3033,16 +3170,16 @@ describe("readComparison", () => {
               difference: 1,
               spread: 0.2,
               verdict: "not_verifiable",
-              reason: proofDetection,
+              reason: noGraderMinimum,
             });
         }
       });
 
-      test("merge facts read on 30 February 2026 have no time of reading, and each proof rate is not verifiable with that reason, in both forms", async () => {
-        const said = `The merge facts come with a time of reading that is not a time, "${impossible}".`;
+      test("record readings read on 30 February 2026 have no time of reading, and each proof rate's numbers give that reason, in both forms", async () => {
+        const said = `The record readings come with a time of reading that is not a time, "${impossible}".`;
         for (const request of forms) {
-          const answer = await readComparison(witness({ merges: readAt(impossible) }), request);
-          for (const name of rates)
+          const answer = await readComparison(witness({ record: readAt(impossible) }), request);
+          for (const name of proofRates)
             expect([name, find(answer, name)]).toMatchObject([
               name,
               {
@@ -3051,38 +3188,25 @@ describe("readComparison", () => {
                 compared: null,
                 compared_reason: said,
                 verdict: "not_verifiable",
-                reason: said,
+                reason: noGraderMinimum,
               },
             ]);
-          for (const w of windowsOf(answer)) expect(w.proofs_reason).toBe(said);
+          for (const w of windowsOf(answer)) {
+            expect(w.points_reason).toBe(said);
+            expect(w.functions_reason).toBe(said);
+          }
         }
       });
 
-      test("with 39 baseline proofs and two selections, the proof count decides first, and the impossible date stays the baseline's reason", async () => {
-        const said = `The merge facts come with a time of reading that is not a time, "${impossible}".`;
-        const answer = await readComparison(
-          witness({ merges: readAt(impossible) }, [9, 10, 10, 10]),
-          { ...beforeAfterAt, changeAt: null }
-        );
-        for (const name of rates)
-          expect([name, find(answer, name)]).toMatchObject([
-            name,
-            {
-              baseline_reason: said,
-              verdict: "not_verifiable",
-              reason:
-                "The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form.",
-            },
-          ]);
-      });
-
       test("an impossible date in one source makes only the numbers from that source unknown", async () => {
-        // The session records give the agent time and the work; the model calls the cost; the merge
-        // facts the delivered proofs. Each time-split measure has a minimum the windows meet.
+        // The session records give the agent time and the work; the model calls the cost; the
+        // merge facts the merged pull requests; the record the grader's counts. Each time-split
+        // measure has a minimum the windows meet.
         const cases = [
-          ["sessions", "session records", ["proofs_per_agent_hour", "part_share:work"]],
-          ["calls", "model calls", ["proofs_per_dollar"]],
-          ["merges", "merge facts", ["proofs_per_agent_hour", "proofs_per_dollar"]],
+          ["sessions", "session records", ["points_per_agent_hour", mergeRate, "part_share:work"]],
+          ["calls", "model calls", ["points_per_dollar"]],
+          ["merges", "merge facts", [mergeRate]],
+          ["record", "record readings", ["points_per_agent_hour", "points_per_dollar"]],
         ] as const;
         for (const [name, what, dependents] of cases) {
           const said = `The ${what} come with a time of reading that is not a time, "${impossible}".`;
@@ -3091,7 +3215,12 @@ describe("readComparison", () => {
             beforeAfterAt,
             met
           );
-          for (const measure of ["proofs_per_agent_hour", "proofs_per_dollar", "part_share:work"]) {
+          for (const measure of [
+            "points_per_agent_hour",
+            "points_per_dollar",
+            mergeRate,
+            "part_share:work",
+          ]) {
             const m = find(answer, measure);
             const affected = (dependents as readonly string[]).includes(measure);
             expect([name, measure, m.baseline_reason, m.compared_reason]).toEqual([
@@ -3117,10 +3246,10 @@ describe("readComparison", () => {
           "2026-02-27T08:00:00.000000001Z",
           "2028-02-29T00:00:00Z",
         ])
-          for (const name of ["sessions", "calls", "merges"] as const) {
+          for (const name of ["sessions", "calls", "record"] as const) {
             const answer = await readComparison(witness({ [name]: readAt(at) }), beforeAfterAt);
             for (const w of windowsOf(answer))
-              expect([at, name, w.open_ms_reason, w.usd_reason, w.proofs_reason]).toEqual([
+              expect([at, name, w.open_ms_reason, w.usd_reason, w.points_reason]).toEqual([
                 at,
                 name,
                 null,
@@ -3140,13 +3269,13 @@ describe("readComparison", () => {
           "2026-02-27T13:29:59.999+05:30",
           "2026-02-27T07:59:59.9999999Z",
         ]) {
-          const answer = await readComparison(witness({ merges: readAt(at) }), beforeAfterAt);
-          expect([at, answer.selections[1]?.proofs_reason]).toEqual([
+          const answer = await readComparison(witness({ record: readAt(at) }), beforeAfterAt);
+          expect([at, answer.selections[1]?.points_reason]).toEqual([
             at,
-            `The merge facts are read only through ${at}.`,
+            `The record readings are read only through ${at}.`,
           ]);
           // The baseline ends at 04:00Z, before each time here.
-          expect([at, answer.selections[0]?.proofs_reason]).toEqual([at, null]);
+          expect([at, answer.selections[0]?.points_reason]).toEqual([at, null]);
         }
       });
 
@@ -3184,41 +3313,48 @@ describe("readComparison", () => {
         // Each is after the compared whole's end, 2026-02-27T08:00:00Z, so only its tenth fraction
         // digit, which the routes refuse, keeps it from covering the windows.
         for (const at of ["2026-02-27T08:00:00.0000000001Z", "2026-02-27T09:00:00.1234567891Z"]) {
-          const answer = await readComparison(witness({ merges: readAt(at) }), beforeAfterAt);
-          const said = `The merge facts come with a time of reading that is not a time, "${at}".`;
-          expect([at, answer.selections[1]?.proofs_reason]).toEqual([at, said]);
+          const answer = await readComparison(witness({ record: readAt(at) }), beforeAfterAt);
+          const said = `The record readings come with a time of reading that is not a time, "${at}".`;
+          expect([at, answer.selections[1]?.points_reason]).toEqual([at, said]);
         }
       });
     });
 
-    test("the merge facts and the model calls both read short: each number keeps its own short read, and proofs_per_dollar names both", async () => {
+    test("the record readings and the model calls both read short: each number keeps its own short read, and each proof rate per dollar names both", async () => {
       const at = t0 + 6 * hour;
       const answer = await readComparison(
         (_ref, from, to) =>
           Promise.resolve(
             item(from, to, {
               sources: sources({
-                merges: source(at, "MERGES-LATE"),
+                record: source(at, "RECORD-LATE"),
                 calls: source(at, "CALLS-LATE"),
               }),
             })
           ),
         beforeAfter
       );
-      const merges = `The merge facts are read only through ${iso(at)}: MERGES-LATE.`;
+      const record = `The record readings are read only through ${iso(at)}: RECORD-LATE.`;
       const calls = `The model calls are read only through ${iso(at)}: CALLS-LATE.`;
       const compared = answer.selections[1];
-      expect([compared.proofs_reason, compared.usd_reason]).toEqual([merges, calls]);
-      // The measure divides the proofs by the cost: the proofs' reason first.
-      expect(find(answer, "proofs_per_dollar")).toMatchObject({
-        compared: null,
-        compared_reason: `${merges} ${calls}`,
-        verdict: "not_verifiable",
-      });
-      expect(find(answer, "proofs_per_agent_hour")).toMatchObject({
-        compared: null,
-        compared_reason: merges,
-      });
+      expect([compared.points_reason, compared.functions_reason, compared.usd_reason]).toEqual([
+        record,
+        record,
+        calls,
+      ]);
+      // The measure divides the grader's count by the cost: the count's reason first.
+      for (const name of ["points_per_dollar", "functions_per_dollar"])
+        expect(find(answer, name)).toMatchObject({
+          compared: null,
+          compared_reason: `${record} ${calls}`,
+          verdict: "not_verifiable",
+          reason: noGraderMinimum,
+        });
+      for (const name of ["points_per_agent_hour", "functions_per_agent_hour"])
+        expect(find(answer, name)).toMatchObject({
+          compared: null,
+          compared_reason: record,
+        });
     });
   });
 
@@ -3238,19 +3374,19 @@ describe("readComparison", () => {
     const roleOf = (w: WindowAnswer) => w.roles.find((r) => r.role === "implementer");
     const kinds: Kind[] = [
       {
-        kind: "the delivered proofs",
-        set: (one, n) => ({ ...one, delivered: { proofs: n, reason: null } }),
-        shown: (w) => [w.proofs, w.proofs_reason],
-        names: ["delivered", "proofs"],
-        measures: ["proofs_per_agent_hour", "proofs_per_dollar"],
-        note: (one) => ({ ...one, delivered: { ...one.delivered, reason: "ROUTE-NOTE" } }),
+        kind: "the grader's point theorems",
+        set: (one, n) => ({ ...one, proofs: graded(n, null) }),
+        shown: (w) => [w.points, w.points_reason],
+        names: ["point", "theorems"],
+        measures: ["points_per_agent_hour", "points_per_dollar"],
+        note: (one) => ({ ...one, proofs: graded(one.proofs.points.added, "ROUTE-NOTE") }),
       },
       {
         kind: "the model cost",
         set: (one, n) => ({ ...one, cost: { usd: n, usd_unknown: null } }),
         shown: (w) => [w.usd, w.usd_reason],
         names: ["model", "cost"],
-        measures: ["proofs_per_dollar"],
+        measures: ["points_per_dollar"],
         note: (one) => ({ ...one, cost: { ...one.cost, usd_unknown: "ROUTE-NOTE" } }),
       },
       {
@@ -3289,7 +3425,7 @@ describe("readComparison", () => {
         }),
         shown: (w) => [w.work_ms, w.work_ms_reason],
         names: ["agent", "work"],
-        measures: ["part_share:work", "proofs_per_agent_hour", "role_share:implementer"],
+        measures: ["part_share:work", "points_per_agent_hour", "role_share:implementer"],
         note: (one) => ({
           ...one,
           total: {
@@ -3536,9 +3672,9 @@ describe("readComparison", () => {
     }
     const places: Place[] = [
       {
-        place: "the delivered proofs",
-        set: (one, reason) => ({ ...one, delivered: { proofs: null, reason } }),
-        shown: (w) => w.proofs_reason,
+        place: "the grader's counts",
+        set: (one, reason) => ({ ...one, proofs: graded(null, reason) }),
+        shown: (w) => w.points_reason,
       },
       {
         place: "the model cost",
@@ -4273,7 +4409,7 @@ describe("readComparison", () => {
       ]);
       expect([m.verdict, m.reason]).toEqual(["not_verifiable", reasonOf(part)]);
     }
-    const perHour = find(answer, "proofs_per_agent_hour");
+    const perHour = find(answer, "points_per_agent_hour");
     expect([perHour.baseline, perHour.baseline_reason]).toEqual([null, noWork]);
   });
 
@@ -4512,7 +4648,7 @@ describe("readComparison", () => {
           [60 * hour, [15 * hour, 15 * hour, 15 * hour, 15 * hour]],
           [60 * hour, [15 * hour, 15 * hour, 15 * hour, 15 * hour]],
         ]);
-        expect(answer.measures).toHaveLength(26);
+        expect(answer.measures).toHaveLength(29);
       }
     });
 
@@ -4649,9 +4785,9 @@ describe("readComparison", () => {
     });
 
     test("a spread reason names a period bound inside a millisecond as the answer shows it", async () => {
-      // Two selections of 21,600,001 ms; the baseline's second period gives its delivered proofs as
+      // Two selections of 21,600,001 ms; the baseline's second period gives the grader's counts as
       // null.
-      const proofsUnknown = "PROOFS-NOT-READ";
+      const pointsUnknown = "POINTS-NOT-READ";
       const answer = await expectExact(
         {
           baseline: { ref: "x", from: 1767294540000, to: 1767316140001 },
@@ -4681,14 +4817,14 @@ describe("readComparison", () => {
         (_ref, from, to) =>
           Promise.resolve(
             from === 1767299940000.25
-              ? { ...item(from, to), delivered: { proofs: null, reason: proofsUnknown } }
+              ? { ...item(from, to), proofs: graded(null, pointsUnknown) }
               : item(from, to)
           )
       );
-      for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"])
+      for (const name of proofRates)
         expect([name, find(answer, name).spread_reason]).toEqual([
           name,
-          `The spread is unknown: the period from 2026-01-01T20:39:00.00025Z to 2026-01-01T22:09:00.0005Z has no value (${proofsUnknown}).`,
+          `The spread is unknown: the period from 2026-01-01T20:39:00.00025Z to 2026-01-01T22:09:00.0005Z has no value (${pointsUnknown}).`,
         ]);
     });
   });

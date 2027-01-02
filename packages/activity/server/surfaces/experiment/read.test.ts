@@ -25,7 +25,7 @@ import {
   mergesRead,
   noCoverage,
   prepared,
-  proofMerged,
+  pullMerged,
   read,
   readExact,
   readLabel,
@@ -43,7 +43,7 @@ import {
 import { recordExperimentOf } from "./record";
 import { experimentSurface } from "./storage";
 
-const { costedHours, perProofOf } = experimentRead;
+const { costedHours } = experimentRead;
 const fixtureHost = "fixture-host.example.invalid";
 const removeFixtureRecoveryFailure = (
   model: Model,
@@ -437,93 +437,6 @@ test("fractional comparison bounds retain the whole work hours inside them", () 
   expect(result.total.parts?.work).toBe(1_800_000);
 });
 
-describe("the agents' work and model cost for each delivered proof", () => {
-  const delivered = (
-    proofs: number | null,
-    reason: string | null = null
-  ): Experiment["delivered"] => ({
-    rule: "framework-md v13",
-    repositories: [{ repo: "acme/linux-exp-one", repositoryId: 4001, runKey: "one-launch-1" }],
-    merges: proofs,
-    proofs,
-    proofChanges: proofs === null ? null : 0,
-    unknown: proofs === null ? null : 0,
-    reason,
-    days: [],
-    pulls: [],
-    commits: [],
-  });
-
-  const known = (value: number) => ({ value, reason: null });
-  const unknown = (reason: string) => ({ value: null, reason });
-  const knownCost = { micros: 100_000_000n, reason: null };
-  const unknownCost = { micros: null, reason: "model cost is not read yet" };
-
-  test("known figures divide the work and the cost by the delivered proofs merged in the window, with both reasons null", () => {
-    expect(perProofOf(delivered(4), known(8 * hour), knownCost)).toEqual({
-      workMs: 2 * hour,
-      workMsReason: null,
-      usd: 25,
-      usdReason: null,
-      proofs: 4,
-    });
-  });
-
-  test("an unknown cost gives the cost per proof null with the cost's reason, and the work stays known with no reason", () => {
-    expect(perProofOf(delivered(4), known(8 * hour), unknownCost)).toEqual({
-      workMs: 2 * hour,
-      workMsReason: null,
-      usd: null,
-      usdReason: unknownCost.reason,
-      proofs: 4,
-    });
-  });
-
-  test("unknown work gives the work per proof null with the work's reason, and the cost stays known", () => {
-    expect(perProofOf(delivered(4), unknown("no work is recorded"), knownCost)).toEqual({
-      workMs: null,
-      workMsReason: "no work is recorded",
-      usd: 25,
-      usdReason: null,
-      proofs: 4,
-    });
-  });
-
-  test("no delivered proof gives both figures null, each with the reason no delivered proof in the window", () => {
-    for (const cost of [knownCost, unknownCost]) {
-      const result = perProofOf(delivered(0), known(8 * hour), cost);
-      expect(result).toMatchObject({ workMs: null, usd: null, proofs: 0 });
-      // The Experiment API specifies this reason for a zero divisor.
-      expect(result.workMsReason).toBe("no delivered proof in the window");
-      expect(result.usdReason).toBe(result.workMsReason);
-      expect(result.usdReason).not.toBe(cost.reason);
-    }
-  });
-
-  test("unknown proofs give both figures null, each with the merges' reason", () => {
-    for (const cost of [knownCost, unknownCost])
-      expect(
-        perProofOf(delivered(null, "the merge facts were never read"), known(8 * hour), cost)
-      ).toEqual({
-        workMs: null,
-        workMsReason: "the merge facts were never read",
-        usd: null,
-        usdReason: "the merge facts were never read",
-        proofs: null,
-      });
-  });
-
-  test("the work for each proof is whole milliseconds", () => {
-    expect(perProofOf(delivered(3), known(10), knownCost).workMs).toBe(3);
-  });
-
-  test("the work for each proof is rounded down, not to the nearest millisecond", () => {
-    expect([2, 3, 5].map((ms) => perProofOf(delivered(2), known(ms), knownCost).workMs)).toEqual([
-      1, 1, 2,
-    ]);
-  });
-});
-
 describe("an experiment read of the read model", () => {
   test("counts as not measured only a session with uncounted work and no work coverage", () => {
     using model = experimentModel();
@@ -558,7 +471,7 @@ describe("an experiment read of the read model", () => {
     prepared(model, experimentSurface, "f", day.from + 12 * hour, "the calls read failed");
     prepared(model, gradesSurface, "f", day.from + 6 * hour, "the grades read failed");
     for (const [index, hours] of [3, 9, 15].entries())
-      proofMerged(model, index + 1, day.from + hours * hour);
+      pullMerged(model, index + 1, day.from + hours * hour);
     const experiment = read(model);
     expect(experiment.sources).toMatchObject({
       calls: { observedAt: iso(day.from + 12 * hour), reason: "the calls read failed" },
@@ -574,17 +487,17 @@ describe("an experiment read of the read model", () => {
       reason: typeof experiment.sources.grades.reason,
       oldReason: experiment.sources.grades.reason === "the grades read failed",
     }).toEqual({ observedAt: null, reason: "string", oldReason: false });
-    expect([experiment.perProof.proofs, experiment.delivered.proofs]).toEqual([3, 3]);
+    expect(experiment.mergedPulls.merges).toBe(3);
   });
 
-  test("divides the agents' work, not their waiting, by the window's delivered proofs", () => {
+  test("counts the agents' work, not their waiting, and the window's merged pull requests apart from it", () => {
     using model = experimentModel();
     removeFixtureRecoveryFailure(model);
     removeFixtureRecoveryFailure(model, unmeasured);
     for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     mergesRead(model);
-    proofMerged(model, 1, day.from + 3 * hour);
-    proofMerged(model, 2, day.from + 9 * hour);
+    pullMerged(model, 1, day.from + 3 * hour);
+    pullMerged(model, 2, day.from + 9 * hour);
     const worked = (start: number, state: string, ms: number) =>
       model.db.run("INSERT INTO work_hours VALUES ('box-1', 'measured', ?, ?, ?, ?, 0, NULL)", [
         day.from + start * hour,
@@ -597,21 +510,23 @@ describe("an experiment read of the read model", () => {
     worked(3, "message_wait", hour / 2);
     const experiment = read(model);
     expect(experiment.total.parts).toMatchObject({ work: 2 * hour, waiting: hour / 2 });
-    expect(experiment.perProof).toMatchObject({ workMs: hour, proofs: 2 });
+    expect(experiment.mergedPulls.merges).toBe(2);
   });
 
-  test("while the merges are unknown, neither figure for each proof is shown, with the merges' reason", () => {
+  test("while the merges are unknown, the merged pull requests are unknown with their reason, and the grader's counts keep their own", () => {
     using model = experimentModel();
-    proofMerged(model, 1, day.from + 3 * hour);
+    pullMerged(model, 1, day.from + 3 * hour);
     const experiment = read(model);
-    expect(experiment.delivered.reason).not.toBeNull();
-    expect(experiment.perProof).toEqual({
-      workMs: null,
-      workMsReason: experiment.delivered.reason,
-      usd: null,
-      usdReason: experiment.delivered.reason,
-      proofs: null,
-    });
+    expect(experiment.mergedPulls.merges).toBeNull();
+    expect(experiment.mergedPulls.reason).not.toBeNull();
+    expect(experiment.mergedPulls.pulls).toEqual([]);
+    // The fixture holds no record: each grader count is unknown with the record's reason, never
+    // the merges' reason and never a merge count.
+    for (const count of [experiment.proofs.points, experiment.proofs.functions]) {
+      expect(count.added).toBeNull();
+      expect(count.reason).not.toBeNull();
+      expect(count.reason).not.toBe(experiment.mergedPulls.reason);
+    }
   });
 
   test("dates the sessions by the data set's end, the time its data age counts from", () => {
@@ -621,34 +536,30 @@ describe("an experiment read of the read model", () => {
     expect(experiment.receipt.dataThrough).toBe(iso(day.to));
   });
 
-  test("with an experiment of the scope that has no launcher label, merges and costs per proof are unknown, and old grade rows give no grade", () => {
+  test("with an experiment of the scope that has no launcher label, merges and grader counts are unknown, and old grade rows give no grade", () => {
     using model = experimentModel();
     mergesRead(model);
     prepared(model, experimentSurface, "g", day.to);
     prepared(model, gradesSurface, "g", day.to);
-    proofMerged(model, 1, day.from + 3 * hour);
+    pullMerged(model, 1, day.from + 3 * hour);
     model.db.run(
       `INSERT INTO experiment_grades (repo, ci_run, commit_sha, pushed_at, graded_at, functions, registered)
        VALUES ('acme/forest-exp-a', 'run-1', 'c1', ?1, ?1, 80, 1), ('acme/forest-exp-a', 'run-2', 'c2', ?2, ?2, 90, 1)`,
       [day.from - hour, day.from + 4 * hour]
     );
     const alone = read(model);
-    expect({ proofs: alone.delivered.proofs, graded: alone.graded }).toEqual({
-      proofs: 1,
+    expect({ merges: alone.mergedPulls.merges, graded: alone.graded }).toEqual({
+      merges: 1,
       graded: { reason: "the selected experiment's scoped grades have not been read" },
     });
     const mixed = read(model, day, ["forest-exp-a", "pine-two"]);
-    expect({
-      merges: mixed.delivered.merges,
-      proofs: mixed.delivered.proofs,
-      graded: mixed.graded,
-    }).toEqual({
+    expect({ merges: mixed.mergedPulls.merges, graded: mixed.graded }).toEqual({
       merges: null,
-      proofs: null,
       graded: { reason: "grades are shown for one selected experiment at a time" },
     });
-    expect(mixed.perProof).toMatchObject({ workMs: null, usd: null, proofs: null });
-    expect(mixed.delivered.reason).toContain("pine-two");
+    expect(mixed.proofs.points).toMatchObject({ added: null, end: null });
+    expect(mixed.proofs.functions).toMatchObject({ added: null, end: null });
+    expect(mixed.mergedPulls.reason).toContain("pine-two");
   });
 });
 
@@ -774,8 +685,8 @@ describe("the item read of a project's experiment label", () => {
   const shown = (experiment: Experiment) => ({
     sessions: experiment.roles.flatMap((role) => role.top.map((session) => session.sessionId)),
     total: experiment.total.sessions,
-    pulls: experiment.delivered.pulls.map((pull) => pull.number).sort(),
-    proofs: experiment.delivered.proofs,
+    pulls: experiment.mergedPulls.pulls.map((pull) => pull.number).sort(),
+    merges: experiment.mergedPulls.merges,
     grades: experiment.graded.measures?.flatMap(({ runs }) => runs?.map(({ commit }) => commit)),
     added: experiment.graded.measures?.map(({ added }) => added?.functions),
   });
@@ -790,7 +701,7 @@ describe("the item read of a project's experiment label", () => {
         sessions: ["a-root", "a-sub"],
         total: 2,
         pulls: [1, 2],
-        proofs: 2,
+        merges: 2,
         grades: ["a-last"],
         added: [9],
       },
@@ -798,7 +709,7 @@ describe("the item read of a project's experiment label", () => {
         sessions: ["b-root"],
         total: 1,
         pulls: [3],
-        proofs: 1,
+        merges: 1,
         grades: ["b-last"],
         added: [5],
       },
@@ -942,7 +853,7 @@ describe("hosts whose calls were not read", () => {
   test("unavailable calls blank only the costs in their scope", () => {
     using model = experimentModel();
     mergesRead(model);
-    proofMerged(model, 1, day.from + 3 * hour);
+    pullMerged(model, 1, day.from + 3 * hour);
     model.db.run(
       "UPDATE experiment_memberships SET role = 'builder' WHERE session_id = 'no-coverage'"
     );
@@ -984,10 +895,8 @@ describe("hosts whose calls were not read", () => {
       tools: [],
       toolsReason: null,
     });
-    expect(costed.perProof.usdReason).toBeNull();
-
     const readings = [never, partial, unreadHost];
-    const reasons = readings.map(({ perProof }) => perProof.usdReason ?? "");
+    const reasons = readings.map(({ tools }) => (tools.state === "costed" ? "" : tools.reason));
     const notices = readings.map(({ notes }) =>
       notes.filter((note) => !costed.notes.includes(note))
     );
@@ -998,7 +907,6 @@ describe("hosts whose calls were not read", () => {
     for (const reading of readings) {
       if (reading.tools.state === "costed") throw new Error("Expected an unread calls result.");
       expect(reading.notes).toContain(reading.tools.reason);
-      expect(reading.perProof.usdReason).toBe(reading.tools.reason);
     }
     const bounds = ["26 Dec, 00:00 UTC", "26 Dec, 12:00 UTC"];
     const hosts = ["box-1", "box-2", "box-3"];
@@ -1017,14 +925,8 @@ describe("hosts whose calls were not read", () => {
 
     for (const [index, experiment] of [...readings, costed].entries()) {
       const usd = index === 3 ? 23 : null;
-      const usdReason = experiment.perProof.usdReason;
-      expect(experiment.perProof).toEqual({
-        proofs: 1,
-        usd,
-        usdReason,
-        workMs: hour,
-        workMsReason: null,
-      });
+      expect([experiment.cost?.usd ?? null, experiment.total.parts?.work]).toEqual([usd, hour]);
+      expect(experiment.mergedPulls.merges).toBe(1);
       if (index < 3) {
         expect(experiment.cost).toBeNull();
         expect(experiment.others).toBeNull();
@@ -1123,7 +1025,7 @@ describe("hosts whose calls were not read", () => {
 test("the tool-only count follows the sessions that lack a model call, without hiding their tool time", () => {
   using model = experimentModel();
   mergesRead(model);
-  proofMerged(model, 1, day.from + 3 * hour);
+  pullMerged(model, 1, day.from + 3 * hour);
   prepared(model, experimentSurface, "g", day.to);
   for (const member of [measured, noCoverage, unmeasured, uncounted])
     recordWaiting(model, member, day.from + hour);
@@ -1143,11 +1045,9 @@ test("the tool-only count follows the sessions that lack a model call, without h
   ] as const;
   for (const [result, affected] of gaps) {
     expect(result.cost).toMatchObject({ usd: null, unpriced: 0, uncosted: affected.length });
-    expect(result.perProof).toMatchObject({ proofs: 1, usd: null });
     const prover = roleOf(result, "prover");
     expect(prover?.usd).toBeNull();
     const reason = result.cost?.usdReason ?? "";
-    expect(result.perProof.usdReason).toBe(reason);
     const added = result.notes.filter((note) => !priced.notes.includes(note));
     const count = affected.length;
     for (const message of [reason, prover?.usdReason ?? "", ...added]) {
@@ -1185,7 +1085,6 @@ test("the tool-only count follows the sessions that lack a model call, without h
     });
   }
   expect(priced.cost).toEqual({ usd: 12, usdReason: null, unpriced: 0, uncosted: 0 });
-  expect(priced.perProof).toMatchObject({ proofs: 1, usd: 12, usdReason: null });
   expect(roleOf(priced, "prover")).toMatchObject({ usd: 12, usdReason: null });
   for (const [host, sessionId] of [measured, noCoverage])
     expect(sessionOf(priced, sessionId)).toMatchObject({
@@ -1220,10 +1119,10 @@ describe("the count, the cost and both figures for each proof over a window's wh
     for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
     mergesRead(model);
     prepared(model, experimentSurface, "g", day.to);
-    proofMerged(model, 1, window.from - 1);
-    proofMerged(model, 2, window.from + 30_000);
-    proofMerged(model, 3, window.to - 30 * 60_000);
-    proofMerged(model, 4, window.to);
+    pullMerged(model, 1, window.from - 1);
+    pullMerged(model, 2, window.from + 30_000);
+    pullMerged(model, 3, window.to - 30 * 60_000);
+    pullMerged(model, 4, window.to);
     for (const start of [window.from - hour, window.from, window.to - hour, window.to])
       worked(model, start);
     for (const member of [noCoverage, unmeasured, uncounted])
@@ -1241,16 +1140,16 @@ describe("the count, the cost and both figures for each proof over a window's wh
     ]);
     const experiment = read(model, window);
     expect({
-      proofs: experiment.delivered.proofs,
-      pulls: experiment.delivered.pulls.map((pull) => pull.number),
+      merges: experiment.mergedPulls.merges,
+      pulls: experiment.mergedPulls.pulls.map((pull) => pull.number),
       usd: experiment.cost?.usd,
-      perProof: [experiment.perProof.proofs, experiment.perProof.usd, experiment.perProof.workMs],
+      work: experiment.total.parts?.work,
       prover: experiment.roles.find((role) => role.role === "prover")?.usd,
     }).toEqual({
-      proofs: 2,
+      merges: 2,
       pulls: [2, 3],
       usd: 110,
-      perProof: [2, 55, hour],
+      work: 2 * hour,
       prover: 110,
     });
   });
@@ -1270,7 +1169,6 @@ describe("the count, the cost and both figures for each proof over a window's wh
       const prover = roleOf(experiment, "prover");
       const session = sessionOf(experiment, measured[1]);
       expect(priced.cost).toEqual({ usd: 15, usdReason: null, unpriced: 0, uncosted: 0 });
-      expect(priced.perProof).toMatchObject({ proofs: 2, usd: 7.5, usdReason: null, workMs: hour });
       expect(roleOf(priced, "prover")).toMatchObject({ usd: 15, usdReason: null });
       expect(sessionOf(priced, measured[1])).toMatchObject({
         host: measured[0],
@@ -1281,9 +1179,8 @@ describe("the count, the cost and both figures for each proof over a window's wh
       const costReason = experiment.cost?.usdReason;
       if (!costReason) throw new Error("Expected a cost reason for the unpriced calls.");
       expect(experiment.cost).toMatchObject({ unpriced, uncosted: 0 });
-      expect(experiment.perProof.usdReason).toBe(costReason);
-      expect(experiment.delivered.pulls.map(({ number }) => number)).toEqual([2, 3]);
-      expect(experiment.perProof.proofs).toBe(2);
+      expect(experiment.mergedPulls.pulls.map(({ number }) => number)).toEqual([2, 3]);
+      expect(experiment.mergedPulls.merges).toBe(2);
       const added = experiment.notes.filter((note) => !priced.notes.includes(note));
       expect(added).toHaveLength(1);
       for (const reason of [costReason, prover?.usdReason, session?.usdReason, ...added]) {
@@ -1305,20 +1202,16 @@ describe("the count, the cost and both figures for each proof over a window's wh
       expect(session).toMatchObject({ host: measured[0], sessionId: measured[1] });
       expect({
         usd: experiment.cost?.usd,
-        perProof: experiment.perProof.usd,
         prover: prover?.usd,
         session: session?.usd,
-        work: experiment.perProof.workMs,
         reasons: [experiment.cost?.usdReason, prover?.usdReason, session?.usdReason].map(
           reasonKind
         ),
         reviewer: [roleOf(experiment, "reviewer")?.usd, roleOf(experiment, "reviewer")?.usdReason],
       }).toEqual({
         usd: null,
-        perProof: null,
         prover: null,
         session: null,
-        work: hour,
         reasons: ["string", "string", "string"],
         reviewer: [0, null],
       });
@@ -1384,7 +1277,7 @@ describe("work certified for only part of a session's time in the window", () =>
   const workModel = () => {
     const model = experimentModel();
     mergesRead(model);
-    proofMerged(model, 1, day.from + 3 * hour);
+    pullMerged(model, 1, day.from + 3 * hour);
     return model;
   };
   const workOf = (experiment: Experiment) => ({
@@ -1392,7 +1285,6 @@ describe("work certified for only part of a session's time in the window", () =>
       total: experiment.total.parts?.work ?? null,
       prover: roleOf(experiment, "prover")?.parts?.work ?? null,
       reviewer: roleOf(experiment, "reviewer")?.parts?.work ?? null,
-      perProof: experiment.perProof.workMs,
       measured: sessionOf(experiment, "measured")?.workMs ?? null,
       uncounted: sessionOf(experiment, "uncounted")?.workMs ?? null,
     },
@@ -1400,7 +1292,6 @@ describe("work certified for only part of a session's time in the window", () =>
       total: reasonKind(experiment.total.workMsReason),
       prover: reasonKind(roleOf(experiment, "prover")?.workMsReason),
       reviewer: reasonKind(roleOf(experiment, "reviewer")?.workMsReason),
-      perProof: reasonKind(experiment.perProof.workMsReason),
       measured: reasonKind(sessionOf(experiment, "measured")?.workMsReason),
       uncounted: reasonKind(sessionOf(experiment, "uncounted")?.workMsReason),
     },
@@ -1429,7 +1320,6 @@ describe("work certified for only part of a session's time in the window", () =>
     experiment.total.workMsReason,
     roleOf(experiment, role)?.workMsReason,
     sessionOf(experiment, session)?.workMsReason,
-    experiment.perProof.workMsReason,
   ];
 
   test("failed work recovery makes the kept work unknown without changing model cost", () => {
@@ -1455,7 +1345,6 @@ describe("work certified for only part of a session's time in the window", () =>
         total: 5 * hour,
         prover: 2 * hour,
         reviewer: 3 * hour,
-        perProof: 5 * hour,
         measured: 2 * hour,
         uncounted: 3 * hour,
       },
@@ -1463,7 +1352,6 @@ describe("work certified for only part of a session's time in the window", () =>
         total: null,
         prover: null,
         reviewer: null,
-        perProof: null,
         measured: null,
         uncounted: null,
       },
@@ -1473,7 +1361,6 @@ describe("work certified for only part of a session's time in the window", () =>
         total: null,
         prover: 2 * hour,
         reviewer: null,
-        perProof: null,
         measured: 2 * hour,
         uncounted: null,
       },
@@ -1481,7 +1368,6 @@ describe("work certified for only part of a session's time in the window", () =>
         total: "string",
         prover: null,
         reviewer: "string",
-        perProof: "string",
         measured: null,
         uncounted: "string",
       },
@@ -1497,28 +1383,21 @@ describe("work certified for only part of a session's time in the window", () =>
     expect(gapRows(model)).toEqual([
       { role: "reviewer", host: "box-2", sessionId: "uncounted", gap: "recovery" },
     ]);
-    const [reason, roleReason, sessionReason, perProofReason] = workReasons(
-      failed,
-      "reviewer",
-      uncounted[1]
-    );
+    const [reason, roleReason, sessionReason] = workReasons(failed, "reviewer", uncounted[1]);
     expect(reason).toMatch(standalone(1));
     expect(roleReason).toMatch(standalone(1));
     expect(sessionReason).toMatch(/\S/);
-    expect(perProofReason).toBe(reason);
     const costs = [control, failed].map((result) => [
       result.cost?.usd,
       result.cost?.usdReason,
-      result.perProof.usd,
-      result.perProof.usdReason,
       roleOf(result, "reviewer")?.usd,
       roleOf(result, "reviewer")?.usdReason,
       sessionOf(result, "uncounted")?.usd,
       sessionOf(result, "uncounted")?.usdReason,
     ]);
     expect(costs).toEqual([
-      [5, null, 5, null, 3, null, 3, null],
-      [5, null, 5, null, 3, null, 3, null],
+      [5, null, 3, null, 3, null],
+      [5, null, 3, null, 3, null],
     ]);
 
     model.db.run("UPDATE generation SET uncounted_work_generation_id = 'stale'");
@@ -1549,7 +1428,6 @@ describe("work certified for only part of a session's time in the window", () =>
       workMsReason: null,
       unmeasured: 1,
     });
-    expect(waiting.perProof).toMatchObject({ workMs: 2 * hour, workMsReason: null });
     expect(roleOf(waiting, "reviewer")).toMatchObject({ workMsReason: null, unmeasured: 1 });
 
     model.db.run(
@@ -1566,13 +1444,8 @@ describe("work certified for only part of a session's time in the window", () =>
       workMsReason: expect.stringMatching(standalone(1)),
     });
     expect(roleOf(failed, "prover")).toMatchObject({ parts: { work: hour }, workMsReason: null });
-    expect(failed.perProof).toMatchObject({
-      workMs: null,
-      workMsReason: failed.total.workMsReason,
-    });
     expect(sessionOf(failed, unmeasured[1])).toBeUndefined();
     expect(failed.cost).toEqual(waiting.cost);
-    expect(failed.perProof.usd).toBe(5);
     expect(gapRows(model)).toEqual([
       { role: "reviewer", host: "box-2", sessionId: "unmeasured", gap: "recovery" },
     ]);
@@ -1762,7 +1635,6 @@ describe("work certified for only part of a session's time in the window", () =>
     expect(recovery).toMatch(standalone(1));
     expect(short).not.toBe(recovery);
     expect(mixed.total.workMsReason?.match(new RegExp(standalone(1).source, "g"))).toHaveLength(2);
-    expect(mixed.perProof.workMsReason).toBe<string | null | undefined>(mixed.total.workMsReason);
     expect(receiptOf(failed, "intervals")["box-2"]).toMatchObject({
       state: "partial",
       detail: expect.stringMatching(standalone(1)),
@@ -1793,7 +1665,8 @@ describe("work certified for only part of a session's time in the window", () =>
     model.db.run(`INSERT INTO uncounted_work VALUES
       ('box-2', 'uncounted', 'recovery_unavailable'), ('box-3', 'elsewhere', 'recovery_unavailable')`);
     const failed = read(model, window);
-    expect(control.perProof).toMatchObject({ workMs: 0, workMsReason: null, proofs: 1 });
+    expect(workOf(control).figures.total).toBe(0);
+    expect(control.mergedPulls.merges).toBe(1);
     expect(workOf(failed)).toEqual(workOf(control));
     expect(receiptOf(failed, "intervals")).toEqual(receiptOf(control, "intervals"));
   });
@@ -1818,22 +1691,16 @@ describe("work certified for only part of a session's time in the window", () =>
       experiment.total.parts?.work ?? null,
       roleOf(experiment, "prover")?.parts?.work ?? null,
       sessionOf(experiment, measured[1])?.workMs ?? null,
-      experiment.perProof.workMs,
     ];
     expect([figures(closed), figures(possiblyOpen), figures(withinCertification)]).toEqual([
-      [4 * hour, 3 * hour, 3 * hour, 4 * hour],
-      [null, null, null, null],
-      [4 * hour, 3 * hour, 3 * hour, 4 * hour],
+      [4 * hour, 3 * hour, 3 * hour],
+      [null, null, null],
+      [4 * hour, 3 * hour, 3 * hour],
     ]);
-    const [short, shortRole, shortSession, perProof] = workReasons(
-      possiblyOpen,
-      "prover",
-      measured[1]
-    );
+    const [short, shortRole, shortSession] = workReasons(possiblyOpen, "prover", measured[1]);
     expect(short).toMatch(standalone(1));
     expect(shortRole).toMatch(standalone(1));
     expect(shortSession).toMatch(/\S/);
-    expect(perProof).toBe(short);
     expect(roleOf(possiblyOpen, "reviewer")).toMatchObject({
       parts: { work: hour },
       states: { model: hour },
@@ -1864,7 +1731,6 @@ describe("work certified for only part of a session's time in the window", () =>
         total: null,
         prover: null,
         reviewer: 3 * hour,
-        perProof: null,
         measured: null,
         uncounted: 3 * hour,
       },
@@ -1872,12 +1738,10 @@ describe("work certified for only part of a session's time in the window", () =>
         total: "string",
         prover: "string",
         reviewer: null,
-        perProof: "string",
         measured: "string",
         uncounted: null,
       },
     });
-    expect(experiment.perProof.workMsReason).toBe(experiment.total.workMsReason as string);
     expect(experiment.total.workMsReason).toMatch(standalone(1));
     expect(experiment.total.workMsReason).not.toMatch(standalone(2));
     expect(receiptOf(control, "intervals")["box-1"]).toEqual({ state: "complete", detail: null });
@@ -1918,7 +1782,6 @@ describe("work certified for only part of a session's time in the window", () =>
         total: 5 * hour,
         prover: 2 * hour,
         reviewer: 3 * hour,
-        perProof: 5 * hour,
         measured: 2 * hour,
         uncounted: 3 * hour,
       },
@@ -1926,7 +1789,6 @@ describe("work certified for only part of a session's time in the window", () =>
         total: null,
         prover: null,
         reviewer: null,
-        perProof: null,
         measured: null,
         uncounted: null,
       },
@@ -1958,7 +1820,6 @@ describe("work certified for only part of a session's time in the window", () =>
         total: null,
         prover: 2 * hour,
         reviewer: null,
-        perProof: null,
         measured: 2 * hour,
         uncounted: null,
       },
@@ -1966,7 +1827,6 @@ describe("work certified for only part of a session's time in the window", () =>
         total: "string",
         prover: null,
         reviewer: "string",
-        perProof: "string",
         measured: null,
         uncounted: "string",
       },
@@ -2006,29 +1866,23 @@ describe("work certified for only part of a session's time in the window", () =>
   });
 });
 
-test("the work for each proof is the total work shown over the delivered proofs, rounded down, with two roles", () => {
+test("the total work shown is the sum of the two roles' work", () => {
   using model = experimentModel();
   removeFixtureRecoveryFailure(model);
   removeFixtureRecoveryFailure(model, unmeasured);
   for (const member of [noCoverage, unmeasured]) certify(model, member, day.to);
-  mergesRead(model);
-  proofMerged(model, 1, day.from + 3 * hour);
-  proofMerged(model, 2, day.from + 9 * hour);
   workHour(model, measured, day.from + 2 * hour, 1);
   workHour(model, uncounted, day.from + 3 * hour, 2);
   const experiment = read(model);
   expect({
     total: experiment.total.parts?.work,
     roles: [roleOf(experiment, "prover")?.parts?.work, roleOf(experiment, "reviewer")?.parts?.work],
-    perProof: [experiment.perProof.workMs, experiment.perProof.proofs],
-  }).toEqual({ total: 3, roles: [1, 2], perProof: [1, 2] });
+  }).toEqual({ total: 3, roles: [1, 2] });
 });
 
 describe("model cost when calls are missing or unpriced", () => {
   const costedModel = () => {
     const model = experimentModel();
-    mergesRead(model);
-    proofMerged(model, 1, day.from + 3 * hour);
     prepared(model, experimentSurface, "g", day.to);
     workHour(model, measured, day.from + hour);
     workHour(model, uncounted, day.from + hour);
@@ -2039,7 +1893,6 @@ describe("model cost when calls are missing or unpriced", () => {
   };
   const costsOf = (experiment: Experiment) => ({
     total: [experiment.cost?.usd ?? null, reasonKind(experiment.cost?.usdReason)],
-    perProof: [experiment.perProof.usd, reasonKind(experiment.perProof.usdReason)],
     prover: [
       roleOf(experiment, "prover")?.usd ?? null,
       reasonKind(roleOf(experiment, "prover")?.usdReason),
@@ -2063,13 +1916,12 @@ describe("model cost when calls are missing or unpriced", () => {
     reasonKind(experiment.others?.usdReason),
   ];
 
-  test("a member with no tool and no model row in the window makes its own, its role's, the total and the per-proof cost unknown, each with a reason, beside its older rows, and another role stays known", () => {
+  test("a member with no tool and no model row in the window makes its own, its role's and the total cost unknown, each with a reason, beside its older rows, and another role stays known", () => {
     using model = costedModel();
     costHour(model, measured, day.from - hour, 3);
     costHour(model, measured, day.from - 5 * hour, 4);
     expect(costsOf(read(model))).toEqual({
       total: [null, "string"],
-      perProof: [null, "string"],
       prover: [null, "string"],
       reviewer: [5, null],
       measured: [null, "string"],
@@ -2082,7 +1934,6 @@ describe("model cost when calls are missing or unpriced", () => {
     costHour(model, measured, day.from + 2 * hour, 10);
     expect(costsOf(read(model))).toEqual({
       total: [18, null],
-      perProof: [18, null],
       prover: [13, null],
       reviewer: [5, null],
       measured: [10, null],
@@ -2254,7 +2105,7 @@ describe("the experiment's own record", () => {
     });
   });
 
-  test("the record's metrics are the shared cases' six keys, and the answer refuses any other name", () => {
+  test("the record's metrics are the shared cases' eleven keys, and the answer refuses any other name", () => {
     using model = experimentModel();
     recordStored(model, { readings });
     const experiment = read(model);
@@ -2363,20 +2214,20 @@ describe("the experiment's own record", () => {
   test("the run's repository is shown for audit and selects nothing: the merges and grades stay", () => {
     using model = experimentModel();
     mergesRead(model);
-    proofMerged(model, 41, day.from + 3 * hour);
+    pullMerged(model, 41, day.from + 3 * hour);
     const withoutRecord = read(model);
     recordStored(model, { readings, repository: "fixture-thicket/sparrow-lab" });
     const experiment = read(model);
     expect({
-      delivered: experiment.delivered,
+      mergedPulls: experiment.mergedPulls,
       graded: experiment.graded,
       repository: experiment.record.runs[0]?.repository,
     }).toEqual({
-      delivered: withoutRecord.delivered,
+      mergedPulls: withoutRecord.mergedPulls,
       graded: withoutRecord.graded,
       repository: "fixture-thicket/sparrow-lab",
     });
-    expect(withoutRecord.delivered.proofs).toBe(1);
+    expect(withoutRecord.mergedPulls.merges).toBe(1);
   });
 });
 

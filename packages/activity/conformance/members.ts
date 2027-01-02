@@ -48,11 +48,8 @@ export const rowKeys: Readonly<Record<string, readonly string[]>> = {
   "/roles/*/top/*/tools/*": ["class"],
   "/sessions/*/tools/*": ["class"],
   "/others/tools/*": ["class"],
-  "/delivered/days/*": ["day"],
-  "/delivered/pulls/*": ["sha"],
-  "/delivered/commits/*": ["sha"],
-  "/delivered/pulls/*/changed_paths/*": ["path"],
-  "/delivered/commits/*/changed_paths/*": ["path"],
+  "/merged_pulls/days/*": ["day"],
+  "/merged_pulls/pulls/*": ["sha"],
   "/grades/measures/*": ["measure"],
   "/grades/measures/*/coverage/*": [],
   "/grades/measures/*/runs/*": ["commit", "run_id", "run_attempt"],
@@ -76,6 +73,8 @@ const noSessionTimes = "the page's session rows give no recorded start or end in
 const noVersion = "the page's sessions and calls sources carry no publication version";
 const pageTopOnly = "the page lists only the sessions of each role with the most work";
 const noCallsRead = "the page's calls were not read, so it shows no model cost";
+const noPerProof =
+  "the page's read gives no work or cost per grader count; the answer divides its own total.parts.work and cost.usd, compared above, by proofs' added counts";
 
 const sharedParts: Readonly<Record<string, keyof TimeParts>> = {
   work: "work",
@@ -84,14 +83,6 @@ const sharedParts: Readonly<Record<string, keyof TimeParts>> = {
   interrupted: "interrupted",
   outside_classifier: "outsideClassifier",
   residual_gap: "residualGap",
-  unknown: "unknown",
-};
-
-/** The page's spelling of a merge kind, as the v2 answer writes it. */
-const kindOnThePage: Readonly<Record<string, string>> = {
-  proof: "proof",
-  proofChange: "proof_change",
-  other: "other",
   unknown: "unknown",
 };
 
@@ -531,94 +522,53 @@ export const itemRules: readonly Rule[] = [
   },
   { shape: "/others/tools_work_unknown", notCompared: noToolWork },
 
-  // The merges of the window, and what they delivered.
+  // The merged pull requests of the window. They are not proofs.
   {
-    shape: "/delivered/repositories",
+    shape: "/merged_pulls/repositories",
     kind: "identifier",
-    pageShape: ["/delivered/repositories/*/repo"],
+    pageShape: ["/mergedPulls/repositories/*/repo"],
     api: textList,
     page: (page) => ({
-      value: page.delivered.repositories
+      value: page.mergedPulls.repositories
         .map(({ repo }) => repo)
         .toSorted()
         .join(", "),
     }),
   },
   {
-    shape: "/delivered/merges",
+    shape: "/merged_pulls/merges",
     kind: "number",
-    pageShape: ["/delivered/merges"],
-    page: (page) => ({ value: page.delivered.merges }),
+    pageShape: ["/mergedPulls/merges"],
+    page: (page) => ({ value: page.mergedPulls.merges }),
   },
   {
-    shape: "/delivered/proofs",
-    kind: "number",
-    pageShape: ["/delivered/proofs"],
-    page: (page) => ({ value: page.delivered.proofs }),
-  },
-  {
-    shape: "/delivered/proof_changes",
-    kind: "number",
-    pageShape: ["/delivered/proofChanges"],
-    page: (page) => ({ value: page.delivered.proofChanges }),
-  },
-  {
-    shape: "/delivered/unknown",
-    kind: "number",
-    pageShape: ["/delivered/unknown"],
-    page: (page) => ({ value: page.delivered.unknown }),
-  },
-  {
-    shape: "/delivered/reason",
+    shape: "/merged_pulls/reason",
     kind: "reason",
-    pageShape: ["/delivered/reason"],
-    page: (page) => reasonReading(page.delivered.reason),
+    pageShape: ["/mergedPulls/reason"],
+    page: (page) => reasonReading(page.mergedPulls.reason),
   },
-  ...(["merges", "proofs", "proofChanges"] as const).map((member) => ({
-    shape: `/delivered/days/*/${member === "proofChanges" ? "proof_changes" : member}`,
-    kind: "number" as const,
-    pageShape: [`/delivered/days/*/${member}`, "/delivered/days/*/day"],
-    page: (page: Page, keys: Keys) => {
-      const day = page.delivered.days.find((row) => timeKey(row.day) === keys.day);
+  {
+    shape: "/merged_pulls/days/*/merges",
+    kind: "number",
+    pageShape: ["/mergedPulls/days/*/merges", "/mergedPulls/days/*/day"],
+    page: (page, keys) => {
+      const day = page.mergedPulls.days.find((row) => timeKey(row.day) === keys.day);
       return day === undefined
         ? { missing: "the page's answer has no merge on this day" }
-        : { value: day[member] };
+        : { value: day.merges };
     },
-  })),
-  ...changeRules("pulls", "merged_at"),
-  ...changeRules("commits", "committed_at"),
+  },
+  ...pullRules(),
 
-  // Work and cost per delivered proof.
-  {
-    shape: "/per_proof/work_ms",
-    kind: "duration",
-    pageShape: ["/perProof/workMs"],
-    page: (page) => ({ value: page.perProof.workMs }),
-  },
-  {
-    shape: "/per_proof/work_ms_reason",
-    kind: "reason",
-    pageShape: ["/perProof/workMsReason"],
-    page: (page) => reasonReading(page.perProof.workMsReason),
-  },
-  {
-    shape: "/per_proof/usd",
-    kind: "usd",
-    pageShape: ["/perProof/usd"],
-    page: (page) => ({ value: page.perProof.usd }),
-  },
-  {
-    shape: "/per_proof/usd_reason",
-    kind: "reason",
-    pageShape: ["/perProof/usdReason"],
-    page: (page) => reasonReading(page.perProof.usdReason),
-  },
-  {
-    shape: "/per_proof/proofs",
-    kind: "number",
-    pageShape: ["/perProof/proofs"],
-    page: (page) => ({ value: page.perProof.proofs }),
-  },
+  // The delivered proofs: the grader's counts from the experiment's own record.
+  ...(["points", "functions"] as const).flatMap((kind) => graderCountRules(kind)),
+  ...(["linked", "unmeasured"] as const).map((member) => ({
+    shape: `/proofs/functions/${member}`,
+    kind: "number" as const,
+    pageShape: [`/proofs/functions/${member}`],
+    page: (page: Page) => ({ value: page.proofs.functions[member] }),
+  })),
+  { shape: "/per_proof", notCompared: noPerProof },
 
   // The agents' work by role, and the sessions each role lists.
   {
@@ -971,62 +921,57 @@ function measureReading(page: Page, keys: Keys, read: (measure: PageMeasure) => 
     : { value: read(measure) };
 }
 
-type PageChange = Page["delivered"]["pulls"][number] | Page["delivered"]["commits"][number];
-
-/** The merges of the window, or the direct pushes beside them; both carry the same members. */
-function changeRules(list: "pulls" | "commits", member: "merged_at" | "committed_at") {
+/** The merged pull requests of the window, each by its merge commit. */
+function pullRules(): Rule[] {
   const row =
-    (read: (change: PageChange, keys: Keys) => Reading) =>
+    (read: (pull: Page["mergedPulls"]["pulls"][number]) => Reading) =>
     (page: Page, keys: Keys): Reading => {
-      const found = page.delivered[list].find((change) => change.sha === keys.sha);
+      const found = page.mergedPulls.pulls.find((pull) => pull.sha === keys.sha);
       return found === undefined
-        ? { missing: `the page's ${list} list has no change with this merge commit` }
-        : read(found, keys);
+        ? { missing: "the page's pulls list has no pull request with this merge commit" }
+        : read(found);
     };
-  const onPage = member === "merged_at" ? "mergedAt" : "committedAt";
   return [
     {
-      shape: `/delivered/${list}/*/repo`,
-      kind: "identifier" as const,
-      pageShape: [`/delivered/${list}/*/repo`],
-      page: row((change) => ({ value: change.repo })),
+      shape: "/merged_pulls/pulls/*/repo",
+      kind: "identifier",
+      pageShape: ["/mergedPulls/pulls/*/repo"],
+      page: row((pull) => ({ value: pull.repo })),
     },
     {
-      shape: `/delivered/${list}/*/${member}`,
-      kind: "timestamp" as const,
-      pageShape: [`/delivered/${list}/*/${onPage}`],
-      page: row((change) => ({
-        value: "mergedAt" in change ? change.mergedAt : change.committedAt,
-      })),
+      shape: "/merged_pulls/pulls/*/merged_at",
+      kind: "timestamp",
+      pageShape: ["/mergedPulls/pulls/*/mergedAt"],
+      page: row((pull) => ({ value: pull.mergedAt })),
     },
     {
-      shape: `/delivered/${list}/*/kind`,
-      kind: "identifier" as const,
-      pageShape: [`/delivered/${list}/*/kind`],
-      page: row((change) => ({ value: kindOnThePage[change.kind] ?? change.kind })),
+      shape: "/merged_pulls/pulls/*/number",
+      kind: "number",
+      pageShape: ["/mergedPulls/pulls/*/number"],
+      page: row((pull) => ({ value: pull.number })),
     },
-    {
-      // The design's "Parity" paragraph compares each file's reason exactly, not by its null-ness.
-      shape: `/delivered/${list}/*/changed_paths/*/reason`,
-      kind: "identifier" as const,
-      pageShape: [`/delivered/${list}/*/changedPaths/*/reason`],
-      page: row((change, keys) => {
-        if (change.changedPaths === null) return { missing: "the page's change lists no file" };
-        const file = change.changedPaths.find((changed) => changed.path === keys.path);
-        return file === undefined
-          ? { missing: "the page's change does not list this file" }
-          : { value: file.reason };
-      }),
-    },
-    ...(list === "pulls"
-      ? [
-          {
-            shape: "/delivered/pulls/*/number",
-            kind: "number" as const,
-            pageShape: ["/delivered/pulls/*/number"],
-            page: row((change) => ({ value: "number" in change ? change.number : null })),
-          },
-        ]
-      : []),
   ];
+}
+
+/** One grader count of `proofs`, member by member; the page writes `covers_window` in camel case. */
+function graderCountRules(kind: "points" | "functions"): Rule[] {
+  const members = [
+    ["start", "number", "start"],
+    ["end", "number", "end"],
+    ["added", "number", "added"],
+    ["from", "timestamp", "from"],
+    ["through", "timestamp", "through"],
+    ["covers_window", "identifier", "coversWindow"],
+    ["total", "number", "total"],
+    ["reason", "reason", "reason"],
+  ] as const;
+  return members.map(([member, valueKind, onPage]) => ({
+    shape: `/proofs/${kind}/${member}`,
+    kind: valueKind,
+    pageShape: [`/proofs/${kind}/${onPage}`],
+    page: (page: Page) =>
+      valueKind === "reason"
+        ? reasonReading(page.proofs[kind].reason)
+        : { value: page.proofs[kind][onPage] },
+  }));
 }

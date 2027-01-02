@@ -23,13 +23,15 @@ import { scrollLine } from "../../table-scroll";
 import type { ExperimentItem } from "./index";
 import {
   ago,
+  countFell,
   experimentId,
   fixture,
   hour,
-  kindsReason,
   label,
   mergesNotRead,
+  noneAdded,
   project,
+  proofsUnknown,
   reasons,
   recordMetricKeys,
   recordNewest,
@@ -42,7 +44,6 @@ import {
   repo,
   type SourceName,
   session,
-  sha,
   sourceNames,
   split,
 } from "./page.fixture";
@@ -85,26 +86,26 @@ function page(experiment: ExperimentItem) {
       },
     ])
   );
-  const merges = root.querySelector("[aria-labelledby='experiment-delivered']");
+  const merges = root.querySelector("[aria-labelledby='experiment-merged-pulls']");
   const shown = {
     figures,
     mergesText: merges ? linesOf(merges) : "",
     mergesNotes: [...(merges?.querySelectorAll(":scope > p") ?? [])].map(linesOf),
     dayCells: [...(merges?.querySelectorAll("tbody td") ?? [])].map((td) => td.textContent ?? ""),
-    kindLabels: [...(merges?.querySelectorAll("details li") ?? [])].map(
-      (row) => row.firstElementChild?.textContent ?? ""
-    ),
   };
   view.unmount();
   return shown;
 }
 
 const feeds: Record<string, readonly SourceName[]> = {
-  "figure Delivered proofs": ["merges"],
+  "figure Point theorems added": [],
+  "figure Work per point theorem": ["sessions"],
+  "figure Cost per point theorem": ["calls"],
   "figure Agent work": ["sessions"],
-  "figure Work per delivered proof": ["sessions", "merges"],
+  "figure Proved functions added": [],
+  "figure Work per proved function": ["sessions"],
+  "figure Cost per proved function": ["calls"],
   "figure Model cost": ["calls"],
-  "figure Cost per delivered proof": ["calls", "merges"],
   "roles Role": [],
   "roles Sessions": ["sessions"],
   "roles Work": ["sessions"],
@@ -113,7 +114,7 @@ const feeds: Record<string, readonly SourceName[]> = {
   "roles Cost": ["calls"],
   "roles Most tool time": ["calls"],
   "section Tool time by kind of call": ["calls"],
-  "section Merges by day": ["merges"],
+  "section Merged pull requests": ["merges"],
   "section Graded output": ["grades"],
   "section How these numbers are made": [],
 };
@@ -173,58 +174,95 @@ function roleRows(experiment: ExperimentItem) {
 
 const standalone = (n: number) => new RegExp(`(?<![\\w.,:-])${n}(?![\\w.,:-])`);
 
-test("the summary shows the delivered proofs, the agent work and the cost, and each per proof, from the answer", () => {
+test("the summary shows the grader's counts, the agent work and the cost, and the work and cost per count, from the answer", () => {
   const { figures } = page(fixture());
   expect(Object.fromEntries([...figures].map(([name, { value }]) => [name, value]))).toEqual({
-    "Delivered proofs": "9",
+    "Point theorems added": "+9",
+    "Work per point theorem": "2.5 h",
+    "Cost per point theorem": "$6",
     "Agent work": "22.5 h",
-    "Work per delivered proof": "2.5 h",
+    "Proved functions added": "+45",
+    "Work per proved function": "0.5 h",
+    "Cost per proved function": "$1",
     "Model cost": "$54",
-    "Cost per delivered proof": "$6",
   });
   expect(figures.get("Agent work")?.lines[1]).toBe("4 sessions; 0.5 h waiting");
-  expect(figures.get("Delivered proofs")?.lines[1]).toBe("53 merges, 4 change a proof");
+  expect(figures.get("Point theorems added")?.lines[1]).toBe("From 3 to 12 of 41");
+  expect(figures.get("Proved functions added")?.lines[1]).toBe(
+    "From 100 to 145 of 480; 5 of them linked, 20 not judged"
+  );
+  expect(figures.get("Work per point theorem")?.lines[1]).toBe(
+    "The window's total agent work divided by the point theorems added in the window (+9)"
+  );
 });
 
-test("the summary uses singular session and merge labels for one of each", () => {
+test("the summary uses a singular session label, and the merged pull requests panel a singular merge label, for one of each", () => {
   const experiment = fixture();
   experiment.total.sessions = 1;
-  experiment.delivered.merges = 1;
-  const { figures } = page(experiment);
+  experiment.merged_pulls = { ...experiment.merged_pulls, merges: 1, days: [] };
+  const { figures, mergesText } = page(experiment);
   expect(figures.get("Agent work")?.lines[1]).toBe("1 session; 0.5 h waiting");
-  expect(figures.get("Delivered proofs")?.lines[1]).toBe("1 merge, 4 change a proof");
+  expect(mergesText.replaceAll("\n", "")).toContain("1 merge in the window.");
 });
 
-test("merges of unknown kind leave every count they feed unknown, never zero, each beside its reason", () => {
-  const { figures, dayCells, mergesNotes } = page(fixture({ kindsUnknown: true }));
-  for (const name of ["Delivered proofs", "Work per delivered proof", "Cost per delivered proof"]) {
+test("grader counts the answer does not hold leave each count and each figure per count unknown, never zero, each beside its reason", () => {
+  const counts = [
+    "Point theorems added",
+    "Work per point theorem",
+    "Cost per point theorem",
+    "Proved functions added",
+    "Work per proved function",
+    "Cost per proved function",
+  ];
+  const { figures, dayCells, mergesText } = page(fixture({ proofs: "unknown" }));
+  for (const name of counts) {
     expect([name, figures.get(name)?.value]).toEqual([name, "Unknown"]);
-    expect([name, figures.get(name)?.text.includes(kindsReason)]).toEqual([name, true]);
+    expect([name, figures.get(name)?.text.includes(proofsUnknown)]).toEqual([name, true]);
+    expect([name, figures.get(name)?.text]).not.toEqual([
+      name,
+      expect.stringMatching(standalone(0)),
+    ]);
   }
-  expect(dayCells).toEqual(["21 Dec", "5", "Unknown", "Unknown"]);
-  expect(mergesNotes).toContain(`Delivered proofs unknown: ${kindsReason}.`);
+  expect(figures.get("Proved functions added")?.lines[1]).toBe("No graded reading in the window");
+  // Its control: the merges, which are not grader counts, keep their count.
+  expect(dayCells).toEqual(["21 Dec", "5"]);
+  expect(mergesText).not.toContain(proofsUnknown);
 });
 
-test("merges not read show no count, and the Merges panel says why", () => {
+test("merges not read show no count, the merged pull requests panel says why, and no figure of the summary changes", () => {
   const { figures, mergesText, dayCells } = page(fixture({ mergesUnknown: true }));
-  expect(figures.get("Delivered proofs")?.value).toBe("Unknown");
-  expect(figures.get("Delivered proofs")?.lines[1]).toBe("Merges unknown; see Merges by day");
+  const known = page(fixture()).figures;
+  expect([...figures].map(([name, { value }]) => [name, value])).toEqual(
+    [...known].map(([name, { value }]) => [name, value])
+  );
+  expect([...figures].filter(([, { text }]) => text.includes(mergesNotRead))).toEqual([]);
   expect(mergesText).toContain(`Merges unknown: ${mergesNotRead}.`);
   expect(dayCells).toEqual([]);
   expect(mergesText).not.toMatch(standalone(0));
 });
 
-test("with no delivered proof, the work and cost per proof say so with the server's reason, and are not called unknown", () => {
-  const none = page(fixture({ noProofs: true })).figures;
-  expect(none.get("Delivered proofs")?.value).toBe("0");
-  for (const name of ["Work per delivered proof", "Cost per delivered proof"]) {
-    expect(none.get(name)?.value).toBe("No delivered proof");
-    expect(none.get(name)?.lines).toContain("no delivered proof in the window.");
-    expect(none.get(name)?.text).not.toContain("Unknown");
-  }
+test("a count that added none or fell shows its change, and the work and cost per count say so with the server's reason, not as unknown", () => {
+  const none = page(fixture({ proofs: "none" })).figures;
+  const fell = page(fixture({ proofs: "fell" })).figures;
+  expect([
+    none.get("Point theorems added")?.value,
+    none.get("Proved functions added")?.value,
+    fell.get("Point theorems added")?.value,
+    fell.get("Point theorems added")?.lines[1],
+  ]).toEqual(["0", "0", "-2", "From 12 to 10 of 41"]);
+  for (const [figures, value, reason, name] of [
+    [none, "None added", noneAdded, "point theorem"],
+    [none, "None added", noneAdded, "proved function"],
+    [fell, "Count fell", countFell, "point theorem"],
+  ] as const)
+    for (const figure of [`Work per ${name}`, `Cost per ${name}`]) {
+      expect([figure, figures.get(figure)?.value]).toEqual([figure, value]);
+      expect(figures.get(figure)?.lines).toContain(`${reason}.`);
+      expect(figures.get(figure)?.text).not.toContain("Unknown");
+    }
 });
 
-test("each per-proof figure shows the reason its own member gives, beside that figure only", () => {
+test("each figure per count shows the reason its own member gives, beside that figure only", () => {
   const workReason = "fixture cause: no work of the window's sessions is recorded";
   const costReason = "fixture cause: the calls of host box-9 were not read";
   const experiment = fixture();
@@ -232,50 +270,67 @@ test("each per-proof figure shows the reason its own member gives, beside that f
   experiment.total.parts_unknown.push({ part: "work", reason: workReason });
   experiment.cost.usd = null;
   experiment.cost.usd_unknown = costReason;
-  experiment.per_proof = {
-    work_ms: null,
-    work_ms_reason: workReason,
-    usd: null,
-    usd_reason: costReason,
-    proofs: 9,
-  };
+  for (const kind of ["points", "functions"] as const)
+    experiment.per_proof[kind] = {
+      work_ms: null,
+      work_ms_reason: workReason,
+      usd: null,
+      usd_reason: costReason,
+      added: experiment.proofs[kind].added,
+    };
   const { figures } = page(experiment);
-  const work = figures.get("Work per delivered proof")?.text ?? "";
-  const cost = figures.get("Cost per delivered proof")?.text ?? "";
-  expect({
-    workOwn: work.includes(workReason),
-    workOther: work.includes(costReason),
-    costOwn: cost.includes(costReason),
-    costOther: cost.includes(workReason),
-  }).toEqual({ workOwn: true, workOther: false, costOwn: true, costOther: false });
-  expect(figures.get("Work per delivered proof")?.lines[1]).toContain("delivered proofs (9)");
-  expect(figures.get("Cost per delivered proof")?.lines[1]).toContain("delivered proofs (9)");
+  for (const name of ["point theorem", "proved function"]) {
+    const work = figures.get(`Work per ${name}`)?.text ?? "";
+    const cost = figures.get(`Cost per ${name}`)?.text ?? "";
+    expect({
+      name,
+      workOwn: work.includes(workReason),
+      workOther: work.includes(costReason),
+      costOwn: cost.includes(costReason),
+      costOther: cost.includes(workReason),
+    }).toEqual({ name, workOwn: true, workOther: false, costOwn: true, costOther: false });
+  }
+  expect(figures.get("Cost per point theorem")?.lines[1]).toContain(
+    "point theorems added in the window (+9)"
+  );
+  expect(figures.get("Cost per proved function")?.lines[1]).toContain(
+    "proved functions added in the window (+45)"
+  );
 });
 
-test("a reason beside known delivered counts is shown as the server words it, and does not call them unknown", () => {
+test("a reason beside a known count is shown as the server words it, and does not call the count unknown", () => {
   const reason = "fixture cause: two publications serve this scope, read at 01:00 and 02:00";
+  const pastRead =
+    "fixture cause: the record was last read at 13:00, so a later grade is not counted";
   const experiment = fixture();
-  experiment.delivered.reason = reason;
+  experiment.merged_pulls.reason = reason;
+  experiment.proofs.points.reason = pastRead;
+  experiment.per_proof.points.work_ms_reason = pastRead;
+  experiment.per_proof.points.usd_reason = pastRead;
   const { figures, mergesNotes } = page(experiment);
-  expect(figures.get("Delivered proofs")?.value).toBe("9");
-  expect(figures.get("Delivered proofs")?.lines).toContain(`${reason}.`);
+  expect(figures.get("Point theorems added")?.value).toBe("+9");
+  expect(figures.get("Point theorems added")?.lines).toContain(`${pastRead}.`);
+  expect(figures.get("Point theorems added")?.text).not.toContain("Unknown");
   expect(mergesNotes).toContain(`${reason}.`);
   expect(mergesNotes.join("\n")).not.toContain("unknown");
 });
 
 test("a reason that ends its own sentence is not given a second full stop", () => {
   const coverage = "Merge coverage for this repository and period is not verified.";
-  const experiment = fixture({ mergesUnknown: true });
-  experiment.delivered.reason = coverage;
-  experiment.per_proof.work_ms_reason = coverage;
-  experiment.per_proof.usd_reason = coverage;
+  const experiment = fixture({ mergesUnknown: true, proofs: "unknown" });
+  experiment.merged_pulls.reason = coverage;
+  experiment.proofs.points.reason = coverage;
+  experiment.per_proof.points.work_ms_reason = coverage;
+  experiment.per_proof.points.usd_reason = coverage;
   const { figures, mergesText } = page(experiment);
   const texts = [
     mergesText,
-    figures.get("Work per delivered proof")?.text ?? "",
-    figures.get("Cost per delivered proof")?.text ?? "",
+    figures.get("Point theorems added")?.text ?? "",
+    figures.get("Work per point theorem")?.text ?? "",
+    figures.get("Cost per point theorem")?.text ?? "",
   ];
   expect(texts.map((text) => [text.includes(coverage), text.includes("verified..")])).toEqual([
+    [true, false],
     [true, false],
     [true, false],
     [true, false],
@@ -285,7 +340,7 @@ test("a reason that ends its own sentence is not given a second full stop", () =
 test("every null member the page shows says why beside it, in the server's words, never as a blank or a zero", () => {
   const cause = (n: number) => `fixture cause ${n}: its read was refused`;
   const experiment = fixture();
-  const { total, roles, cost, others, delivered } = experiment;
+  const { total, roles, cost, others } = experiment;
   const [role] = roles;
   const [top] = role?.top ?? [];
   if (!role || !top) throw new Error("The fixture has no role with a session.");
@@ -312,15 +367,39 @@ test("every null member the page shows says why beside it, in the server's words
     uncosted: null,
     calls_unknown: cause(4),
   });
-  experiment.per_proof = {
-    work_ms: null,
-    work_ms_reason: cause(2),
-    usd: null,
-    usd_reason: cause(4),
-    proofs: null,
+  experiment.proofs.points = {
+    start: null,
+    end: null,
+    added: null,
+    from: null,
+    through: null,
+    covers_window: null,
+    total: null,
+    reason: cause(5),
   };
-  Object.assign(delivered, { proofs: null, proof_changes: null, reason: cause(5) });
-  delivered.days = delivered.days.map((row) => ({ ...row, proofs: null, proof_changes: null }));
+  experiment.per_proof = {
+    points: {
+      work_ms: null,
+      work_ms_reason: cause(2),
+      usd: null,
+      usd_reason: cause(4),
+      added: null,
+    },
+    functions: {
+      work_ms: null,
+      work_ms_reason: cause(2),
+      usd: null,
+      usd_reason: cause(4),
+      added: 45,
+    },
+  };
+  experiment.merged_pulls = {
+    ...experiment.merged_pulls,
+    merges: null,
+    reason: cause(17),
+    days: [],
+    pulls: [],
+  };
   Object.assign(role, {
     sessions: null,
     sessions_unknown: { reason: "uncertain_tie", detail: cause(6) },
@@ -362,7 +441,7 @@ test("every null member the page shows says why beside it, in the server's words
       },
     ],
   };
-  const { figures, dayCells } = page(experiment);
+  const { figures, dayCells, mergesText } = page(experiment);
   const figure = (name: string) => ({
     value: figures.get(name)?.value,
     notes: figures.get(name)?.lines.slice(2),
@@ -381,13 +460,17 @@ test("every null member the page shows says why beside it, in the server's words
     value: "Unknown",
     notes: [expect.stringContaining("Tool and model calls as of"), `Unknown: ${cause(4)}.`],
   });
-  expect(figure("Work per delivered proof").notes).toContain(`Unknown: ${cause(2)}.`);
-  expect(figure("Cost per delivered proof").notes).toContain(`Unknown: ${cause(4)}.`);
-  expect(figure("Delivered proofs")).toEqual({
+  expect(figure("Work per point theorem").notes).toContain(`Unknown: ${cause(2)}.`);
+  expect(figure("Cost per point theorem").notes).toContain(`Unknown: ${cause(4)}.`);
+  expect(figure("Work per proved function").notes).toContain(`Unknown: ${cause(2)}.`);
+  expect(figure("Cost per proved function").notes).toContain(`Unknown: ${cause(4)}.`);
+  expect(figure("Point theorems added")).toEqual({
     value: "Unknown",
-    notes: [`Merges, age unknown: ${cause(14)}.`, `Unknown: ${cause(5)}.`],
+    notes: [expect.stringContaining(recordNotSent), `Unknown: ${cause(5)}.`],
   });
-  expect(dayCells).toEqual(["21 Dec", "5", "Unknown", "Unknown"]);
+  expect(mergesText).toContain(`Merges, age unknown: ${cause(14)}.`);
+  expect(mergesText).toContain(`Merges unknown: ${cause(17)}.`);
+  expect(dayCells).toEqual([]);
   const [roleRow, sessionRow] = roleRows(experiment);
   expect(roleRow).toMatchObject({
     Sessions: `Unknown\nUnknown: ${cause(6)}.`,
@@ -413,7 +496,7 @@ test("every null member the page shows says why beside it, in the server's words
   expect(shown.graded).toContain(`${cause(16)}.`);
 });
 
-test("the model cost card and the cost per delivered proof card each show unknown with their own cause beside them, for missing records and for unpriced calls alike", () => {
+test("the model cost card and the cost per point theorem card each show unknown with their own cause beside them, for missing records and for unpriced calls alike", () => {
   const cases = [
     {
       cost: { usd: null, usd_unknown: "fixture cause: member s-7 has no tool or model record" },
@@ -430,19 +513,25 @@ test("the model cost card and the cost per delivered proof card each show unknow
   const shown = cases.map(({ cost, counts, perProof }) => {
     const experiment = fixture();
     Object.assign(experiment.cost, cost, counts);
-    Object.assign(experiment.per_proof, { usd: null, usd_reason: perProof });
+    for (const kind of ["points", "functions"] as const)
+      Object.assign(experiment.per_proof[kind], { usd: null, usd_reason: perProof });
     const { figures } = page(experiment);
     const card = (name: string) => ({
       value: figures.get(name)?.value,
       reasons: every.filter((reason) => figures.get(name)?.text.includes(reason)),
       dollars: figures.get(name)?.text.includes("$"),
     });
-    return { total: card("Model cost"), perProof: card("Cost per delivered proof") };
+    return {
+      total: card("Model cost"),
+      perProof: card("Cost per point theorem"),
+      perFunction: card("Cost per proved function"),
+    };
   });
   expect(shown).toEqual(
     cases.map(({ cost, perProof }) => ({
       total: { value: "Unknown", reasons: [cost.usd_unknown], dollars: false },
       perProof: { value: "Unknown", reasons: [perProof], dollars: false },
+      perFunction: { value: "Unknown", reasons: [perProof], dollars: false },
     }))
   );
 });
@@ -450,7 +539,7 @@ test("the model cost card and the cost per delivered proof card each show unknow
 test("unknown agent work, role work and session work each show unknown with their own cause at the value, and a known role beside them keeps its hours", () => {
   const causes = {
     total: "fixture cause: session s-3 is certified for 1 h of its 2 h in the window",
-    perProof: "fixture cause: the work per proof waits for the window's work",
+    perProof: "fixture cause: the work per point theorem waits for the window's work",
     role: "fixture cause: a prover session is certified for part of its time",
     session: "fixture cause: session s-1 is certified for part of its time",
   };
@@ -465,7 +554,8 @@ test("unknown agent work, role work and session work each show unknown with thei
     top: [],
   });
   Object.assign(experiment.total, split({ ...noWork, waiting: 1_800_000 }, causes.total));
-  Object.assign(experiment.per_proof, { work_ms: null, work_ms_reason: causes.perProof });
+  for (const kind of ["points", "functions"] as const)
+    Object.assign(experiment.per_proof[kind], { work_ms: null, work_ms_reason: causes.perProof });
   Object.assign(prover, split({ ...noWork, waiting: 1_800_000 }, causes.role));
   prover.top = prover.top.map((row) => ({
     ...row,
@@ -483,13 +573,15 @@ test("unknown agent work, role work and session work each show unknown with thei
       value: figures.get("Agent work")?.value,
       causes: named(figures.get("Agent work")?.text),
     },
-    perProof: named(figures.get("Work per delivered proof")?.text),
+    perProof: named(figures.get("Work per point theorem")?.text),
+    perFunction: named(figures.get("Work per proved function")?.text),
     role: work("prover"),
     session: work("s-1"),
     knownRole: work("planner"),
   }).toEqual({
     total: { value: "Unknown", causes: [causes.total] },
     perProof: [causes.perProof],
+    perFunction: [causes.perProof],
     role: { value: "Unknown", causes: [causes.role] },
     session: { value: "Unknown", causes: [causes.session] },
     knownRole: { value: "2 h", causes: [] },
@@ -696,33 +788,38 @@ test("each grade measure shows its runs in order with its own explanation, and t
   ]);
 });
 
-test('each merge shows its kind in the words of framework-md v13, "Which merges are delivered proofs?"', () => {
-  const experiment = fixture();
-  const kinds = ["proof", "proof_change", "other", "unknown"] as const;
-  experiment.delivered.pulls = kinds.map((kind, index) => ({
-    repo,
-    number: 50 + index,
-    sha: sha(String(index)),
-    merged_at: "2026-12-21T09:00:00.000Z",
-    kind,
-    changed_paths: [],
-  }));
-  expect(page(experiment).kindLabels).toEqual([
-    "Adds a proof",
-    "Changes a proof",
-    "Other",
-    "Unknown",
-  ]);
+test("the merged pull requests panel says that a merge is not a proof, and no figure, heading or column calls a merge a proof", () => {
+  const view = show(fixture());
+  const root = view.container;
+  const panel = root.querySelector("[aria-labelledby='experiment-merged-pulls']");
+  const summary = root.querySelector("section[aria-label='Summary']");
+  const shown = {
+    heading: panel?.querySelector("h3")?.textContent,
+    proofLines: linesOf(panel as Element)
+      .split("\n")
+      .filter((line) => /proof/i.test(line)),
+    columns: [...(panel?.querySelectorAll("th") ?? [])].map((th) => th.textContent),
+    summaryMerges: /merge/i.test(linesOf(summary as Element)),
+    pageDeliveredProofs: /delivered proofs?\b(?! are the grader)/i.test(linesOf(root)),
+  };
+  view.unmount();
+  expect(shown).toEqual({
+    heading: "Merged pull requests",
+    proofLines: ["A merge is not a proof: the delivered proofs are the grader's counts above."],
+    columns: ["Day (UTC)", "Merges"],
+    summaryMerges: false,
+    pageDeliveredProofs: false,
+  });
 });
 
 test("each merge row shows its short sha and time, and a merge whose facts give no single pull request number says so and links nowhere", () => {
   const experiment = fixture();
-  experiment.delivered.pulls = experiment.delivered.pulls.map((pull) =>
+  experiment.merged_pulls.pulls = experiment.merged_pulls.pulls.map((pull) =>
     pull.number === 42 ? { ...pull, number: null } : pull
   );
   const view = show(experiment);
   const rows = [
-    ...view.container.querySelectorAll("[aria-labelledby='experiment-delivered'] details li"),
+    ...view.container.querySelectorAll("[aria-labelledby='experiment-merged-pulls'] details li"),
   ].map((row) => ({
     text: row.textContent ?? "",
     links: [...row.querySelectorAll("a")].map((link) => link.getAttribute("href")),
@@ -738,54 +835,9 @@ test("each merge row shows its short sha and time, and a merge whose facts give 
   expect(rows[1]?.text).toContain(`${repo}: the merge facts give no single pull request number`);
 });
 
-test('a direct push is listed under "Changes outside a pull request" with its repository, short sha, time, kind and files, and changes no count shown', () => {
-  const commit = {
-    repo,
-    sha: sha("c"),
-    committed_at: "2026-12-22T08:30:00.000Z",
-    kind: "proof" as const,
-    changed_paths: [{ path: "Wren/Pushed.lean", reason: null }],
-  };
-  const before = page(fixture());
-  const after = page(fixture({ commits: [commit] }));
-  expect([...after.figures].map(([, { value }]) => value)).toEqual(
-    [...before.figures].map(([, { value }]) => value)
-  );
-  const view = show(fixture({ commits: [commit] }));
-  const item = view.container.querySelector("#experiment-direct-pushes ~ ol li");
-  const text = item?.textContent ?? "";
-  view.unmount();
-  for (const part of [repo, "cccccccc", "22 Dec, 08:30 UTC", "Adds a proof", "Wren/Pushed.lean"])
-    expect([part, text.includes(part)]).toEqual([part, true]);
-});
-
-test("each changed file shows only its own reason, after its path, and a revision with no listed file says so", () => {
-  const reason = "fixture merge file marker 71";
-  const experiment = fixture();
-  const [first, second] = experiment.delivered.pulls;
-  if (!first || !second) throw new Error("The fixture has fewer than two merges.");
-  first.changed_paths = [
-    { path: "Wren/Read.lean", reason },
-    { path: "Wren/Write.lean", reason: null },
-  ];
-  second.changed_paths = [];
-  const view = show(experiment);
-  const rows = [
-    ...view.container.querySelectorAll("[aria-labelledby='experiment-delivered'] details li"),
-  ].map((row) => [...row.querySelectorAll(":scope > span:last-child > span")].map(linesOf));
-  const second_ = linesOf(
-    view.container.querySelectorAll(
-      "[aria-labelledby='experiment-delivered'] details li"
-    )[1] as Element
-  );
-  view.unmount();
-  expect(rows[0]).toEqual([`Wren/Read.lean\n: ${reason}`, "Wren/Write.lean"]);
-  expect(second_).toContain("No changed file is listed.");
-});
-
 test("the merges panel names each repository the merges were read from", () => {
   const experiment = fixture();
-  experiment.delivered.repositories = [repo, "fixture-org/linux-proofs"];
+  experiment.merged_pulls.repositories = [repo, "fixture-org/linux-proofs"];
   expect(page(experiment).mergesNotes).toContain(`Read from ${repo}; fixture-org/linux-proofs.`);
 });
 
@@ -859,7 +911,7 @@ test("sub-dollar costs retain their precision in the summary, roles, sessions an
   const top = prover?.top[0];
   if (!prover || !top) throw new Error("The fixture has no role with a session.");
   experiment.cost.usd = 0.4;
-  experiment.per_proof.usd = 0.2;
+  experiment.per_proof.points.usd = 0.2;
   prover.usd = 0.004;
   top.usd = 0;
   experiment.others.usd = 0.4;
@@ -871,15 +923,15 @@ test("sub-dollar costs retain their precision in the summary, roles, sessions an
   );
   view.unmount();
   expect(figures.get("Model cost")?.value).toBe("$0.40");
-  expect(figures.get("Cost per delivered proof")?.value).toBe("$0.20");
+  expect(figures.get("Cost per point theorem")?.value).toBe("$0.20");
   expect(rows.find(({ Role }) => Role === "prover")?.Cost).toBe("<$0.01");
   expect(rows.find(({ Role }) => Role?.endsWith("\ns-1"))?.Cost).toBe("$0");
   expect(tools).toContain("cost $0.40 in the window");
   experiment.cost.usd = 17;
-  experiment.per_proof.usd = 6;
+  experiment.per_proof.points.usd = 6;
   const whole = page(experiment).figures;
   expect(whole.get("Model cost")?.value).toBe("$17");
-  expect(whole.get("Cost per delivered proof")?.value).toBe("$6");
+  expect(whole.get("Cost per point theorem")?.value).toBe("$6");
 });
 
 test("a role's time bar names each unknown part with its reason, once for a reason the parts share", () => {
@@ -1054,7 +1106,8 @@ const summaryOf = (root: Element) => root.querySelector("section[aria-label='Sum
 test("an experiment ID is read from the v2 item route with the exact window, and the page shows the window the answer admits", async () => {
   const asked = { from: "2026-12-21T19:09:00.123Z", to: "2026-12-22T01:09:00.456Z" };
   const admitted = { from: "2026-12-21T19:19:00.123456789Z", to: "2026-12-22T01:09:00.456Z" };
-  const answer = { ...fixture(), window: admitted };
+  // The fixture's grader counts end before the admitted window, so this answer sends them unknown.
+  const answer = { ...fixture({ proofs: "unknown" }), window: admitted };
   using served = serve(() => Response.json(answer));
   const read: { from: string; to: string }[] = [];
   const view = showSurface(
@@ -1432,9 +1485,19 @@ test("the page shows each summary figure of the server's own v2 answer, and each
       figures: [
         ["Agent work", answer.total.parts.work, workReason],
         ["Model cost", answer.cost.usd, answer.cost.usd_unknown],
-        ["Work per delivered proof", answer.per_proof.work_ms, answer.per_proof.work_ms_reason],
-        ["Cost per delivered proof", answer.per_proof.usd, answer.per_proof.usd_reason],
-        ["Delivered proofs", answer.delivered.proofs, answer.delivered.reason],
+        ...(["points", "functions"] as const).flatMap((kind) => {
+          const name = kind === "points" ? "point theorem" : "proved function";
+          const per = answer.per_proof[kind];
+          return [
+            [`Work per ${name}`, per.work_ms, per.work_ms_reason],
+            [`Cost per ${name}`, per.usd, per.usd_reason],
+            [
+              kind === "points" ? "Point theorems added" : "Proved functions added",
+              answer.proofs[kind].added,
+              answer.proofs[kind].reason,
+            ],
+          ];
+        }),
       ].map(([name, value, reason]) => {
         const shown = figures.get(String(name));
         return {
@@ -1775,9 +1838,11 @@ test("the record shows each reading as recorded, a 0 as 0 and a value it does no
   // The time and the step, then one column for each metric of the shared cases, in their order.
   expect(headers.slice(2)).toEqual(recordMetricKeys);
   expect(headers).toHaveLength(2 + recordMetricKeys.length);
+  // Neither reading holds the grader's function verdicts, so their five columns are absent.
+  const noVerdicts = ["—", "—", "—", "—", "—"];
   expect(rows).toEqual([
-    ["21 Dec, 09:00:00.000", "11", "0", "12", "—", "—", "—", "—"],
-    ["21 Dec, 12:00:00.000", "17", "—", "—", "—", "31", "—", "480"],
+    ["21 Dec, 09:00:00.000", "11", "0", "12", "—", "—", "—", "—", ...noVerdicts],
+    ["21 Dec, 12:00:00.000", "17", "—", "—", "—", "31", "—", "480", ...noVerdicts],
   ]);
   expect(text).toContain(recordRunName);
   expect(text).toContain(recordRunId);
@@ -1913,21 +1978,21 @@ test("each table on the page scrolls sideways in its own box, under a line that 
     "Time (UTC)",
     "Commit",
   ]);
-  // While it scrolls, each box is a region named for its table that the keyboard reaches.
+  // While it scrolls, each box is a region named for its table that the keyboard reaches. The
+  // merges table's two columns fit the narrow box, so it does not scroll.
   expect(narrow.tables.map((table) => table.region)).toEqual([
     ["region", "Agents' time by role", "0"],
     ["region", "Table of tool time by kind of call", "0"],
-    ["region", "Table of merges by day", "0"],
+    [null, null, null],
     ["region", `Readings of ${experiment.experiment}`, "0"],
     ["region", "boot: graded runs", "0"],
   ]);
-  for (const table of narrow.tables) {
-    expect(table.boxClasses).toContain("overflow-x-auto");
-    expect(table.lineAbove).toBe(scrollLine(table.columns));
-  }
-  // Only the tables' own boxes scroll sideways; each has one line.
+  const scrolled = narrow.tables.filter((table) => table.region[0] !== null);
+  for (const table of narrow.tables) expect(table.boxClasses).toContain("overflow-x-auto");
+  for (const table of scrolled) expect(table.lineAbove).toBe(scrollLine(table.columns));
+  // Only the tables' own boxes can scroll sideways; each that does has one line.
   expect(narrow.scrolling).toBe(narrow.tables.length);
-  expect(narrow.lines).toBe(narrow.tables.length);
+  expect(narrow.lines).toBe(scrolled.length);
   const wide = shownAt(4000);
   expect(wide.lines).toBe(0);
   for (const table of wide.tables) expect(table.region).toEqual([null, null, null]);
@@ -1965,8 +2030,12 @@ test("each scrolling table's region has a name of its own, apart from every othe
     view.unmount();
     return found;
   });
-  // Roles, tools, merges by day, the record, two grade baselines and three graded run tables.
-  expect(regions).toHaveLength(9);
+  // The merges table's two columns fit the narrow box, so it is no region.
+  const merges = regions.filter((region) => region.section === "Merged pull requests");
+  expect(merges.map(({ role, name }) => [role, name])).toEqual([[null, null]]);
+  regions.splice(regions.indexOf(merges[0] as (typeof regions)[number]), 1);
+  // Roles, tools, the record, two grade baselines and three graded run tables.
+  expect(regions).toHaveLength(8);
   for (const region of regions) {
     expect(region.role).toBe("region");
     expect(region.name?.trim()).toBeTruthy();
@@ -1997,12 +2066,18 @@ test("each scrolling table's region has a name of its own, apart from every othe
   expect(lines.indexOf("Run 26, attempt 2")).toBeLessThan(lines.indexOf("Run 4, attempt 2"));
 });
 
-test("the record source's reason shows beside the record only, with the time of its publication, also while it is recent", () => {
+test("the record source's reason shows beside the record and the grader's counts it feeds only, with the time of its publication, also while it is recent", () => {
   const reason = "the fixture's MLflow read was refused";
   const experiment = fixture({ record: "readings" });
   experiment.sources.record = { ...experiment.sources.record, reason };
   const shown = besides(experiment);
   expect([...shown].filter(([, text]) => text.includes(reason)).map(([part]) => part)).toEqual([
+    "figure Point theorems added",
+    "figure Work per point theorem",
+    "figure Cost per point theorem",
+    "figure Proved functions added",
+    "figure Work per proved function",
+    "figure Cost per proved function",
     "section The experiment's own record",
   ]);
   const note = shown

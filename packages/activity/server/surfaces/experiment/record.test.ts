@@ -36,6 +36,8 @@ import {
   wrenRunId,
 } from "./record.fixture";
 
+const unlisted = "this test reads no CI grade listing";
+
 test("stores the run, each reading and the read's time of an experiment it reads", async () => {
   using opened = model([wren]);
   const { asked, reader } = fakeReader({ "wren-one": wrenRecord });
@@ -108,7 +110,13 @@ test("reads a launcher experiment under its own ID, a linux-exp- experiment unde
     expect.objectContaining({ experiment: wren, record_experiment: "wren-one", run_id: wrenRunId }),
     expect.objectContaining({ experiment: oak, record_experiment: oak, run_id: oakRunId }),
   ]);
-  const { runs } = readExperimentRecord(opened.db, [oak, mixed], span.from, span.to).record;
+  const { runs } = readExperimentRecord(
+    opened.db,
+    [oak, mixed],
+    span.from,
+    span.to,
+    unlisted
+  ).record;
   expect(runs.map(({ experiment, runId }) => [experiment, runId])).toEqual([
     [oak, oakRunId],
     [mixed, null],
@@ -578,7 +586,7 @@ test("a failed read that names the run stores the run when none is stored, and s
       repository: "fixture-birds/wren-lab",
     },
   ]);
-  const { record, source } = readExperimentRecord(opened.db, [wren], span.from, span.to);
+  const { record, source } = readExperimentRecord(opened.db, [wren], span.from, span.to, unlisted);
   expect(record.runs).toEqual([
     {
       experiment: "wren-one",
@@ -610,7 +618,7 @@ test("a failed read that names another run keeps the stored run of the last good
   });
 
   expect(rows(opened).runs).toEqual(good.runs);
-  const { runs } = readExperimentRecord(opened.db, [wren], span.from, span.to).record;
+  const { runs } = readExperimentRecord(opened.db, [wren], span.from, span.to, unlisted).record;
   expect(runs.map(({ runId, readings }) => [runId, readings.length])).toEqual([[wrenRunId, 2]]);
 });
 
@@ -623,7 +631,7 @@ test("a failed read after MLflow's answer was the cause keeps that answer's reas
     observedAt: secondRead,
   });
 
-  const { record, source } = readExperimentRecord(opened.db, [wren], span.from, span.to);
+  const { record, source } = readExperimentRecord(opened.db, [wren], span.from, span.to, unlisted);
   expect(record.runs).toEqual([
     {
       experiment: "wren-one",
@@ -652,7 +660,7 @@ test("a refresh that fails as a whole puts its failure beside the kept record", 
   await refresh(opened, throwing, { observedAt: secondRead });
 
   const failure = surfacePreparation(opened.db, recordSurface)?.reason;
-  const { source } = readExperimentRecord(opened.db, [wren], span.from, span.to);
+  const { source } = readExperimentRecord(opened.db, [wren], span.from, span.to, unlisted);
   expect(failure).toEqual(expect.any(String));
   expect(source).toEqual({
     observedAt: iso(firstRead),
@@ -877,7 +885,8 @@ test("a read model whose experiment.019 ran before MLflow's own reason was kept 
       failed_record: null,
     })),
   });
-  const shown = readExperimentRecord(opened.db, [wren], span.from, span.to).record.runs[0];
+  const shown = readExperimentRecord(opened.db, [wren], span.from, span.to, unlisted).record
+    .runs[0];
   expect(shown?.readings).toHaveLength(wrenRecord.readings.length);
   const failed = historyFailed({ runId: null, runName: null, repository: null });
   await refresh(opened, fakeReader({ "wren-one": failed }).reader, { observedAt: secondRead });
@@ -906,7 +915,8 @@ test("stores only the readings at or before the refresh's own time, and the next
   const early = wrenRecord.readings.map((reading) => reading.at);
   expect(stored()).toEqual([...early, firstRead]);
   const readAt = new Date(firstRead).toISOString();
-  const past = readExperimentRecord(opened.db, [wren], span.from, secondRead).record.runs[0];
+  const past = readExperimentRecord(opened.db, [wren], span.from, secondRead, unlisted).record
+    .runs[0];
   expect(past?.readings.map((reading) => reading.at)).toEqual(
     [...early, firstRead].map((at) => new Date(at).toISOString())
   );

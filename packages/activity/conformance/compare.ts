@@ -98,17 +98,6 @@ interface Walk {
 const countedKinds: readonly Kind[] = ["number", "duration", "usd", "timestamp"];
 
 /**
- * Reasons the design writes in another member of the same object: the call counts are null
- * together under `calls_unknown` (bound `together`), and `work_ms_reason` and `usd_reason` also give
- * the reason for a null `per_proof.proofs` (agent guide, "Unknown numbers").
- */
-function sharedReasons(parentPointer: string, name: string): string[] {
-  if (["model_calls", "unpriced", "uncosted"].includes(name)) return ["calls_unknown"];
-  if (parentPointer === "/per_proof" && name === "proofs") return ["work_ms_reason", "usd_reason"];
-  return [];
-}
-
-/**
  * The reason the answer sends beside the member at `pointer`: `<name>_unknown` or `<name>_reason`
  * in the same object, a reason the design shares between members of that object, that object's own
  * `reason` where the whole part is null, or, for a member of a map such as `parts`, its entry in the
@@ -125,7 +114,8 @@ function reasonBeside(answer: Json, pointer: string): string | null {
   for (const beside of [
     `${name}_unknown`,
     `${name}_reason`,
-    ...sharedReasons(parentPointer, name),
+    // The call counts are null together under `calls_unknown` (bound `together`).
+    ...(["model_calls", "unpriced", "uncosted"].includes(name) ? ["calls_unknown"] : []),
     "reason",
   ]) {
     const held = parent.value[beside];
@@ -335,7 +325,7 @@ function pageRows(api: Json, page: Experiment): Compared[] {
         "the page shows the session and the answer lists it in neither sessions nor the role's top"
       );
 
-  const delivered = held(api, "delivered");
+  const merged = held(api, "merged_pulls");
   const classes = rows(held(held(api, "total"), "tools")).map((tool) => text(held(tool, "class")));
   if (page.tools.state === "costed")
     for (const tool of page.tools.classes)
@@ -355,29 +345,26 @@ function pageRows(api: Json, page: Experiment): Compared[] {
       );
   for (const [list, key] of [
     ["pulls", "sha"],
-    ["commits", "sha"],
     ["days", "day"],
   ] as const) {
-    const keys = rows(held(delivered, list)).map((row) => text(held(row, key)));
-    const shown = page.delivered[list].map((row) => ("sha" in row ? row.sha : row.day));
+    const keys = rows(held(merged, list)).map((row) => text(held(row, key)));
+    const shown = page.mergedPulls[list].map((row) => ("sha" in row ? row.sha : row.day));
     for (const value of shown)
       if (!keys.some((apiKey) => timeKey(apiKey) === timeKey(value)))
-        missing(`delivered.${list}[${value}]`, `the page shows it and the answer's ${list} do not`);
+        missing(
+          `merged_pulls.${list}[${value}]`,
+          `the page shows it and the answer's ${list} do not`
+        );
   }
-  for (const list of ["pulls", "commits"] as const)
-    for (const change of page.delivered[list]) {
-      const answered = rows(held(delivered, list)).find(
-        (row) => text(held(row, "sha")) === change.sha
-      );
-      if (answered === undefined) continue;
-      const files = rows(held(answered, "changed_paths")).map((file) => text(held(file, "path")));
-      for (const file of change.changedPaths ?? [])
-        if (!files.includes(file.path))
-          missing(
-            `delivered.${list}[${change.sha}].changed_paths[${file.path}]`,
-            "the page lists the file and the answer's change does not"
-          );
-    }
+  // The answer holds one row for each day, as the page does: a day it lists twice (however the
+  // time is written) fails, or both rows would join the page's one day.
+  const answerDays = new Set<string>();
+  for (const row of rows(held(merged, "days"))) {
+    const day = text(held(row, "day"));
+    if (answerDays.has(timeKey(day)))
+      missing(`merged_pulls.days[${day}]`, "the answer lists the day twice");
+    answerDays.add(timeKey(day));
+  }
   const measures = rows(held(held(api, "grades"), "measures")).map((measure) =>
     text(held(measure, "measure"))
   );

@@ -67,7 +67,9 @@ Ask uses the same store configuration as other Activity reads. Configure a store
 Set `ACTIVITY_ASK_SCOPE_NAMES` to comma-separated names that Ask refuses as wider scopes, such as the deployment's own company name; the built-in list holds only common words.
 
 The Experiment page shows the record that each experiment writes of itself in MLflow.
-Without these settings that record reads unknown, and the page names the missing setting.
+The two grader counts come from that record: the change in point theorems and in proved functions over the window.
+The work and cost per point theorem and per proved function divide the agent work and model cost by those changes, and a comparison's proof rates divide those changes by the agent work and the model cost.
+Without the URL, the experiment name and one of the audience or the token file, the record and both counts read unknown, so those per-proof figures and rates read unknown too, and the page names the missing setting.
 
 - `ACTIVITY_MLFLOW_URL`: HTTPS address of the MLflow server, for example `https://mlflow.example.com`.
 - `ACTIVITY_MLFLOW_EXPERIMENT`: name of the MLflow experiment that holds one run for each experiment ID.
@@ -159,12 +161,11 @@ A session row's `startedAt` and `endedAt` bound the session's recorded time in t
 
 ## Reproduce the comparison calibration
 
-From `packages/activity`, use the archived study's readers, experiment pool configuration, and input manifest.
-The adapter checks the configuration digest and verifies each recorded input against the manifest before the archived readers load a temporary copy of those bytes.
-It refuses unlisted input paths and constructs pairs of different periods in each experiment from the verified copies.
-The calibration holds out each experiment in turn and reports false alarms and detection among the pairs it can judge.
+The calibration scores observed pairs of different periods in each experiment: an unchanged score, and a doubled score with the compared values doubled.
 The unchanged case uses the recorded period as observed, including ordinary changes and incidents in that period.
 Pairs can share hours, so their counts are not independent samples.
+
+The share pairs come from the archived study. Its readers load an experiment pool configuration and input manifest, check the configuration digest, verify each recorded input against the manifest, and refuse unlisted input paths:
 
 ```bash
 set -o pipefail
@@ -173,9 +174,48 @@ bun scripts/prepare-comparison-calibration.ts \
   | bun scripts/calibrate-comparison.ts --with-folds
 ```
 
-The detailed report includes detection across all recorded pairs, counting pairs without a verdict in the denominator.
-Omit `--with-folds` to produce the aggregate records in `server/compare/calibration-records.json`.
-The answer shows the largest measured false-alarm rate across held-out experiments and the pooled measured detection rate.
-It reports a threshold verdict only if every scored experiment meets the 5% false-alarm limit and the study detects at least half of the doubled shares.
-The threshold verdict concerns time assigned to individual issues.
+The study's inputs are no longer kept. `server/compare/share-pairs.fixture.ndjson.gz` holds its scored pairs, with each experiment renamed in the same sort order and its windows moved to a made-up epoch (00:00Z on the first of month k + 1 of 2001 for the k-th experiment, lengths and order unchanged), and `server/compare/calibration-records.test.ts` fits the shipped share records from it.
+
+The merge-rate pairs come from each experiment's hourly table (`hour`, `work_ms`, `merges`), named in a manifest with its size and SHA-256. `work_ms` must be the agent work and `merges` the merged pull requests that the item route gives for that clock hour (`total.parts.work` and `merged_pulls.merges` of a one-hour window), so that the pairs score the same numbers a verdict reads. Each pair is scored by the comparison itself, as its merge rate's |difference| / spread:
+
+```bash
+set -o pipefail
+bun scripts/prepare-merge-rate-calibration.ts "$MANIFEST" | bun scripts/calibrate-comparison.ts --with-folds
+```
+
+The hourly tables stay out of this repository. `server/compare/merge-rate-pairs.fixture.ndjson.gz` holds the scored pairs as the preparation writes them: each experiment renamed in the same sort order, its run moved to a made-up epoch (00:00Z on the first of month k + 1 of 2000 for the manifest's k-th row), and one generic reason for a pair without a score. The same test fits the shipped merge-rate records from it.
+
+The detailed report includes detection across all recorded pairs, counting every pair without a verdict in the denominator: a pair without a doubled score, and every pair of a held-out experiment that does not count.
+Omit `--with-folds` to produce the aggregate records in `server/compare/calibration-records.json`, from the share pairs and the merge-rate pairs in one stream. From the two fixtures, this reproduces the file byte for byte:
+
+```bash
+set -o pipefail
+gunzip -c server/compare/share-pairs.fixture.ndjson.gz server/compare/merge-rate-pairs.fixture.ndjson.gz \
+  | bun scripts/calibrate-comparison.ts > server/compare/calibration-records.json
+```
+
+The fit holds out each experiment in turn. The multiplier bounds a new experiment's false alarms: an experiment has at most 5% false alarms exactly when the multiplier is at least its own 95% limit (the smallest of its unchanged scores with at most 5% of them above it), so the multiplier is the one-sided 95% upper prediction bound for one more experiment's own limit, from the experiments' own limits on a log scale with Student's t, and at least 1. A floor of 1e-6 before the log keeps an own limit of 0 finite, but for such a limit the floor's value sets the multiplier: own limits 0.98, 1, 1.05, 0.95 and 0 give 338 with a floor of 1e-3 and 1.3e10 with a floor of 1e-12, against 1.11 without the 0. It does not happen with the recorded pairs: no score is exactly 0, and the smallest own limit that enters a fit is 0.258. The bound needs two experiments, so a held-out fit needs three.
+The fit uses only the experiments with at least 20 judged pairs: with fewer, an experiment has no measured own limit (one false alarm is already over 5%), and a single pair near 0 could move the multiplier by orders of magnitude.
+A held-out experiment counts only when it has at least 20 judged pairs and at least two other experiments have them too; an experiment that does not count is neither a pass nor a fail.
+The answer shows the largest measured false-alarm rate across the counted held-out experiments and their pooled measured detection rate, and `unjudged_experiments` names each held-out experiment that does not count, with its judged pairs, in each record and in each comparison answer.
+It gives a multiplier only if at least three held-out experiments count, each of them meets the 5% false-alarm limit, their fits detect at least half of the doubled values, and at least 20 doubled values are judged.
+With the same noise in every experiment (half-normal scores at scales 3 and 0.5, 10,000 simulated studies for each number of experiments from 3 to 9), a held-out experiment goes over 5% in 3.7-5.1% of folds at 100 pairs per experiment, and in 3.1-5.1% at 21-42 pairs, a conservative size: the counted held-out experiments have 20-909 judged pairs (median 190), and small experiments go over more under heavy tails and ties. So a cell meets the false-alarm limit in 85-89% of cases with 3 experiments and 57% with 9 at 100 pairs, and in 85-91% and 57-61% at 21-42 pairs.
+The bound assumes log-normal own limits, so it covers less under heavy tails and ties, most at small folds. At 21-42 pairs, 5.8-7.4% of folds go over 5% with absolute Cauchy scores, 5.7-6.8% with absolute t (2 degrees of freedom), 5.8-7.4% with Pareto (shape 1) and 5.3-6.1% with log-normal (log standard deviation 2) scores, and 5.1-6.4% for all four at 100 pairs. These are the rates at 1,000 times the simulated scales, where the final minimum of 1 does not apply; at smaller scales it raises the multiplier and lowers them.
+At 21-42 pairs, with 3 experiments whose scores are mostly ties (whole numbers) or 96% zeros, 7.5-12.0% go over (2.3-7.1% with 4 to 9) at the simulated scales. At 1,000 times those scales, more go over with 3 experiments. With the 96% zeros, 13.3-15.1% go over: when both other experiments' own limits are 0, the bound is the final minimum of 1, and almost every score that is not 0 is above it. With the ties, 28.0-33.3% go over: the bound of equal own limits x is exp(log x), which floating point can put just below x, so held-out scores equal to x count as false alarms (10.3-11.9% when a score must pass the bound by a relative 1e-9). The recorded pairs have no score of 0, no two fit experiments with the same own limit, and no held-out score within a relative 1e-9 of its fold's multiplier.
+An experiment with twice the noise of four others fails its fold in 99.9% of studies at 100 pairs each, in 94.8% when only it has 20 pairs, and in 77.4% when all five have 20.
+A share's threshold verdict concerns time assigned to individual issues; the merge rate's compares its difference with the multiplier times its spread.
 The answer shows the whole selection values and the spread across the four equal periods separately.
+
+### Why no record qualifies
+
+`scripts/calibration-diagnosis.ts` reads the same pairs. For each cell, and for each measure and form over every length, it gives the oracle detection: each experiment is held to its own limit, the lowest threshold that keeps it at 5% false alarms, so no calibration of these scores, pooled or hierarchical, can detect more. It also gives the pairs whose doubled score equals or is below the unchanged one, the number of experiments like these at which the prediction bound would detect half of the doubled values (null when no number up to 1,000 does), and the held-out result after each experiment's scores are divided by its median unchanged score.
+
+```bash
+set -o pipefail
+gunzip -c server/compare/share-pairs.fixture.ndjson.gz server/compare/merge-rate-pairs.fixture.ndjson.gz \
+  | bun scripts/calibration-diagnosis.ts
+```
+
+The scores limit detection in six of the seven cells that meet the false-alarm limit. In those six cells, the oracle detects 10-28% of the doubled values for three issue shares and 1-4% for the merge rate. The eval tool share at 4 hours is the only cell of the seven where the oracle reaches half (53%). The merge rate's two-selection spread grows with the compared merges, so at 4 to 24 hours doubling leaves 34-79% of its scores as they were and lowers 13-51%. No number of experiments up to 1,000 reaches half in any cell, and scaling each experiment qualifies none.
+
+Tests aimed at the two causes found here, drift over an experiment's hours and a spread that grows with the compared merges, were also calibrated on the merge rate's hourly tables, with the plan written before the results: the log ratio of the two rates, the same ratio less the linear drift from the window before the baseline, and a Poisson z score of the compared merges against their share of the work. Each ran on every pair and on the pairs with no change point in the hours before the compared window, with the same held-out experiments and limits. None meets both limits in any of the 12 merge-rate cells. On simulated hours of the same sizes with no drift, fewer than 1% of tries qualify, so removing drift is not enough: the experiment with the fewest merges gives the largest share of the judged pairs, its windows often hold no merge, and a doubling of none is none. Two of the checks in that plan failed, once each. With the compared merges multiplied by 1,000, the Poisson z score at each experiment's own limit still detected under half in the two-selection cell with eight-hour periods, on the pairs whose windows lie in one segment of the whole run (a bound, not a test that can qualify a cell): most of those pairs come from one experiment whose compared windows hold no merge. And on one simulated run whose rate moves fourfold, the drift-removed ratio before and after at 4 hours failed the false-alarm limit in one held-out experiment, though it met the limit with no drift; it met it on 19 of 20 such runs. On this data, no test tried meets both limits.

@@ -23,7 +23,12 @@ export type SourceName = keyof typeof reasons;
 export const sourceNames = Object.keys(reasons) as SourceName[];
 export const hour = 3_600_000;
 export const mergesNotRead = "the merge facts were never read";
-export const kindsReason = "the store holds no changed files of these merges";
+/** The reason of each grader count while the fixture's answer holds none. */
+export const proofsUnknown = "no reading of the fixture's record in the window holds the count";
+/** The reason of each figure per grader count while the count added none. */
+export const noneAdded = "the grader counts none added in the window";
+/** The reason of each figure per grader count while the count fell. */
+export const countFell = "the grader counts fewer at the window's end than at its start";
 export const causesUnread = "the time split's causes are not read by this fixture";
 export const toolWorkUnread = "the fixture gives no tool work by class";
 export const repo = "fixture-org/linux-exp-wren-one";
@@ -40,7 +45,7 @@ export const recordPastRead =
   "its record was last read at 2026-12-21T13:00:00.000Z, so the window after that read is not read yet";
 /** The record source's reason while the answer sends no record, as this fixture gives it. */
 export const recordNotSent = "this fixture reads no record";
-/** The record's six metrics, from the shared cases' expected record, not from the page's code. */
+/** The record's eleven metrics, from the shared cases' expected record, not the page's code. */
 export const recordMetricKeys = experimentItemSchema.shape.record
   .unwrap()
   .shape.metrics.parse(caseFile.cases[0]?.record.metrics);
@@ -109,22 +114,23 @@ const known = (observedAt: string, publishedAt: string) => ({
 export function fixture({
   old = null,
   neverRead = null,
-  kindsUnknown = false,
   mergesUnknown = false,
-  noProofs = false,
+  proofs = "known",
   unmeasured = 0,
-  commits = [],
   record = "none",
 }: {
   /** A source whose newest publication is 185 minutes old, with its reason. */
   old?: SourceName | null;
   /** A source the server never read, with its reason. */
   neverRead?: SourceName | null;
-  kindsUnknown?: boolean;
   mergesUnknown?: boolean;
-  noProofs?: boolean;
+  /**
+   * The grader's counts over the window: 9 point theorems and 45 proved functions added, none
+   * added, a point count that fell by 2, or none read, each unknown with its reason. They are given
+   * apart from `record`: the page shows each as the answer sends it.
+   */
+  proofs?: "known" | "none" | "fell" | "unknown";
   unmeasured?: number;
-  commits?: Item["delivered"]["commits"];
   /**
    * The record the answer sends: none (null, as a server with no record read sends it), one run
    * with readings, the same readings that may miss the window past the record's last read, or one
@@ -132,81 +138,65 @@ export function fixture({
    */
   record?: "none" | "readings" | "partial" | "unknown";
 } = {}): Item {
-  const proofs = noProofs ? 0 : 9;
   const totalWork = 22.5 * hour;
-  const pull = (
-    number: number,
-    digit: string,
-    mergedAt: string,
-    kind: Item["delivered"]["pulls"][number]["kind"]
-  ) => ({
-    repo,
-    number,
-    sha: sha(digit),
-    merged_at: mergedAt,
-    kind: kindsUnknown ? ("unknown" as const) : kind,
-    changed_paths: kindsUnknown ? [] : [{ path: `Wren/Proof${number}.lean`, reason: null }],
-  });
-  const delivered: Item["delivered"] = mergesUnknown
-    ? {
-        repositories: [repo],
-        merges: null,
-        proofs: null,
-        proof_changes: null,
-        unknown: null,
-        reason: mergesNotRead,
-        days: [],
-        pulls: [],
-        commits: [],
-      }
+  const totalUsd = 54;
+  const graded = (start: number, end: number, total: number) =>
+    proofs === "unknown"
+      ? {
+          start: null,
+          end: null,
+          added: null,
+          from: null,
+          through: null,
+          covers_window: null,
+          total: null,
+          reason: proofsUnknown,
+        }
+      : {
+          start,
+          end,
+          added: end - start,
+          from: "2026-12-18T10:00:00.000Z",
+          through: "2026-12-21T09:00:00.000Z",
+          covers_window: true,
+          total,
+          reason: null,
+        };
+  const points = graded(
+    proofs === "known" ? 3 : 12,
+    proofs === "known" ? 12 : proofs === "fell" ? 10 : 12,
+    41
+  );
+  const functions = {
+    ...graded(100, proofs === "known" ? 145 : 100, 480),
+    linked: proofs === "unknown" ? null : 5,
+    unmeasured: proofs === "unknown" ? null : 20,
+  };
+  const perCount = (added: number | null) => {
+    if (added !== null && added > 0)
+      return {
+        work_ms: Math.floor(totalWork / added),
+        work_ms_reason: null,
+        usd: totalUsd / added,
+        usd_reason: null,
+        added,
+      };
+    const reason = added === null ? proofsUnknown : added === 0 ? noneAdded : countFell;
+    return { work_ms: null, work_ms_reason: reason, usd: null, usd_reason: reason, added };
+  };
+  const mergedPulls: Item["merged_pulls"] = mergesUnknown
+    ? { repositories: [repo], merges: null, reason: mergesNotRead, days: [], pulls: [] }
     : {
         repositories: [repo],
         merges: 53,
-        proofs: kindsUnknown ? null : proofs,
-        proof_changes: kindsUnknown ? null : 4,
-        unknown: kindsUnknown ? 53 : 0,
-        reason: kindsUnknown ? kindsReason : null,
-        days: [
-          {
-            day: "2026-12-21T00:00:00.000Z",
-            merges: 5,
-            proofs: kindsUnknown ? null : noProofs ? 0 : 2,
-            proof_changes: kindsUnknown ? null : 1,
-          },
-        ],
+        reason: null,
+        days: [{ day: "2026-12-21T00:00:00.000Z", merges: 5 }],
         pulls: [
-          pull(41, "a", "2026-12-21T09:00:00.000Z", noProofs ? "other" : "proof"),
-          pull(42, "b", "2026-12-21T12:00:00.000Z", "proof_change"),
-          pull(43, "d", "2026-12-21T15:00:00.000Z", "other"),
+          { repo, number: 41, sha: sha("a"), merged_at: "2026-12-21T09:00:00.000Z" },
+          { repo, number: 42, sha: sha("b"), merged_at: "2026-12-21T12:00:00.000Z" },
+          { repo, number: 43, sha: sha("d"), merged_at: "2026-12-21T15:00:00.000Z" },
         ],
-        commits,
       };
-  const proofCount = mergesUnknown || kindsUnknown ? null : proofs;
-  const countReason = mergesUnknown ? mergesNotRead : kindsReason;
-  const perProof: Item["per_proof"] =
-    proofCount === null
-      ? {
-          work_ms: null,
-          work_ms_reason: countReason,
-          usd: null,
-          usd_reason: countReason,
-          proofs: null,
-        }
-      : proofCount === 0
-        ? {
-            work_ms: null,
-            work_ms_reason: "no delivered proof in the window",
-            usd: null,
-            usd_reason: "no delivered proof in the window",
-            proofs: 0,
-          }
-        : {
-            work_ms: Math.floor(totalWork / proofCount),
-            work_ms_reason: null,
-            usd: 6,
-            usd_reason: null,
-            proofs: proofCount,
-          };
   const tools = [{ class: "bash", ms: 600_000, work_ms: null, starts: 120 }];
   const published = ago(2);
   const item: Item = {
@@ -249,7 +239,7 @@ export function fixture({
       },
     ],
     cost: {
-      usd: 54,
+      usd: totalUsd,
       usd_unknown: null,
       model_calls: 180,
       unpriced: 0,
@@ -266,8 +256,9 @@ export function fixture({
       tools_unknown: null,
       tools_work_unknown: toolWorkUnread,
     },
-    delivered,
-    per_proof: perProof,
+    merged_pulls: mergedPulls,
+    proofs: { points, functions },
+    per_proof: { points: perCount(points.added), functions: perCount(functions.added) },
     grades: { measures: [], reason: "the scoped grade read is not available to this fixture" },
     record:
       record === "none"

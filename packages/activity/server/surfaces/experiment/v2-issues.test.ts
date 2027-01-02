@@ -190,6 +190,7 @@ async function withQualifyingFit<T>(
       false_alarm: { events: 1, total: 20 },
       detection: { events: 10, total: 20 },
       reason: null,
+      unjudged_experiments: [],
     },
   ];
   try {
@@ -240,7 +241,7 @@ test("through the route, the produced contributions decide real and too small to
     shipped.issue_threshold,
   ]).toEqual([
     "not_verifiable",
-    "A held-out experiment exceeded the 5% false-alarm limit.",
+    "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
     null,
     null,
   ]);
@@ -761,6 +762,7 @@ async function qualifiedReader(model: Model): Promise<() => Promise<Measures>> {
       false_alarm: { events: 1, total: 20 },
       detection: { events: 10, total: 20 },
       reason: null,
+      unjudged_experiments: [],
     }));
     try {
       return Object.fromEntries(

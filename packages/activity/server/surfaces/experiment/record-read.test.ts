@@ -19,16 +19,28 @@ import {
   wrenRunId,
 } from "./record.fixture";
 
+const unlisted = "this test reads no CI grade listing";
+
 test("an experiment not read yet says so, and nothing that claims it has no record", () => {
   using opened = model([oak, wren]);
 
-  const { record, source } = readExperimentRecord(opened.db, [oak, wren], span.from, span.to);
+  const { record, source, proofs } = readExperimentRecord(
+    opened.db,
+    [oak, wren],
+    span.from,
+    span.to,
+    unlisted
+  );
 
   expect(record.runs.map(({ experiment }) => experiment)).toEqual([oak, "wren-one"]);
   for (const reason of [...record.runs.map((run) => run.reason), source.reason, record.reason]) {
     expect(reason).toEqual(expect.stringMatching(/not read yet/));
     expect(reason).not.toMatch(/no (active )?(run|record)|holds no|not an experiment/i);
   }
+  // Two experiments with two records give no grader count, and the reason names both records.
+  const across = `the selected experiments (${oak}, wren-one) do not share one record, and the tool adds no grader counts across experiments`;
+  expect([proofs.points.reason, proofs.functions.reason]).toEqual([across, across]);
+  expect([proofs.points.added, proofs.functions.added]).toEqual([null, null]);
 });
 
 test("a selection whose every run is unknown gives each run's own reason for the whole record", async () => {
@@ -42,7 +54,8 @@ test("a selection whose every run is unknown gives each run's own reason for the
     opened.db,
     [oak, wren],
     afterReadings,
-    afterReadings + 3_600_000
+    afterReadings + 3_600_000,
+    unlisted
   );
   const reasons = record.runs.map((run) => run.reason);
 
@@ -58,7 +71,13 @@ test("beside a record that is read, the notice names the experiment whose record
   opened.db.run("DELETE FROM experiment_record_status WHERE experiment = ?", [oak]);
   opened.db.run("DELETE FROM experiment_record_runs WHERE experiment = ?", [oak]);
 
-  const { record, source } = readExperimentRecord(opened.db, [oak, wren], span.from, span.to);
+  const { record, source } = readExperimentRecord(
+    opened.db,
+    [oak, wren],
+    span.from,
+    span.to,
+    unlisted
+  );
   const notRead = record.runs.find((run) => run.experiment === oak);
 
   expect(record.reason).toBeNull();
@@ -71,13 +90,19 @@ test("a window that ends after the last read says what that read found and when,
   await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
   const readAt = new Date(firstRead).toISOString();
   const afterReadings = Date.parse("2033-05-02T07:31:00Z");
-  const before = readExperimentRecord(opened.db, [wren], afterReadings, span.to);
-  const atRead = readExperimentRecord(opened.db, [wren], afterReadings, firstRead);
+  const before = readExperimentRecord(opened.db, [wren], afterReadings, span.to, unlisted);
+  const atRead = readExperimentRecord(opened.db, [wren], afterReadings, firstRead, unlisted);
 
-  const across = readExperimentRecord(opened.db, [wren], afterReadings, firstRead + 3_600_000);
-  const after = readExperimentRecord(opened.db, [wren], firstRead, firstRead + 3_600_000);
-  const shown = readExperimentRecord(opened.db, [wren], span.from, firstRead + 3_600_000);
-  const shownToRead = readExperimentRecord(opened.db, [wren], span.from, firstRead);
+  const across = readExperimentRecord(
+    opened.db,
+    [wren],
+    afterReadings,
+    firstRead + 3_600_000,
+    unlisted
+  );
+  const after = readExperimentRecord(opened.db, [wren], firstRead, firstRead + 3_600_000, unlisted);
+  const shown = readExperimentRecord(opened.db, [wren], span.from, firstRead + 3_600_000, unlisted);
+  const shownToRead = readExperimentRecord(opened.db, [wren], span.from, firstRead, unlisted);
 
   // Inside the read, the reason is the read's own finding, and the source has no note.
   expect(before.record.runs[0]?.reason).not.toContain(readAt);
@@ -112,7 +137,7 @@ test("a window that starts at or after the last read keeps MLflow's answer when 
   const readAt = new Date(firstRead).toISOString();
 
   for (const from of [firstRead, firstRead + 60_000]) {
-    const { record } = readExperimentRecord(opened.db, [wren], from, from + 3_600_000);
+    const { record } = readExperimentRecord(opened.db, [wren], from, from + 3_600_000, unlisted);
 
     expect(record.runs[0]?.reason).toContain(readAt);
     expect(record.runs[0]?.reason).toContain(noRun("wren-one").reason);
@@ -127,7 +152,7 @@ test("two selected experiments that keep one record show it once, in either orde
     ["wren-one", wren],
     [wren, "wren-one"],
   ]) {
-    const { record } = readExperimentRecord(opened.db, selected, span.from, span.to);
+    const { record } = readExperimentRecord(opened.db, selected, span.from, span.to, unlisted);
 
     expect(record.runs.map((run) => run.experiment)).toEqual(["wren-one"]);
     expect(record.runs[0]?.readings).toHaveLength(wrenRecord.readings.length);
@@ -153,7 +178,13 @@ test("one record shows from the experiment with the newest stored read, whicheve
       ["wren-one", wren],
       [wren, "wren-one"],
     ]) {
-      const { record, source } = readExperimentRecord(opened.db, selected, span.from, span.to);
+      const { record, source } = readExperimentRecord(
+        opened.db,
+        selected,
+        span.from,
+        span.to,
+        unlisted
+      );
 
       expect(record.runs).toEqual([
         expect.objectContaining({ experiment: "wren-one", reason: null }),
@@ -176,7 +207,7 @@ test("an experiment that keeps no record shows apart from one whose record is st
     ["wren-one", wren],
     [wren, "wren-one"],
   ]) {
-    const { record } = readExperimentRecord(opened.db, selected, span.from, span.to);
+    const { record } = readExperimentRecord(opened.db, selected, span.from, span.to, unlisted);
 
     expect(record.runs).toHaveLength(2);
     expect(record.runs.find((run) => run.runId === wrenRunId)?.readings).toHaveLength(
@@ -199,7 +230,7 @@ test("an experiment whose only read failed shows a shared record's failure, not 
     ["wren-one", wren],
     [wren, "wren-one"],
   ]) {
-    const { record } = readExperimentRecord(opened.db, selected, span.from, span.to);
+    const { record } = readExperimentRecord(opened.db, selected, span.from, span.to, unlisted);
 
     expect(record.runs).toEqual([
       expect.objectContaining({ experiment: "wren-one", reason: failed }),
@@ -221,7 +252,13 @@ test("a failed read is noted beside a shared record also when another experiment
     ["wren-one", wren],
     [wren, "wren-one"],
   ]) {
-    const { record, source } = readExperimentRecord(opened.db, selected, span.from, span.to);
+    const { record, source } = readExperimentRecord(
+      opened.db,
+      selected,
+      span.from,
+      span.to,
+      unlisted
+    );
 
     expect(record.runs[0]?.readings).toHaveLength(wrenRecord.readings.length);
     expect(source.reason).toBe(`wren-one: ${failed}`);
@@ -242,7 +279,13 @@ test("a failed read is named by the record ID it asked for, whatever the members
     launcherOnly(opened);
     await refresh(opened, fakeReader({ [wren]: failed }).reader, { observedAt: secondRead });
 
-    const { record, source } = readExperimentRecord(opened.db, [wren], span.from, span.to);
+    const { record, source } = readExperimentRecord(
+      opened.db,
+      [wren],
+      span.from,
+      span.to,
+      unlisted
+    );
 
     expect(record.runs.map((run) => run.experiment)).toEqual(["wren-one"]);
     expect(source.reason).toBe(`${wren}: ${failure}`);
@@ -254,7 +297,7 @@ test("a failed read is named by the record ID it asked for, whatever the members
     await refresh(opened, fakeReader({ "wren-one": failed }).reader, { observedAt: secondRead });
     launcherOnly(opened);
 
-    const { source } = readExperimentRecord(opened.db, [wren], span.from, span.to);
+    const { source } = readExperimentRecord(opened.db, [wren], span.from, span.to, unlisted);
 
     expect(source.reason).toBe(`wren-one: ${failure}`);
   }
@@ -266,8 +309,8 @@ test("each reason names an experiment that keeps no record once, in its own word
   );
   const times = (text: string | null, name: string) => (text ?? "").split(name).length - 1;
 
-  const alone = readExperimentRecord(opened.db, [mixed], span.from, span.to);
-  const both = readExperimentRecord(opened.db, [oak, mixed], span.from, span.to);
+  const alone = readExperimentRecord(opened.db, [mixed], span.from, span.to, unlisted);
+  const both = readExperimentRecord(opened.db, [oak, mixed], span.from, span.to, unlisted);
 
   expect(alone.record.runs[0]?.reason).toMatch(/no launcher label/);
   for (const text of [alone.source.reason, alone.record.reason]) expect(times(text, mixed)).toBe(1);
@@ -289,8 +332,8 @@ test("an answer of MLflow that names its experiment is named once in the record'
     [oak, wren],
     [wren, oak],
   ]) {
-    const inRead = readExperimentRecord(opened.db, selected, span.from, span.to);
-    const past = readExperimentRecord(opened.db, selected, span.from, secondRead);
+    const inRead = readExperimentRecord(opened.db, selected, span.from, span.to, unlisted);
+    const past = readExperimentRecord(opened.db, selected, span.from, secondRead, unlisted);
     for (const { experiment, reason } of [none, two]) {
       expect(times(inRead.record.reason, experiment)).toBe(1);
       expect(times(past.record.reason, experiment)).toBe(1);
@@ -327,7 +370,13 @@ test("past the read, each run's lines give the time of its own last read", async
       [laterRead, [oak, wren]],
       [laterRead, [wren, oak]],
     ] as const) {
-      const { record, source } = readExperimentRecord(opened.db, selected, from, secondRead);
+      const { record, source } = readExperimentRecord(
+        opened.db,
+        selected,
+        from,
+        secondRead,
+        unlisted
+      );
       const reasonOf = (id: string) => record.runs.find((run) => run.experiment === id)?.reason;
 
       expect([times(reasonOf(oak), oakAt), times(reasonOf(oak), wrenAt)]).toEqual([1, 0]);
@@ -346,7 +395,8 @@ test("past the read, each run's lines give the time of its own last read", async
         [oak, oakAt, wrenAt],
         [wren, wrenAt, oakAt],
       ] as const) {
-        const alone = readExperimentRecord(opened.db, [id], from, secondRead).source.reason ?? "";
+        const alone =
+          readExperimentRecord(opened.db, [id], from, secondRead, unlisted).source.reason ?? "";
         expect([times(alone, at), times(alone, other)]).toEqual([1, 0]);
         expect(times(source.reason, alone)).toBe(1);
       }
@@ -377,7 +427,7 @@ test("a reason that does not name its experiment gets the name before it, also w
     [afterReadings, secondRead],
     [firstRead, secondRead],
   ] as const) {
-    const { record, source } = readExperimentRecord(opened.db, selected, from, to);
+    const { record, source } = readExperimentRecord(opened.db, selected, from, to, unlisted);
 
     expect(record.runs.map((run) => run.experiment)).toEqual(selected);
     // `read` is a word of its run's reason by the unread state the design names, and `refused` by
@@ -401,7 +451,7 @@ test("an answer that names another ID gets the experiment's own name before it",
     fakeReader({ [oak]: { ...noRun(oak), reason: longer }, "wren-one": noRun("wren-one") }).reader
   );
 
-  const { record } = readExperimentRecord(opened.db, [oak, wren], span.from, span.to);
+  const { record } = readExperimentRecord(opened.db, [oak, wren], span.from, span.to, unlisted);
 
   expect(record.reason).toContain(`${oak}: ${longer}`);
 });
@@ -426,7 +476,7 @@ test("past the read, each run with readings names its own read time, and only wh
     const update = "UPDATE experiment_record_status SET observed_at = ? WHERE experiment = ?";
     expect(opened.db.run(update, [laterRead, oak]).changes).toBe(1);
     const reasons = (to: number) => {
-      const { record } = readExperimentRecord(opened.db, selected, span.from, to);
+      const { record } = readExperimentRecord(opened.db, selected, span.from, to, unlisted);
       expect(record.reason).toBeNull();
       for (const run of record.runs) expect(run.readings).toHaveLength(wrenRecord.readings.length);
       return Object.fromEntries(record.runs.map((run) => [run.experiment, run.reason]));

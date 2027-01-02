@@ -6,7 +6,6 @@ import { migrations } from "./index";
 import { mergeFactsSql } from "./merge-facts";
 import {
   at,
-  counts,
   type cut,
   experiment,
   from,
@@ -18,7 +17,6 @@ import {
   repo,
   runKey,
   to,
-  unknownCounts,
 } from "./merge-facts.fixture";
 import { readExperiment } from "./read";
 import { withSettings } from "./settings.fixture";
@@ -45,7 +43,7 @@ const standinTables = (objects: Objects) => `
     extended_at Nullable(DateTime64(3, 'UTC')), run_at DateTime64(3, 'UTC'),
     state LowCardinality(String), reason String
   ) ENGINE = Memory;
-  CREATE TABLE ${objects.proofs} (
+  CREATE TABLE ${objects.facts} (
     run_key String, repository_id UInt64, repo String, registration_version String,
     sha String, first_parent String, pr_state LowCardinality(String), pr Nullable(UInt64),
     merged_at Nullable(DateTime64(3, 'UTC')), committed_at Nullable(DateTime64(3, 'UTC')),
@@ -91,7 +89,7 @@ const standinView = (objects: Objects) => `
     if(f.pr_state = 'matched', NULL, CAST(f.pr_state AS Nullable(String))),
     if(f.pr_state = 'matched', f.merged_at, NULL), if(f.pr_state = 'matched', NULL, f.committed_at),
     CAST(f.evidence AS Nullable(String)), CAST(f.files AS ${fileType})
-  FROM ${objects.proofs} AS f
+  FROM ${objects.facts} AS f
   INNER JOIN launch AS l ON l.run_key = f.run_key
   INNER JOIN chosen ON chosen.run_key = f.run_key AND chosen.version = f.version
   WHERE ${factTime} IS NULL
@@ -107,10 +105,8 @@ interface StandinMerge {
   sha: string;
   pr: number | null;
   mergedAt: string | null;
-  evidence?: string;
-  before?: number;
-  after?: number;
-  fileReason?: string;
+  /** A direct push: the view gives it as a `commit` row at this commit time, not as a merge. */
+  pushedAt?: string;
 }
 
 interface Publication {
@@ -135,7 +131,7 @@ interface Launch {
 interface Objects {
   launches: string;
   coverage: string;
-  proofs: string;
+  facts: string;
   view: string;
 }
 
@@ -192,27 +188,25 @@ async function insert(
       ${sqlTime(publication.runAt)}, '${publication.state ?? "complete"}',
       '${publication.reason ?? ""}')`
   );
-  const proofRows = publications.flatMap((publication) =>
-    (publication.merges ?? []).map((merge) => {
-      const before = merge.before ?? 1;
-      const after = merge.after ?? 0;
-      const complete = merge.fileReason === undefined;
-      const declarations = complete
-        ? `[('before', 'theorem', 'Sample.proof', ${before}), ('after', 'theorem', 'Sample.proof', ${after})]`
-        : "[]";
-      return `('${publication.runKey ?? runKey}', ${publication.repositoryId ?? 4001},
-        '${repo}', '1', '${merge.sha}', '${merge.sha}^', 'matched', ${merge.pr ?? "NULL"},
-        ${merge.mergedAt === null ? "NULL" : sqlTime(merge.mergedAt)}, NULL,
-        '${merge.evidence ?? "declarations_complete"}',
-        [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', ${complete ? before : "NULL"},
-          ${complete ? after : "NULL"}, ${complete ? 1 : 0}, ${declarations}, '${merge.fileReason ?? ""}')],
-        ${sqlTime(publication.runAt)}, '${publication.version}')`;
-    })
+  // The view's evidence and file list are as the merge facts publisher writes them; the
+  // statement reads neither, so every merge carries the same ones.
+  const factRows = publications.flatMap((publication) =>
+    (publication.merges ?? []).map(
+      (merge) => `('${publication.runKey ?? runKey}', ${publication.repositoryId ?? 4001},
+        '${repo}', '1', '${merge.sha}', '${merge.sha}^',
+        '${merge.pushedAt === undefined ? "matched" : "direct"}', ${merge.pr ?? "NULL"},
+        ${merge.mergedAt === null ? "NULL" : sqlTime(merge.mergedAt)},
+        ${merge.pushedAt === undefined ? "NULL" : sqlTime(merge.pushedAt)},
+        'declarations_complete',
+        [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', 1, 0, 1,
+          [('before', 'theorem', 'Sample.proof', 1), ('after', 'theorem', 'Sample.proof', 0)], '')],
+        ${sqlTime(publication.runAt)}, '${publication.version}')`
+    )
   );
   const inserts: [string, string[]][] = [
     [objects.launches, launchRows],
     [objects.coverage, coverageRows],
-    [objects.proofs, proofRows],
+    [objects.facts, factRows],
   ];
   await Promise.all(
     inserts
@@ -229,20 +223,13 @@ async function published(
   const objects = {
     launches: `${run}.launches_${made}`,
     coverage: `${run}.merge_coverage_${made}`,
-    proofs: `${run}.merge_proofs_${made}`,
+    facts: `${run}.merge_facts_${made}`,
     view: `${run}.experiment_merge_facts_scoped_${made}`,
   };
   const setup = standUp(objects, publications, launches);
   setups.push(setup);
   await setup;
   return { ...objects, store: readerOf(objects.view) };
-}
-
-/** Publishes more into a stand-in, as a later run of the pipeline does. */
-async function republished(standin: Standin, publications: readonly Publication[]) {
-  const setup = insert(standin, publications, []);
-  setups.push(setup);
-  await setup;
 }
 
 const viaStore = (
@@ -266,66 +253,23 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     if (created) await statement(`DROP DATABASE ${run}`);
   });
 
-  test("of several committed publications, the latest whole one gives the merge's files, not an earlier one", async () => {
+  test("of several committed publications, the latest whole one gives the merge's pull request, not an earlier one", async () => {
     const standin = await published([
       {
         version: "v1",
         committed: true,
         runAt: "2026-12-27T01:00:00Z",
-        merges: [{ sha: "m1", pr: 7, mergedAt: "2026-12-25T10:00:00Z", before: 0, after: 0 }],
+        merges: [{ sha: "m1", pr: 7, mergedAt: "2026-12-25T10:00:00Z" }],
       },
       {
         version: "v2",
         committed: true,
         runAt: "2026-12-27T03:00:00Z",
-        merges: [{ sha: "m1", pr: 7, mergedAt: "2026-12-25T10:00:00Z", before: 1, after: 0 }],
+        merges: [{ sha: "m1", pr: 8, mergedAt: "2026-12-25T10:00:00Z" }],
       },
     ]);
-    const delivered = await viaStore(standin);
-    expect([counts(delivered), delivered.pulls.map((pull) => pull.kind)]).toEqual([
-      { merges: 1, proofs: 1, unknown: 0 },
-      ["proof"],
-    ]);
-  });
-
-  test("a changed file reason survives refresh and does not affect its merge verdict", async () => {
-    using db = model();
-    const merge: StandinMerge = {
-      sha: "unreadable",
-      pr: 7,
-      mergedAt: "2026-12-25T10:00:00Z",
-      evidence: "declarations_incomplete",
-    };
-    const first = { ...merge, fileReason: "unsupported_lean_header" };
-    const second = { ...merge, fileReason: "rocq_not_read" };
-    // One stand-in takes each later publication, as the pipeline's later runs add theirs; the
-    // latest whole one gives the merge's files (the case above).
-    const standin = await published([
-      { version: "v1", runAt: "2026-12-27T01:00:00Z", committed: true, merges: [first] },
-    ]);
-    const initial = await viaStore(standin, db);
-    await republished(standin, [
-      { version: "v2", runAt: "2026-12-27T02:00:00Z", committed: true, merges: [second, first] },
-    ]);
-    const repeated = await viaStore(standin, db);
-    await republished(standin, [
-      { version: "v3", runAt: "2026-12-27T03:00:00Z", committed: true, merges: [second] },
-    ]);
-    const updated = await viaStore(standin, db);
-    for (const result of [initial, repeated, updated]) {
-      expect(counts(result)).toEqual({ merges: 1, proofs: null, unknown: 1 });
-      expect(result.pulls.map(({ kind }) => kind)).toEqual(["unknown"]);
-      expect(result.reason).toBe(initial.reason);
-    }
-    expect(initial.pulls[0]?.changedPaths).toEqual([
-      { path: "Linux/A/Proof.lean", reason: "unsupported_lean_header" },
-    ]);
-    expect(repeated.pulls[0]?.changedPaths?.map(({ path }) => path)).toEqual([
-      "Linux/A/Proof.lean",
-    ]);
-    expect(updated.pulls[0]?.changedPaths).toEqual([
-      { path: "Linux/A/Proof.lean", reason: "rocq_not_read" },
-    ]);
+    const merged = await viaStore(standin);
+    expect([merged.merges, numbers(merged)]).toEqual([1, [8]]);
   });
 
   test("a newer incomplete publication does not hide a gap", async () => {
@@ -338,9 +282,9 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
       },
       { version: "v2", committed: false, runAt: "2026-12-27T03:00:00Z" },
     ]);
-    const delivered = await viaStore(standin);
-    expect([counts(delivered), delivered.repositories]).toEqual([
-      unknownCounts,
+    const merged = await viaStore(standin);
+    expect([merged.merges, merged.repositories]).toEqual([
+      null,
       [{ repo, repositoryId: 4001, runKey }],
     ]);
   });
@@ -363,7 +307,7 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
         ],
       },
     ]);
-    expect(counts(await viaStore(standin))).toEqual({ merges: 1, proofs: 1, unknown: 0 });
+    expect((await viaStore(standin)).merges).toBe(1);
   });
 
   test("no project binding leaves the experiment's merges and repositories unknown", async () => {
@@ -372,14 +316,14 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     const partial = await published([
       { ...publication, state: "partial", reason: "a late close reopened an earlier segment" },
     ]);
-    const delivered = await viaStore(unbound);
+    const merged = await viaStore(unbound);
     const control = await viaStore(partial);
-    expect(counts(delivered)).toEqual(unknownCounts);
-    expect(delivered.repositories).toEqual([]);
-    expect(delivered.reason).toContain(experiment);
-    expect(counts(control)).toEqual(unknownCounts);
+    expect(merged.merges).toBeNull();
+    expect(merged.repositories).toEqual([]);
+    expect(merged.reason).toContain(experiment);
+    expect(control.merges).toBeNull();
     expect(control.reason).toContain("a late close reopened an earlier segment");
-    expect(delivered.reason).not.toBe(control.reason);
+    expect(merged.reason).not.toBe(control.reason);
   });
 
   test("a state other than complete leaves the merges unknown, with the coverage row's reason", async () => {
@@ -392,9 +336,9 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
         reason: "a late close reopened an earlier segment",
       },
     ]);
-    const delivered = await viaStore(standin);
-    expect(counts(delivered)).toEqual(unknownCounts);
-    expect(delivered.reason).toContain("a late close reopened an earlier segment");
+    const merged = await viaStore(standin);
+    expect(merged.merges).toBeNull();
+    expect(merged.reason).toContain("a late close reopened an earlier segment");
   });
 
   test("covered_until before the period's end leaves the merges unknown", async () => {
@@ -406,9 +350,9 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
         coveredUntil: "2026-12-26T23:00:00Z",
       },
     ]);
-    const delivered = await viaStore(standin);
-    expect([counts(delivered), delivered.repositories]).toEqual([
-      unknownCounts,
+    const merged = await viaStore(standin);
+    expect([merged.merges, merged.repositories]).toEqual([
+      null,
       [{ repo, repositoryId: 4001, runKey }],
     ]);
   });
@@ -417,29 +361,10 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     const standin = await published([
       { version: "v1", committed: true, runAt: "2026-12-27T01:00:00Z" },
     ]);
-    expect(counts(await viaStore(standin))).toEqual({ merges: 0, proofs: 0, unknown: 0 });
+    expect((await viaStore(standin)).merges).toBe(0);
   });
 
-  test("a merge with incomplete evidence is a merge of unknown kind", async () => {
-    const standin = await published([
-      {
-        version: "v1",
-        committed: true,
-        runAt: "2026-12-27T01:00:00Z",
-        merges: [
-          {
-            sha: "m1",
-            pr: 7,
-            mergedAt: "2026-12-25T10:00:00Z",
-            evidence: "declarations_incomplete",
-          },
-        ],
-      },
-    ]);
-    expect(counts(await viaStore(standin))).toEqual({ merges: 1, proofs: null, unknown: 1 });
-  });
-
-  test("a merge with no pull request number is a merge of unknown kind", async () => {
+  test("a merge with no pull request number is counted, and the reason beside the count says so", async () => {
     const standin = await published([
       {
         version: "v1",
@@ -448,7 +373,49 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
         merges: [{ sha: "m1", pr: null, mergedAt: "2026-12-25T10:00:00Z" }],
       },
     ]);
-    expect(counts(await viaStore(standin))).toEqual({ merges: 1, proofs: null, unknown: 1 });
+    const merged = await viaStore(standin);
+    expect([merged.merges, merged.reason]).toEqual([
+      1,
+      "the facts do not settle the pull request of 1 merge",
+    ]);
+  });
+
+  test("a direct push in the window is the view's commit row, which the read leaves out: the merge count does not change", async () => {
+    const merge = { sha: "m1", pr: 7, mergedAt: "2026-12-25T10:00:00Z" };
+    const push = { sha: "p1", pr: null, mergedAt: null, pushedAt: "2026-12-25T12:00:00Z" };
+    const withPush = await published([
+      { version: "v1", committed: true, runAt: "2026-12-27T01:00:00Z", merges: [merge, push] },
+    ]);
+    const merged = await viaStore(withPush);
+    expect([merged.merges, merged.reason, merged.pulls.map((pull) => pull.sha)]).toEqual([
+      1,
+      null,
+      ["m1"],
+    ]);
+    // Control: the view gives the push as a commit row, which the statement without its filter reads.
+    const filter = " WHERE kind IN ('coverage', 'merge')";
+    expect(mergeFactsSql.endsWith(filter)).toBe(true);
+    const unfiltered = mergeFactsSql
+      .slice(0, -filter.length)
+      .replace(productionView, `${withPush.view}(`);
+    const kindOf = (raw: unknown) =>
+      typeof raw === "object" && raw !== null && "kind" in raw ? String(raw.kind) : "";
+    const kinds: string[] = [];
+    for await (const kind of createReader({ TRANSCRIPT_STORE_URL: clickhouse })(
+      unfiltered,
+      {
+        project,
+        experiment_id: experiment,
+        since: "2026-12-19 00:00:00.000",
+        until: "2026-12-27 06:00:00.000",
+      },
+      kindOf,
+      new AbortController().signal,
+      30,
+      `merge-facts-standin-${crypto.randomUUID()}`
+    ))
+      kinds.push(kind);
+    expect(kinds.sort()).toEqual(["commit", "coverage", "merge"]);
   });
 
   test("one launch whose experiment ID and run key differ: its merges count under the experiment, with the run key for audit", async () => {
@@ -464,11 +431,8 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
       ],
       [{ experimentId: "pine-two", runKey: "pt-launch-7" }]
     );
-    const delivered = await viaStore(standin, model(["pine-two"]), { scope: ["pine-two"] });
-    expect([counts(delivered), delivered.pulls.map((pull) => pull.runKey)]).toEqual([
-      { merges: 1, proofs: 1, unknown: 0 },
-      ["pt-launch-7"],
-    ]);
+    const merged = await viaStore(standin, model(["pine-two"]), { scope: ["pine-two"] });
+    expect([merged.merges, merged.pulls.map((pull) => pull.runKey)]).toEqual([1, ["pt-launch-7"]]);
   });
 
   test("two launches of one repository, each with its own experiment ID: each scope alone shows only its own merge, and its grades read unknown", async () => {
@@ -513,7 +477,7 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
           (read) => readExperiment(readModel.db, read, { project })
         );
         return {
-          pulls: numbers(page.delivered),
+          pulls: numbers(page.mergedPulls),
           grades: page.graded,
         };
       });
@@ -537,18 +501,18 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
       },
     ]);
     const db = model();
-    const delivered = await viaStore(standin, db, { over: longCut });
+    const merged = await viaStore(standin, db, { over: longCut });
     const held = db
       .query<{ since: number; sha: string }, []>(
         "SELECT requested_since AS since, sha FROM experiment_merge_facts ORDER BY since, sha"
       )
       .all();
-    expect([held, counts(delivered), numbers(delivered)]).toEqual([
+    expect([held, merged.merges, numbers(merged)]).toEqual([
       [
         { since: at("2026-12-19T06:00:00Z"), sha: "m1" },
         { since: at("2026-12-26T06:00:00Z"), sha: "m2" },
       ],
-      { merges: 2, proofs: 2, unknown: 0 },
+      2,
       [7, 8],
     ]);
   });
@@ -557,7 +521,7 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     const standin = await published([
       { version: "v1", committed: true, runAt: "2026-12-27T01:00:00Z" },
     ]);
-    const before = counts(await viaStore(standin));
+    const before = (await viaStore(standin)).merges;
     await statement(`DROP VIEW ${standin.view}`);
     const codes = new Set<number>();
     const store: StoreReader = async function* (sql, params, decode, signal, seconds, queryId) {
@@ -569,13 +533,13 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
         throw error;
       }
     };
-    const delivered = await viaStore({ ...standin, store });
-    expect(before).toEqual({ merges: 0, proofs: 0, unknown: 0 });
-    expect(counts(delivered)).toEqual(unknownCounts);
+    const merged = await viaStore({ ...standin, store });
+    expect(before).toEqual(0);
+    expect(merged.merges).toBeNull();
     expect(codes.size).toBe(1);
     const [code] = codes;
-    expect(delivered.reason).toMatch(new RegExp(`\\b${code}\\b`));
-    expect(delivered.reason).toContain("27 Dec, 06:00 UTC");
+    expect(merged.reason).toMatch(new RegExp(`\\b${code}\\b`));
+    expect(merged.reason).toContain("27 Dec, 06:00 UTC");
   });
 
   test("two stand-ins on one server each read only their own publication, whatever the other writes or drops", async () => {
@@ -595,20 +559,20 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
       standin.view,
       standin.launches,
       standin.coverage,
-      standin.proofs,
+      standin.facts,
     ];
     for (const object of names(busy)) await statement(`DROP TABLE ${object}`);
     const quietAfterDrop = await viaStore(quiet);
     expect({
       shared: names(quiet).filter((name) => names(busy).includes(name)),
-      quiet: counts(quietRead),
-      busy: counts(busyRead),
-      quietAfterDrop: counts(quietAfterDrop),
+      quiet: quietRead.merges,
+      busy: busyRead.merges,
+      quietAfterDrop: quietAfterDrop.merges,
     }).toEqual({
       shared: [],
-      quiet: { merges: 0, proofs: 0, unknown: 0 },
-      busy: { merges: 1, proofs: 1, unknown: 0 },
-      quietAfterDrop: { merges: 0, proofs: 0, unknown: 0 },
+      quiet: 0,
+      busy: 1,
+      quietAfterDrop: 0,
     });
   });
 });

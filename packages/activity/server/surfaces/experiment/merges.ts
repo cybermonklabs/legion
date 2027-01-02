@@ -1,20 +1,13 @@
 import type { Database } from "bun:sqlite";
-import { Buffer } from "node:buffer";
 import { experimentScopeOf } from "../../../shared/contract";
 import { labelExperimentId } from "../../../shared/experiment-label";
 import { floorMillis, utcNanos } from "../../../shared/experiment-window";
 import { type SurfacePreparation, type SurfaceStepContext, surfacePreparation } from "../../model";
 import { type ExperimentMembers, publishedExperimentMembers } from "../../model/surface-steps";
 import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
-import type { Experiment, MergeKind } from "./contract";
-import {
-  type DeclarationGap,
-  declarationConflictComparison,
-  hasComparedFileList,
-  isDeclarationEvidence,
-} from "./proof-declarations";
+import type { Experiment } from "./contract";
 
-type Delivered = Experiment["delivered"];
+type MergedPulls = Experiment["mergedPulls"];
 
 /** The refresh preparation key for one project's merge facts. */
 export function mergeFactsSurface(project: string): string {
@@ -27,13 +20,8 @@ export function mergeFactsSurface(project: string): string {
  */
 export const coverageNotVerified = "Merge coverage for this repository and period is not verified.";
 
-const deliveredRule =
-  "A delivered proof is a merged pull request linked to the experiment's launch. A Lean or Rocq proof paired by name counts if it loses a placeholder. Unpaired declarations with the same last name form a group. The group counts if its total placeholder count falls or its new zero-placeholder declarations outnumber its deleted declarations. Each qualifying merge counts once, however many sources or experiments name it. A merge can change a proof without adding one. Direct pushes are shown separately and add nothing to the counts. The scoped merge facts must cover the full period. Missing, incomplete or contradictory declaration comparisons leave the proof count unknown. The grades beside the counts show what verification found when grades are available.";
-
 const experimentIdRule = "^[a-z][a-z0-9-]{1,29}$";
 const experimentIdForm = new RegExp(experimentIdRule);
-const legacyProofFilename = (path: string | null) =>
-  path !== null && /(^|\/)Proof\.lean$/.test(path) && !path.startsWith("LinuxProof/");
 const dayMs = 86_400_000;
 const clock = new Intl.DateTimeFormat("en-GB", {
   month: "short",
@@ -165,167 +153,16 @@ interface FactRow {
   since: number;
   segment: string;
   sha: string;
-  kind: "merge" | "commit";
   repositoryId: number;
   repo: string;
-  registration: string | null;
   runKey: string;
   number: number | null;
   candidateNumbers: string | null;
   mergedAt: number | null;
   attribution: string | null;
-  prState: string | null;
-  committedAt: number | null;
-  conflictingCommitTimes: number | null;
-  evidence: string;
-  comparison: string | null;
-  declarationKind: MergeKind | null;
-  declarationGap: DeclarationGap | null;
 }
 
-interface FileRow {
-  experimentId: string;
-  since: number;
-  segment: string;
-  sha: string;
-  kind: string;
-  oldPath: string | null;
-  newPath: string | null;
-  status: string;
-  complete: number;
-  reason: string | null;
-  hasProofDeclaration: number;
-}
-
-const factKey = (row: {
-  experimentId: string;
-  since: number;
-  segment: string;
-  sha: string;
-  kind: string;
-}) => JSON.stringify([row.experimentId, row.since, row.segment, row.sha, row.kind]);
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-const mergeCount = (n: number) => plural(n, "merge", "merges");
-
-const gapWords = {
-  attribution: (n: number) => `the facts do not settle the pull request of ${mergeCount(n)}`,
-  comparison_unavailable: (n: number) =>
-    `the collector could not compare the files of ${mergeCount(n)} (comparison_unavailable)`,
-  count: (n: number) => `a proof file or declaration of ${mergeCount(n)} has no count`,
-  declarations: (n: number) => `the facts give ${mergeCount(n)} no declaration evidence`,
-  name: (n: number) => `a proof declaration in ${mergeCount(n)} has no readable name`,
-  files: (n: number) => `the facts do not say the file list of ${mergeCount(n)} is complete`,
-  fit: (n: number) =>
-    `the status, paths and evidence of the files of ${mergeCount(n)} do not fit together`,
-  saved: (n: number) =>
-    `a fresh read with declaration evidence is needed to verify the files of ${mergeCount(n)}`,
-  unresolved: (n: number) =>
-    `${plural(n, "commit", "commits")} whose pull request is not resolved touch${n === 1 ? "es" : ""} a proof file, or may`,
-};
-type Gap = keyof typeof gapWords;
-type RevisionGap = Exclude<Gap, "unresolved">;
-type MissingComparison = "saved" | "declarations" | "comparison_unavailable";
-
-const hasLegacyProofFilename = (file: FileRow) =>
-  (file.status !== "copied" && legacyProofFilename(file.oldPath)) ||
-  legacyProofFilename(file.newPath);
-
-type ComparedFact = FactRow & { comparison: string; declarationKind: MergeKind };
-
-const isDeclarationConflict = (fact: FactRow) =>
-  fact.evidence === "disagree" &&
-  fact.declarationKind === "unknown" &&
-  fact.declarationGap === "fit";
-
-function recordsDeclarationFiles(comparison: string, evidence: string) {
-  try {
-    const parsed: unknown = JSON.parse(comparison);
-    if (!Array.isArray(parsed)) return false;
-    const [tag, files] = parsed;
-    return (
-      tag === evidence &&
-      Array.isArray(files) &&
-      hasComparedFileList(evidence, files.length) &&
-      files.every((encoded: unknown) => {
-        if (typeof encoded !== "string") return false;
-        const file: unknown = JSON.parse(encoded);
-        return (
-          Array.isArray(file) &&
-          file.length === 7 &&
-          (file[5] === 0 || (file[5] === 1 && Array.isArray(file[6])))
-        );
-      })
-    );
-  } catch {
-    return false;
-  }
-}
-
-const hasDeclarationComparison = (fact: FactRow): fact is ComparedFact =>
-  fact.comparison !== null &&
-  fact.declarationKind !== null &&
-  ((isDeclarationEvidence(fact.evidence) &&
-    recordsDeclarationFiles(fact.comparison, fact.evidence)) ||
-    (fact.comparison === declarationConflictComparison && isDeclarationConflict(fact)));
-
-const usesDeclarationEvidence = (fact: FactRow) =>
-  isDeclarationEvidence(fact.evidence) || isDeclarationConflict(fact);
-
-function agreeingEvidence(group: readonly FactRow[]): {
-  agreeing: readonly ComparedFact[];
-  gap: "fit" | MissingComparison | null;
-} {
-  const compared: ComparedFact[] = [];
-  let missing: MissingComparison | null = null;
-  for (const fact of group) {
-    if (hasDeclarationComparison(fact)) {
-      compared.push(fact);
-    } else if (fact.comparison === null && fact.declarationGap === "declarations") {
-      if (missing !== "saved") missing = "declarations";
-    } else if (fact.declarationGap === "comparison_unavailable") {
-      missing ??= "comparison_unavailable";
-    } else {
-      missing = "saved";
-    }
-  }
-  if (missing !== null) return { agreeing: [], gap: missing };
-
-  const sources = new Map<string, ComparedFact[]>();
-  for (const fact of compared) {
-    const key = JSON.stringify([fact.repositoryId, fact.repo, fact.registration]);
-    const observations = sources.get(key);
-    if (observations === undefined) sources.set(key, [fact]);
-    else observations.push(fact);
-  }
-
-  const agreeing: ComparedFact[] = [];
-  let gap: "fit" | null = null;
-  for (const observations of sources.values()) {
-    const comparisons = new Set(observations.map((fact) => fact.comparison));
-    if (comparisons.size > 1 || observations.some((fact) => fact.evidence === "disagree")) {
-      gap = "fit";
-      continue;
-    }
-    agreeing.push(...observations);
-  }
-  return { agreeing, gap };
-}
-
-function agreedKind(facts: readonly ComparedFact[]): { kind: MergeKind; gap: RevisionGap | null } {
-  const [first] = facts;
-  if (first === undefined || facts.some((fact) => fact.declarationKind !== first.declarationKind))
-    return { kind: "unknown", gap: "fit" };
-  return { kind: first.declarationKind, gap: first.declarationGap };
-}
-
-function countsOf(kinds: readonly MergeKind[], unresolved: boolean) {
-  const unknown = unresolved || kinds.includes("unknown");
-  return {
-    merges: kinds.length,
-    proofs: unknown ? null : kinds.filter((kind) => kind === "proof").length,
-    proofChanges: unknown ? null : kinds.filter((kind) => kind === "proofChange").length,
-  };
-}
 
 /**
  * The merge facts as a source of a page's numbers: `observedAt` and `reason` as `surfaceSource`
@@ -352,9 +189,8 @@ interface RejectedPiece {
 
 /** The merges of a window as `readMerges` reads them, with the age of the merge facts. */
 export interface MergesRead {
-  delivered: Delivered;
+  mergedPulls: MergedPulls;
   source: MergesSource;
-  gaps: Partial<Record<Gap, number>>;
   rejectedPieces: RejectedPiece[];
 }
 
@@ -453,7 +289,7 @@ function readGap(
     : `the merge facts could not be read since ${time(preparation.failedAt)}: ${preparation.reason}`;
 }
 
-type Source = Delivered["repositories"][number];
+type Source = MergedPulls["repositories"][number];
 
 function sourcesOf(sources: Iterable<Source>): Source[] {
   const unique = new Map<string, Source>();
@@ -611,71 +447,9 @@ function coverageOf(
   };
 }
 
-function filesOf(db: Database, ids: string, project: string | null) {
-  const files = new Map<string, FileRow[]>();
-  for (const row of db
-    .query<FileRow, Bindings>(
-      `SELECT f.experiment_id AS experimentId, f.requested_since AS since, f.segment, f.sha, f.kind,
-         f.old_path AS oldPath, f.new_path AS newPath, f.status,
-         f.complete, f.reason, f.has_proof_declaration AS hasProofDeclaration
-       FROM experiment_merge_files f
-       JOIN experiment_merge_reads r USING (experiment_id, requested_since)
-       WHERE f.experiment_id IN (SELECT value FROM json_each($ids)) AND r.project = $project
-       ORDER BY coalesce(new_path, old_path)`
-    )
-    .all({ ids, project })) {
-    const key = factKey(row);
-    const saved = files.get(key);
-    if (saved === undefined) files.set(key, [row]);
-    else saved.push(row);
-  }
-  return files;
-}
-
-function compareBytes(left: string, right: string) {
-  return Buffer.compare(Buffer.from(left), Buffer.from(right));
-}
-
-function changedPaths(
-  group: readonly ComparedFact[],
-  files: ReadonlyMap<string, FileRow[]>,
-  gap: RevisionGap | null
-) {
-  const byPath = new Map<string, string>();
-  const readPaths = new Set<string>();
-  for (const fact of group) {
-    for (const file of files.get(factKey(fact)) ?? []) {
-      const { newPath, oldPath, complete, reason, hasProofDeclaration } = file;
-      const path = newPath ?? oldPath;
-      if (path === null) continue;
-      if (complete === 1) {
-        readPaths.add(path);
-        if (hasProofDeclaration === 1) byPath.set(path, "");
-        continue;
-      }
-      const saved = byPath.get(path);
-      if (saved === undefined || (reason && (!saved || compareBytes(reason, saved) < 0)))
-        byPath.set(path, reason ?? "");
-    }
-  }
-  if (byPath.size === 0)
-    return { changedPaths: null, changedPathsReason: gap ?? "no_proof_paths" } as const;
-  return {
-    changedPaths: [...byPath]
-      .sort(([left], [right]) => compareBytes(left, right))
-      .map(([path, reason]) => ({
-        path,
-        reason: readPaths.has(path)
-          ? null
-          : reason || "the merge facts give no reason for this file",
-      })),
-  };
-}
-
-function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
+function byRevision(facts: readonly FactRow[]) {
   const revisions = new Map<string, FactRow[]>();
   for (const fact of facts) {
-    if (fact.kind !== kind) continue;
     const key = JSON.stringify([fact.repositoryId, fact.sha]);
     revisions.set(key, [...(revisions.get(key) ?? []), fact]);
   }
@@ -688,31 +462,27 @@ function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
 
 /**
  * The merged pull requests linked to the experiments over the window [from, to), from the scoped
- * merge facts read alone, each by the framework's rule, with the age of the facts (`MergesSource`).
- * The read is asked for each experiment's ID as `experimentIdOf` gives it, in `project`. A merge is
- * one merge revision, (`repository_id`, `sha`), counted once whatever sources or experiments name
- * it. The merges are unknown, with the reason, when an experiment has no ID the read takes, the
- * configuration names no project, the facts were never kept, or the read's answers do not cover
- * the window: an experiment was not read, its answers do not hold the window or leave a part of it
- * unread between them, an answer over the window does not agree with itself or names no source,
- * its answers over the window name two publications or run keys, an answer over the window names
- * a source with no positive repository ID (as an older step could keep), holds a merge or commit
- * of a segment (repository ID, repository, registration version and measure) without its own
- * coverage row, or has a source that does not cover that answer's part of the window. A merge
- * with no merge time, or two, leaves them unknown too, and so does a pull request that the facts
- * give two merge revisions, across every segment, piece and experiment, one of them in the
- * window, also where the facts give one of those revisions another pull request too: when it
- * merged is not known. A merge whose pull request the facts do not settle (one revision with two
- * pull requests or none) or whose files are incomplete or disagree is unknown. Every count that
- * would include that merge is unknown. A commit pushed outside a pull request is never counted.
- * A confirmed direct push that touches a proof file is listed in `commits` with its time where
- * the facts give one. A commit whose pull request is unresolved and that touches a proof file,
- * or may, leaves the proof counts of its day and of the window unknown.
- * A saved merge without either its candidates or a resolved pull request number leaves the
- * count unknown when it could share a pull request with another revision of its repository.
- * `repositories` lists each source of an answer over the window and the source of each listed
- * direct push. The run key of each kept answer is taken as given: the merge facts model
- * (`mergeFactsMigrations`) keeps only answers whose run key is not empty.
+ * merge facts read alone, with the age of the facts (`MergesSource`). They are not proofs: the
+ * grader's counts are (`graderCountsOf`). The read is asked for each experiment's ID as
+ * `experimentIdOf` gives it, in `project`. A merge is one merge revision, (`repository_id`,
+ * `sha`), counted once whatever sources or experiments name it. The merges are unknown, with the
+ * reason, when an experiment has no ID the read takes, the configuration names no project, the
+ * facts were never kept, or the read's answers do not cover the window: an experiment was not
+ * read, its answers do not hold the window or leave a part of it unread between them, an answer
+ * over the window does not agree with itself or names no source, its answers over the window name
+ * two publications or run keys, an answer over the window names a source with no positive
+ * repository ID (as an older step could keep), holds a merge of a segment (repository ID,
+ * repository, registration version and measure) without its own coverage row, or has a source
+ * that does not cover that answer's part of the window. A merge with no merge time, or two,
+ * leaves them unknown too, and so does a pull request that the facts give two merge revisions,
+ * across every segment, piece and experiment, one of them in the window, also where the facts give
+ * one of those revisions another pull request too: when it merged is not known. A saved merge
+ * without either its candidates or a resolved pull request number leaves the count unknown when
+ * it could share a pull request with another revision of its repository. A merge whose pull
+ * request the facts do not settle (one revision with two pull requests or none) is counted, and
+ * the reason beside the count says how many such merges there are. `repositories` lists each
+ * source of an answer over the window. The run key of each kept answer is taken as given: the
+ * merge facts model (`mergeFactsMigrations`) keeps only answers whose run key is not empty.
  */
 export function readMerges(
   db: Database,
@@ -740,22 +510,9 @@ export function readMerges(
     [...noId, ...coverage.unpublished],
     gap
   );
-  const gaps: MergesRead["gaps"] = { attribution: 0, count: 0, files: 0, fit: 0, unresolved: 0 };
   const unknownMerges = (reason: string, mergesSource = source): MergesRead => ({
-    delivered: {
-      rule: deliveredRule,
-      repositories: coverage.repositories,
-      merges: null,
-      proofs: null,
-      proofChanges: null,
-      unknown: null,
-      reason,
-      days: [],
-      pulls: [],
-      commits: [],
-    },
+    mergedPulls: { repositories: coverage.repositories, merges: null, reason, days: [], pulls: [] },
     source: mergesSource,
-    gaps,
     rejectedPieces: coverage.rejectedPieces,
   });
   const reasons = [...noId, ...(gap === null ? [] : [gap])];
@@ -764,25 +521,21 @@ export function readMerges(
   const facts = db
     .query<FactRow, Bindings>(
       `SELECT f.experiment_id AS experimentId, f.requested_since AS since, f.segment, f.sha,
-         f.kind, f.repository_id AS repositoryId, f.repo, r.run_key AS runKey, f.number,
-         json_extract(f.segment, '$[2]') AS registration, f.comparison,
-         f.merged_at AS mergedAt, f.attribution, f.pr_state AS prState,
-         f.committed_at AS committedAt, f.conflicting_commit_times AS conflictingCommitTimes, f.evidence,
-         f.declaration_kind AS declarationKind, f.declaration_gap AS declarationGap,
+         f.repository_id AS repositoryId, f.repo, r.run_key AS runKey, f.number,
+         f.merged_at AS mergedAt, f.attribution,
          coalesce(f.candidate_numbers, iif(f.number > 0, json_array(f.number), NULL))
            AS candidateNumbers
        FROM experiment_merge_facts f
        JOIN experiment_merge_reads r USING (experiment_id, requested_since)
        WHERE f.experiment_id IN (SELECT value FROM json_each($ids))
          AND r.project = $project
-         AND coalesce(f.merged_at, f.committed_at, r.requested_since) >= r.requested_since
-         AND coalesce(f.merged_at, f.committed_at, r.requested_since) < r.requested_until
-       ORDER BY f.experiment_id, f.requested_since, f.segment, f.sha, f.kind`
+         AND coalesce(f.merged_at, r.requested_since) >= r.requested_since
+         AND coalesce(f.merged_at, r.requested_since) < r.requested_until
+       ORDER BY f.experiment_id, f.requested_since, f.segment, f.sha`
     )
     .all({ ids: idList, project: savedProject });
 
-  const files = filesOf(db, idList, savedProject);
-  const revisions = byRevision(facts, "merge").map(({ group, fact }) => {
+  const revisions = byRevision(facts).map(({ group, fact }) => {
     const times = new Set(group.map((fact) => fact.mergedAt));
     const numbers = new Set(group.map((fact) => fact.number));
     const [number] = numbers.size === 1 ? [...numbers] : [null];
@@ -854,28 +607,19 @@ export function readMerges(
       `The merge count for this window needs a fresh read for ${incomplete.join(", ")} because the saved pull request attribution is incomplete.`
     );
 
-  const counted = (gap: Gap | null) => {
-    if (gap !== null) gaps[gap] = (gaps[gap] ?? 0) + 1;
-  };
-  const pulls = revisions
-    .filter(({ mergedAt }) => mergedAt !== null && mergedAt >= firstPoint && mergedAt < to)
-    .map(({ group, fact, number, mergedAt, matched }) => {
-      const { agreeing, gap: evidenceGap } = agreeingEvidence(group);
-      const issue: RevisionGap | null = matched ? evidenceGap : "attribution";
-      const { kind, gap } =
-        issue === null ? agreedKind(agreeing) : { kind: "unknown" as const, gap: issue };
-      counted(gap);
-      return {
-        repo: fact.repo,
-        repositoryId: fact.repositoryId,
-        runKey: fact.runKey,
-        number,
-        sha: fact.sha,
-        mergedAt: iso(mergedAt ?? 0),
-        kind,
-        ...changedPaths(agreeing, files, evidenceGap ?? gap),
-      };
-    })
+  const inWindow = revisions.filter(
+    ({ mergedAt }) => mergedAt !== null && mergedAt >= firstPoint && mergedAt < to
+  );
+  const unsettled = inWindow.filter(({ matched }) => !matched).length;
+  const pulls = inWindow
+    .map(({ fact, number, mergedAt }) => ({
+      repo: fact.repo,
+      repositoryId: fact.repositoryId,
+      runKey: fact.runKey,
+      number,
+      sha: fact.sha,
+      mergedAt: iso(mergedAt ?? 0),
+    }))
     .sort(
       (a, b) =>
         a.mergedAt.localeCompare(b.mergedAt) ||
@@ -883,90 +627,28 @@ export function readMerges(
         (a.number ?? 0) - (b.number ?? 0) ||
         a.sha.localeCompare(b.sha)
     );
-
-  const direct: Delivered["commits"] = [];
-  const unresolvedDays = new Set<number | null>();
-  for (const { group, fact } of byRevision(facts, "commit")) {
-    const declared = group.some(usesDeclarationEvidence);
-    const times = new Set(
-      group.map((each) => each.committedAt).filter((at) => !declared || at !== null)
-    );
-    const conflict =
-      declared &&
-      group.some(
-        (each) =>
-          each.conflictingCommitTimes === 1 ||
-          (each.committedAt === null && each.conflictingCommitTimes === null)
-      );
-    const [at = null] = !conflict && times.size === 1 ? times : [];
-    if (at !== null && (at < firstPoint || at >= to)) continue;
-    const { agreeing, gap: evidenceGap } = agreeingEvidence(group);
-    const { kind, gap } =
-      evidenceGap === null ? agreedKind(agreeing) : { kind: "unknown" as const, gap: evidenceGap };
-    if (kind === "other") continue;
-    if (group.every((each) => each.prState === "direct")) {
-      if (
-        at === null &&
-        (declared ||
-          !group.some((each) => (files.get(factKey(each)) ?? []).some(hasLegacyProofFilename)))
-      )
-        continue;
-      direct.push({
-        repo: fact.repo,
-        repositoryId: fact.repositoryId,
-        runKey: fact.runKey,
-        sha: fact.sha,
-        committedAt: at === null ? null : iso(at),
-        kind,
-        ...changedPaths(agreeing, files, gap),
-      });
-    } else {
-      counted("unresolved");
-      unresolvedDays.add(at === null ? null : Math.floor(at / dayMs) * dayMs);
-    }
-  }
-  direct.sort(
-    (a, b) =>
-      (a.committedAt ?? "").localeCompare(b.committedAt ?? "") ||
-      a.repo.localeCompare(b.repo) ||
-      a.sha.localeCompare(b.sha)
-  );
-
-  const byDay = new Map<number, MergeKind[]>();
+  const byDay = new Map<number, number>();
   for (const pull of pulls) {
     const ns = utcNanos(pull.mergedAt);
     if (typeof ns === "string")
       throw new TypeError(`The merge time ${JSON.stringify(pull.mergedAt)} is not a time: ${ns}`);
     const day = Math.floor(Number(floorMillis(ns)) / dayMs) * dayMs;
-    byDay.set(day, [...(byDay.get(day) ?? []), pull.kind]);
+    byDay.set(day, (byDay.get(day) ?? 0) + 1);
   }
   return {
-    delivered: {
-      rule: deliveredRule,
-      repositories: sourcesOf([...coverage.repositories, ...direct]),
-      ...countsOf(
-        pulls.map((pull) => pull.kind),
-        unresolvedDays.size > 0
-      ),
-      unknown: pulls.filter((pull) => pull.kind === "unknown").length,
+    mergedPulls: {
+      repositories: sourcesOf(coverage.repositories),
+      merges: pulls.length,
       reason:
-        (Object.keys(gapWords) as Gap[])
-          .flatMap((gap) => {
-            const count = gaps[gap] ?? 0;
-            return count > 0 ? [gapWords[gap](count)] : [];
-          })
-          .join("; ") || null,
+        unsettled === 0
+          ? null
+          : `the facts do not settle the pull request of ${plural(unsettled, "merge", "merges")}`,
       days: [...byDay]
         .sort(([a], [b]) => a - b)
-        .map(([day, kinds]) => ({
-          day: iso(day),
-          ...countsOf(kinds, unresolvedDays.has(day) || unresolvedDays.has(null)),
-        })),
+        .map(([day, merges]) => ({ day: iso(day), merges })),
       pulls,
-      commits: direct,
     },
     source,
-    gaps,
     rejectedPieces: coverage.rejectedPieces,
   };
 }

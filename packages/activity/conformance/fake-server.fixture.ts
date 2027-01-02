@@ -25,6 +25,9 @@ const generationPublished = "2026-12-27T00:02:00Z";
 const recordAt = "2026-12-26T06:00:00Z";
 const recordReadAt = "2026-12-26T20:00:00Z";
 const recordPastRead = `its record was last read at ${recordReadAt}, so the window after that read is not read yet`;
+/** The grader's counts over the window: one point reading is no change, and no reading judges functions. */
+const onePointReading = `no reading of the record in the seven days before the window holds the grader's point theorems (checked.points), and the window holds only one, so the change over the window is not known`;
+const noFunctionReading = `no reading of the record in the window holds the grader's function verdicts (functions.proved and functions.linked where functions.judged is 1); the record was last read at ${recordReadAt}`;
 const published = "2026-12-26T23:00:00Z";
 const shellMs = 600_000;
 const workMs = 7_200_000;
@@ -100,15 +103,35 @@ export function pageAnswer(): Experiment {
         },
       ],
     },
-    delivered: {
-      rule: "a merged pull request of the experiment's repository that adds a proof",
+    proofs: {
+      points: {
+        start: null,
+        end: 7,
+        added: null,
+        from: null,
+        through: recordAt,
+        coversWindow: null,
+        total: 12,
+        reason: onePointReading,
+      },
+      functions: {
+        start: null,
+        end: null,
+        added: null,
+        from: null,
+        through: null,
+        coversWindow: null,
+        total: null,
+        reason: noFunctionReading,
+        linked: null,
+        unmeasured: null,
+      },
+    },
+    mergedPulls: {
       repositories: [{ repo: "grove/proofs", repositoryId: 7, runKey: "run-a" }],
       merges: 2,
-      proofs: 1,
-      proofChanges: 1,
-      unknown: 0,
       reason: null,
-      days: [{ day: "2026-12-26T00:00:00Z", merges: 2, proofs: 1, proofChanges: 1 }],
+      days: [{ day: "2026-12-26T00:00:00Z", merges: 2 }],
       pulls: [
         {
           repo: "grove/proofs",
@@ -117,8 +140,6 @@ export function pageAnswer(): Experiment {
           number: 11,
           sha: "a1a1a1",
           mergedAt: "2026-12-26T09:00:00Z",
-          kind: "proof",
-          changedPaths: [{ path: "proofs/one.v", reason: null }],
         },
         {
           repo: "grove/proofs",
@@ -127,13 +148,8 @@ export function pageAnswer(): Experiment {
           number: 12,
           sha: "b2b2b2",
           mergedAt: "2026-12-26T12:00:00Z",
-          kind: "proofChange",
-          changedPaths: [
-            { path: "proofs/two.v", reason: "the merge facts give no reason for this file" },
-          ],
         },
       ],
-      commits: [],
     },
     roles: [
       {
@@ -149,7 +165,6 @@ export function pageAnswer(): Experiment {
       },
     ],
     total: { sessions: 2, parts: roleParts, workMsReason: null, unmeasured: 0 },
-    perProof: { workMs, workMsReason: null, usd, usdReason: null, proofs: 1 },
     tools: {
       state: "costed",
       from: window.from,
@@ -330,37 +345,56 @@ export function itemAnswer(): Json {
       tools_unknown: null,
       tools_work_unknown: noToolWork,
     },
-    delivered: {
+    merged_pulls: {
       repositories: ["grove/proofs"],
       merges: 2,
-      proofs: 1,
-      proof_changes: 1,
-      unknown: 0,
       reason: null,
-      days: [{ day: "2026-12-26T00:00:00Z", merges: 2, proofs: 1, proof_changes: 1 }],
+      days: [{ day: "2026-12-26T00:00:00Z", merges: 2 }],
       pulls: [
-        {
-          repo: "grove/proofs",
-          number: 11,
-          sha: "a1a1a1",
-          merged_at: "2026-12-26T09:00:00Z",
-          kind: "proof",
-          changed_paths: [{ path: "proofs/one.v", reason: null }],
-        },
-        {
-          repo: "grove/proofs",
-          number: 12,
-          sha: "b2b2b2",
-          merged_at: "2026-12-26T12:00:00Z",
-          kind: "proof_change",
-          changed_paths: [
-            { path: "proofs/two.v", reason: "the merge facts give no reason for this file" },
-          ],
-        },
+        { repo: "grove/proofs", number: 11, sha: "a1a1a1", merged_at: "2026-12-26T09:00:00Z" },
+        { repo: "grove/proofs", number: 12, sha: "b2b2b2", merged_at: "2026-12-26T12:00:00Z" },
       ],
-      commits: [],
     },
-    per_proof: { work_ms: workMs, work_ms_reason: null, usd, usd_reason: null, proofs: 1 },
+    proofs: {
+      points: {
+        start: null,
+        end: 7,
+        added: null,
+        from: null,
+        through: recordAt,
+        covers_window: null,
+        total: 12,
+        reason: onePointReading,
+      },
+      functions: {
+        start: null,
+        end: null,
+        added: null,
+        from: null,
+        through: null,
+        covers_window: null,
+        total: null,
+        linked: null,
+        unmeasured: null,
+        reason: noFunctionReading,
+      },
+    },
+    per_proof: {
+      points: {
+        work_ms: null,
+        work_ms_reason: onePointReading,
+        usd: null,
+        usd_reason: onePointReading,
+        added: null,
+      },
+      functions: {
+        work_ms: null,
+        work_ms_reason: noFunctionReading,
+        usd: null,
+        usd_reason: noFunctionReading,
+        added: null,
+      },
+    },
     grades: {
       measures: [
         {
@@ -456,7 +490,8 @@ export function openApiDocument(
       sessions: { type: "array", items: anything },
       cost: anything,
       others: anything,
-      delivered: anything,
+      merged_pulls: anything,
+      proofs: anything,
       per_proof: anything,
       grades: anything,
       record: anything,

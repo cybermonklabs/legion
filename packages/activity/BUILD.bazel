@@ -118,7 +118,6 @@ _SURFACE_MORE_RUNS = {
             "server/surfaces/experiment/routes.test.ts",
         ],
         [
-            "server/surfaces/experiment/merge-evidence.test.ts",
             "server/surfaces/experiment/merge-facts.test.ts",
             "server/surfaces/experiment/v2-lane.test.ts",
         ],

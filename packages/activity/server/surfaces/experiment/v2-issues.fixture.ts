@@ -5,15 +5,7 @@ import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../mod
 import { workHours } from "../../model/work-sums";
 import type { StoreReader } from "../../sources/store";
 import { experimentIssueTimeRefresh, issueCoverageSql } from "./issue-time";
-import { mergeFactsSurface } from "./merges";
-import {
-  day,
-  hour,
-  mergesRead,
-  prepared,
-  proofMerged,
-  provedExperimentModel,
-} from "./read.fixture";
+import { day, hour, prepared, provedExperimentModel } from "./read.fixture";
 import { experimentSurface } from "./storage";
 
 /** A member session of `forest-exp-a` and of the label `ACME/experiment:forest-exp-a`. */
@@ -256,16 +248,16 @@ export async function publishSplit(
 
 /**
  * The read model of `sessions` with each hour's work as its parts, covered for a comparison of
- * `forest-exp-a` (its label `ACME/experiment:forest-exp-a`) over the day, with `proofs` delivered
- * proofs in each four hours, and the store's split of `hours` read by the refresh step. Each key of
- * the split is an issue of the project its prefix names, and each ACME key but `unlabelled` carries
- * the label, tied to each session whose split holds it; a session whose split holds none of them is
- * tied to ACME-1, as each member of a label is tied to one of its issues.
+ * `forest-exp-a` (its label `ACME/experiment:forest-exp-a`) over the day, and the store's split of
+ * `hours` read by the refresh step. Each key of the split is an issue of the project its prefix
+ * names, and each ACME key but `unlabelled` carries the label, tied to each session whose split
+ * holds it; a session whose split holds none of them is tied to ACME-1, as each member of a label
+ * is tied to one of its issues.
  */
 export async function provedIssueModel(
   sessions: readonly IssueSession[],
   hours: readonly IssueHour[],
-  { proofs = 20, unlabelled = [] }: { proofs?: number; unlabelled?: readonly string[] } = {}
+  { unlabelled = [] }: { unlabelled?: readonly string[] } = {}
 ) {
   const model = provedExperimentModel();
   const { db } = model;
@@ -360,13 +352,6 @@ export async function provedIssueModel(
   }
   prepared(model, experimentSurface, "g", day.to);
   db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
-  mergesRead(model);
-  db.run("UPDATE experiment_merge_reads SET project = 'ACME'");
-  prepared(model, mergeFactsSurface("ACME"), "g", day.to + hour);
-  let number = 1;
-  for (const offset of [0, 4])
-    for (let merged = 1; merged <= proofs; merged += 1)
-      proofMerged(model, number++, hourAt(offset) + merged * 60_000);
   await publishSplit(model, splitStore(hours));
   return model;
 }

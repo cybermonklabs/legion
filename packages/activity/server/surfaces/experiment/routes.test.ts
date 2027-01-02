@@ -28,8 +28,8 @@ import {
   mergesRead,
   noCoverage,
   prepared,
-  proofMerged,
   publishMessages,
+  pullMerged,
   roleOf,
   sessionOf,
   standalone,
@@ -215,7 +215,7 @@ describe("the Experiment readers' windows", () => {
       JSON.stringify(points),
     ]);
     saveTool(model, measured, day.from, "shell", 1000, 1002);
-    for (const [millisecond] of points) proofMerged(model, millisecond, day.from + millisecond);
+    for (const [millisecond] of points) pullMerged(model, millisecond, day.from + millisecond);
     const fromNs = 999_750_000n;
     const toNs = 1_000_250_000n;
     const included = points.filter(([millisecond]) => {
@@ -229,7 +229,7 @@ describe("the Experiment readers' windows", () => {
     expect(result.status).toBe(200);
     expect({
       usd: result.body.cost?.usd,
-      merges: result.body.delivered.pulls.map(({ number }) => number),
+      merges: result.body.mergedPulls.pulls.map(({ number }) => number),
     }).toEqual({
       usd: included.reduce((total, [, usd]) => total + usd, 0),
       merges: included.map(([number]) => number),
@@ -519,13 +519,13 @@ describe("the Experiment readers' windows", () => {
       id,
     ]);
     const launched = await item(model, window, id);
-    const { total, roles, delivered, sources } = launched.body;
+    const { total, roles, mergedPulls, sources } = launched.body;
     expect(launched.status).toBe(200);
     expect(total.sessions).toBe(1);
     expect(roles.map((role) => [role.role, role.sessions])).toEqual([["prover", 1]]);
-    expect(delivered.merges).toBeNull();
-    expect(delivered.repositories).toEqual([]);
-    expect(delivered.reason ?? "").toContain(id);
+    expect(mergedPulls.merges).toBeNull();
+    expect(mergedPulls.repositories).toEqual([]);
+    expect(mergedPulls.reason ?? "").toContain(id);
     expect(sources.merges.reason ?? "").toContain(id);
   });
 
@@ -590,7 +590,7 @@ test("the item shows retained work of a session being measured again", async () 
 test("the Experiment item reports incomplete work when a host has no committed transcript cutoff", async () => {
   using model = experimentModel();
   mergesRead(model);
-  proofMerged(model, 1, day.from + 3 * hour);
+  pullMerged(model, 1, day.from + 3 * hour);
   saveCalls(model);
   model.db.run("DELETE FROM uncounted_work");
   model.db.run(
@@ -631,9 +631,8 @@ test("the Experiment item reports incomplete work when a host has no committed t
     const { status, body } = await item(model, window);
     expect(status).toBe(200);
     expect(body.total).toMatchObject({ sessions: 2, unmeasured: 0 });
-    expect(body.delivered).toMatchObject({ merges: 1, proofs: 1 });
+    expect(body.mergedPulls).toMatchObject({ merges: 1 });
     expect(body.cost).toMatchObject({ usd: 19, usdReason: null });
-    expect(body.perProof).toMatchObject({ usd: 19, usdReason: null, proofs: 1 });
     expect(roleOf(body, "prover")).toMatchObject({ usd: 12, usdReason: null });
     expect(sessionOf(body, "measured")).toMatchObject({ host: "box-1", usd: 12, usdReason: null });
     expect(roleOf(body, "reviewer")).toMatchObject({
@@ -691,7 +690,6 @@ test("the Experiment item reports incomplete work when a host has no committed t
       workMsReason: null,
     });
     expect(sessionOf(known, "measured")).toMatchObject({ workMs: 3 * hour, workMsReason: null });
-    expect(known.perProof).toMatchObject({ workMs: 4 * hour, workMsReason: null });
   }
   expect(roleOf(restored, "prover")?.states).toEqual({ model: 3 * hour });
   expect(roleOf(held, "reviewer")?.states).toEqual({ model: hour });
@@ -703,17 +701,14 @@ test("the Experiment item reports incomplete work when a host has no committed t
     states: prover?.states,
     session: session?.workMs,
     sessionParts: session?.parts,
-    perProof: held.perProof.workMs,
   }).toEqual({
     total: null,
     prover: null,
     states: null,
     session: null,
     sessionParts: null,
-    perProof: null,
   });
 
-  expect(held.perProof.workMsReason).toBe<string | null | undefined>(held.total.workMsReason);
   const contexts = (body: Experiment) => [
     body.total.workMsReason,
     roleOf(body, "prover")?.workMsReason,
@@ -765,7 +760,7 @@ function measuredPair() {
   }
   saveTool(model, measured, day.from + hour);
   mergesRead(model);
-  proofMerged(model, 1, day.from + 3 * hour);
+  pullMerged(model, 1, day.from + 3 * hour);
   return model;
 }
 
@@ -822,9 +817,8 @@ test.each([
   ]);
   const { status, body } = await item(model, fullWindow);
   expect(status).toBe(200);
-  expect(body.delivered.proofs).toBe(1);
+  expect(body.mergedPulls.merges).toBe(1);
   expect(body.cost).toMatchObject({ usd: expected, usdReason: null });
-  expect(body.perProof).toMatchObject({ usd: expected, usdReason: null });
 });
 
 test("the item rounds each session and role sum and the cost of other sessions", async () => {
@@ -845,26 +839,6 @@ test("the item rounds each session and role sum and the cost of other sessions",
   expect(body.others).toMatchObject({ sessions: 1, usd: 0.000002, usdReason: null });
 });
 
-test.each([
-  [0.0000205, 0.000021, 0.000002],
-  [0.0000204, 0.00002, 0.000001],
-] as const)(
-  "the item divides the displayed cost of %s and rounds the quotient",
-  async (amount, total, perProof) => {
-    using model = measuredPair();
-    model.db.run(
-      "UPDATE experiment_cost_hours SET usd = CASE host WHEN 'box-1' THEN ? ELSE 0 END",
-      [amount]
-    );
-    for (let number = 2; number <= 14; number++)
-      proofMerged(model, number, day.from + 3 * hour + number);
-    const { status, body } = await item(model, fullWindow);
-    expect(status).toBe(200);
-    expect(body.cost).toMatchObject({ usd: total, usdReason: null });
-    expect(body.perProof).toMatchObject({ usd: perProof, usdReason: null, proofs: 14 });
-  }
-);
-
 test("the item explains a model cost beyond the precision limit", async () => {
   using model = measuredPair();
   const amount = 8_589_934_592;
@@ -875,12 +849,10 @@ test("the item explains a model cost beyond the precision limit", async () => {
   costHour(model, [measured[0], "other-session"], day.from + hour, amount);
   const { status, body } = await item(model, fullWindow);
   expect(status).toBe(200);
-  expect(body.delivered.proofs).toBe(1);
+  expect(body.mergedPulls.merges).toBe(1);
   expect(body.tools.state).toBe("costed");
   expect(body.cost?.usd).toBeNull();
   expect(body.cost?.usdReason?.trim()).toBeTruthy();
-  expect(body.perProof.usd).toBeNull();
-  expect(body.perProof.usdReason).toBe(body.cost?.usdReason ?? null);
   for (const entry of [sessionOf(body, "measured"), roleOf(body, "prover"), body.others]) {
     expect(entry).toMatchObject({ usd: null, usdReason: body.cost?.usdReason });
   }
@@ -898,17 +870,10 @@ test("a negative source cost cannot hide in a positive sum or appear on the wire
   costHour(model, outside, day.from + 2 * hour, negative);
   const { status, body } = await item(model, fullWindow);
   expect(status).toBe(200);
-  expect(body.delivered.proofs).toBe(1);
-  const targets = [
-    body.cost,
-    body.perProof,
-    roleOf(body, "prover"),
-    sessionOf(body, "measured"),
-    body.others,
-  ];
-  expect(targets.map((entry) => entry?.usd)).toEqual([null, null, null, null, null]);
+  expect(body.mergedPulls.merges).toBe(1);
+  const targets = [body.cost, roleOf(body, "prover"), sessionOf(body, "measured"), body.others];
+  expect(targets.map((entry) => entry?.usd)).toEqual([null, null, null, null]);
   expect(targets.every((entry) => Boolean(entry?.usdReason?.trim()))).toBe(true);
-  expect(body.perProof.usdReason).toBe(body.cost?.usdReason ?? null);
   expect(roleOf(body, "reviewer")).toMatchObject({ usd: 7, usdReason: null });
   expect(sessionOf(body, "uncounted")).toMatchObject({ usd: 7, usdReason: null });
   expect(body.tools.state).toBe("costed");
@@ -978,19 +943,14 @@ test("only a committed message read proving inactivity gives a call-free member 
     const session = sessionOf(body, "uncounted");
     return {
       gaps,
-      amounts: [body.cost?.usd, body.perProof.usd, reviewer?.usd, session?.usd],
-      reasons: [
-        body.cost?.usdReason,
-        body.perProof.usdReason,
-        reviewer?.usdReason,
-        session?.usdReason,
-      ],
+      amounts: [body.cost?.usd, reviewer?.usd, session?.usd],
+      reasons: [body.cost?.usdReason, reviewer?.usdReason, session?.usdReason],
     };
   };
   const idle = await measure([]);
   const messages = await measure([committedMessage]);
   const unrecorded = await measure(false);
-  expect(idle).toEqual({ gaps: [], amounts: [11, 11, 0, 0], reasons: [null, null, null, null] });
+  expect(idle).toEqual({ gaps: [], amounts: [11, 0, 0], reasons: [null, null, null] });
   expect(messages.gaps).toEqual([
     { host: "box-2", sessionId: "uncounted", role: "reviewer", gap: "messagesWithoutCalls" },
   ]);
@@ -998,9 +958,8 @@ test("only a committed message read proving inactivity gives a call-free member 
     { host: "box-2", sessionId: "uncounted", role: "reviewer", gap: "unrecorded" },
   ]);
   for (const answer of [messages, unrecorded]) {
-    expect(answer.amounts).toEqual([null, null, null, null]);
-    expect(answer.reasons).toEqual(Array.from({ length: 4 }, () => expect.stringMatching(/\S/)));
-    expect(answer.reasons[1]).toBe(answer.reasons[0]);
+    expect(answer.amounts).toEqual([null, null, null]);
+    expect(answer.reasons).toEqual(Array.from({ length: 3 }, () => expect.stringMatching(/\S/)));
   }
   for (const [context, reason] of messages.reasons.entries())
     expect(unrecorded.reasons[context]).not.toBe(reason);
@@ -1134,7 +1093,7 @@ test.each([
     1,
   ],
   [
-    "unknown proof count",
+    "unknown merges",
     (model: Model) => model.db.run("DELETE FROM experiment_merge_reads"),
     knownWork,
     knownCost,
@@ -1166,7 +1125,7 @@ test.each([
   ],
 ] as const)(
   "each cause reaches exactly the figures of its scope: %s",
-  async (cause, change, work, usd, tools, unmeasured, proofs) => {
+  async (cause, change, work, usd, tools, unmeasured, merges) => {
     using model = measuredPair();
     const before = await item(model, fullWindow);
     expect(before.status).toBe(200);
@@ -1189,9 +1148,7 @@ test.each([
     expect(prover?.usd).toBe(usd[3]);
     expect(prover?.states).toEqual({ model: hour });
     expect(reviewer?.states).toEqual(work[1] === null ? null : { model: hour });
-    expect(body.delivered.proofs).toBe(proofs);
-    expect(body.perProof.workMs).toBe(proofs === null ? null : work[0]);
-    expect(body.perProof.usd).toBe(proofs === null ? null : usd[0]);
+    expect(body.mergedPulls.merges).toBe(merges);
     expect(body.total.unmeasured).toBe(unmeasured);
     expect(reviewer?.unmeasured).toBe(unmeasured);
     expect(body.tools.state).toBe(tools);
@@ -1222,15 +1179,6 @@ test.each([
       if (amount === null) expect(reason).toMatch(/\S/);
       else expect(reason).toBe(amount === undefined ? undefined : null);
     }
-    const costReason = body.tools.state === "costed" ? body.cost?.usdReason : body.tools.reason;
-    expect(body.perProof.usdReason).toBe<string | null | undefined>(
-      proofs === null ? body.delivered.reason : costReason
-    );
-    if (proofs === null || usd[0] === null) expect(body.perProof.usdReason).toMatch(/\S/);
-    if (proofs === null || work[0] === null) expect(body.perProof.workMsReason).toMatch(/\S/);
-    expect(body.perProof.workMsReason).toBe<string | null | undefined>(
-      proofs === null ? body.delivered.reason : body.total.workMsReason
-    );
     expect(body.sources.sessions).toEqual(before.body.sources.sessions);
     const cutoff = cause === "lagged cutoff" ? "2026-12-26T20:00:00.000Z" : null;
     expect([

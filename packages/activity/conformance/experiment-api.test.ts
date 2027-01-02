@@ -5,7 +5,7 @@ import {
   experimentModel,
   fixtureProject,
   mergesRead,
-  proofMerged,
+  pullMerged,
 } from "../server/surfaces/experiment/read.fixture";
 import { readerOracle, run } from "./experiment-api";
 import {
@@ -54,9 +54,12 @@ test("a clean run passes, and lists each member it compared", async () => {
   for (const member of [
     "total.parts.work",
     "cost.usd",
-    "delivered.proofs",
-    "delivered.pulls[a1a1a1].kind",
-    "per_proof.work_ms",
+    "merged_pulls.merges",
+    "merged_pulls.pulls[a1a1a1].number",
+    "merged_pulls.days[2026-12-26T00:00:00Z].merges",
+    "proofs.points.end",
+    "proofs.points.through",
+    "proofs.points.total",
     "roles[builder].states.model",
     "sessions[rig-a/s-1].parts.work",
     "grades.measures[proofs].coverage[#0].listed_at",
@@ -72,6 +75,7 @@ test("a clean run passes, and lists each member it compared", async () => {
     expect(text).toContain(`equal        ${member}`);
   expect(text).toMatch(/equal {8}record\.readings\[[^\]]+\]\.values\.checked\.points/);
   expect(text).toContain("not compared total.hours");
+  expect(text).toContain("not compared per_proof");
   expect(text).not.toContain("not compared record");
   expect(text).not.toContain("UNEXPLAINED");
   expect(text).not.toContain("UNREAD");
@@ -94,10 +98,12 @@ test("a mutated number fails and names the member", async () => {
 test("a mutated count, dollar amount, identifier and timestamp each fail", async () => {
   for (const [pointer, member] of [
     ["/total/sessions", "total.sessions"],
-    ["/delivered/proofs", "delivered.proofs"],
+    ["/merged_pulls/merges", "merged_pulls.merges"],
+    ["/proofs/points/end", "proofs.points.end"],
     ["/cost/usd", "cost.usd"],
-    ["/delivered/pulls/0/kind", "delivered.pulls[a1a1a1].kind"],
-    ["/delivered/pulls/0/merged_at", "delivered.pulls[a1a1a1].merged_at"],
+    ["/merged_pulls/pulls/0/number", "merged_pulls.pulls[a1a1a1].number"],
+    ["/merged_pulls/pulls/0/merged_at", "merged_pulls.pulls[a1a1a1].merged_at"],
+    ["/proofs/points/through", "proofs.points.through"],
   ] as const) {
     const { ok, report: text } = await report({}, pointer);
     expect(ok).toBe(false);
@@ -321,14 +327,14 @@ test("a dollar amount is rounded on each side from its own number, never divided
 
 test("a dollar amount under the sixth place passes the run, and one at it fails", async () => {
   const near = await report({
-    item: (answer) => withMember(answer, "per_proof", { usd: 12.5000004 }),
+    item: (answer) => withMember(answer, "cost", { usd: 12.5000004 }),
   });
   expect(near.ok).toBe(true);
   const apart = await report({
-    item: (answer) => withMember(answer, "per_proof", { usd: 12.500001 }),
+    item: (answer) => withMember(answer, "cost", { usd: 12.500001 }),
   });
   expect(apart.ok).toBe(false);
-  expect(apart.report).toContain("per_proof.usd");
+  expect(apart.report).toContain("cost.usd");
 });
 
 test("a page that counts no session equals an answer of 0 with no reason, and a null count needs a reason", async () => {
@@ -366,17 +372,17 @@ test("a number the answer does not hold reads as unknown with its own reason, in
   );
   const part = "the merge facts were not read";
   const inside = await report({
-    item: (answer) => withMember(answer, "delivered", { merges: null, reason: part }),
+    item: (answer) => withMember(answer, "merged_pulls", { merges: null, reason: part }),
   });
   expect(inside.report).toContain(
-    `UNKNOWN      delivered.merges: the API holds no number here (${part})`
+    `UNKNOWN      merged_pulls.merges: the API holds no number here (${part})`
   );
   const silent = await report({
-    item: (answer) => withMember(answer, "delivered", { merges: null, reason: null }),
+    item: (answer) => withMember(answer, "merged_pulls", { merges: null, reason: null }),
   });
   expect(silent.ok).toBe(false);
   expect(silent.report).toContain(
-    "DIFFERENT    delivered.merges: the API answers null and sends no reason beside it"
+    "DIFFERENT    merged_pulls.merges: the API answers null and sends no reason beside it"
   );
   // A part of the split is a member of `parts`; its reason is its entry in `parts_unknown`.
   const listed = "the waiting time was not read";
@@ -436,24 +442,30 @@ test("the call counts read as unknown under their one reason, calls_unknown", as
   );
 });
 
-test("a null per_proof.proofs reads as unknown under work_ms_reason and usd_reason, and fails without them", async () => {
-  const unread = "the merges were not read";
-  const perProof = (reason: string | null) => (answer: Json) =>
-    withMember(answer, "per_proof", {
-      work_ms: null,
-      work_ms_reason: reason,
-      usd: null,
-      usd_reason: reason,
-      proofs: null,
-    });
-  const spoken = await report({ item: perProof(unread) });
+test("a null grader count reads as unknown under its own reason, and fails without one", async () => {
+  const unread = "the record was not read";
+  const functions = (reason: string | null) => ({
+    start: null,
+    end: null,
+    added: null,
+    from: null,
+    through: null,
+    covers_window: null,
+    total: null,
+    linked: null,
+    unmeasured: null,
+    reason,
+  });
+  const graded = (reason: string | null) => (answer: Json) =>
+    withMember(answer, "proofs", { functions: functions(reason) });
+  const spoken = await report({ item: graded(unread) });
   expect(spoken.report).toContain(
-    `UNKNOWN      per_proof.proofs: the API holds no number here (${unread})`
+    `UNKNOWN      proofs.functions.added: the API holds no number here (${unread})`
   );
-  const silent = await report({ item: perProof(null) });
+  const silent = await report({ item: graded(null) });
   expect(silent.ok).toBe(false);
   expect(silent.report).toContain(
-    "DIFFERENT    per_proof.proofs: the API answers null and sends no reason beside it"
+    "DIFFERENT    proofs.functions.added: the API answers null and sends no reason beside it"
   );
 });
 
@@ -504,7 +516,7 @@ test("the reader oracle reads the page's selection: an ID reads its launch, a pr
     return {
       sessions: read.experiment.total.sessions,
       window: read.experiment.receipt.window,
-      projectless: read.experiment.delivered.reason?.includes("names no project") ?? false,
+      projectless: read.experiment.mergedPulls.reason?.includes("names no project") ?? false,
     };
   };
   const window = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
@@ -515,9 +527,9 @@ test("the reader oracle reads the page's selection: an ID reads its launch, a pr
 test("the reader oracle reads a label's merges under the label's own project, and a bare ID's under the configured project", async () => {
   using model = experimentModel();
   mergesRead(model);
-  proofMerged(model, 1, Date.parse("2026-12-26T01:00:00Z"));
+  pullMerged(model, 1, Date.parse("2026-12-26T01:00:00Z"));
   labelMember(model, "FIXTURE/experiment:forest-exp-a");
-  const delivered = async (experiment: string, configured: string) => {
+  const merged = async (experiment: string, configured: string) => {
     const oracle = readerOracle(
       model,
       { experiment, from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" },
@@ -525,24 +537,24 @@ test("the reader oracle reads a label's merges under the label's own project, an
     );
     const read = await oracle.read();
     if (!("experiment" in read)) throw new Error(read.fault);
-    const { proofs, pulls, reason } = read.experiment.delivered;
-    return { name: oracle.name, proofs, pulls: pulls.map(({ number }) => number), reason };
+    const { merges, pulls, reason } = read.experiment.mergedPulls;
+    return { name: oracle.name, merges, pulls: pulls.map(({ number }) => number), reason };
   };
-  expect(await delivered("FIXTURE/experiment:forest-exp-a", "GROVE")).toEqual({
+  expect(await merged("FIXTURE/experiment:forest-exp-a", "GROVE")).toEqual({
     name: "readExperiment in process, experiment FIXTURE/experiment:forest-exp-a, project FIXTURE",
-    proofs: 1,
+    merges: 1,
     pulls: [1],
     reason: null,
   });
-  expect(await delivered("forest-exp-a", "GROVE")).toEqual({
+  expect(await merged("forest-exp-a", "GROVE")).toEqual({
     name: "readExperiment in process, experiment forest-exp-a, project GROVE",
-    proofs: null,
+    merges: null,
     pulls: [],
     reason: "the merge facts were never read",
   });
-  expect(await delivered("forest-exp-a", "FIXTURE")).toEqual({
+  expect(await merged("forest-exp-a", "FIXTURE")).toEqual({
     name: "readExperiment in process, experiment forest-exp-a, project FIXTURE",
-    proofs: 1,
+    merges: 1,
     pulls: [1],
     reason: null,
   });
@@ -1042,18 +1054,18 @@ test("a day from 29 to 31 past its month's end or 24:00:00 is no RFC 3339 time, 
     expect([text, canonicalInstant(text) === null]).toEqual([text, false]);
 });
 
-test("a delivered day written as an instant's key is a text, and the same day written another way is that day", async () => {
+test("a merged-pulls day written as an instant's key is a text, and the same day written another way is that day", async () => {
   const dayWritten = (day: string) => (answer: Json) => {
-    const delivered = (answer as { delivered: { days: Record<string, Json>[] } }).delivered;
-    return withMember(answer, "delivered", {
-      days: delivered.days.map((row) => ({ ...row, day })) as Json,
+    const merged = (answer as { merged_pulls: { days: Record<string, Json>[] } }).merged_pulls;
+    return withMember(answer, "merged_pulls", {
+      days: merged.days.map((row) => ({ ...row, day })) as Json,
     });
   };
   // The driver's key of the page's day, 2026-12-26T00:00:00Z.
   const key = await report({ item: dayWritten("1798243200000.000000000") });
   expect(key.ok).toBe(false);
   expect(key.report).toContain(
-    "delivered.days[2026-12-26T00:00:00Z]: the page shows it and the answer's days do not"
+    "merged_pulls.days[2026-12-26T00:00:00Z]: the page shows it and the answer's days do not"
   );
   // The control: one instant written with an offset is the same day.
   const offset = await report({ item: dayWritten("2026-12-26T01:00:00+01:00") });
@@ -1061,22 +1073,43 @@ test("a delivered day written as an instant's key is a text, and the same day wr
   expect(offset.ok).toBe(true);
 });
 
-test("a copy of each delivered day written as the driver's key of that day joins no day of the page", async () => {
+test("an answer that lists one merged-pulls day twice fails, however the second is written", async () => {
+  const twice = (written: string | null) => (answer: Json) => {
+    const merged = (answer as { merged_pulls: { days: Record<string, Json>[] } }).merged_pulls;
+    const [first, ...rest] = merged.days;
+    if (first === undefined) throw new Error("The fake answer has no merge day.");
+    const copy = written === null ? first : { ...first, day: written };
+    return withMember(answer, "merged_pulls", { days: [first, copy, ...rest] as Json });
+  };
+  // The fixture's day is 2026-12-26T00:00:00Z; +01:00 writes the same instant another way.
+  for (const written of [null, "2026-12-26T01:00:00+01:00"]) {
+    const { ok, report: text } = await report({ item: twice(written) });
+    expect([written, ok]).toEqual([written, false]);
+    expect(text).toContain(
+      `merged_pulls.days[${written ?? "2026-12-26T00:00:00Z"}]: the answer lists the day twice`
+    );
+  }
+  // The control: a second day the page does not show fails for that, not as a day listed twice.
+  const other = await report({ item: twice("2026-12-25T00:00:00Z") });
+  expect(other.ok).toBe(false);
+  expect(other.report).not.toContain("lists the day twice");
+});
+
+test("a copy of each merged-pulls day written as the driver's key of that day joins no day of the page", async () => {
   const withCopies = (day: string) => (answer: Json) => {
-    const delivered = (answer as { delivered: { days: Record<string, Json>[] } }).delivered;
-    return withMember(answer, "delivered", {
-      days: [...delivered.days, ...delivered.days.map((row) => ({ ...row, day }))] as Json,
+    const merged = (answer as { merged_pulls: { days: Record<string, Json>[] } }).merged_pulls;
+    return withMember(answer, "merged_pulls", {
+      days: [...merged.days, ...merged.days.map((row) => ({ ...row, day }))] as Json,
     });
   };
   // The driver's key of the page's day, 2026-12-26T00:00:00Z: the copy is a text, a day the page
-  // does not show.
+  // does not show, and not the page's day listed twice.
   const key = await report({ item: withCopies("1798243200000.000000000") });
   expect(key.ok).toBe(false);
-  expect(key.report).toContain("delivered.days[1798243200000.000000000]");
-  // The control: a copy written with an offset is the same day, and joins it.
-  const offset = await report({ item: withCopies("2026-12-26T01:00:00+01:00") });
-  expect(offset.report).toContain("Result: PASSED");
-  expect(offset.ok).toBe(true);
+  expect(key.report).toContain("merged_pulls.days[1798243200000.000000000]");
+  expect(key.report).not.toContain("lists the day twice");
+  // A copy written with an offset is the same day, so the answer lists that day twice (the test
+  // above).
 });
 
 test("a session publication time the answer writes another way is the page's publication", async () => {

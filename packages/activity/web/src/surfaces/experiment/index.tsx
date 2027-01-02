@@ -29,8 +29,8 @@ type Split = Pick<Total, "parts" | "parts_unknown" | "parts_may_include">;
 type PartName = keyof Split["parts"];
 type Tools = Total["tools"];
 type Role = ExperimentItem["roles"][number];
-type Delivered = ExperimentItem["delivered"];
-type Kind = Delivered["pulls"][number]["kind"];
+type GraderCount = ExperimentItem["proofs"]["functions"];
+type CountName = keyof ExperimentItem["proofs"];
 type GradeRun = NonNullable<ExperimentItem["grades"]["measures"][number]["runs"]>[number];
 type SourceName = keyof ExperimentItem["sources"];
 
@@ -45,6 +45,7 @@ const barParts: readonly { key: PartName; label: string; fill: string }[] = [
   { key: "unknown", label: "Unknown", fill: "bg-dot-unknown" },
 ];
 const count = new Intl.NumberFormat();
+const signed = new Intl.NumberFormat(undefined, { signDisplay: "exceptZero" });
 const day = new Intl.DateTimeFormat("en-GB", { month: "short", day: "numeric", timeZone: "UTC" });
 const dollars = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -65,7 +66,15 @@ const mergeCount = (merges: number) => `${count.format(merges)} merge${merges ==
 const countOrUnknown = (value: number | null) => (value === null ? "Unknown" : count.format(value));
 const panel = `min-w-0 rounded-lg border ${card} p-4`;
 const heading = "mb-3 text-sm font-semibold";
-const mergesHeading = "Merges by day";
+const mergesHeading = "Merged pull requests";
+/** Each grader count as the page names it. */
+const countNames: Record<CountName, { one: string; many: string; label: string }> = {
+  points: { one: "point theorem", many: "point theorems", label: "Point theorems added" },
+  functions: { one: "proved function", many: "proved functions", label: "Proved functions added" },
+};
+/** The grader's function verdicts rest on the team's contracts, so CI's checked counts omit them. */
+const contractsLine =
+  "The function verdicts are judged against the team's contracts, which CI's checked counts do not include.";
 /** The tool table lists this many classes and sums the rest. */
 const tableClasses = 12;
 /** A session row shows this many of its classes of tool call, those with the most time. */
@@ -162,13 +171,6 @@ const sourceLabels: Record<SourceName, string> = {
   record: recordHeading,
 };
 
-const kindLabels: Record<Kind, string> = {
-  proof: "Adds a proof",
-  proof_change: "Changes a proof",
-  other: "Other",
-  unknown: "Unknown",
-};
-
 function Stat({
   label,
   value,
@@ -212,21 +214,6 @@ function Figure({ value, notes = [] }: { value: ReactNode; notes?: readonly stri
         </span>
       ))}
     </>
-  );
-}
-
-function ChangedFiles({ paths }: { paths: Delivered["pulls"][number]["changed_paths"] }) {
-  return (
-    <span className={`col-start-2 col-end-[-1] text-xs wrap-anywhere ${textSecondaryOnSurface}`}>
-      {paths.length === 0
-        ? "No changed file is listed."
-        : paths.map(({ path, reason }) => (
-            <span key={path} className="block">
-              {path}
-              {reason !== null && `: ${reason}`}
-            </span>
-          ))}
-    </span>
   );
 }
 
@@ -461,9 +448,9 @@ function GradeTable({
             <th className="text-start">Commit</th>
             <th className="text-start">Pushed (UTC)</th>
             <th className="text-start">Graded (UTC)</th>
-            <th className="text-end">Built functions</th>
-            <th className="text-end">Built proofs</th>
-            <th className="text-end">Built links</th>
+            <th className="text-end">Functions whose files build</th>
+            <th className="text-end">Proof files that build</th>
+            <th className="text-end">Link files that build</th>
             <th className="text-end">Points</th>
             <th className="ps-3 text-start">Reason</th>
           </tr>
@@ -508,25 +495,40 @@ function GradeTable({
   );
 }
 
-function perProofValue(
+/** A figure per grader count: unknown, or none where the count added none or fell. */
+function perCountValue(
   value: number | null,
-  proofs: number | null,
+  added: number | null,
   format: (value: number) => string
 ) {
   if (value !== null) return format(value);
-  return proofs === 0 ? "No delivered proof" : "Unknown";
+  if (added === 0) return "None added";
+  return added !== null && added < 0 ? "Count fell" : "Unknown";
 }
 
-/** What `delivered.reason` explains: the null counts it stands for, or nothing when all are known. */
-function deliveredGap(delivered: Delivered) {
-  if (delivered.merges === null) return "Merges unknown";
-  const dayUnknown = delivered.days.some(
-    (row) => row.merges === null || row.proofs === null || row.proof_changes === null
-  );
-  return delivered.proofs === null || delivered.proof_changes === null || dayUnknown
-    ? "Delivered proofs unknown"
-    : null;
+/**
+ * Where a grader count starts and ends, of the release's total at its end, and for proved
+ * functions how many of them are linked and how many functions the grader could not judge.
+ */
+function countDetail(graded: GraderCount | ExperimentItem["proofs"]["points"]) {
+  const of = graded.total === null ? "" : ` of ${count.format(graded.total)}`;
+  const span =
+    graded.start !== null && graded.end !== null
+      ? `From ${count.format(graded.start)} to ${count.format(graded.end)}${of}`
+      : graded.end !== null
+        ? `${count.format(graded.end)}${of} at the window's last graded reading`
+        : "No graded reading in the window";
+  if (!("linked" in graded) || graded.linked === null || graded.unmeasured === null) return span;
+  return `${span}; ${count.format(graded.linked)} of them linked, ${count.format(graded.unmeasured)} not judged`;
 }
+
+/** When a known count starts at the window's first graded reading, the page says so. */
+const startNote = (graded: GraderCount | ExperimentItem["proofs"]["points"]) =>
+  graded.covers_window === false && graded.from !== null
+    ? [
+        `Counted from the window's first graded reading, at ${at(graded.from)} UTC: the seven days before the window hold none.`,
+      ]
+    : [];
 
 export function ExperimentPage({
   experiment,
@@ -536,7 +538,16 @@ export function ExperimentPage({
   /** The shell's window, so the Timeline link keeps a rolling window rolling. */
   timelineWindow?: Selection["window"];
 }) {
-  const { delivered, grades, total, roles, window, per_proof: perProof, cost } = experiment;
+  const {
+    merged_pulls: merged,
+    proofs,
+    grades,
+    total,
+    roles,
+    window,
+    per_proof,
+    cost,
+  } = experiment;
   const now = useNow(30_000);
   const ages = (...names: SourceName[]) =>
     names.map((name) => sourceAge(experiment.sources[name], now, sourceLabels[name]));
@@ -548,8 +559,6 @@ export function ExperimentPage({
   })}`;
   const work = partOf(total, "work");
   const waiting = total.parts.waiting;
-  const divisor = `divided by the window's delivered proofs (${perProof.proofs === null ? "unknown" : count.format(perProof.proofs)})`;
-  const noProof = perProof.proofs === 0;
   // The total's session count and unmeasured count are null together, with one reason.
   const unmeasured =
     total.sessions === null
@@ -557,7 +566,6 @@ export function ExperimentPage({
       : unmeasuredNote(total.unmeasured, total.sessions_unknown);
   const sessionNotes = [...ages("sessions"), ...unmeasured];
   const callNotes = ages("calls");
-  const gap = deliveredGap(delivered);
   const gradeSource = experiment.sources.grades;
   // The grade panel shows `grades.reason` itself, so its source's age does not repeat it.
   const gradeAge = sourceAge(
@@ -567,25 +575,50 @@ export function ExperimentPage({
     now,
     sourceLabels.grades
   );
+  // Each grader count, then the window's work and cost divided by what it added.
+  const graderStats = (kind: CountName) => {
+    const graded = proofs[kind];
+    const per = per_proof[kind];
+    const names = countNames[kind];
+    const divisor = `divided by the ${names.many} added in the window (${graded.added === null ? "unknown" : signed.format(graded.added)})`;
+    const none = per.added !== null && per.added <= 0;
+    return [
+      <Stat
+        key={`${kind}-added`}
+        label={names.label}
+        value={graded.added === null ? "Unknown" : signed.format(graded.added)}
+        detail={countDetail(graded)}
+        notes={[
+          ...ages("record"),
+          ...startNote(graded),
+          ...why(graded.reason, graded.added !== null),
+          ...(kind === "functions" ? [contractsLine] : []),
+        ]}
+      />,
+      <Stat
+        key={`${kind}-work`}
+        label={`Work per ${names.one}`}
+        value={perCountValue(per.work_ms, per.added, hours)}
+        detail={`The window's total agent work ${divisor}`}
+        notes={[...ages("sessions", "record"), ...unmeasured, ...why(per.work_ms_reason, none)]}
+      />,
+      <Stat
+        key={`${kind}-usd`}
+        label={`Cost per ${names.one}`}
+        value={perCountValue(per.usd, per.added, usd)}
+        detail={`The window's model cost ${divisor}`}
+        notes={[...ages("calls", "record"), ...why(per.usd_reason, none)]}
+      />,
+    ];
+  };
   return (
     <main className="@container grid min-w-0 gap-4">
       <section className={panel} aria-label="Summary">
         <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
           Window: {between(window.from, window.to)}
         </p>
-        <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-3 @min-[64rem]:grid-cols-5">
-          <Stat
-            label="Delivered proofs"
-            value={countOrUnknown(delivered.proofs)}
-            detail={
-              delivered.merges === null
-                ? `Merges unknown; see ${mergesHeading}`
-                : delivered.proof_changes === null
-                  ? `${mergeCount(delivered.merges)}; delivered proofs unknown, see ${mergesHeading}`
-                  : `${mergeCount(delivered.merges)}, ${count.format(delivered.proof_changes)} change a proof`
-            }
-            notes={[...ages("merges"), ...why(delivered.reason, delivered.proofs !== null)]}
-          />
+        <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-3 @min-[64rem]:grid-cols-4">
+          {graderStats("points")}
           <Stat
             label="Agent work"
             value={work.value}
@@ -598,27 +631,12 @@ export function ExperimentPage({
                 : []),
             ]}
           />
-          <Stat
-            label="Work per delivered proof"
-            value={perProofValue(perProof.work_ms, perProof.proofs, hours)}
-            detail={`The window's total agent work ${divisor}`}
-            notes={[
-              ...ages("sessions", "merges"),
-              ...unmeasured,
-              ...why(perProof.work_ms_reason, noProof),
-            ]}
-          />
+          {graderStats("functions")}
           <Stat
             label="Model cost"
             value={cost.usd === null ? "Unknown" : usd(cost.usd)}
             detail="Model cost of the window"
             notes={[...callNotes, ...why(cost.usd_unknown, cost.usd !== null)]}
-          />
-          <Stat
-            label="Cost per delivered proof"
-            value={perProofValue(perProof.usd, perProof.proofs, usd)}
-            detail={`The window's model cost ${divisor}`}
-            notes={[...ages("calls", "merges"), ...why(perProof.usd_reason, noProof)]}
           />
         </dl>
       </section>
@@ -692,61 +710,59 @@ export function ExperimentPage({
         <OtherSessions others={experiment.others} />
       </section>
 
-      <section className={panel} aria-labelledby="experiment-delivered">
-        <h3 id="experiment-delivered" className={heading}>
+      <section className={panel} aria-labelledby="experiment-merged-pulls">
+        <h3 id="experiment-merged-pulls" className={heading}>
           {mergesHeading}
         </h3>
+        <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+          A merge is not a proof: the delivered proofs are the grader's counts above.
+        </p>
         <Notes texts={ages("merges")} />
-        {delivered.reason !== null && (
+        {merged.reason !== null && (
           <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-            {sentence(gap === null ? delivered.reason : `${gap}: ${delivered.reason}`)}
+            {sentence(merged.merges === null ? `Merges unknown: ${merged.reason}` : merged.reason)}
           </p>
         )}
-        {delivered.repositories.length > 0 && (
+        {merged.repositories.length > 0 && (
           <p className={`mb-3 text-xs ${textMutedOnSurface}`}>
-            {`Read from ${delivered.repositories.join("; ")}.`}
+            {`Read from ${merged.repositories.join("; ")}.`}
           </p>
         )}
-        {delivered.days.length > 0 ? (
+        {merged.days.length > 0 ? (
           <TableScroll label="Table of merges by day">
             <table className="w-full text-sm tabular-nums">
               <thead>
                 <tr className={`text-xs ${textMutedOnSurface}`}>
                   <th className="text-start font-medium">Day (UTC)</th>
                   <th className="text-end font-medium">Merges</th>
-                  <th className="text-end font-medium">Delivered proofs</th>
-                  <th className="text-end font-medium">Change a proof</th>
                 </tr>
               </thead>
               <tbody>
-                {delivered.days.map((row) => (
+                {merged.days.map((row) => (
                   <tr key={row.day}>
                     <td>{day.format(answerInstant(row.day))}</td>
-                    <td className="text-end">{countOrUnknown(row.merges)}</td>
-                    <td className="text-end">{countOrUnknown(row.proofs)}</td>
-                    <td className="text-end">{countOrUnknown(row.proof_changes)}</td>
+                    <td className="text-end">{count.format(row.merges)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </TableScroll>
         ) : (
-          delivered.merges !== null && (
-            <p className={textSecondaryOnSurface}>{mergeCount(delivered.merges)} in the window.</p>
+          merged.merges !== null && (
+            <p className={textSecondaryOnSurface}>{mergeCount(merged.merges)} in the window.</p>
           )
         )}
-        {delivered.pulls.length > 0 && (
+        {merged.pulls.length > 0 && (
           <details className="mt-3">
             <summary className={`cursor-pointer text-sm ${linkText}`}>
-              The {count.format(delivered.pulls.length)} merged pull requests
+              The {count.format(merged.pulls.length)} merged pull requests
             </summary>
             <ol className="mt-2 grid gap-1 text-sm">
-              {delivered.pulls.map((pull) => (
+              {merged.pulls.map((pull) => (
                 <li
                   key={`${pull.repo}@${pull.sha}`}
-                  className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 @min-[40rem]:grid-cols-[8rem_minmax(0,1fr)_6rem_8rem]"
+                  className="grid grid-cols-[minmax(0,1fr)] gap-x-3 @min-[40rem]:grid-cols-[minmax(0,1fr)_6rem_10rem]"
                 >
-                  <span className={`text-xs ${textMutedOnSurface}`}>{kindLabels[pull.kind]}</span>
                   <span className="truncate">
                     {pull.number === null ? (
                       <span className={textSecondaryOnSurface}>
@@ -761,47 +777,12 @@ export function ExperimentPage({
                       </a>
                     )}
                   </span>
-                  <span className="col-start-2 font-mono text-xs @min-[40rem]:col-start-auto">
-                    {pull.sha.slice(0, 8)}
-                  </span>
-                  <span
-                    className={`col-start-2 text-xs @min-[40rem]:col-start-auto ${textMutedOnSurface}`}
-                  >
-                    {at(pull.merged_at)} UTC
-                  </span>
-                  <ChangedFiles paths={pull.changed_paths} />
+                  <span className="font-mono text-xs">{pull.sha.slice(0, 8)}</span>
+                  <span className={`text-xs ${textMutedOnSurface}`}>{at(pull.merged_at)} UTC</span>
                 </li>
               ))}
             </ol>
           </details>
-        )}
-        {delivered.commits.length > 0 && (
-          <section className="mt-4" aria-labelledby="experiment-direct-pushes">
-            <h4 id="experiment-direct-pushes" className="mb-1 text-sm font-medium">
-              Changes outside a pull request
-            </h4>
-            <p className={`mb-2 text-xs ${textSecondaryOnSurface}`}>
-              Each is a direct push, not a merge: it is in no count, day or per-proof figure.
-            </p>
-            <ol className="grid gap-1 text-sm">
-              {delivered.commits.map((commit) => (
-                <li
-                  key={`${commit.repo}@${commit.sha}`}
-                  className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3"
-                >
-                  <span className={`text-xs ${textMutedOnSurface}`}>{kindLabels[commit.kind]}</span>
-                  <span className="truncate">
-                    {commit.repo}{" "}
-                    <span className="font-mono text-xs">{commit.sha.slice(0, 8)}</span>{" "}
-                    <span className={`text-xs ${textMutedOnSurface}`}>
-                      {at(commit.committed_at)} UTC
-                    </span>
-                  </span>
-                  <ChangedFiles paths={commit.changed_paths} />
-                </li>
-              ))}
-            </ol>
-          </section>
         )}
       </section>
 

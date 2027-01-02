@@ -12,7 +12,7 @@ import {
   fixtureProject,
   measured,
   mergesRead,
-  proofMerged,
+  pullMerged,
   tieOutside,
   workHour,
 } from "./read.fixture";
@@ -267,26 +267,19 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
       span.to,
     ]);
     model.db.run("UPDATE experiment_merge_coverage SET covered_until = ?", [span.to]);
-    proofMerged(model, 11, at(window.from) - 1);
-    proofMerged(model, 12, at(window.from));
-    proofMerged(model, 13, at(window.to) - 1);
-    proofMerged(model, 14, at(window.to));
+    pullMerged(model, 11, at(window.from) - 1);
+    pullMerged(model, 12, at(window.from));
+    pullMerged(model, 13, at(window.to) - 1);
+    pullMerged(model, 14, at(window.to));
     await publish(model);
     tieOutside(model, ["box-1", "outside"]);
 
     const result = await item(model, window);
     expect(result.receipt.window).toEqual(window);
-    expect(result.delivered.pulls.map((pull) => pull.number)).toEqual([12, 13]);
+    expect(result.mergedPulls.pulls.map((pull) => pull.number)).toEqual([12, 13]);
     expect(result.total.sessions).toBe(1);
     expect(result.total.parts?.work).toBe(1_800_000);
     expect(result.cost).toEqual({ usd: 17, unpriced: 0, uncosted: 0, usdReason: null });
-    expect(result.perProof).toEqual({
-      proofs: 2,
-      usd: 8.5,
-      workMs: 900_000,
-      usdReason: null,
-      workMsReason: null,
-    });
     expect(result.roles[0]?.usd).toBe(17);
     expect(result.roles[0]?.top[0]?.usd).toBe(17);
     expect(result.others).toMatchObject({ sessions: 1, usd: 11, usdReason: null });
@@ -316,7 +309,6 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     ]);
     const includesUnpriced = await item(model, { ...window, to: "2026-12-27T01:09:00.457Z" });
     expect(includesUnpriced.cost).toMatchObject({ usd: null, unpriced: 1, uncosted: 0 });
-    expect(includesUnpriced.perProof.usdReason).toBe(includesUnpriced.cost?.usdReason ?? null);
   });
 
   test("a model call is one raw file and response ID, dated at its first row, summing its rows, and priced when any row is", async () => {

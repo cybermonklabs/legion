@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { type RecordMetric, recordMetrics } from "../../shared/experiment-record";
+import { pushMarks, recordMetrics, type StoredMetric } from "../../shared/experiment-record";
 
 export interface RecordReading {
   at: number;
   step: number;
-  values: Partial<Record<RecordMetric, number>>;
+  /** The shown metrics and the push marks (`pushMarks`) recorded at this time and step. */
+  values: Partial<Record<StoredMetric, number>>;
 }
 /** The run the search found, when it found exactly one. */
 interface RunName {
@@ -246,7 +247,7 @@ async function readRun(
   const histories = { ...mlflow, signal: AbortSignal.any([mlflow.signal, stop.signal]) };
   try {
     const read = await Promise.all(
-      recordMetrics.map(async (key) => {
+      [...recordMetrics, ...pushMarks].map(async (key) => {
         try {
           return [key, await history(histories, named.runId, key)] as const;
         } catch (error) {
@@ -262,7 +263,7 @@ async function readRun(
   }
 }
 
-async function history(mlflow: Mlflow, runId: string, key: RecordMetric): Promise<Point[]> {
+async function history(mlflow: Mlflow, runId: string, key: StoredMetric): Promise<Point[]> {
   const points: Point[] = [];
   let pageToken: string | undefined;
   do {
@@ -278,7 +279,7 @@ async function history(mlflow: Mlflow, runId: string, key: RecordMetric): Promis
   return points;
 }
 
-function readingsOf(histories: ReadonlyArray<readonly [RecordMetric, Point[]]>): RecordReading[] {
+function readingsOf(histories: ReadonlyArray<readonly [StoredMetric, Point[]]>): RecordReading[] {
   const readings = new Map<string, RecordReading>();
   for (const [key, points] of histories)
     for (const { value, timestamp, step } of points) {
