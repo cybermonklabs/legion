@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -299,9 +300,34 @@ func countIssueReadStatements(t *testing.T, sent *storetest.SentStatements, mark
 	return count
 }
 
+var (
+	smallCostShape  = issueReadCostShape{name: "small", project: "CSML", docs: 1, deepestVersions: 1, comments: 1, openAsks: 1, children: 1, backlinks: 1}
+	mediumCostShape = issueReadCostShape{name: "medium", project: "CMED", docs: 100, deepestVersions: 100, comments: 100, openAsks: 100, children: 100, backlinks: 100}
+	largeCostShape  = issueReadCostShape{name: "large", project: "CLRG", docs: 1000, deepestVersions: 1000, comments: 1000, openAsks: 1000, children: 1000, backlinks: 1000}
+	deepCostShape   = issueReadCostShape{name: "deep", project: "CDEP", docs: 1, deepestVersions: 1000, comments: 1, openAsks: 1, children: 1, backlinks: 1}
+	wideCostShape   = issueReadCostShape{name: "wide", project: "CWID", docs: 1000, deepestVersions: 1, comments: 1, openAsks: 1, children: 1, backlinks: 1}
+	raceCostShape   = issueReadCostShape{
+		name: "race", project: "CRAC", docs: 1, deepestVersions: 1000, comments: 1, openAsks: 1, children: 1, backlinks: 1,
+		raceVersion995BeforeCut: true,
+	}
+)
+
+// The two cases share the shapes between them, so that neither seeds them all. Each path that a
+// case reads at every size compares every shape of the case, and both cases seed small and medium,
+// so each shape is compared with the same two. The reads of version 990 compare large with deep,
+// and the project's document list compares medium with large and with wide. A path that a case
+// reads only at sizes that it does not seed runs in the other case.
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
+	checkIssueReadCost(t, smallCostShape, mediumCostShape, largeCostShape, deepCostShape)
+}
 
+func TestIssueReadCostDoesNotGrowWithTheIssuesDocuments(t *testing.T) {
+	t.Parallel()
+	checkIssueReadCost(t, smallCostShape, mediumCostShape, wideCostShape, raceCostShape)
+}
+
+func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 	database := storetest.Open(t)
 	sent := &storetest.SentStatements{}
 	single := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
@@ -314,23 +340,10 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	const specMarkdown = "# Spec\n\n:::requirement{#r1}\nThe issue read stays flat.\n:::\n"
 	specUpdate := encodeRequirementDocUpdate(t, specMarkdown)
 
-	shapes := []issueReadCostShape{
-		{name: "small", project: "CSML", docs: 1, deepestVersions: 1, comments: 1, openAsks: 1, children: 1, backlinks: 1},
-		{name: "medium", project: "CMED", docs: 100, deepestVersions: 100, comments: 100, openAsks: 100, children: 100, backlinks: 100},
-		{name: "large", project: "CLRG", docs: 1000, deepestVersions: 1000, comments: 1000, openAsks: 1000, children: 1000, backlinks: 1000},
-		{name: "deep", project: "CDEP", docs: 1, deepestVersions: 1000, comments: 1, openAsks: 1, children: 1, backlinks: 1},
-		{name: "wide", project: "CWID", docs: 1000, deepestVersions: 1, comments: 1, openAsks: 1, children: 1, backlinks: 1},
-	}
-	raceShape := issueReadCostShape{
-		name: "race", project: "CRAC", docs: 1, deepestVersions: 1000, comments: 1, openAsks: 1, children: 1, backlinks: 1,
-		raceVersion995BeforeCut: true,
-	}
-
-	every := append(shapes[:len(shapes):len(shapes)], raceShape)
-	seededAll := make([]seededCostIssue, len(every))
-	seedErrors := make([]error, len(every))
+	seededAll := make([]seededCostIssue, len(shapes))
+	seedErrors := make([]error, len(shapes))
 	var seeding sync.WaitGroup
-	for index, shape := range every {
+	for index, shape := range shapes {
 		seeding.Go(func() {
 			seededAll[index], seedErrors[index] = seedCostShapeAlone(ctx, database.Pool, shape, specMarkdown, specUpdate)
 		})
@@ -339,17 +352,38 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	if err := errors.Join(seedErrors...); err != nil {
 		t.Fatal(err)
 	}
-	seeded := seededAll[:len(shapes)]
-	raceIssue := seededAll[len(shapes)]
+	var seeded []seededCostIssue
 	byName := map[string]seededCostIssue{}
-	for _, issue := range seeded {
+	for _, issue := range seededAll {
 		byName[issue.shape.name] = issue
+		if !issue.shape.raceVersion995BeforeCut {
+			seeded = append(seeded, issue)
+		}
 	}
+	seedTime := time.Since(seedStarted)
 
-	if _, err := single.Pool.Exec(ctx, `analyze`); err != nil {
-		t.Fatalf("analyze seeded shapes: %v", err)
+	// Each seed flushed its connection's statistics, so each table that it wrote, a trigger's table
+	// as well, shows writes since its last analyze. Only those tables are analyzed: the database's
+	// other tables hold no row of the seeds.
+	analyzeStarted := time.Now()
+	written, err := single.Pool.Query(ctx, `
+		select format('%I.%I', schemaname, relname) from pg_stat_user_tables where n_mod_since_analyze > 0 order by 1
+	`)
+	if err != nil {
+		t.Fatalf("list the tables that the seeds wrote: %v", err)
 	}
-	t.Logf("seeded and analyzed the six issue shapes in %s", time.Since(seedStarted))
+	tables, err := pgx.CollectRows(written, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the tables that the seeds wrote: %v", err)
+	}
+	if !slices.Contains(tables, "public.artifact_versions") {
+		t.Fatalf("the tables written since their last analyze are %v, without public.artifact_versions", tables)
+	}
+	if _, err := single.Pool.Exec(ctx, "analyze "+strings.Join(tables, ", ")); err != nil {
+		t.Fatalf("analyze the tables that the seeds wrote: %v", err)
+	}
+	t.Logf("seeded %d issue shapes in %s and analyzed the %d tables that they wrote in %s",
+		len(shapes), seedTime, len(tables), time.Since(analyzeStarted))
 
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store:         single,
@@ -357,15 +391,18 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	})
 	_ = readArtifactVersionStats(t, single.Pool)
 
+	counted, seededDeep := byName["deep"]
+	if !seededDeep {
+		counted = byName["race"]
+	}
 	t.Run("control count(*) exceeds bound", func(t *testing.T) {
-		deep := byName["deep"]
 		before := readArtifactVersionStats(t, single.Pool)
 		var count int
-		if err := single.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
+		if err := single.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, counted.deepestID).Scan(&count); err != nil {
 			t.Fatalf("control count(*): %v", err)
 		}
 		delta := readArtifactVersionStats(t, single.Pool).sub(before)
-		t.Logf("control count(*) on deep (%d versions): idx_tup_read=%d table_rows=%d", count, delta.indexEntries, delta.tableRows)
+		t.Logf("control count(*) on %s (%d versions): idx_tup_read=%d table_rows=%d", counted.shape.name, count, delta.indexEntries, delta.tableRows)
 		if count != 1000 {
 			t.Fatalf("control count(*) = %d, want 1000", count)
 		}
@@ -625,7 +662,9 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		}
 		out := make([]seededCostIssue, 0, len(names))
 		for _, name := range names {
-			out = append(out, byName[name])
+			if issue, seededHere := byName[name]; seededHere {
+				out = append(out, issue)
+			}
 		}
 		return out
 	}
@@ -677,7 +716,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		},
 		{
 			name:         "v1 version 990 download at cut (race: version 995 before cut)",
-			issue:        raceIssue,
+			issue:        byName["race"],
 			version:      990,
 			download:     true,
 			maxIdx:       2 + 11,
@@ -685,6 +724,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			wantFilename: "spec-v990.md",
 		},
 	}
+	cutCases = slices.DeleteFunc(cutCases, func(c cutCase) bool { return c.issue.key == "" })
 	cutPath := func(c cutCase) string {
 		q := url.Values{}
 		q.Set("as_of", c.issue.cutRFC3339)
@@ -696,8 +736,11 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 
 	for _, row := range rows {
 		row := row
+		issues := resolveIssues(row.sizes)
+		if len(issues) == 0 {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
-			issues := resolveIssues(row.sizes)
 			var baselineCount int
 			var baselineSize string
 			for index, issue := range issues {
