@@ -784,7 +784,11 @@ func TestAMoveOfACommentOrAnAskAppendsOneNodeChangedAndWakesNobody(t *testing.T)
 		t.Errorf("a state of a post that stays where it stands appended %d node.changed events, want none", len(quiet.logged))
 	}
 	settled := write("alice settles the post and moves it under the question", stateOp(post, graphstore.StateSettled), moveOp(post, question))
-	if got, want := describeChanged(wantQuiet("the move of a post that the write settles", settled)), "moved comment settled->settled under "+question; got != want {
+	if got, want := describeChanged(wantQuiet("the move of a post that the write settles", settled)), "moved comment proposed->settled under "+question; got != want {
 		t.Errorf("the write that settles a post and moves it names %q, want %q", got, want)
+	}
+	proposed := write("alice moves the post to the top and marks it proposed", moveOp(post, top), stateOp(post, graphstore.StateProposed))
+	if got, want := describeChanged(wantQuiet("the move of a post that the write marks proposed", proposed)), "moved comment settled->proposed under "+top; got != want {
+		t.Errorf("the write that moves a post and marks it proposed names %q, want %q", got, want)
 	}
 }

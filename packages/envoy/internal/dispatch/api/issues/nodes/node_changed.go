@@ -220,6 +220,7 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 			continue
 		}
 		was, existed := snapshots[key]
+		stateBefore := was.state
 		if !graphstore.IsConversationKind(key.kind) {
 			was.state = now.state
 		}
@@ -251,7 +252,7 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 		}
 		var before nodeSnapshot
 		if existed {
-			node.StateBefore = new(was.state)
+			node.StateBefore = new(stateBefore)
 			before = was
 		}
 		node.Fields, node.Serves = changedFields(before, now)

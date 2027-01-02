@@ -22,7 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"settled, or into proposed, takes the settle's caller rule, else 403 STATE_NOT_PERMITTED, and a write of the state " +
 			"the node holds writes nothing and takes no caller rule. gone goes only on a lens, a finding, a risk or a " +
 			"constraint, is a person's alone (403 STATE_NOT_PERMITTED, in the same words whatever stands under the node), and " +
-			"takes with it every node that stands under it, those the caller may not see included. gone is final: any write on " +
+			"takes with it every node that stands under it, those the caller may not see included, except a requirement, " +
+			"a check and what stands under those. gone is final: any write on " +
 			"a gone node is 409 NODE_GONE, naming it, and so is one on a lens whose recorded document row no longer stands at " +
 			"its document's address, or on a node under one. A state that is none of the five, or none at all, is 400 " +
 			"INVALID_ATTRIBUTE_VALUE. gone on any other node, any state on a recorded result, and any state but settled on a " +

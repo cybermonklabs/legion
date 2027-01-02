@@ -143,6 +143,12 @@ func (r *likeRig) seed() *likeIssue {
 	like.holds("a risk", r.created("a risk", "alice", under+"/risks", map[string]any{
 		"lens": premortem.Address, "heading": "The cache fills the disk.", "early_warning": "The disk alarm fires.", "prevention": "Cap the cache.",
 	}))
+	whole := r.lens(issue.Key, spec, graphstore.LensKindPreMortem, "alice", map[string]any{"findings": []string{"The queue backs up."}})
+	like.holds("a pre-mortem whose nodes are live", whole.Address)
+	like.alike = append(like.alike, whole.Findings[0].BlockID, "<the live finding's block>")
+	like.holds("a live risk", r.created("a live risk", "alice", under+"/risks", map[string]any{
+		"lens": whole.Address, "heading": "The queue backs up.", "early_warning": "The depth grows.", "prevention": "Bound the queue.",
+	}))
 	for _, name := range []string{"a constraint", "another constraint"} {
 		like.holds(name, r.created(name, "alice", under+"/constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}))
 	}
@@ -363,13 +369,25 @@ func TestAStateOrPointersOperationDoesWhatItsRouteDoes(t *testing.T) {
 		"a requirement block", "a check block", "an ask block", "a comment's block", "an ask", "a comment", "a message", "a result",
 		"a finding", "a risk", "a constraint", "a lens", "a pre-mortem", "the issue", "the spec", "a conversation's requirement",
 		"a conversation's check", "a supersession", "a hidden lens", "a gone lens", "a lens on a deleted document", "a lens nobody wrote",
-		"another issue's lens", "an address of nothing",
+		"another issue's lens", "an address of nothing", "a pre-mortem whose nodes are live",
 	} {
 		for _, asked := range []string{
 			graphstore.StateSettled, graphstore.StateProposed, graphstore.StateProposed, graphstore.StateSettled, graphstore.StateSettled,
 			graphstore.StateOvertaken, graphstore.StateLive, "misspelled", "", graphstore.StateGone, graphstore.StateLive,
 		} {
-			rig.state(browser, name, asked)
+			answer := rig.state(browser, name, asked)
+			if asked != graphstore.StateGone || name != "a pre-mortem whose nodes are live" {
+				continue
+			}
+			gone := 0
+			for _, row := range answer.rows {
+				if strings.HasPrefix(row, "node ") && strings.Contains(row, " "+graphstore.StateGone+" ") {
+					gone++
+				}
+			}
+			if gone != 3 {
+				t.Errorf("gone on a pre-mortem with a finding and a risk writes %v, want three nodes gone", answer.rows)
+			}
 		}
 	}
 

@@ -91,8 +91,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"proves, else 403 SETTLE_NOT_PERMITTED. proposed, overtaken and live go on any node the store holds that is not gone; a move " +
 			"out of proposed or settled, or into proposed, takes the same rule of the caller, else 403 STATE_NOT_PERMITTED, and the state " +
 			"the node holds writes nothing. gone goes on a lens, a finding, a risk or a constraint alone, is a person's alone (403 " +
-			"STATE_NOT_PERMITTED), is final, and takes with it every node that stands under it, those the caller may not see included. A " +
-			"state that is none of the five is 400 INVALID_ATTRIBUTE_VALUE. gone on any other node, any state on a recorded result, and any " +
+			"STATE_NOT_PERMITTED), is final, and takes with it every node that stands under it, those the caller may not see included, " +
+			"except a requirement, a check and what stands under those. A state that is none of the five is 400 INVALID_ATTRIBUTE_VALUE. " +
+			"gone on any other node, any state on a recorded result, and any " +
 			"state but settled on a block of an ask, a comment or a message are 409 NODE_STATE_NOT_WRITABLE, and any state on the block of " +
 			"an :::ask block is 409 ASK_HOLDS_STATE. pointers appends, retracts or retargets one pointer out of node: kind is has_kind (a " +
 			"lens to its lens_kind, to and from being lens_kind ids), triggered_by (a lens to a lens of the issue invoked before it), " +
