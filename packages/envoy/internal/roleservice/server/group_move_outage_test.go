@@ -30,10 +30,12 @@ func TestAMoveHoldsWhenAListenerStops(t *testing.T) {
 	t.Parallel()
 	p := startSingleHub(t)
 	p.canStop = true
+	out := startWayOut(t, p.hub)
+	p.secondHub = out.url
 	b := startMoveBench(t, p, smallGroup)
 	runs := b.second.listener.Process
-	b.outlives(t, []*programs{p}, func(rolemove.Decision) func() {
-		kills(t, runs)
+	b.outlives(t, []*programs{p}, func(at rolemove.Decision) func() {
+		b.killsWithMessagesOnTheirWay(t, runs, b.second, out, at.State.Own.Side != roles.GroupMoving)
 		return func() {
 			time.Sleep(away)
 			next := *b.second
@@ -56,11 +58,7 @@ func TestAMoveHoldsWhenAReplicaStops(t *testing.T) {
 	}
 	second := startsReplica()
 	b.outlives(t, b.helper.listeners, func(at rolemove.Decision) func() {
-		if at.State.Own.Side == roles.GroupService {
-			b.awaitsAWrite(t, b.p, out)
-		}
-		kills(t, second)
-		out.loses()
+		b.killsWithMessagesOnTheirWay(t, second, b.p, out, at.State.Own.Side == roles.GroupService)
 		return func() {
 			time.Sleep(away)
 			second = startsReplica()
@@ -191,6 +189,18 @@ func kills(t *testing.T, process *cmdtest.Process) {
 	t.Helper()
 	require.NoError(t, process.Cmd.Process.Kill())
 	testwait.Receive(t, "the killed process to end", process.Exited)
+}
+
+const toAcceptTooEarly = 100 * time.Millisecond
+
+func (b *moveBench) killsWithMessagesOnTheirWay(t *testing.T, process *cmdtest.Process, by *programs, out *wayOut, stores bool) {
+	t.Helper()
+	if stores {
+		b.awaitsAWrite(t, by, out)
+		time.Sleep(toAcceptTooEarly)
+	}
+	kills(t, process)
+	out.loses()
 }
 
 func (b *moveBench) awaitsAWrite(t *testing.T, by *programs, out *wayOut) (awaitAccepted func()) {
