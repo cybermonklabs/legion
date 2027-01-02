@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -94,24 +96,17 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpPrefixToken0123456789"
-	claudeWorkers := map[claim.Role]runtime.Backend{}
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
-		claudeWorkers[role] = runtime.BackendClaude
-	}
 	for _, tc := range []struct {
 		name, help, version string
-		backends            map[claim.Role]runtime.Backend
 		want                []string
 	}{
-		{"help that lists the flag", "printf '      --resume-in-cwd  Resume in the current working directory\\n'", "echo omp/18.18.6", nil, nil},
-		{"help that lists no such flag", "printf '      --resume=<value>  Resume a session\\n'", "echo omp/18.18.6", nil,
+		{"help that lists the flag", "printf '      --resume-in-cwd  Resume in the current working directory\\n'", "echo omp/18.18.6", nil},
+		{"help that lists no such flag", "printf '      --resume=<value>  Resume a session\\n'", "echo omp/18.18.6",
 			[]string{"boot gate: the configured Oh My Pi invocation ", ", version omp/18.18.6, does not take --resume-in-cwd (its help lists no such flag)", "install an Oh My Pi that takes --resume-in-cwd"}},
-		{"help that could not be read", "echo 'Error: the profile is locked' >&2; exit 1", "echo omp/18.18.6", nil,
+		{"help that could not be read", "echo 'Error: the profile is locked' >&2; exit 1", "echo omp/18.18.6",
 			[]string{"boot gate: the daemon could not read whether the configured Oh My Pi invocation ", ", version omp/18.18.6, takes --resume-in-cwd", "the profile is locked"}},
-		{"no such flag and a version that could not be read", "printf '      --resume=<value>  Resume a session\\n'", "exit 1", nil,
+		{"no such flag and a version that could not be read", "printf '      --resume=<value>  Resume a session\\n'", "exit 1",
 			[]string{", whose version could not be read, does not take --resume-in-cwd"}},
-		{"every phase worker on Claude Code", "printf '      --resume=<value>  Resume a session\\n'", "echo omp/18.18.6", claudeWorkers,
-			[]string{"does not take --resume-in-cwd"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,9 +119,8 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 			prefix := []string{"env", "OMP_TOKEN=" + token}
 			image := capabilities.Image{Launch: omplaunch.WithPrefix(prefix, omp), Shown: omplaunch.WithPrefixShown(prefix, omp), Prefix: prefix,
 				Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
-			cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerBackends: tc.backends}
 
-			err := checkPaneResumeInCWD(context.Background(), cfg, image)
+			err := checkPaneResumeInCWD(context.Background(), image)
 
 			if tc.want == nil {
 				if err != nil {
@@ -149,16 +143,15 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 	}
 }
 
-func TestTheTmuxBootGateUnderTheDispatchBrokerPassesAnOhMyPiThatDoesNotTakeSessionID(t *testing.T) {
+func TestTheTmuxBootGatePassesAnOhMyPiThatDoesNotTakeSessionID(t *testing.T) {
 	t.Parallel()
 	const resumeOnly = "printf '      --resume-in-cwd  Resume in the current working directory\\n'"
 	const neither = "printf '      --resume=<value>  Resume a session\\n'"
-	broker := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
 	for _, tc := range []struct {
 		name, help, want string
 	}{
-		{"no --session-id under the broker", resumeOnly, ""},
-		{"neither flag under the broker", neither, ", version omp/18.18.6, does not take --resume-in-cwd (its help lists no such flag)"},
+		{"no --session-id", resumeOnly, ""},
+		{"neither flag", neither, ", version omp/18.18.6, does not take --resume-in-cwd (its help lists no such flag)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -170,17 +163,100 @@ func TestTheTmuxBootGateUnderTheDispatchBrokerPassesAnOhMyPiThatDoesNotTakeSessi
 			}
 			image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 
-			err := checkPaneResumeInCWD(context.Background(), broker, image)
+			err := checkPaneResumeInCWD(context.Background(), image)
 
 			if tc.want == "" {
 				if err != nil {
-					t.Fatalf("the boot gate under dispatch_token_broker = %v, want a pass", err)
+					t.Fatalf("the boot gate = %v, want a pass", err)
 				}
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("the boot gate under dispatch_token_broker = %v, want a refusal holding %q", err, tc.want)
+				t.Fatalf("the boot gate = %v, want a refusal holding %q", err, tc.want)
 			}
 		})
 	}
+}
+
+func TestTheTmuxBootAsksOhMyPiOnlyWhereARoleRunsOnIt(t *testing.T) {
+	t.Parallel()
+	broken := filepath.Join(t.TempDir(), "omp")
+	if err := execfile.Write(broken, []byte("#!/bin/sh\necho 'this Oh My Pi is broken' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	getenv := func(name string) string {
+		if name == "LEGION_OMP_PATH" {
+			return broken
+		}
+		return os.Getenv(name)
+	}
+	installed := claudeCodeInstalled(t)
+	prepared := func(t *testing.T, onClaude []claim.Role, paneUser bool) *plan {
+		t.Helper()
+		cfg := testConfigOn(t, "postgres://legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
+		cfg.ACPRoles, cfg.WorkerBackends = onClaude, map[claim.Role]runtime.Backend{}
+		for _, role := range onClaude {
+			cfg.WorkerBackends[role] = runtime.BackendClaude
+		}
+		o := overrides{getenv: getenv, environ: tmuxBootEnviron(cfg.StateDir, installed...)}
+		if paneUser {
+			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+			cfg, o.paneUser = standInPaneUser(cfg, account, &theHelpersWork{t: t})
+		}
+		p, err := prepare(cfg, quietLogger(), bootEnviron(cfg, o))
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		return p
+	}
+
+	t.Run("the architect runs on it", func(t *testing.T) {
+		t.Parallel()
+		workers := slices.DeleteFunc(slices.Clone(claim.Roles), func(role claim.Role) bool { return role == claim.RoleArchitect })
+		if p := prepared(t, workers, false); p.gate == nil || p.gate(t.Context()) == nil {
+			t.Error("the boot passes with a broken Oh My Pi, want its gate to refuse")
+		}
+	})
+	t.Run("no role runs on it", func(t *testing.T) {
+		t.Parallel()
+		p := prepared(t, claim.Roles, false)
+		if p.gate != nil {
+			t.Errorf("the boot has a gate for Oh My Pi, which answers %v, want none", p.gate(t.Context()))
+		}
+		if p.modelFallback != nil {
+			t.Error("the boot reads the model fallback of Oh My Pi, want no read")
+		}
+	})
+	t.Run("no role runs on it under a pane user", func(t *testing.T) {
+		t.Parallel()
+		p := prepared(t, claim.Roles, true)
+		if p.gate != nil {
+			t.Errorf("the boot has a gate for Oh My Pi, which answers %v, want none", p.gate(t.Context()))
+		}
+		if p.launchGate == nil {
+			t.Fatal("a boot under a pane user has no check before a launch")
+		}
+		if err := p.launchGate(t.Context()); err != nil {
+			t.Errorf("the check before a launch answers %v, want a pass without Oh My Pi", err)
+		}
+	})
+}
+
+func claudeCodeInstalled(t *testing.T) []string {
+	t.Helper()
+	bin, plugin := t.TempDir(), t.TempDir()
+	for _, file := range capabilities.ClaudePluginFiles() {
+		path := filepath.Join(plugin, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	environ := []string{claudePluginDirEnv + "=" + plugin}
+	for _, tool := range []string{"claude", "bun", "claude-agent-acp", "activate-role"} {
+		environ = append(environ, toolEnv(tool)+"="+executable(t, bin, tool))
+	}
+	return environ
 }

@@ -38,6 +38,7 @@ const (
 	RedeliveryAccount     = "REDELIVERY"
 	StoreAccount          = "STORE"
 	SessionAccount        = "SESSION"
+	ProgramsAccount       = "PROGRAMS"
 	TopologyAccount       = "TOPOLOGY"
 	StepDownAccount       = "STEPDOWN"
 )
@@ -67,11 +68,12 @@ func ReaderAccount(storeAccount string) string { return readerAccountPrefix + st
 // request that long after it.
 const CatchupSessionResponseThreshold = 30 * time.Minute
 
-// The occupant kinds a placement names beside natsgrant's: every static user of a hub's render and
-// every session.
+// The occupant kinds a placement names beside natsgrant's: every static user of a hub's render, every
+// session, and every program that follows topics under its own name (natsgrant.Program).
 const (
 	KindStatic  = "static"
 	KindSession = "session"
+	KindProgram = "program"
 )
 
 // LiveSubjects are the live subjects of every session: the store of its mail repeats each message there, and
@@ -86,10 +88,13 @@ const LiveSubjects = native.SessionLivePrefix + "*.*"
 func SessionServices() []string {
 	return []string{
 		LiveSubjects,
-		native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>",
+		ReadServiceAnswers,
 		native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>",
 	}
 }
+
+// ReadServiceAnswers are the addresses on which the read service answers sessions and programs.
+const ReadServiceAnswers = native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>"
 
 // SessionCallSubjects are the subjects on which a session asks the read service and the role service.
 func SessionCallSubjects() []string {

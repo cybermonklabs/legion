@@ -240,6 +240,7 @@ _LIVE_PARTS = {
         "TestOldMailComesFromTheReplicaThatMayReadIt",
         "TestOldMailComesFromTheServersOfTheMail",
     ],
+    "operator_fanout": ["TestAnOperatorSeesTheMailOfASessionThatIsAway"],
     "orders_fanout": [
         "TestTheOrdersOfTheHandoverModel",
         "TestTheOrdersOfTheStoresBesideFanout",

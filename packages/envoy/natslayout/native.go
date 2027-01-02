@@ -74,7 +74,7 @@ func standsOnTodaysServers(stream string) bool {
 var nativeStoreAccounts = []string{MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, StoreAccount}
 
 var nativeProgramAccounts = []string{
-	SessionAccount, ClientsAccount, CatchupStoreAccount, RoleAccount, FanoutAccount, TopologyAccount, StepDownAccount, MoveToolAccount,
+	SessionAccount, ProgramsAccount, ClientsAccount, CatchupStoreAccount, RoleAccount, FanoutAccount, TopologyAccount, StepDownAccount, MoveToolAccount,
 }
 
 var nativeWhys = map[string]string{
@@ -85,9 +85,11 @@ var nativeWhys = map[string]string{
 	StoreAccount:          "The four buckets on which no program but the job that makes them may make a reader.",
 	SessionAccount: "Every session. No store sits here, and a session may send no call that the server itself answers, so no answer " +
 		"of the server can be aimed at another session.",
-	ClientsAccount: "The programs that answer sessions, fan-out's login that answers Dispatch, Dispatch, the administrator's reads and the audit " +
-		"reader. What the read service " +
-		"and the role service send a session goes through the services that the sessions' account offers, which carry no answer of " +
+	ProgramsAccount: "Every program that follows topics under its own name, with the read service's half of what crosses for a session. " +
+		"It is apart from the sessions, so a right to send that a program gets later brings no crossing to a session.",
+	ClientsAccount: "The services that answer sessions and programs, fan-out's login that answers Dispatch, Dispatch, the administrator's reads and " +
+		"the audit reader. What the read service and the role service send goes through the services that the accounts of the sessions, " +
+		"of the programs and of the move tool offer, which carry no answer of " +
 		"the server. What Dispatch sends for the live view crosses as streams, which can carry one.",
 	CatchupStoreAccount: "The read service's login for its stores alone, since a login that also answered sessions could aim a store's " +
 		"answer at one.",
@@ -146,6 +148,9 @@ func declareNative() (Layout, error) {
 		n.service(SessionAccount, ClientsAccount, subject, Response{})
 	}
 	n.stream(MailboxesAccount, SessionAccount, LiveSubjects)
+	n.service(ProgramsAccount, ClientsAccount, ReadServiceAnswers, Response{})
+	n.stream(ProgramsAccount, ClientsAccount, bus.CatchupSessionSubjects)
+	n.stream(MailboxesAccount, ProgramsAccount, LiveSubjects)
 	for _, call := range SessionCallSubjects() {
 		n.stream(SessionAccount, ClientsAccount, call)
 	}
@@ -197,6 +202,7 @@ func nativePlacements() []Placement {
 	}
 	return append(p,
 		place(KindSession, "", SessionAccount),
+		place(KindProgram, "", ProgramsAccount),
 		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ClientsAccount),
 		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
 		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
