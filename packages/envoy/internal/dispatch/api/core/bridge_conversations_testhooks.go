@@ -15,6 +15,8 @@ import (
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type AcceptedDeliveryForTest = AcceptedDelivery
+
 func AgentFrameTimingClosingForTest(v *AgentFrameTiming) int { return v.Closing }
 
 var AgentFrameTimingRelayForTest = AgentFrameTiming.relay
@@ -146,6 +148,8 @@ func NewCommentListStampForTest(f CommentListStampFieldsForTest) *CommentListSta
 func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 	return &LiveSocket{Closed: f.Closed, Stream: f.Stream}
 }
+
+const OwedIndexesReadWholeForTest = owedIndexesReadWhole
 
 func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 

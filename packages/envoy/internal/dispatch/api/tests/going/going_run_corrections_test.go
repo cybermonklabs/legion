@@ -86,7 +86,7 @@ func TestAMessageEditMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	edited := apitest.CreateIssueMessage(t, rig.handler, rig.issue, map[string]any{"body": "A message alice edits for her run."}, "alice")
 
 	apitest.EditIssueMessage(t, rig.handler, unrun.ID, "A message alice edited for no run.", "alice")
-	rig.requireNoChangeByRun(t, "the edit of message "+unrun.ID, graphstore.KindMessage, unrun.ID)
+	rig.requireNoChangeByRun(t, "the edit of message "+unrun.ID, graphstore.KindComment, unrun.ID)
 
 	const body = "A message alice edited for her run."
 	response := apitest.RequestForRun(t, rig.handler, http.MethodPatch, "/api/v1/messages/"+edited.ID, map[string]any{"body": body}, "alice", rig.run)
@@ -94,7 +94,7 @@ func TestAMessageEditMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	if response.Code != http.StatusOK || apitest.DecodeBody[model.Message](t, response).Body != body {
 		t.Fatalf("edit message %s under run %s's header: status=%d body=%s, want 200 with the new body", edited.ID, rig.run, response.Code, response.Body.String())
 	}
-	rig.requireOneChangeByRun(t, "the edit of message "+edited.ID, graphstore.KindMessage, edited.ID, "message.edited")
+	rig.requireOneChangeByRun(t, "the edit of message "+edited.ID, graphstore.KindComment, edited.ID, "comment.edited")
 }
 
 func TestACommentBodyEditMadeForARunNamesTheCommentChangedByIt(t *testing.T) {
@@ -150,12 +150,12 @@ func TestAMessageDeleteMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	deleted := apitest.CreateIssueMessage(t, rig.handler, rig.issue, map[string]any{"body": "A message alice deletes for her run."}, "alice")
 
 	apitest.DeleteIssueMessage(t, rig.handler, unrun.ID, "alice")
-	rig.requireNoChangeByRun(t, "the delete of message "+unrun.ID, graphstore.KindMessage, unrun.ID)
+	rig.requireNoChangeByRun(t, "the delete of message "+unrun.ID, graphstore.KindComment, unrun.ID)
 
 	response := apitest.RequestForRun(t, rig.handler, http.MethodDelete, "/api/v1/messages/"+deleted.ID, nil, "alice", rig.run)
 	t.Logf("alice's delete of message %s under run %s: status=%d body=%s", deleted.ID, rig.run, response.Code, response.Body.String())
 	if response.Code != http.StatusOK || apitest.DecodeBody[model.Message](t, response).DeletedAt == nil {
 		t.Fatalf("delete message %s under run %s's header: status=%d body=%s, want 200 with the delete mark", deleted.ID, rig.run, response.Code, response.Body.String())
 	}
-	rig.requireOneChangeByRun(t, "the delete of message "+deleted.ID, graphstore.KindMessage, deleted.ID, "message.deleted")
+	rig.requireOneChangeByRun(t, "the delete of message "+deleted.ID, graphstore.KindComment, deleted.ID, "comment.deleted")
 }
