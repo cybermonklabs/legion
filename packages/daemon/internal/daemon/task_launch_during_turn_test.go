@@ -727,8 +727,8 @@ func TestATypedTaskStillWaitsForTheEndOfTheTurn(t *testing.T) {
 }
 
 // TestTheFirstTaskOfAnArchitectStartsAtTheEndOfItsTurn: an issue's architect gets its acceptance while it still works on a
-// message. No launch names the architect yet, and nothing else happens on the issue, so the end of the turn alone has to
-// start the task.
+// message. That turn does no task and nothing else happens on the issue, so the end of the turn alone has to start the
+// task.
 func TestTheFirstTaskOfAnArchitectStartsAtTheEndOfItsTurn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
