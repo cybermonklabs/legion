@@ -32,9 +32,9 @@ func TestK3TradesByDispatchState(t *testing.T) {
 				kind = projectaccess.MemberRestricted
 			}
 			switch r.URL.Path {
-			case "/api/v2/access/person":
+			case "/api/internal/access/person":
 				_ = json.NewEncoder(w).Encode(map[string]string{"person": person, "member_kind": kind})
-			case "/api/v2/projects/ACC/membership":
+			case "/api/internal/projects/ACC/membership":
 				_ = json.NewEncoder(w).Encode(map[string]any{"project": "ACC", "visibility": "private", "person": person, "member_kind": kind, "visible": true})
 			case "/api/v2/projects/OPEN/membership":
 				_ = json.NewEncoder(w).Encode(map[string]any{"project": "OPEN", "visibility": "public", "person": person, "member_kind": kind, "visible": true})
