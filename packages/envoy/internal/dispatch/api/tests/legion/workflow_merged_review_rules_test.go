@@ -27,6 +27,7 @@ import (
 )
 
 func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
+	t.Parallel()
 	t.Run("reviewer", func(t *testing.T) { testMergedReviewSettlesFromRollup(t, "") })
 	t.Run("recorded implementation attester with its own pull", func(t *testing.T) { testMergedReviewSettlesFromRollup(t, "review") })
 	t.Run("attester with recorded implementation role", func(t *testing.T) { testMergedReviewSettlesFromRollup(t, "implementation") })
