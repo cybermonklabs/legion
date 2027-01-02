@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch edit-comment` now says in its request that the new text replaces whatever the comment holds.
+  It always did replace it. A later Dispatch refuses an edit that does not say which text it replaces.
+time: 2027-01-02T13:50:00Z
+custom:
+  Issue: INFRA-10465

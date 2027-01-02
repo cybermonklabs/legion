@@ -25503,6 +25503,7 @@ test("edits a comment through its reference and claims nothing of the body it re
       pathname: `/api/v2/comments/${correctedComment}`,
       body: {
         body: "corrected text",
+        words_revision: null,
         actor: {
           kind: "session",
           id: "session-42",

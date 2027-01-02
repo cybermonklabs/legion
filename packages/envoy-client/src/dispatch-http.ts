@@ -3494,7 +3494,7 @@ export class DispatchClient {
       "PATCH",
       ["api", "v2", "comments", id],
       WRITE_ROWS.editComment,
-      input,
+      { ...input, words_revision: null },
       missingCommentRefusals(id)
     );
   }
