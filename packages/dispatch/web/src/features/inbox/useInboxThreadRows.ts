@@ -2,6 +2,7 @@ import type { MyAgreementRow, MyRepliesResponse, MyReplyRow } from "@legion/cont
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { errorWorthRetry } from "../../api/client";
+import { rowLabelsOf } from "../../api/inbox-one-read";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -9,7 +10,6 @@ import {
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { rowLabelsOf } from "../../api/inbox-one-read";
 import { useFailedRead } from "../../api/query-client";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";

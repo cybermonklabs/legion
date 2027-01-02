@@ -363,6 +363,8 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   let held = Promise.withResolvers<MyRepliesResponse>();
   let handled = held.promise.catch(() => undefined);
   let requested = Promise.withResolvers<void>();
+  const others =
+    state === "dismissed" ? [spyOn(api, "listMyReplies").mockResolvedValue(threadsReadOf([]))] : [];
   const read =
     state === "dismissed"
       ? spyOn(api, "listMyThreadsV2").mockImplementation(async () => {
@@ -381,7 +383,10 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
         await held.promise;
       });
     },
-    restore: () => read.mockRestore(),
+    restore: () => {
+      read.mockRestore();
+      for (const other of others) other.mockRestore();
+    },
     refuse: async (error) => {
       await act(async () => {
         held.reject(error);

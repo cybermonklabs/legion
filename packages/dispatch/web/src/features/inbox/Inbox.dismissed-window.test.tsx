@@ -16,6 +16,7 @@ import { dismissedThreadsQuery } from "../../api/queries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
+import { threadsV2Of } from "./done-fixture";
 import { Inbox } from "./Inbox";
 import {
   installInboxApiMocks,
@@ -34,7 +35,6 @@ import {
   shortRow,
   widenToReadingPane,
 } from "./inbox-page-fixture";
-import { threadsV2Of } from "./done-fixture";
 import {
   DISMISSED_BOX_PX,
   DISMISSED_GAP_PX,

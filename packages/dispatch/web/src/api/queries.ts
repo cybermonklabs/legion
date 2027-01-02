@@ -13,7 +13,7 @@ import type {
   MyReplyRow,
   ReferenceTarget,
 } from "@legion/contracts";
-import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import { INBOX_DISMISSED_PAGE, INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import type {
   ArtifactV2,
   MyThreadsV2,
@@ -535,12 +535,14 @@ export const inboxThreadsQuery = () =>
     meta: { inboxListHalf: true },
   });
 
-const doneLabelKey = (labels: readonly string[]) => (labels.length === 0 ? [] : [{ label: labels }]);
+const doneLabelKey = (labels: readonly string[]) =>
+  labels.length === 0 ? [] : [{ label: labels }];
 
 export function dismissedPageOf(page: MyThreadsV2): MyRepliesResponse {
   const rows: MyReplyRow[] = page.items ?? [];
   const last = rows.at(-1);
-  const full = last !== undefined && rows.length === page.limit && typeof last.dismissed_at === "string";
+  const full =
+    last !== undefined && rows.length === page.limit && typeof last.dismissed_at === "string";
   return {
     as_of: page.as_of,
     limit: page.limit,
@@ -551,7 +553,6 @@ export function dismissedPageOf(page: MyThreadsV2): MyRepliesResponse {
   };
 }
 
-const DISMISSED_PAGE = 200;
 export const dismissedThreadsQuery = (labels: readonly string[] = []) =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed", ...doneLabelKey(labels)],
@@ -560,7 +561,7 @@ export const dismissedThreadsQuery = (labels: readonly string[] = []) =>
         await api.listMyThreadsV2(
           {
             kind: [...INBOX_THREAD_KINDS],
-            limit: DISMISSED_PAGE,
+            limit: INBOX_DISMISSED_PAGE,
             state: "dismissed",
             ...(labels.length === 0 ? {} : { label: [...labels] }),
             ...(pageParam === undefined ? {} : { before: pageParam }),
