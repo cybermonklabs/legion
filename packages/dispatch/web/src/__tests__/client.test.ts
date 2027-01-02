@@ -2194,7 +2194,7 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
 });
 
 test("API client encodes list filters and artifact version query parameters", async () => {
-  const stub = stubFetch();
+  const stub = stubFetch(() => Response.json({ items: [], total: 0 }));
   const api = createApiClient(stub.fetch);
 
   await api.listIssues({
@@ -2216,7 +2216,7 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/events?after=3&limit=20",
     "/api/v1/issues/CORE-1/events?before=40&order=desc",
     "/api/v1/issues/CORE-1/events?ids=42%2C10",
-    "/api/v1/issues/CORE-1/comments?artifact=spec",
+    "/api/v2/issues/CORE-1/comments?artifact=spec&limit=5000&offset=0",
   ]);
 });
 
@@ -2300,7 +2300,9 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   const stub = stubFetch((request) =>
     request.path.startsWith("/api/v1/artifacts/artifact-1/asks?")
       ? Response.json([])
-      : Response.json(request.path.endsWith("?include=blocks") ? { blocks: [] } : {})
+      : Response.json(
+          request.path.endsWith("?include=blocks") ? { blocks: [] } : { items: [], total: 0 }
+        )
   );
   const api = createApiClient(stub.fetch);
 
@@ -2337,7 +2339,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
-    ["GET", "/api/v1/artifacts/artifact-1/comments"],
+    ["GET", "/api/v2/artifacts/artifact-1/comments?limit=5000&offset=0"],
     ["POST", "/api/v1/artifacts/artifact-1/comments"],
     ["GET", "/api/v2/artifacts/artifact-1?include=blocks"],
     ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],
@@ -3051,11 +3053,11 @@ test("listAgentStates against a Dispatch with no states route answers the same r
 test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
   const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
   const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
         {
           code: "NOT_FOUND",
-          error: "no route for GET /api/v1/reference-reads",
+          error: "no route for GET /api/v2/reference-reads",
           hint: "GET /api/v1 lists every route",
         },
         { status: 404 }
@@ -3096,7 +3098,7 @@ test("the read of several records against a Dispatch with no such route reads ea
     offset: 0,
     total: 2,
   });
-  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
+  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v2/reference-reads"));
   expect(several.length).toBeGreaterThan(0);
   expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
 
@@ -3112,9 +3114,9 @@ test("the reads of each record alone run a few at a time, and answer in the orde
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NOT_FOUND", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }
@@ -3141,9 +3143,9 @@ test("the reads of each record alone stay a few at a time across reads of severa
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NOT_FOUND", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }

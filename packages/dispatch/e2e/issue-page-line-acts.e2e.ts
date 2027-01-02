@@ -628,7 +628,7 @@ test("on a touch screen each Retry of the failed reads that stand under each oth
 }) => {
   const { key } = await seedTalk();
   await touchPage(browser, async (page) => {
-    const failed = ["asks", "comments"].map((read) => `/api/v1/issues/${key}/${read}`);
+    const failed = [`/api/v1/issues/${key}/asks`, `/api/v2/issues/${key}/comments`];
     await page.route(
       (url) => failed.includes(url.pathname),
       (route) => route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 })

@@ -18,6 +18,7 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 import { ApiError, api, isArtifactDeleted, isRefusal } from "../../api/client";
+import { commentRead } from "../../api/comment-pages";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { ASK_LOOKUP_KEY } from "../../api/item-refusals";
 import {
@@ -146,7 +147,7 @@ export const commentQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: ["comment", id],
     queryFn: () => api.getComment(id ?? ""),
-    ...singleRead("/api/v1/comments/{id}", { id }),
+    ...singleRead("/api/v2/comments/{id}", { id }, undefined, { answer: commentRead }),
   });
 
 const askReferenceQuery = (id: string | undefined) =>

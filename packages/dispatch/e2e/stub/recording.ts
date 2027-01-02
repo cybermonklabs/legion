@@ -320,7 +320,7 @@ export function retargeted(text: string, origin: string): Har {
   return har;
 }
 
-export const READS_ROUTE = "/api/v1/reference-reads";
+export const READS_ROUTE = "/api/v2/reference-reads";
 
 export interface ReplayedAnswer {
   readonly body: string;

@@ -5,7 +5,11 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
+import {
+  commentAnswer,
+  commentThreadsAnswer,
+  movedThreadPage,
+} from "../../../__tests__/comment-fixture";
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
@@ -51,14 +55,16 @@ function answerLookups(): Lookups {
       sent.asks += 1;
       return Response.json(ask404Body, { status: 404 });
     }),
-    http.get("/api/v1/comments/:id", ({ params }) => {
+    http.get("/api/v2/comments/:id", ({ params }) => {
       sent.comments += 1;
       return params.id === AGENTS && agentsThread !== undefined
-        ? Response.json({ comment: agentsThread.comment, replies: agentsThread.replies })
+        ? Response.json(commentAnswer(agentsThread))
         : Response.json(comment404Body, { status: 404 });
     }),
-    http.get("/api/v1/issues/:key/comments", ({ request }) =>
-      new URL(request.url).searchParams.get("person") === "none" ? Response.json(agents) : undefined
+    http.get("/api/v2/issues/:key/comment-threads", ({ request }) =>
+      new URL(request.url).searchParams.get("person") === "none"
+        ? Response.json(commentThreadsAnswer(agents))
+        : undefined
     )
   );
   return sent;
@@ -254,8 +260,8 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       },
     };
     answerRequests(
-      http.get("/api/v1/comments/:id", () =>
-        Response.json({ comment: thread.comment, replies: [quoting, ...later] })
+      http.get("/api/v2/comments/:id", () =>
+        Response.json({ ...thread.comment, replies: [quoting, ...later] })
       )
     );
     const drawn = drawThreads(threadsAt(AGENTS));

@@ -132,12 +132,12 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
       return query === "state=open";
     case "/api/v1/me/replies":
       return query === `issue=${seed.key}&state=unread`;
-    case `${issue}/comments`:
-      return query === `artifact=${seed.decisionsDocumentId}`;
+    case `/api/v2/issues/${seed.key}/comments`:
+      return query === `artifact=${seed.decisionsDocumentId}&limit=5000&offset=0`;
     case "/api/v1/reference-targets":
       return true;
   }
-  const own = /^\/api\/v1\/comments\/([^/]+)$/.exec(sent.pathname);
+  const own = /^\/api\/v2\/comments\/([^/]+)$/.exec(sent.pathname);
   return own !== null && threads.includes(own[1] ?? "");
 }
 

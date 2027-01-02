@@ -11,7 +11,7 @@ import type {
   IssueDetails,
   ReferenceTarget,
 } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
@@ -33,7 +33,7 @@ import type { TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { nodesInOrder } from "./tree-keys";
-import { useIssueTree } from "./useIssueTree";
+import { issueCommentsQuery, useIssueTree } from "./useIssueTree";
 
 function useKnownReferenceName(reference: string): string | undefined {
   return useKnownReferences().names.get(reference);
@@ -213,6 +213,53 @@ function stubTreeReads(
 function taskWords(root: TreeNode): string | undefined {
   return nodesInOrder(root).find((node) => node.id === `${PLAN}#b-t1`)?.text;
 }
+
+test("leaving an issue stops the rest of its comments, so the next issue's are read at once", async () => {
+  const asked: string[] = [];
+  let stopped = 0;
+  const requests = spyOn(globalThis, "fetch").mockImplementation(((input: string, init) => {
+    const url = new URL(input, "http://dispatch.test");
+    const offset = Number(url.searchParams.get("offset"));
+    asked.push(`${url.pathname.split("/")[4]} ${offset}`);
+    if (offset === 0) {
+      const [length, total] = url.pathname.includes(KEY) ? [5000, 50_000] : [199, 199];
+      const items = Array.from({ length }, (_, index) => ({ id: `comment-${index}` }));
+      return Promise.resolve(Response.json({ items, total }));
+    }
+    return new Promise((_, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        stopped += 1;
+        reject(init.signal?.reason);
+      });
+    });
+  }) as typeof fetch);
+  const queryClient = new QueryClient();
+  const reader = (key: string) => {
+    const observer = new QueryObserver(queryClient, issueCommentsQuery(key));
+    return { leave: observer.subscribe(() => {}), observer };
+  };
+
+  try {
+    const first = reader(KEY);
+    const second = reader(KEY);
+    const pagesOut = [0, 4999, 9998, 14_997, 19_996].map((offset) => `${KEY} ${offset}`);
+    await waitFor(() => expect(asked).toEqual(pagesOut));
+    first.leave();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(second.observer.getCurrentResult().fetchStatus).toBe("fetching");
+    expect(stopped).toBe(0);
+    second.leave();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(stopped).toBe(4);
+    const next = reader("CORE-2");
+    await waitFor(() => expect(next.observer.getCurrentResult().data).toHaveLength(199));
+    expect(asked).toEqual([...pagesOut, "CORE-2 0"]);
+    next.leave();
+  } finally {
+    queryClient.clear();
+    requests.mockRestore();
+  }
+});
 
 test("the names already in hand stand while a tree that grew reads the new set", async () => {
   const held: (() => void)[] = [];

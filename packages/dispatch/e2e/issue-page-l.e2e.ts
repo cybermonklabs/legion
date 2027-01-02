@@ -1816,7 +1816,7 @@ async function commentOnStatement(
   const read = page.waitForResponse(
     async (response) =>
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === `/api/v1/issues/${seeded.key}/comments` &&
+      new URL(response.url()).pathname === `/api/v2/issues/${seeded.key}/comments` &&
       (await response.text().catch(() => "")).includes(one.words)
   );
   await page.keyboard.type(one.words);

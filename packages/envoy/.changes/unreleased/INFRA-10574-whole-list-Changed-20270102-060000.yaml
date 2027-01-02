@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's pages read all comments of an issue or of a document from `/api/v2`, up to 5,000 at a time. A page shows the same comments in the same order as before.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10574
