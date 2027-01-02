@@ -161,7 +161,6 @@
 ["TestTheTestModelHeaderIsRefusedWithoutTheTestHooks"]	300
 ["TestTheVisualShotReadsWriteOnlyTheirCaches"]	300
 ["TestTheWriteNamesThePerson"]	300
-["TestTimedCommentListGetsAFreshIDWhenNotModified"]	300
 ["TestTwoBuildsNeverShareAListValidator"]	300
 ["TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass"]	300
 ["TestUnaddressedReadsNoRowAndAMalformedUUID"]	300
