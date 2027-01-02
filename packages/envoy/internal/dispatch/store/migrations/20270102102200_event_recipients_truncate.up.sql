@@ -1,4 +1,4 @@
--- 20270102071200_event_recipients_truncate.up.sql
+-- 20270102102200_event_recipients_truncate.up.sql
 -- A truncate of events empties the two tables that hold what its writes recorded of their recipients.
 -- No program reads or writes event_recipients_catch_up, so the truncate leaves that table alone.
 -- Only the function's body changes: the trigger on events stays as it is, and no table is locked.

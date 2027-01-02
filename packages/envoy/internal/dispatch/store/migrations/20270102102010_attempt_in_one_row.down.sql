@@ -1,11 +1,11 @@
--- 20270102071010_attempt_in_one_row.down.sql
+-- 20270102102010_attempt_in_one_row.down.sql
 --
 -- Rolling back past this release is an image rollback alone: the triggers keep the tables that the build before reads.
 -- Run this only to take the schema back. delivery_intents and kept_delivery_expiries hold everything that the attempts lose here,
 -- except which session a kept copy was forwarded to. The columns stay, empty, because the release pass attempt-sends-copy
 -- of the next upgrade gives an attempt its place only where it has no key: one that kept its key would keep what was
 -- true before the build before went on. The receipt of that pass goes as well, or the next upgrade would copy nothing and send none
--- of the posts that wait. Then run 20270102071000_attempt_in_one_row_functions.down.sql.
+-- of the posts that wait. Then run 20270102102000_attempt_in_one_row_functions.down.sql.
 set local lock_timeout = '500ms';
 lock table public.comment_deliveries, public.delivery_intents, public.kept_delivery_expiries in access exclusive mode nowait;
 create or replace function public.name_recipient_of_older_reply() returns trigger language plpgsql

@@ -1,8 +1,8 @@
--- 20270102071000_attempt_in_one_row_functions.up.sql
+-- 20270102102000_attempt_in_one_row_functions.up.sql
 --
 -- The functions that keep an attempt to deliver a post, a row of comment_deliveries, and its place in the queue the same
 -- while two builds write: the build before writes the place to delivery_intents and the end of a kept copy to
--- kept_delivery_expiries, and this release writes both to the attempt alone. 20270102071010 installs them. They stand in a file of their own, because a function locks no table.
+-- kept_delivery_expiries, and this release writes both to the attempt alone. 20270102102010 installs them. They stand in a file of their own, because a function locks no table.
 --
 -- From the queue to the attempt (delivery_intents_to_attempt). A row reaches its attempt only where the attempt has no key yet, or
 -- has the key and the time that this row had before the write. So of two rows that wait for one attempt the first one wins,

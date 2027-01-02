@@ -88,4 +88,4 @@
 20270102002800_comment_act_tables.up.sql
 20270102040756_search_write_tables_closed.up.sql
 20270102101000_attempt_send_columns.up.sql
-20270102071010_attempt_in_one_row.up.sql
+20270102102010_attempt_in_one_row.up.sql

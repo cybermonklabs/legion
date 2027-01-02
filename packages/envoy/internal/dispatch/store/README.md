@@ -1880,7 +1880,7 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 ## The sending on the attempt's row
 
 The `send_*` columns of `comment_deliveries` hold what an attempt's row in `delivery_intents` holds, and `send_ended_envelopes` holds what `kept_delivery_expiries` says of its copies.
-The release that added them keeps both tables for the build before it, and triggers pass each write of one side on to the other in the same transaction (`20270102071000_attempt_in_one_row_functions`).
+The release that added them keeps both tables for the build before it, and triggers pass each write of one side on to the other in the same transaction (`20270102102000_attempt_in_one_row_functions`).
 Both tables have left the key fill (`Leaving` in `RowSecurityClasses`), so the release that drops them also deletes their two rows of `key_fills`.
 The attempt and its rows in both tables keep the keys that the post had when they were written, also after the post's document has moved to another project.
 

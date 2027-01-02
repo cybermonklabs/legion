@@ -1,10 +1,10 @@
--- 20270102071010_attempt_in_one_row.up.sql
+-- 20270102102010_attempt_in_one_row.up.sql
 --
 -- Keeps an attempt to deliver a post and its row in the queue the same while the build before serves beside this release, and after
 -- a rollback to it: the columns send_* of comment_deliveries hold what delivery_intents holds of the same attempt, and
 -- send_ended_envelopes the ends of kept copies that kept_delivery_expiries holds. 20270102101000_attempt_send_columns added them,
 -- and its four indexes comment_deliveries_send_* and comment_deliveries_queued_no_session stand before a server of this release
--- serves. The functions stand in 20270102071000, which says what each one passes on.
+-- serves. The functions stand in 20270102102000, which says what each one passes on.
 --
 -- One statement locks the three tables, in the mode that "drop trigger" needs. It waits for nobody: where a table is in
 -- use it fails, and the runner tries the file again.
