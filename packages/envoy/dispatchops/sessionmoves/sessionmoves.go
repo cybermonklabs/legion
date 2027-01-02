@@ -36,6 +36,11 @@ const (
 	Consumed = "consumed"
 )
 
+var (
+	valueInvalid  = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
+	undeclaredKey = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
+)
+
 // Reserve is the box's call.
 var Reserve = routing.Declare(Operations, routing.Operation[ReserveInput, ReserveAnswer]{
 	Huma: huma.Operation{
@@ -60,7 +65,7 @@ var Reserve = routing.Declare(Operations, routing.Operation[ReserveInput, Reserv
 		Internal:   routing.InternalAddress{Programs: []routing.Program{routing.TheoremSession}},
 		NoCommand:  "program-only:session-move",
 		Refusals: []apicode.Refusal{
-			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+			valueInvalid, undeclaredKey,
 			{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor},
 			{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable},
 			{Condition: apicode.SessionMoveRegistrationNonPerson, Code: apicode.SessionMoveNonPerson},
@@ -97,7 +102,7 @@ var Record = routing.Declare(Operations, routing.Operation[RecordInput, RecordAn
 		Internal:   routing.InternalAddress{Programs: []routing.Program{routing.SessionWatch}},
 		NoCommand:  "program-only:session-watch",
 		Refusals: []apicode.Refusal{
-			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+			valueInvalid, undeclaredKey,
 			{Condition: apicode.CallerConsumesNoSessionMoves, Code: apicode.SessionMoveConsumerRequired},
 			{Condition: apicode.SessionMoveUnheld, Code: apicode.SessionMoveNotFound},
 			{Condition: apicode.SessionMoveSandboxHeld, Code: apicode.AlreadyActioned},
@@ -128,7 +133,7 @@ type NewReservation struct {
 }
 
 type ReserveAnswer struct {
-	CacheControl string `header:"Cache-Control" doc:"no-store"`
+	CacheControl string `header:"Cache-Control"`
 	Body         Reservation
 }
 
@@ -153,7 +158,7 @@ type MoveRecord struct {
 }
 
 type RecordAnswer struct {
-	CacheControl string `header:"Cache-Control" doc:"no-store"`
+	CacheControl string `header:"Cache-Control"`
 	Body         Move
 }
 

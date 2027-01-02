@@ -12,26 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-// moveCall is one call of a session's move in the form of one address: the method, the path and the body
-// that carry fields, whose session_id names the session.
 type moveCall func(fields map[string]string) (method, path string, body map[string]string)
 
-// by sends the call to handler with a bearer token.
 func (call moveCall) by(t *testing.T, handler http.Handler, token string, fields map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	method, path, body := call(fields)
 	return apitest.AgentRequest(t, handler, method, path, body, token)
 }
 
-// moveCalls are the calls of a session's move in one form, the codes of a body without its proof and of one
-// that names no Sandbox, and what a reservation's body that is no such JSON is refused with.
 type moveCalls struct {
 	reserve, consume, assign moveCall
 	noProof, noSandbox       string
 	unfit, unfitWords        string
-	// onRequests are the rows whose handlers a test gives the store of the requests' role itself. An
-	// operation has it by its policy.
-	onRequests []string
+	onRequests               []string
 }
 
 func posted(path string) moveCall {
@@ -69,7 +62,6 @@ var (
 	}
 )
 
-// atEachMoveAddress runs test over the calls of /api/v2, and over those of /api/internal that take their place.
 func atEachMoveAddress(t *testing.T, test func(t *testing.T, calls moveCalls)) {
 	t.Helper()
 	for name, calls := range map[string]moveCalls{"api v2": postedMoves, "api internal": internalMoves} {

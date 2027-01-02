@@ -102,8 +102,7 @@ func coded(err error) error {
 // readFault is the refusal of a request that Huma could not read into an operation's input: of its first
 // fault alone, as the server's decoder refuses. A fault that carries a refusal of its own, such as one
 // that a Resolve gives, is refused as it is. Huma names a fault by its text, so a length, a list or an
-// object over its bound is told from any other by the start of that text. That text can quote the body, so
-// a fault of a body that is sensitive (BodyForm.Sensitive) is refused in words that say nothing of it.
+// object over its bound is told from any other by the start of that text.
 func readFault(err error, errs []error, sensitive bool) error {
 	if len(errs) > 0 {
 		err = errs[0]

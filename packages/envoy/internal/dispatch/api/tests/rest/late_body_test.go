@@ -686,7 +686,6 @@ func TestAServiceAccountsWriteWhoseBodyEndsAfterItsTokenIsRefused(t *testing.T) 
 	}
 }
 
-// serviceAccountWrite is the address of a move's assignment and the first member of its body there.
 type serviceAccountWrite struct{ method, path, names string }
 
 func testAServiceAccountsWriteWhoseBodyEndsAfterItsToken(t *testing.T, at serviceAccountWrite) {

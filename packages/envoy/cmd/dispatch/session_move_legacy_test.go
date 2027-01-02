@@ -34,8 +34,6 @@ const (
 	testDifferentLegacyUID = "019a0000-1234-7000-8000-000000000002"
 )
 
-// legacyMoveAddress is an address that takes an assignment: the request that carries fields there, and the
-// code of input that no legacy move has.
 type legacyMoveAddress struct {
 	request func(fields map[string]string) (method, path string, body map[string]string)
 	invalid string

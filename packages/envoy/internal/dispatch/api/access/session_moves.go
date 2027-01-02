@@ -102,7 +102,6 @@ func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
-// reservesSessionMoves refuses a reservation while no session watch could consume it.
 func (s *Server) reservesSessionMoves() error {
 	if len(s.Deps.SessionMoveConsumers) == 0 {
 		return apicode.Refuse(apicode.NotAuthor, "session move reservations are disabled until a consumer is configured")
@@ -115,7 +114,6 @@ func sandboxUID(value string) (uuid.UUID, bool) {
 	return sandbox, err == nil && sandbox != uuid.Nil && sandbox.String() == value
 }
 
-// reserveSessionMove reserves the move of caller's own session onto sandbox.
 func (s *Server) reserveSessionMove(ctx context.Context, caller model.Actor, sandbox uuid.UUID, proof string) (sessionMoveAnswer, error) {
 	if s.Deps.Envoy == nil {
 		return sessionMoveAnswer{}, apicode.Refuse(apicode.EnvoyUnavailable, "Dispatch cannot verify that the session is live")
@@ -281,7 +279,6 @@ var (
 	errSessionMoveRegistry             = errors.New("Dispatch cannot confirm the session's Envoy registration owner")
 )
 
-// sessionMoveRefusal is the refusal of a move that err says, and err itself where it says none.
 func sessionMoveRefusal(err error) error {
 	for _, refusal := range []struct {
 		code  apicode.Code
@@ -410,8 +407,6 @@ func canonicalFullLogin(person string) bool {
 		person == model.CanonicalLogin(person)
 }
 
-// sessionMoveAssignment is a move that no box reserved, as the session watch writes it. source is the
-// stopped Sandbox that a legacy move comes from, and nil for every other move.
 type sessionMoveAssignment struct {
 	session, person string
 	sandbox         uuid.UUID
