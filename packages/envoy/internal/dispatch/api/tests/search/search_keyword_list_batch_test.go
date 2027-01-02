@@ -67,13 +67,14 @@ func readBatched(t *testing.T, database *store.Store, recorder *storetest.Statem
 // every readable row scored one by one. The list ends among rows of one score, before and behind the
 // 350th. The best rows of one search stand in another readable project, so its batch must come from the
 // counts of its words: one from the projects' sizes needs a second look at the index. A small project
-// reads the index of each kind, each with the batch that holds the rows of one kind.
+// reads the index of each kind, each with the batch that holds the rows of one kind. Where more than
+// 100 titles hold every word of a search, it also looks at the two indexes of titles.
 //
 // Then a project that the reader may not read gains more and better rows than the batch holds. The
 // reader's search sends the same statements, looks at the index again, and answers the same.
 func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 	t.Parallel()
-	const homeRows, awayRows, hiddenRows, titleIndexes = contracts.SearchTotalCap + 10, 2000, 3000, 2
+	const homeRows, awayRows, hiddenRows = contracts.SearchTotalCap + 10, 2000, 3000
 	recorder := &storetest.StatementRecorder{}
 	options := serverOnLists(oneList)
 	options.Tracer = recorder
@@ -86,6 +87,7 @@ func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 		countedRows([]countedWord{{"garnet", homeRows, 0}, {"ruby", 100, 0}, {"quartz", homeRows, countedShortTie}, {"cobalt", homeRows, 100}}, "HOME", homeRows, draw),
 		countedRows([]countedWord{{"ruby", 1200, 1200}, {"garnet", 600, 0}}, "AWAY", awayRows, draw)...))
 	searches := []string{"garnet", "quartz", "cobalt", "ruby garnet", "ruby cobalt quartz", "borealis garnet"}
+	titleIndexes := map[string]int{"garnet": 2, "quartz": 2, "cobalt": 2, "ruby garnet": 2}
 	home := core.SearchParametersFieldsForTest{Viewer: readerOf("HOME", "AWAY"), Project: "HOME", WideRows: 1}
 	both, small := home, home
 	both.Project, both.Projects, small.WideRows = "", []string{"HOME", "AWAY"}, 0
@@ -126,7 +128,7 @@ func TestACountedBatchChangesNoRowOfTheKeywordList(t *testing.T) {
 	before := compare("without hidden rows")
 	for _, reader := range readers {
 		for _, text := range searches {
-			if answer, once := before[reader.name+": "+text], reader.indexes+titleIndexes; answer.passes != once*len(answer.scans) {
+			if answer, once := before[reader.name+": "+text], reader.indexes+titleIndexes[text]; answer.passes != once*len(answer.scans) {
 				t.Errorf("%s: %s looked at the indexes %d times in the scans %q with the batches %q, want %d times for each scan, once at each index", reader.name, text, answer.passes, answer.scans, answer.batches, once)
 			}
 		}
