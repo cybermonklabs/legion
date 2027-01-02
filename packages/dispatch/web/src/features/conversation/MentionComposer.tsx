@@ -1403,7 +1403,7 @@ function ComposerKindSwitch({
   readonly editing: boolean;
   readonly kind: ComposerKind;
   readonly kindRefusal: KindRefusal | undefined;
-  readonly onKindChange: MentionComposerProps["onKindChange"];
+  readonly onKindChange: ((kind: ComposerKind) => string | undefined) | undefined;
   readonly owner: ComposerOwner;
   readonly setKindRefusal: (refusal: KindRefusal | undefined) => void;
 }): ReactNode {
