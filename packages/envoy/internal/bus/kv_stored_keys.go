@@ -278,9 +278,9 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 // AllStoredKeys lists every key of the bucket, as StoredKeys does. It takes no page that counts fewer subjects than the
 // stream holds by the same answer (ErrOtherAnswer), and asks once more for such a page.
 func (kv KeyValue) AllStoredKeys(ctx context.Context) ([]string, error) {
-	ctx, cancel := kv.boundedRead(ctx)
-	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), 0, func(offset int) (subjectsPage, error) {
+		ctx, cancel := kv.boundedRead(ctx)
+		defer cancel()
 		return kv.subjectsPageAt(ctx, ">", offset, func(page subjectsPage) error {
 			return RefusePartOf(uint64(page.Total), page.State.NumSubjects)
 		})

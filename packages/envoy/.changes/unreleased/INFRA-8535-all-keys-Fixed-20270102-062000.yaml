@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The list of all keys of a large bucket, which NATS gives in several pages, has its time limit for each page,
+  and no longer for all pages together. On a slow server the list of a large bucket ended before its last page.
+time: 2027-01-02T06:20:00Z
+custom:
+  Issue: INFRA-8535
