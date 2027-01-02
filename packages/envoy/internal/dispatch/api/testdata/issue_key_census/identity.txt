@@ -40,6 +40,9 @@ access.sessionMoveConsumeInput session_id none
 access.sessionMoveReserveInput registration_proof none
 access.sessionMoveReserveInput sandbox_uid none
 access.updateAgentTokenScopesInput scopes[] none
+credentialrequests.CredentialRequestDecision code none
+credentialrequests.CredentialRequestDecision scopes[] none
+credentialrequests.CredentialRequestDecision state none
 path agent-tokens/{id} none
 path credential-grants/{id} none
 path credential-requests/{id} none

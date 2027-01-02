@@ -20,6 +20,7 @@ export const CREDENTIAL_ROUTES = [
   ["PATCH", "/api/v1/me/agent-tokens/{id}"],
   ["DELETE", "/api/v2/credential-grants/{id}"],
   ["PUT", "/api/v2/credential-requests/{id}/state"],
+  ["PATCH", "/api/v2/me/credential-requests/{id}"],
   ["POST", "/api/v2/machine-login-lookups"],
   ["DELETE", "/api/v2/machine-logins/{id}"],
   ["POST", "/api/v2/me/agent-tokens"],
