@@ -138,9 +138,10 @@ func TestARestartedReaperRepeatsItsReport(t *testing.T) {
 	}
 }
 
-// An attempt whose right was never consumed, or was aborted, is a proof that no process of it can
-// exist. A started attempt is never such a proof, even after its child has gone.
-func TestNoForkIsProvedOnlyByAnUnusedRight(t *testing.T) {
+// Only an aborted right whose abort is kept proves that no process of it can exist. A claimed
+// right proves nothing yet, since a launch may still use it, and a started attempt is never such
+// a proof, even after its child has gone.
+func TestNoForkIsProvedOnlyByAKeptAbort(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s := listenTest(t, dir, 7)
@@ -164,7 +165,7 @@ func TestNoForkIsProvedOnlyByAnUnusedRight(t *testing.T) {
 		proof bool
 		why   string
 	}{
-		{claimed, true, "a claimed right that was never started cannot have forked"},
+		{claimed, false, "a claimed right can still be used by a launch, so it proves nothing yet"},
 		{aborted, true, "an irreversibly aborted right can never fork"},
 		{started, false, "a started attempt forked a process, whatever became of it"},
 	} {

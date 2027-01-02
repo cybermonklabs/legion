@@ -129,10 +129,12 @@ func writeGeneration(path string, record generationRecord) error {
 	return syncDir(dir)
 }
 
+// syncDir makes the directory's entries durable, so a file created or renamed in it survives a
+// crash by name as well as by content. The generation record and the attempts journal share it.
 func syncDir(path string) error {
 	d, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("reaper: generation record: %w", err)
+		return fmt.Errorf("reaper: sync %s: %w", path, err)
 	}
 	return errors.Join(d.Sync(), d.Close())
 }
