@@ -369,7 +369,9 @@ func (o *Outbox) relayDueIntents(
 	if adopt {
 		var lost bool
 		var err error
+		o.deps.probe("adopt-begin", 0)
 		adopted.took, lost, err = o.adoptOldBuildAttempts(ctx, hold)
+		o.deps.probe("adopt-end", int64(adopted.took))
 		if err != nil {
 			adopted.failed = true
 			if ctx.Err() == nil {
@@ -387,12 +389,17 @@ func (o *Outbox) relayDueIntents(
 	for {
 		intents, err := o.loadDuePassIntents(ctx, relayOnly, last)
 		if err != nil {
+			o.deps.probe("intent-rows", -1)
 			if ctx.Err() == nil {
 				slog.Error("dispatch outbox: read due delivery intents", "instance", o.instance, "error", err)
 			}
 			return false, true, false, adopted
 		}
+		o.deps.probe("intent-rows", int64(len(intents)))
 		settled, readFailed, lost := o.relayPassIntents(ctx, hold, intents, relayOnly)
+		if settled {
+			o.deps.probe("intent-settled", int64(len(intents)))
+		}
 		failed = failed || readFailed
 		if lost || settled || len(intents) < batchSize || ctx.Err() != nil {
 			return settled && !lost, failed, lost, adopted
@@ -618,6 +625,8 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool, last *m
 		where ` + intentPassPlaceOf("d") + ` > ` + intentPassCursorSQL
 		args = append(args, last.EventOwner, last.EventSeq, last.EventID, last.CreatedAt, last.ID)
 	}
+	ctx = o.deps.probeAcquire(ctx, "intent-connection")
+	o.deps.probe("intent-query", 0)
 	rows, err := o.deps.intentStore().Pool.Query(ctx, `
 		select `+intentSelectColumns+`, past_bound
 		from (
@@ -762,6 +771,7 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 	// statements run on the relay's own pool (store.OnRelayPool), the pool each relay the pass
 	// calls writes on, so neither the pass's reads nor its adoptions wait behind a request.
 	ctx = store.OnRelayPool(poolguard.ForConcurrentWorker(ctx))
+	o.deps.probe("intent-worker", 0)
 	var timer clock.Timer
 	var elapsed <-chan time.Time
 	stopTimer := func() {
@@ -800,7 +810,9 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 				// More may be due at once: what the pass is next due for is read when nothing is.
 				continue
 			}
+			o.deps.probe("intent-next-begin", 0)
 			next := o.nextIntentPass(ctx, failedPass)
+			o.deps.probe("intent-next-end", next.relay.Nanoseconds())
 			wait := adoptAt.Sub(o.clock.Now())
 			if next.relaying {
 				wait = min(wait, next.relay)
@@ -816,8 +828,10 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 		case <-hold.Lost():
 			return
 		case <-o.intentWake:
+			o.deps.probe("intent-woken", 0)
 			due = true
 		case <-elapsed:
+			o.deps.probe("intent-timer", 0)
 			timer, elapsed = nil, nil
 			due = true
 		}

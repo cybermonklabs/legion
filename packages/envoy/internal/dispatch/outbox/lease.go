@@ -588,15 +588,19 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	started := o.holdTime().Now()
 	o.hold.Store(hold)
+	o.deps.probe("hold", 0)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
 	o.endReplacedSessions(ctx, hold)
+	o.deps.probe("replaced-sessions", 0)
 	var end holdEnd
 	if o.deps.Publisher != nil {
 		end = o.readPriorSends(ctx)
+		o.deps.probe("prior-sends", 0)
 	}
 	if end == "" {
 		stopEndingSessions := o.endReplacedSessionsAgain(ctx, hold)
+		o.deps.probe("workers", 0)
 		// The intent pass and the renewal of the claims it holds run beside the loop below, under
 		// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
 		// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.
