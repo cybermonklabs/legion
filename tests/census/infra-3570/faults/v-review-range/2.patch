@@ -1,0 +1,10 @@
+Fault: the brief composer drops the preceding review report paragraph from the next review request, so its reviewer cannot recover the revision the earlier review read
+Expect: the next review request names no preceding review report, so its reviewer cannot recover the reviewed revision
+diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
+index d142343409b..6abe730c0f1 100644
+--- a/packages/daemon/internal/daemon/task_launch_brief.go
++++ b/packages/daemon/internal/daemon/task_launch_brief.go
+@@ -150,3 +150,2 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
+ 	}
+-	writePrecedingTaskReview(&text, snapshot, attempt, confirmed)
+ 	if options.TaskByCommand {
