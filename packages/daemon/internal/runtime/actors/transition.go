@@ -240,7 +240,7 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		}
 		return nil, back, refused
 	}
-	if owner.Activation == "" {
+	if false && owner.Activation == "" {
 		// The link came with no activation in the record, as after a refused resume of an actor that ran already:
 		// each role's hello is admitted only in the activation the record holds, so the resume goes again.
 		owner = r.resumeForActivation(ctx, owner)
