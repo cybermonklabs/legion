@@ -8,6 +8,7 @@ go_library(
         "enroll.go",
         "exchange_writers.go",
         "person_subject.go",
+        "pod_identity.go",
         "serving.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/enroll",

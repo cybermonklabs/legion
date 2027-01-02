@@ -92,6 +92,42 @@ func TestSkewedProofFails(t *testing.T) {
 	}
 }
 
+func TestAStaleOrReplayedProofIsItsOwnKindOfInvalid(t *testing.T) {
+	ctx := context.Background()
+	const url = "https://secrets.test/v1/requests"
+	v, compact, _ := fixture(t)
+	if _, err := v.Verify(ctx, compact, "POST", url, time.Now().Add(5*time.Minute)); !errors.Is(err, ErrStale) || errors.Is(err, ErrReplayed) ||
+		!errors.Is(err, ErrInvalid) || err.Error() != "proof invalid: iat outside 1m0s" {
+		t.Fatalf("a proof outside the skew = %v, want ErrStale, which is ErrInvalid and prints as before", err)
+	}
+	if _, err := v.Verify(ctx, compact, "POST", url, time.Now()); err != nil {
+		t.Fatalf("the same proof inside the skew = %v, want it accepted: the stale answer took no jti", err)
+	}
+	if _, err := v.Verify(ctx, compact, "POST", url, time.Now()); !errors.Is(err, ErrReplayed) || errors.Is(err, ErrStale) ||
+		!errors.Is(err, ErrInvalid) || err.Error() != "proof invalid: replayed jti" {
+		t.Fatalf("the proof sent again = %v, want ErrReplayed, which is ErrInvalid and prints as before", err)
+	}
+	other, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := Sign(other, "enr-1", "POST", url, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherKey := v.Verify(ctx, forged, "POST", url, time.Now())
+	fresh, err := Sign(other, "enr-1", "POST", url, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherURL := v.Verify(ctx, fresh, "POST", "https://secrets.test/v1/grants/x/values", time.Now())
+	for name, err := range map[string]error{"another key": otherKey, "another URL": otherURL} {
+		if !errors.Is(err, ErrInvalid) || errors.Is(err, ErrStale) || errors.Is(err, ErrReplayed) {
+			t.Errorf("a proof of %s = %v, want ErrInvalid that is neither ErrStale nor ErrReplayed", name, err)
+		}
+	}
+}
+
 func TestUnsignedTypHeaderFails(t *testing.T) {
 	key, err := NewKey()
 	if err != nil {

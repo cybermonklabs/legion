@@ -85,6 +85,11 @@ type Deps struct {
 	// route accepts a token of that audience. Nil is a broker with no such audience, whose
 	// registration route accepts the listed audiences alone.
 	PodRegistrationTokens identity.PodVerifier
+	// HarnessVerifiers is BROKER_HARNESS_ENROLLMENT_VERIFIERS, the ServiceAccount subjects whose
+	// service login POST /v1/harness-enrollments/{claim}/{nonce} admits: any other caller is 403
+	// HARNESS_VERIFIER_NOT_LISTED, whatever BROKER_SERVICE_LOGINS lists. Nil, the setting unset,
+	// lists nobody.
+	HarnessVerifiers HarnessVerifiers
 	// Policy is the live agent-secret policy, which POST /v1/secrets/{name}/reread rereads one
 	// name of (policy.Current.RefreshOne).
 	Policy *policy.Current

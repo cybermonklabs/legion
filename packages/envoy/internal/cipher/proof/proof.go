@@ -12,7 +12,21 @@ import (
 var (
 	ErrInvalid = errors.New("proof invalid")
 	ErrNotLive = errors.New("proof enrollment not live")
+	// ErrStale is a proof whose iat lies outside the verifier's skew, and ErrReplayed one whose
+	// jti the verifier has already taken. Each is ErrInvalid as well (errors.Is) and prints as
+	// it, so a route that answers every invalid proof alike is unchanged, while a route that tells
+	// a replay or an old proof apart from a forged one can.
+	ErrStale    error = invalidKind{"stale"}
+	ErrReplayed error = invalidKind{"replayed"}
 )
+
+// invalidKind is one named kind of ErrInvalid. Its value is comparable, so errors.Is finds
+// ErrStale and ErrReplayed by equality, and it unwraps to ErrInvalid.
+type invalidKind struct{ kind string }
+
+func (invalidKind) Error() string { return ErrInvalid.Error() }
+
+func (invalidKind) Unwrap() error { return ErrInvalid }
 
 const jtiRetentionMargin = time.Minute
 
@@ -64,7 +78,7 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	}
 	issued := time.Unix(c.IssuedAt, 0)
 	if issued.After(now.Add(v.Skew)) || issued.Before(now.Add(-v.Skew)) {
-		return Subject{}, fmt.Errorf("%w: iat outside %s", ErrInvalid, v.Skew)
+		return Subject{}, fmt.Errorf("%w: iat outside %s", ErrStale, v.Skew)
 	}
 	if c.Method != method || c.URL != url {
 		return Subject{}, fmt.Errorf("%w: htm/htu do not match the request", ErrInvalid)
@@ -100,7 +114,7 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 		return Subject{}, err
 	}
 	if !fresh {
-		return Subject{}, fmt.Errorf("%w: replayed jti", ErrInvalid)
+		return Subject{}, fmt.Errorf("%w: replayed jti", ErrReplayed)
 	}
 	return Subject{EnrollmentID: c.EnrollmentID, LauncherID: c.LauncherID, Thumbprint: presented, Enrollment: enrollment}, nil
 }
