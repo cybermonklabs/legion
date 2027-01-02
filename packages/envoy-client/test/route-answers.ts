@@ -248,6 +248,34 @@ export function answersOf(route: string, component?: string): DeclaredAnswer[] {
   return out;
 }
 
+export function milestonePatchBody(
+  { schema, held }: DeclaredAnswer,
+  extent: Extent,
+  key: string,
+  id: string,
+  fields: { readonly name?: string } | null
+): Record<string, unknown> {
+  const milestone = {
+    ...(instance({ $ref: "#/components/schemas/MilestoneRead" }, extent, 0, held) as object),
+    id,
+    ...(fields?.name === undefined ? {} : { name: fields.name }),
+  };
+  const change =
+    fields === null
+      ? milestone
+      : {
+          ...milestone,
+          created: extent === "least",
+          ...(extent === "most" ? { dropped_tasks: ["T1"] } : {}),
+        };
+  return {
+    ...(instance(schema, extent, 0, held) as object),
+    key,
+    milestones: fields === null ? [] : [milestone],
+    milestones_change: { [id]: change },
+  };
+}
+
 export function onRoute(template: string, path: string): boolean {
   const wanted = template.split("/");
   const got = path.split("/");

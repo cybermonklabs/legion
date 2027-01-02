@@ -22,10 +22,7 @@ func requireRepeated(t *testing.T, serve func(*http.Request) *httptest.ResponseR
 	if settled.Code != status || apitest.Replayed(settled) {
 		t.Errorf("the write at %s answered %d %s (replayed: %t), want %d", first, settled.Code, settled.Body.String(), apitest.Replayed(settled), status)
 	}
-	if repeat.Code != status || !apitest.Replayed(repeat) || repeat.Body.String() != settled.Body.String() {
-		t.Errorf("the repeat at %s answered %d %s (replayed: %t), want the first answer again: %s",
-			other, repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), settled.Body.String())
-	}
+	apitest.RequireAnswerAgain(t, "the repeat at "+other, settled, repeat)
 }
 
 func TestARepeatOfAProjectsWriteGetsItsFirstAnswerAtTheOtherAddress(t *testing.T) {
