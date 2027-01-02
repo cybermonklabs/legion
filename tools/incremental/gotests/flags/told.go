@@ -343,7 +343,7 @@ func makes(name, failed string) string {
 // AnyFile goes with the verb numbers where nobody knows of which file they are. No file has this name, as it ends with a slash.
 const AnyFile = "any file/"
 
-var verbs = map[byte]string{'S': "stat", 'R': "readlink", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link", 'A': "absent", 'G': "made", 'B': "found", 'W': "again", 'I': "lists", 'Q': "fits"}
+var verbs = map[byte]string{'S': "stat", 'R': "readlink", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link", 'A': "absent", 'G': "made", 'K': "found", 'Y': "again", 'I': "lists", 'Q': "fits"}
 
 // hook is a statement for one function of a package of Go's own, made of the names of its receiver, its parameters and its results.
 type hook struct {

@@ -21,9 +21,10 @@ import (
 // directory in which the process began, C for one that it went to, H for a program that it started in silence, M for a link that it made, with
 // where that leads, E for a variable, P for a program that it started, T for a file whose time it asked for, U for one of which it asked for all
 // numbers, W for a name that it gave to a file that was open, A for a name at whose first look it found nothing, G for one that it made where nothing
-// was, I for a directory in which it read the names, and Q for one of which it only asked which names there fit a pattern, with those that did. Behind
-// B, O, S, D, C, H, M, A, G, I and Q stands the number of the process, because a process and its children can share the file, and a name can mean
-// another file in each. A question mark is a place that nobody here could read. A line's end in a name stands as the byte 0xFF, which no text of UTF-8 has, and X
+// was, K for one at which it found what it had not made, Y for one that it made and took away and where it found something all the same, I for a
+// directory in which it read the names, and Q for one of which it only asked which names there fit a pattern, with those that did. Behind B, O, S, D,
+// C, H, M, A, G, K, Y, I and Q stands the number of the process, because a process and its children can share the file, and a name can mean another
+// file in each. A question mark is a place that nobody here could read. A line's end in a name stands as the byte 0xFF, which no text of UTF-8 has, and X
 // for a name that holds that byte itself. F says that there is no file for what this process ran.
 
 // The file has holes, and takes up only what is written.
@@ -321,12 +322,12 @@ func legionGot(first uintptr, name string, absent, made bool) {
 		}
 	case absent:
 	case !legionMade(name):
-		if legionClaim(legionKey('B', name, 0)) {
-			legionSay("B", name, legionPid)
+		if legionClaim(legionKey('K', name, 0)) {
+			legionSay("K", name, legionPid)
 		}
 	case legionKnown(legionKey('-', name, 0), false) && !legionKnown(legionKey('+', name, 0), false):
-		if legionClaim(legionKey('W', name, 0)) {
-			legionSay("W", name, legionPid)
+		if legionClaim(legionKey('Y', name, 0)) {
+			legionSay("Y", name, legionPid)
 		}
 	}
 }
