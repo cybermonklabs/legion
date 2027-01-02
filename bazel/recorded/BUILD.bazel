@@ -1,0 +1,5 @@
+# RecordInside Job only (INFRA-9656): see defs.bzl.
+exports_files(
+    ["go.patch"],
+    visibility = ["//visibility:public"],
+)

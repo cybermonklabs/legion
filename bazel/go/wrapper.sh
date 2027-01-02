@@ -20,6 +20,12 @@
 #       declared-tests.txt of the undeclared outputs (or TEST_TMPDIR), and exports their paths as
 #       GO_TEST_SHARD_TESTS and GO_TEST_DECLARED_TESTS for the check. A target Bazel also shards
 #       (TEST_TOTAL_SHARDS above 0 already) is refused.
+#   --record <inbazel>
+#       (RecordInside Job only) runs the inner with LEGION_RAN_DIR, so that each of its processes says
+#       what it ran into record/ran of the undeclared outputs, and once it has passed writes there
+#       record/answers.json, what the processes asked of the file system and of their variables, by
+#       names from the runfiles. The record holds only for the inner's own arguments: their lines go to
+#       record/args, and a stored pass made with other arguments is not left out.
 #   --check <check>
 #       saves the inner's output, its stdout and stderr together, to
 #       $TEST_UNDECLARED_OUTPUTS_DIR/inner.log as well, and once the inner has passed runs
@@ -38,8 +44,8 @@
 #   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]
 set -eu
 
-usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] [--native <adapter runfile>] <inner> [<argument>...]'
-tagged_tests='' tag='' package='' check='' shard='' shards='' native=${LEGION_GO_CASE_ADAPTER:-}
+usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] [--native <adapter runfile>] [--record <inbazel>] <inner> [<argument>...]'
+tagged_tests='' tag='' package='' check='' shard='' shards='' native=${LEGION_GO_CASE_ADAPTER:-} recorder=
 while [ "$#" -gt 0 ]; do
   case $1 in
     --tagged)
@@ -58,6 +64,10 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
       native=$2
       shift 2 ;;
+    --record)
+      [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
+      recorder=$2
+      shift 2 ;;
     *) break ;;
   esac
 done
@@ -67,6 +77,13 @@ if [ "$#" -eq 0 ]; then
 fi
 inner=$1
 shift
+own_args_digest=''
+if [ -n "$recorder" ]; then
+  case $recorder in /*) ;; *) recorder=$PWD/$recorder ;; esac
+  own_args=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}/record-args
+  printf '%s\n' "$@" > "$own_args"
+  own_args_digest=$(sha256sum < "$own_args" | cut -c1-16)
+fi
 
 find_run_filter() {
   count=${LEGION_GO_TARGET_ARG_COUNT:-0}
@@ -232,6 +249,13 @@ if [ -n "$stored_file" ] && [ -s "$stored_file" ]; then
         exit 1
       fi
       grep -qxF -- "$name" "$here" || continue
+      case $why in
+        *' args '*)
+          if [ "${why##* args }" != "$own_args_digest" ]; then
+            echo "wrapper.sh: $stored_target: runs $name: its stored pass was made with other arguments (${why##* args }, these $own_args_digest)" >&2
+            continue
+          fi ;;
+      esac
       names=${names:+$names|}$name left=$((left + 1))
       printf '%s\t%s\n' "$name" "${why:-a stored pass holds}" >> "$GO_TEST_LEFT_OUT_TESTS"
     done < "$stored_file"
@@ -301,6 +325,23 @@ if [ -n "$native" ]; then
   record=$outputs/casecap/go-$$.jsonl
 fi
 [ ! -e "$record" ] || case_error "$target: stale report $record"
+ran='' recorded=''
+# A record is left only where the inner and every judgment after it passed: any other end takes the record away.
+drop_record() { [ -z "$ran" ] || [ -n "$recorded" ] || rm -rf "$outputs/record"; }
+if [ -n "$recorder" ]; then
+  trap drop_record EXIT
+  ran=$outputs/record/ran
+  mkdir -p "$ran" && cp "$own_args" "$outputs/record/args" && "$recorder" ready "$ran" ||
+    case_error "$target: the record's directory $ran could not be made ready"
+fi
+record_answers() {
+  [ -n "$ran" ] || return 0
+  exec_root=${runfiles%%/bazel-out/*}
+  "$recorder" compose -ran "$ran" -out "$outputs/record/answers.json" -start "$PWD" -args "$outputs/record/args" \
+    "runfiles=$runfiles" "tmp=${TEST_TMPDIR:-}" "exec=$exec_root" ||
+    case_error "$target: the record's answers could not be written"
+  recorded=1
+}
 # Catch TERM rather than ignoring it: the converter gets the default disposition.
 trap : TERM
 run_inner() {
@@ -312,6 +353,8 @@ run_inner() {
       export LEGION_GO_CASE_RECORD="$record"
       exec "$native" "$inner" "$@"
     )
+  elif [ -n "$ran" ]; then
+    LEGION_RAN_DIR=$ran LEGION_GO_CASE_RECORD=$record GO_TEST_WRAP=1 "$inner" "$@"
   else
     LEGION_GO_CASE_RECORD=$record GO_TEST_WRAP=1 "$inner" "$@"
   fi
@@ -333,11 +376,21 @@ check_case_records() {
 
 if [ -z "$check" ]; then
   run_inner "$@" || exit "$?"
+  if [ -z "$ran" ]; then
+    if [ -n "$shard_filter" ] || [ -n "$zero_case" ]; then
+      check_case_records
+      exit $?
+    fi
+    exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
+  fi
+  # With a record: every judgment first, so that only a pass leaves a record.
   if [ -n "$shard_filter" ] || [ -n "$zero_case" ]; then
     check_case_records
-    exit $?
+  else
+    "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
   fi
-  exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
+  record_answers
+  exit 0
 fi
 
 # POSIX pipelines return the logger's status. Read the test's status first so
@@ -363,3 +416,4 @@ if [ "$check_status" -ne 0 ]; then
   echo "wrapper.sh: the inner passed, and its check $check failed (status $check_status) over $log" >&2
   exit "$check_status"
 fi
+record_answers

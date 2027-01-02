@@ -1,6 +1,13 @@
 module(name = "legion")
 
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
+
+# RecordInside Job only (INFRA-9656): the Bazel rules of sjawhar/incremental for Go tests whose record is made in their test action.
+bazel_dep(name = "incremental", version = "0.0.0")
+local_path_override(
+    module_name = "incremental",
+    path = "/work/tmp/w/inc",
+)
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
@@ -81,6 +88,15 @@ include("//bazel/tools:tools.MODULE.bazel")
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+# RecordInside Job only: the same Go with gotests' copies of runtime, os, syscall, internal/testlog and testing.
+# //bazel/recorded:go.patch is made by the Job from the pinned Go and the released gotests.
+go_sdk.download(
+    name = "go_sdk_recorded",
+    patch_strip = 1,
+    patches = ["//bazel/recorded:go.patch"],
+    version = "1.27.5",
+)
 
 go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license")
 

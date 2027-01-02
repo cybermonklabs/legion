@@ -63,10 +63,14 @@ def parts_suite(name, parts):
         tests = [":" + part for part in part_names(name, parts)],
     )
 
-def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
+def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None, record = None, cap_of = None):
     """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment.
 
-    Each leg has `<leg>_stored_passes.tsv` in its data, the tests that it leaves out (bazel/go/stored_passes.bzl)."""
+    Each leg has `<leg>_stored_passes.tsv` in its data, the tests that it leaves out (bazel/go/stored_passes.bzl).
+
+    RecordInside Job only: record is the label of gotests' inbazel, so that the wrapper runs the inner with
+    LEGION_RAN_DIR and leaves the record in its undeclared outputs. cap_of names the test whose legs these
+    legs stand in for: they check its case caps and leave out its stored passes."""
     tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
     if shards:
         # Bazel fills a suite without `tests` by its tags once it has read the whole BUILD file, so a part
@@ -85,12 +89,19 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
         if check:
             runner_args += ["--check", "$(rootpath %s)" % check]
             runner_data.append(check)
+        if record:
+            runner_args += ["--record", "$(rootpath %s)" % record]
+            runner_data.append(record)
         src = _GO_WRAPPER
-        passes = public_name + "_stored_passes"
-        stored_passes(name = passes, target = "//%s:%s" % (native.package_name(), public_name), tags = ["manual"], testonly = True, visibility = ["//visibility:private"])
+        cap_name = public_name
+        if cap_of:
+            cap_name = _part_name(cap_of, index + 1) if shards else cap_of
+        passes = cap_name + "_stored_passes"
+        if not cap_of:
+            stored_passes(name = passes, target = "//%s:%s" % (native.package_name(), public_name), tags = ["manual"], testonly = True, visibility = ["//visibility:private"])
         run_data = merge_data([":" + inner, ":" + passes], merge_data(runner_data, data))
         args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
-        declared = go_case_cap(public_name, public.get("env") or {}, run_data, case_caps)
+        declared = go_case_cap(cap_name, public.get("env") or {}, run_data, case_caps)
         if shards and shards > 1:
             declared.env["LEGION_GO_TARGET_ARG_COUNT"] = str(len(inner_args))
         run_attrs = dict(public, env = declared.env, env_inherit = [key for key in public.get("env_inherit") or [] if key not in _CASE_ENV])

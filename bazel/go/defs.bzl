@@ -70,6 +70,7 @@ The inner gets no -test.timeout from the wrapper: rules_go sets the inner's Go t
 TEST_TIMEOUT, which wrapper.sh sets to what is left of a deadline's budget.
 """
 
+load("@incremental//bazel/go:record.bzl", "go_recorded_binary")
 load("@rules_go//go:def.bzl", _go_test_binary = "go_test_binary")
 load("//bazel/go:all_files.bzl", _all_files = "all_files")
 load(
@@ -79,10 +80,13 @@ load(
     _label = "package_label",
     _library_go_binary = "go_binary",
     _library_go_library = "go_library",
+    _recorded_kwargs = "recorded_kwargs",
+    _recorded_srcs = "recorded_srcs",
 )
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:test_pipeline.bzl", "first_part", "part_of", "public_tests", _go_case_cap = "go_case_cap")
 load("//bazel/go:vet.bzl", "vet_twin")
+load("//bazel/recorded:defs.bzl", "INBAZEL", "RECORDED", "RECORD_ON", "recordable_importpath")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data")
 load("//packages/envoy:test_tags.bzl", "envoy_test_tags")
@@ -213,7 +217,17 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     if control_sources:
         kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
+    recorded = "//%s:%s" % (native.package_name(), name) in RECORDED
+    if recorded:
+        # RecordInside Job only (bazel/recorded/defs.bzl): the inner compiles gotests' copies in the recorded configuration.
+        importpath = recordable_importpath(native.package_name())
+        if not importpath:
+            fail("%s: only a test of the envoy module can be recorded" % name)
+        _named_as_go_list_names(name, kwargs, importpath)
+        kwargs, _ = _recorded_kwargs(kwargs, importpath, True)
+        kwargs["srcs"] = _recorded_srcs(name, kwargs.get("srcs", []), importpath, True)
     _go_test_or_wrapper(
+        recorded = recorded,
         name = name,
         data = data,
         tags = tags,
@@ -284,7 +298,30 @@ def model_go_case_cap(name, case_caps):
         case_caps,
     )
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None, case_caps = None):
+def _named_as_go_list_names(name, kwargs, importpath):
+    """In the recorded configuration, a test without embed and importpath gets its package's names as go list gives them
+    (RecordInside Job only). rules_go names such a test's package by its label (<package>/<inner>, and <package>/<inner>_test
+    for the tests from outside), and the facts and the analysis would not find its functions. Where a library of the same
+    package with the package's import path is in deps, it is embedded instead, as go test builds it; otherwise the test
+    takes the import path. The default configuration keeps both attributes as they are, so the test's key stays."""
+    if kwargs.get("embed") or kwargs.get("importpath"):
+        return
+    deps = kwargs.get("deps", [])
+    if type(deps) == "select":
+        fail("%s: a test whose deps are a select cannot be recorded here" % name)
+    same = []
+    for dep in deps:
+        local = dep[1:] if dep.startswith(":") else (dep[len("//" + native.package_name() + ":"):] if dep.startswith("//" + native.package_name() + ":") else None)
+        rule = native.existing_rule(local) if local else None
+        if rule and rule.get("importpath") == importpath:
+            same.append(dep)
+    if same:
+        kwargs["embed"] = select({RECORD_ON: same, "//conditions:default": []})
+        kwargs["deps"] = select({RECORD_ON: [dep for dep in deps if dep not in same], "//conditions:default": deps})
+    else:
+        kwargs["importpath"] = select({RECORD_ON: importpath, "//conditions:default": ""})
+
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None, case_caps = None, recorded = False):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
     if shards != None and (type(shards) != "int" or shards < 1):
         fail("%s: shards is the count of the test's shards, a whole number of 1 or more, not %r" % (name, shards))
@@ -326,6 +363,17 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     _go_test_binary(name = inner, data = data, tags = ["ci-inner"], testonly = True, **(attrs if keep_inner_args else {key: value for key, value in attrs.items() if key != "args"}))
 
     public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
+    if recorded:
+        # RecordInside Job only: the same public tests under <name>_recorded, of the inner built by go_recorded_binary.
+        go_recorded_binary(
+            name = inner + "_recorded",
+            binary = ":" + inner,
+            race = attrs.get("race", "auto"),
+            tags = ["manual"],
+            testonly = True,
+            visibility = ["//visibility:private"],
+        )
+        public_tests(name + "_recorded", inner + "_recorded", list(attrs.get("args", [])), data, list(tags) + ["manual"], deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps, record = INBAZEL, cap_of = name)
 
 def anchored(names):
     """The `-test.run` or `-test.skip` pattern that takes exactly the top-level tests names, as
