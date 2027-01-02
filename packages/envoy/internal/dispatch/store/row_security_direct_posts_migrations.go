@@ -29,14 +29,16 @@ var directPostEventArms = map[string]string{
      and t.created_at >= since and t.created_at <= through`,
 }
 
-var entriesBeforeDirectPosts = map[string]RowSecurityTable{}
+var entriesBeforeDirectPosts = map[string]RowSecurityTable{
+	"comment_thread_follows": {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}},
+}
 
 func keepEntryBeforeDirectPosts(name string, table RowSecurityTable) {
 	entriesBeforeDirectPosts[name] = table
 }
 
 func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
-	earlier := beforeClosedRows(classes)
+	earlier := beforeClosedRows(withLeftTables(classes, droppedTables))
 	for name, table := range entriesBeforeDirectPosts {
 		now := earlier[name]
 		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead, table.Leaving = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead, now.Leaving
@@ -202,11 +204,11 @@ revoke all on function public.%[1]s_row_security_stamp() from public;
 	return sql.String(), nil
 }
 
-// standingContentTables leaves out the tables that an earlier file drops.
+// standingContentTables leaves out the tables that an earlier file drops, but none that left the key fill before its drop.
 func standingContentTables() []string {
 	return slices.DeleteFunc(contentSQLTables(), func(name string) bool {
-		_, dropped := droppedTables[name]
-		return dropped
+		table, dropped := droppedTables[name]
+		return dropped && table.Leaving == ""
 	})
 }
 
