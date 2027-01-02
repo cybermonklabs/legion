@@ -297,6 +297,12 @@ func (pc *ProtectedConsumers) addOn(stream, name string, family consumerFamily, 
 	}})
 }
 
+func (pc *ProtectedConsumers) holds(subject string) bool {
+	return slices.ContainsFunc(pc.names, func(name protectedConsumer) bool {
+		return slices.ContainsFunc(name.forms[:], func(form string) bool { return SubjectsOverlap(subject, form) })
+	})
+}
+
 func (pc *ProtectedConsumers) Projects() []string {
 	return slices.Clone(pc.projects)
 }

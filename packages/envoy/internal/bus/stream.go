@@ -359,9 +359,7 @@ const DeliveryExceptionDedupePrefix = "envoy.exception."
 // announcements. Only Dispatch's NATS user may publish directly under it, and the listener beside
 // Dispatch the copies for one session that Dispatch's sends ask of it, since the Legion daemon
 // trusts an event there as Dispatch's (packages/envoy/natsgrant: listenerGrant's publish deny, which
-// a hub's users and the auth service's answers both carry, and DispatchListener). A session on a
-// host user it shares with the host's listener can still have a message stored under it, by a stream
-// update that adds a subject transform, until the host's sessions connect through the auth service.
+// a hub's users and the auth service's answers both carry, and DispatchListener).
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's stream barriers: the message the held operator stores in the notification
@@ -453,8 +451,7 @@ func PrivateLegionWakeSubjects() string {
 // notifications.legion.>, which the stream already carries. A shared listener's grant publishes
 // every project's report subject. An edge listener's grant publishes the report subjects of the
 // projects it serves (natsgrant.Edge). No session's grant publishes any (natsgrant.Session).
-// A host user its sessions share can also publish reports, as it can publish wakes. The listener's
-// publish route refuses report subjects to every caller (IsLegionReportSubject).
+// The listener's publish route refuses report subjects to every caller (IsLegionReportSubject).
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"
 }
@@ -827,6 +824,46 @@ var listenerOwnStreamLanes = []string{
 
 var streamFilterLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
 
+type programReach uint8
+
+const (
+	rootProtected programReach = iota + 1
+	rootOpen
+)
+
+var streamRootReach = map[string]programReach{
+	"notifications.agent.>":                                 rootProtected,
+	DispatchTopicPrefix + ">":                               rootProtected,
+	"notifications.github.>":                                rootProtected,
+	"notifications.slack.>":                                 rootProtected,
+	"notifications.legion.>":                                rootProtected,
+	PrivateLegionWakeSubjects():                             rootProtected,
+	"notifications.ghostwispr.>":                            rootOpen,
+	"notifications.whatsapp.>":                              rootOpen,
+	"notifications.team.>":                                  rootOpen,
+	ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">": rootProtected,
+	ExceptionTopicPrefix + "notifications.team.>":           rootProtected,
+	KeptTopicPrefix + ">":                                   rootProtected,
+	SessionResumeSubjectPrefix + ">":                        rootProtected,
+	TakeoverSubjectPrefix + ">":                             rootProtected,
+	DirectSendReceiptPrefix + ">":                           rootProtected,
+	contracts.GithubRateTopicPrefix + ">":                   rootProtected,
+	native.BrokerWakePrefix + ">":                           rootProtected,
+	native.NoticePrefix + ">":                               rootProtected,
+}
+
+// OpenToPrograms reports whether a program outside Envoy may read topic, which can be a pattern, with a
+// consumer of its own on the stream. NATS checks no denial when a consumer hands out stored messages, so
+// topic has to lie whole in one root that is marked as open, and a root without a mark is closed.
+func OpenToPrograms(topic string) bool {
+	for root, reach := range streamRootReach {
+		if reach == rootOpen && SubjectContains(root, topic) {
+			return true
+		}
+	}
+	return false
+}
+
 // RefusedMessageEndSubjectPrefix precedes the session token of a refused-message end event.
 const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_message_end."
 
@@ -1080,6 +1117,15 @@ const streamConfigGeneration = 11
 const streamGenerationKey = "dispatch.stream-generation"
 
 const streamMaxConsumers = 24000
+
+// StreamMaxConsumers is the consumer cap this package configures on the stream, the sizing basis
+// of every consumer on it: each session's, and each open check wait's. #2852 sized it at twice the
+// sessions' population, an assumption no code enforces, so sessions are taken to hold up to half.
+// The listener's check wait limits keep the waits of at most six listener processes on one hub to
+// an eighth of it, 3,000, a quarter of the sessions' room to grow: 500 per listener, 125 of them
+// per caller. A stream made with a larger cap keeps it (ownedStream), and other readers hold
+// consumers too, such as the ClickHouse durable and the catch-up search reader.
+const StreamMaxConsumers = streamMaxConsumers
 
 const streamMaxConsumersFloor = "v2.12.5"
 

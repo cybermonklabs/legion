@@ -52,7 +52,6 @@ type RouteDecl struct {
 
 	ProjectOf        routing.ProjectPath
 	TargetsPathIssue bool
-	SendsOnLaterPost bool
 
 	CreatesCredential bool
 
@@ -63,8 +62,6 @@ type RouteDecl struct {
 	DelegationRead bool
 
 	Shape RouteShape
-
-	HandlerKey HandlerKey
 
 	BodyLimit         routing.BodyLimit
 	Resumes           bool

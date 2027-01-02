@@ -85,9 +85,7 @@ const (
 	PatchRowStatement           = "update issues set "
 	AskWordsStatement           = "update asks set question = $2"
 	CommentWordsStatement       = "update comments set body = $2"
-	MessageWordsStatement       = "update messages set body = $2, edited_at = $3"
 	CommentClearStatement       = "update comments set body = '', suggestion = null, deleted_at = $3"
-	MessageClearStatement       = "update messages set body = '', deleted_at = $3"
 )
 
 func OwnerLockStep(owner store.Owner) StoreStep {

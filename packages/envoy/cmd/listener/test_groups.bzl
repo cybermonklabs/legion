@@ -1001,6 +1001,7 @@ GROUPS = [
         "TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential",
         "TestALegionRegistryRecordThatDoesNotDecodeIsAServerError",
         "TestAListenerStartsAndServesWithTheKnownSessionBucketMissing",
+        "TestAListenerStoresAWakeOfAPrivateProjectOnTheProjectsSubjectAlone",
         "TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete",
         "TestAListenerWarnsWhenTheBucketAgeIsShort",
         "TestAListenerWhoseAccountRefusesItsSessionConsumersConnectionWaitsForASlotThenServes",

@@ -22,10 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -156,7 +160,6 @@ func endHeldAttempt(t *testing.T, fake *clocktest.Fake, withheld *testnats.Withh
 
 type wakeRaised struct {
 	kind, name, key string
-	keyPrefix       bool
 }
 
 type wakeProducer struct {
@@ -174,7 +177,7 @@ func wakeProducers() []wakeProducer {
 					t.Fatalf("the marked send to %s that names no source session: status %d, body %s; want 404", role, status, body)
 				}
 				awaitNoWakeInFlight(t, rig.deps.wakes)
-				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+				return wakeRaised{kind: wakeKindRole, name: role}
 			},
 		},
 		{
@@ -185,7 +188,7 @@ func wakeProducers() []wakeProducer {
 					t.Fatalf("the marked send to %s that names its sender: status %d, body %s; want 202 kept", role, status, body)
 				}
 				awaitNoWakeInFlight(t, rig.deps.wakes)
-				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+				return wakeRaised{kind: wakeKindRole, name: role}
 			},
 		},
 		{
@@ -196,7 +199,7 @@ func wakeProducers() []wakeProducer {
 					t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
 				}
 				awaitNoWakeInFlight(t, rig.deps.wakes)
-				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+				return wakeRaised{kind: wakeKindRole, name: role}
 			},
 		},
 		{
@@ -207,7 +210,7 @@ func wakeProducers() []wakeProducer {
 					t.Fatalf("the publish from a sender to %s, which no session holds: status %d, body %s; want 202 kept", role, status, body)
 				}
 				awaitNoWakeInFlight(t, rig.deps.wakes)
-				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+				return wakeRaised{kind: wakeKindRole, name: role}
 			},
 		},
 		{
@@ -217,7 +220,7 @@ func wakeProducers() []wakeProducer {
 				cfg := rig.cfg()
 				keepWakingCopy(t, cfg, role)
 				raiseKeptRoleWake(testwait.Context(t), cfg, role, []keptLaneWait{{lane: keptLane{role: role}, from: 1}})
-				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.role." + role + ".", keyPrefix: true}
+				return wakeRaised{kind: wakeKindRole, name: role}
 			},
 		},
 		{
@@ -272,7 +275,7 @@ func wakeProducers() []wakeProducer {
 				putWakeFollower(t, rig.harness, follower, topic, true)
 				item := listenerTestEnvelope(topic, "wake-row-"+topic)
 				handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), rig.store(t, item))
-				return wakeRaised{kind: wakeKindFollowed, name: follower, key: "legion.wake.followed." + follower + "." + topic + ".", keyPrefix: true}
+				return wakeRaised{kind: wakeKindFollowed, name: follower}
 			},
 		},
 	}
@@ -355,11 +358,11 @@ func requireOneWakeOnEachSubject(t *testing.T, what string, copies map[string][]
 		t.Fatalf("%s: the stream holds %v on %s and %v on %s, want one copy on each", what, shared, bus.LegionWakeTopic, project, projectSubject)
 	}
 	key := shared[0].msgID
-	if raised.keyPrefix && !strings.HasPrefix(key, raised.key) || !raised.keyPrefix && key != raised.key {
-		t.Errorf("%s: the shared copy is stored under msg id %q, want the report's key %q (a prefix: %t)", what, key, raised.key, raised.keyPrefix)
+	if raised.key != "" && key != id.Keyed(raised.key) {
+		t.Errorf("%s: the shared copy is stored under msg id %q, want %q, which is made of %q", what, key, id.Keyed(raised.key), raised.key)
 	}
-	if item := shared[0].item; item.Topic != bus.LegionWakeTopic || item.DedupeKey != key || item.EventID != id.Keyed(key) {
-		t.Errorf("%s: the shared copy %v carries topic %s, dedupe key %q and event %s; want %s, its msg id, and the event id made of it",
+	if item := shared[0].item; item.Topic != bus.LegionWakeTopic || item.DedupeKey != key || item.EventID != key {
+		t.Errorf("%s: the shared copy %v carries topic %s, dedupe key %q and event %s; want %s, and its msg id as both",
 			what, shared[0], item.Topic, item.DedupeKey, item.EventID, bus.LegionWakeTopic)
 	}
 	if want := bus.ForwardMsgID(key, projectSubject); project[0].msgID != want {
@@ -578,12 +581,12 @@ func TestAProjectWakeCopyRaisesNoDeliveryAndNoWake(t *testing.T) {
 	agent := "ses_wake_copy_subject"
 	key := agentWakeKeyOf(agent, bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}))
 	report := wakeReport{Kind: wakeKindAgent, Session: agent, At: contracts.NowMillis()}
-	item, ok := wakeReportEnvelope(logging.New("test"), report, id.Keyed(key), key)
+	item, ok := wakeReportEnvelope(logging.New("test"), report, key)
 	if !ok {
 		t.Fatal("build the wake report")
 	}
 	item.Topic = wakeRowProjectSubject
-	ack, err := harness.client.JS().Publish(wakeRowProjectSubject, marshalListenerEnvelope(t, item), natsgo.MsgId(bus.ForwardMsgID(key, wakeRowProjectSubject)))
+	ack, err := harness.client.JS().Publish(wakeRowProjectSubject, marshalListenerEnvelope(t, item), natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, wakeRowProjectSubject)))
 	if err != nil {
 		t.Fatalf("store the project copy: %v", err)
 	}
@@ -658,8 +661,8 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		t.Fatalf("the stream holds the listener_ready reports %v, want one for each start, under keys of their own", reports)
 	}
 	for _, report := range reports {
-		if !strings.HasPrefix(report.msgID, "legion.wake.") || report.item.DedupeKey != report.msgID || report.item.EventID != id.Keyed(report.msgID) {
-			t.Errorf("the listener_ready report %v is not stored under a key of its own (legion.wake.<id>) with the event id made of it", report)
+		if len(report.msgID) != len(id.New()) || report.item.DedupeKey != report.msgID || report.item.EventID != report.msgID {
+			t.Errorf("the listener_ready report %v is not stored under an id of its own, which is its dedupe key and event id too", report)
 		}
 	}
 }
@@ -673,6 +676,74 @@ func readyReportFoundStored(logs string, began time.Time) bool {
 		}
 	}
 	return false
+}
+
+func TestAListenerStoresAWakeOfAPrivateProjectOnTheProjectsSubjectAlone(t *testing.T) {
+	t.Parallel()
+	binary := listenertest.Binary(t, listenertest.Build{})
+	publishToRole := func(t *testing.T, listener *listenerProcess, _ *bus.Client) (kind, field, name string) {
+		t.Helper()
+		role := legionclaim.RoleToken(wakeRowProject, "ACME-1", "reviewer")
+		status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish",
+			fmt.Sprintf(`{"topic":%q,"message":"is anyone there?"}`, contracts.RoleTopicPrefix+role))
+		if status != http.StatusNotFound {
+			t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
+		}
+		return wakeKindRole, "role", role
+	}
+	// The shared token may not publish to a private project's role, and no such rule holds for Dispatch's endpoint.
+	sendToAgent := func(t *testing.T, listener *listenerProcess, reader *bus.Client) (kind, field, name string) {
+		t.Helper()
+		const target = "ses_private_wake_target"
+		agents, err := legionagents.Open(testwait.Context(t), reader.Conn, legionagents.WithReplicas(1))
+		if err != nil {
+			t.Fatalf("open the legion agent registry: %v", err)
+		}
+		putLegionAgent(t, agents, legionagents.Entry{
+			SessionID: target, LegionProject: wakeRowProject, Issue: "ACME-1", Role: "implementer",
+			RoleToken: legionclaim.RoleToken(wakeRowProject, "ACME-1", "implementer"), Title: "a released agent of " + wakeRowProject,
+			Harness: "omp", StartedAt: "2026-12-09T00:00:00Z",
+		})
+		listener.awaitEndpoints(t, true)
+		// An endpoint drops a request whose answer would go outside Dispatch's own inbox.
+		dispatch := testnats.Connect(t, reader.Conn.ConnectedUrl(), natsgo.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))
+		request := resolveRequest(dispatchItem(target), target, map[string]any{"handoff": false})
+		testwait.Until(t, "the listener to answer Dispatch that it knows no session "+target, func() (map[string]any, bool) {
+			got := askEndpoint(t, dispatch, native.DispatchEndpointSendsResolve, request)
+			return got, got["outcome"] == listenerwire.DispatchOutcomeUnknown
+		})
+		return wakeKindAgent, "session", target
+	}
+	for _, row := range []struct {
+		name, machine string
+		env           []string
+		private       string
+		raise         func(*testing.T, *listenerProcess, *bus.Client) (kind, field, name string)
+		shared        int
+	}{
+		{"the project is private", endpointsMachine, []string{dispatchEndpointsEnv + "=on"}, "ACME", sendToAgent, 0},
+		{"control: another project is private", "wake-of-a-public-project", nil, "VAULT", publishToRole, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			reader := setupPublishTestClientOn(t, uri)
+			if _, err := createSyncedBucket(t, reader.JS()).Put(row.private, []byte("private")); err != nil {
+				t.Fatalf("make %s private: %v", row.private, err)
+			}
+			listener := startListenerProcess(t, binary, uri, row.machine, row.env...)
+			listener.waitHealthy(t)
+			kind, field, name := row.raise(t, listener, reader)
+			testwait.Until(t, "the listener's record that it stored every copy of the wake of "+name, func() (string, bool) {
+				output := listener.Output.String()
+				return output, storedWakeRecorded(output, kind, field, name)
+			})
+			copies := storedWakeCopies(t, reader, kind, name)
+			if len(copies[bus.LegionWakeTopic]) != row.shared || len(copies[wakeRowProjectSubject]) != 1 {
+				t.Fatalf("the stream holds the wake of %s %v, want %d copies on %s and one on %s", name, copies, row.shared, bus.LegionWakeTopic, wakeRowProjectSubject)
+			}
+		})
+	}
 }
 
 func storedWakeRecorded(output, kind, field, name string) bool {

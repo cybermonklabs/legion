@@ -1,7 +1,6 @@
+import type { IssueSummary } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-
 import { projectIssuesQueryKey } from "../api/queries";
-import type { IssueSummary } from "../api/types";
 import type { BoardMoveView } from "../features/project/board-moves";
 
 export function testBoardMoveView(

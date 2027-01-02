@@ -27,17 +27,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
 	runTests = func(m *testing.M) int {
 		const processes = 2
-		return storetest.RunProcesses(processes, processes, func(int) int {
-			return cmdtest.Main(m)
-		}, false)
+		if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), processes, processes); !ok {
+			return 1
+		}
+		return cmdtest.Main(m)
 	}
 }
 
