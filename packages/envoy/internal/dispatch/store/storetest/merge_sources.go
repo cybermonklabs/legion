@@ -223,7 +223,8 @@ func (s MergeSources) Require(t testing.TB, reader string, got map[int][]string)
 
 // SeedUnrelatedMerges stores count more merged pull requests of the repository and base of
 // SeedMergeSources, each on an issue of its own and none merged through another, and gives the planner
-// the statistics of what is then stored.
+// the statistics of what is then stored. Each issue but the first blocks the one before it, because a
+// read of the blockers that a merge delivered could otherwise skip them all by their links.
 func SeedUnrelatedMerges(t testing.TB, pool *store.Pool, count int) {
 	t.Helper()
 	if err := WithoutStatementTimeout(t.Context(), pool, func(tx pgx.Tx) error {
@@ -242,11 +243,16 @@ func SeedUnrelatedMerges(t testing.TB, pool *store.Pool, count int) {
 			from generate_series(1, $2::int) n`, unrelatedMergesFrom, count, mergeSourcesRepository, mergeSourcesRepositoryID); err != nil {
 			return fmt.Errorf("store the pull requests: %w", err)
 		}
+		if _, err := tx.Exec(t.Context(), `insert into issue_links (issue_key, kind, target_key)
+			select '`+MergeSourcesProject+`-' || $1::int + n, 'blocked_by', '`+MergeSourcesProject+`-' || $1::int + n + 1
+			from generate_series(1, $2::int - 1) n`, unrelatedMergesFrom, count); err != nil {
+			return fmt.Errorf("store the links between the issues: %w", err)
+		}
 		return nil
 	}); err != nil {
 		t.Fatalf("store %d unrelated merges: %v", count, err)
 	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `analyze issues, pull_request_heads`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `analyze issues, issue_links, pull_request_heads`); err != nil {
 		t.Fatal(err)
 	}
 }
