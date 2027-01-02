@@ -1,6 +1,7 @@
 // R18, "the principal may clone": the caller's own token must succeed at `git ls-remote` of the repository, which also
 // resolves the ref, so the check spends no REST API budget. Decisions are cached per (SHA-256 of the token,
-// repository) for 300 s and refs for 30 s; the token itself is never kept.
+// repository) for 300 s; the token itself is never kept. A branch, pull request or default ref is read at GitHub on
+// every check (one ls-remote of that ref), so an answer names GitHub's head at the request (c-r35).
 import crypto from "node:crypto";
 import { refusedByRemote, runGit } from "./git.mjs";
 
@@ -58,11 +59,9 @@ export function createAccess({
   gitBinary,
   now = Date.now,
   accessTtlMs = 300_000,
-  refTtlMs = 30_000,
   timeoutMs = 30_000,
 } = {}) {
   const decisions = new Map(); // `${tokenHash}\n${repo}` -> { allowed, until }
-  const refs = new Map(); // `${repo}\n${refKey}` -> { commit, refName, until }
 
   const sweep = (map) => {
     if (map.size < 4096) return;
@@ -75,26 +74,23 @@ export function createAccess({
     const args = ["ls-remote"];
     if (parsed.kind === "default") args.push("--symref", url, "HEAD");
     else if (parsed.kind === "commit") args.push(url, "HEAD");
+    else if (parsed.kind === "branch") args.push("--symref", url, "HEAD", parsed.refName); // is it the default branch?
     else args.push(url, parsed.refName);
     return runGit(args, { gitBinary, home, token, timeoutMs });
   }
 
-  // { ok: true, commit, refKind, refName, authMs } or { ok: false, status, reason }.
+  // { ok: true, commit, refKind, refName, authMs } or { ok: false, status, reason }. A branch ref that names the default
+  // branch has refKind "default", as no ref has.
   async function check({ repo, token, ref }) {
     const started = now();
     const parsed = parseRef(ref);
     if (!parsed) return { ok: false, status: 400, reason: "the ref is not a branch name, pr:<N> or a 40-hex commit" };
     const decisionKey = `${tokenHash(token)}\n${repo}`;
-    const refKey = `${repo}\n${parsed.kind === "default" ? "" : parsed.refName ?? parsed.commit}`;
     const t = now();
     const decision = decisions.get(decisionKey);
     if (decision && decision.until > t && !decision.allowed) return refusal(repo);
-    if (decision && decision.until > t && decision.allowed) {
-      if (parsed.kind === "commit") return { ok: true, commit: parsed.commit, refKind: "commit", refName: null, authMs: now() - started };
-      const cached = refs.get(refKey);
-      if (cached && cached.until > t)
-        return { ok: true, commit: cached.commit, refKind: parsed.kind, refName: cached.refName, authMs: now() - started };
-    }
+    if (decision && decision.until > t && decision.allowed && parsed.kind === "commit")
+      return { ok: true, commit: parsed.commit, refKind: "commit", refName: null, authMs: now() - started };
     const result = await lsRemote(repo, token, parsed);
     if (result.code !== 0) {
       if (result.timedOut || !refusedByRemote(result.stderr)) return { ok: false, status: 502, reason: "GitHub did not answer the access check" };
@@ -109,9 +105,8 @@ export function createAccess({
     const refName = parsed.kind === "default" ? listed.head : parsed.refName;
     const commit = parsed.kind === "default" ? listed.refs.get("HEAD") : listed.refs.get(parsed.refName);
     if (!commit || !refName) return { ok: false, status: 404, reason: "the ref does not exist in the repository" };
-    sweep(refs);
-    refs.set(refKey, { commit, refName, until: now() + refTtlMs });
-    return { ok: true, commit, refKind: parsed.kind, refName, authMs: now() - started };
+    const refKind = parsed.kind === "branch" && listed.head === parsed.refName ? "default" : parsed.kind;
+    return { ok: true, commit, refKind, refName, authMs: now() - started };
   }
 
   function refusal(repo) {

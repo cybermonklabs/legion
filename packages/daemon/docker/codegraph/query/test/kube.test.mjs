@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { createKube, jobManifest, jobName } from "../src/kube.mjs";
+import { createKube, jobManifest, jobName, jobSelector } from "../src/kube.mjs";
 import { fakeKube, fakeMetadata, tmpdir } from "./helpers.mjs";
 
 const ID = 1418087578;
@@ -19,6 +19,22 @@ test("the Job name is a DNS-1123 label of at most 63 characters, fixed by reposi
   assert.notEqual(jobName(ID, "f".repeat(40)), name);
   assert.notEqual(jobName(1146927990, COMMIT), name);
   assert.throws(() => jobName(ID, "not-a-commit"));
+});
+
+test("two service instances in one namespace never share a Job: its name and a label hold the instance", () => {
+  const a = jobName(ID, COMMIT, "codegraph-query");
+  const b = jobName(ID, COMMIT, "codegraph-query-check");
+  assert.notEqual(a, b);
+  assert.equal(jobName(ID, COMMIT), a, "the default instance is codegraph-query");
+  for (const name of [a, b, jobName(99999999999, COMMIT, "x".repeat(63))]) {
+    assert.match(name, /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/);
+    assert.ok(name.length <= 63, name);
+  }
+  assert.throws(() => jobName(ID, COMMIT, "Not_A_Label"));
+  const job = jobManifest({ name: b, namespace: "engineering", image: "i", repositoryId: ID, commit: COMMIT, buildUrl: "u", buildToken: "t", instance: "codegraph-query-check" });
+  assert.equal(job.metadata.labels["codegraph-query/instance"], "codegraph-query-check");
+  assert.equal(job.spec.template.metadata.labels["codegraph-query/instance"], "codegraph-query-check");
+  assert.equal(jobSelector("codegraph-query-check"), "app.kubernetes.io/name=codegraph-query-build,codegraph-query/instance=codegraph-query-check");
 });
 
 test("the Job runs build-job with the build URL and token only, with no Kubernetes or Google credential", () => {

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { createAccess, parseRef } from "../src/access.mjs";
-import { fakeGitHub, tmpdir, upstream } from "./helpers.mjs";
+import { fakeGitHub, git, tmpdir, upstream } from "./helpers.mjs";
 
 const REPO = "github.com/cybermonklabs/legion";
 let root;
@@ -35,11 +35,12 @@ test("parseRef names the default branch, a pull request head, a commit and a bra
   for (const bad of ["pr:x", "pr:", "a..b", "-x", "a b", "x:y", "a\u0000b", "/x", "x/", "x.lock", 5]) assert.equal(parseRef(bad), null, String(bad));
 });
 
-test("resolves the default branch, a branch, a pull request head and a commit with a token that may clone", async () => {
+test("resolves the default branch (by no ref and by its name), a branch, a pull request head and a commit with a token that may clone", async () => {
   const a = access();
   const { c3, feature, pr, c1 } = up.commits;
   const cases = [
     [undefined, { commit: c3, refKind: "default", refName: "refs/heads/main" }],
+    ["main", { commit: c3, refKind: "default", refName: "refs/heads/main" }],
     ["feature", { commit: feature, refKind: "branch", refName: "refs/heads/feature" }],
     ["pr:1", { commit: pr, refKind: "pr", refName: "refs/pull/1/head" }],
     [c1, { commit: c1, refKind: "commit", refName: null }],
@@ -69,17 +70,20 @@ test("answers 404 for a branch or pull request that does not exist", async () =>
   }
 });
 
-test("caches the decision for 300 s per token and repository, and the ref for 30 s", async () => {
+test("caches the decision for 300 s per token and repository, and reads a branch or the default ref at GitHub on every check", async () => {
   let clock = 1_000_000;
   const a = access({ now: () => clock });
   const count = () => gh.requests.length;
   await a.check({ repo: REPO, token: "ghs_reader", ref: "feature" });
   let n = count();
-  await a.check({ repo: REPO, token: "ghs_reader", ref: "feature" });
-  assert.equal(count(), n, "a second check within 30 s asks GitHub nothing");
-  clock += 31_000;
-  await a.check({ repo: REPO, token: "ghs_reader", ref: "feature" });
-  assert.ok(count() > n, "the ref is read again after 30 s");
+  git(up.bare, "update-ref", "refs/heads/feature", up.commits.c1);
+  try {
+    const moved = await a.check({ repo: REPO, token: "ghs_reader", ref: "feature" });
+    assert.equal(moved.commit, up.commits.c1, "a ref that moved a moment ago resolves to its new head (c-r35 compares with GitHub's head at each request)");
+  } finally {
+    git(up.bare, "update-ref", "refs/heads/feature", up.commits.feature);
+  }
+  assert.ok(count() > n, "the second check read the ref at GitHub");
   n = count();
   await a.check({ repo: REPO, token: "ghs_legion_only", ref: "feature" });
   assert.ok(count() > n, "another token is checked on its own");

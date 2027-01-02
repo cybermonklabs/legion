@@ -2,20 +2,33 @@
 // metadata server's Google access token of engineering-pods@; in theorem-us-central1 only it may create Jobs),
 // "serviceaccount" (the pod's token file, read on each call), "auto" (the token file while the API takes it, else the
 // metadata token from then on), or "none".
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { json, metadataTokenSource, request } from "./http.mjs";
 
 export const SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount";
 
-// cgq-<repository ID>-<40-hex commit>: 55 characters for a 10-digit ID.
-export function jobName(repositoryId, commit) {
+// The instance: the server Job's name (codegraph-query in production), a DNS label that is also a label value.
+export const DEFAULT_INSTANCE = "codegraph-query";
+export const INSTANCE_NAME = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
+
+// cgq-<6 hex of the instance's SHA-256>-<repository ID>-<40-hex commit>: 62 characters for a 10-digit ID. Two instances
+// in one namespace (production and a check copy) never share a Job of one commit.
+export function jobName(repositoryId, commit, instance = DEFAULT_INSTANCE) {
   if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0 || !/^[0-9a-f]{40}$/.test(commit)) throw new Error("jobName needs a repository ID and a 40-hex commit");
-  const name = `cgq-${repositoryId}-${commit}`;
+  if (!INSTANCE_NAME.test(instance)) throw new Error("jobName needs an instance name that is a DNS label");
+  const tag = crypto.createHash("sha256").update(instance).digest("hex").slice(0, 6);
+  const name = `cgq-${tag}-${repositoryId}-${commit}`;
   if (name.length > 63) throw new Error("the Job name is longer than 63 characters");
   return name;
 }
 
 export const JOB_LABEL = "app.kubernetes.io/name=codegraph-query-build";
+
+// The label selector of one instance's build Jobs.
+export function jobSelector(instance = DEFAULT_INSTANCE) {
+  return `${JOB_LABEL},codegraph-query/instance=${instance}`;
+}
 
 // The build Job's start with the code ConfigMap (the server's own archive, as the deploy's server Job unpacks it): check
 // the archive against its SHA-256 and against the server's, unpack it, run the entry's build-job.
@@ -45,10 +58,12 @@ export function jobManifest({
   codeSha256,
   storageClass = "standard-rwo",
   podSpec = {},
+  instance = DEFAULT_INSTANCE,
 }) {
   const labels = {
     "app.kubernetes.io/name": "codegraph-query-build",
     "app.kubernetes.io/managed-by": "codegraph-query",
+    "codegraph-query/instance": instance,
     "codegraph-query/repository-id": String(repositoryId),
     "codegraph-query/commit": commit,
     "theorem.dev/metadata": "denied",

@@ -2,6 +2,7 @@
 // defaults for cluster theorem-us-central1.
 //   CODEGRAPH_QUERY_LISTEN ("<host>:<port>", 0.0.0.0:8080), CODEGRAPH_QUERY_DATA (/data)
 //   CODEGRAPH_QUERY_NAMESPACE (engineering: where build Jobs run), CODEGRAPH_QUERY_POD_NAME (the server's pod)
+//   CODEGRAPH_QUERY_INSTANCE (codegraph-query: the server Job's name, in each build Job's name and labels)
 //   CODEGRAPH_QUERY_SERVICE_URL (the service's URL for the build Jobs)
 //   CODEGRAPH_QUERY_IMAGE (the build Jobs' image: the server's own), CODEGRAPH_QUERY_CODE_CONFIGMAP (the server's code as
 //     a ConfigMap, which each build Job checks and unpacks), CODEGRAPH_QUERY_ENTRY (/opt/codegraph-query/src/main.mjs),
@@ -17,13 +18,18 @@
 //   CODEGRAPH_QUERY_GIT_BASE (https://github.com), CODEGRAPH_QUERY_ENGINE_ROOT (/opt/codegraph), CODEGRAPH_QUERY_CLI
 import fs from "node:fs";
 import path from "node:path";
-import { SA_DIR } from "./kube.mjs";
+import { DEFAULT_INSTANCE, INSTANCE_NAME, SA_DIR } from "./kube.mjs";
 import { defaultMetadataHost } from "./http.mjs";
 
 export const DEFAULT_REPOS = "github.com/cybermonklabs/legion=1146927990,github.com/theorem-labs/agent-infra=1418087578";
 export const DEFAULT_BUCKETS = "theorem-codegraph-bases-us-central1,theorem-codegraph-bases";
 export const DEFAULT_URL = "http://codegraph-query.engineering.svc.cluster.local:8080";
 export const DEFAULT_ENTRY = "/opt/codegraph-query/src/main.mjs";
+
+function instanceName(value) {
+  if (!INSTANCE_NAME.test(value)) throw new Error(`CODEGRAPH_QUERY_INSTANCE ${value}: use a DNS label of at most 63 characters`);
+  return value;
+}
 
 function int(value, fallback) {
   if (value === undefined || value === "") return fallback;
@@ -68,6 +74,7 @@ export function loadSettings(env = process.env) {
     dataRoot: env.CODEGRAPH_QUERY_DATA || "/data",
     namespace: env.CODEGRAPH_QUERY_NAMESPACE || "engineering",
     podName: env.CODEGRAPH_QUERY_POD_NAME || "",
+    instance: instanceName(env.CODEGRAPH_QUERY_INSTANCE || DEFAULT_INSTANCE),
     selfUrl: env.CODEGRAPH_QUERY_SERVICE_URL || DEFAULT_URL,
     jobImage: env.CODEGRAPH_QUERY_IMAGE || "",
     codeConfigMap: env.CODEGRAPH_QUERY_CODE_CONFIGMAP || "",
@@ -90,7 +97,6 @@ export function loadSettings(env = process.env) {
     engineRoot,
     cli: env.CODEGRAPH_QUERY_CLI || codegraphCli(engineRoot),
     accessTtlMs: 300_000,
-    refTtlMs: 30_000,
     jobPollMs: int(env.CODEGRAPH_QUERY_JOB_POLL_MS, 15_000),
     prefetchMs: int(env.CODEGRAPH_QUERY_PREFETCH_MS, 60_000),
     evictMs: 60_000,

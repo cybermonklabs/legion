@@ -94,6 +94,11 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
             - name: CODEGRAPH_QUERY_POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            # This instance's name, the server Job's name: its build Jobs carry it in their name and in a
+            # label, so a second instance in this namespace (a check copy under another Job name) neither
+            # shares nor deletes this one's build Jobs.
+            - name: CODEGRAPH_QUERY_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"}}
             # Where build Jobs download trees from and upload indexes to.
             - {name: CODEGRAPH_QUERY_SERVICE_URL, value: "http://codegraph-query.engineering.svc.cluster.local:8080"}
             # Build Jobs run this image with the code of ConfigMap codegraph-query-code.

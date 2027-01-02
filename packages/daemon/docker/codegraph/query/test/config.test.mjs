@@ -11,6 +11,7 @@ const JOB = fs.readFileSync(path.join(QUERY_DIR, "deploy", "server-job.yaml"), "
 const SAMPLES = {
   CODEGRAPH_QUERY_LISTEN: "127.0.0.1:9123",
   CODEGRAPH_QUERY_KUBE_AUTH: "serviceaccount",
+  CODEGRAPH_QUERY_INSTANCE: "codegraph-query-check",
 };
 
 test("every CODEGRAPH_QUERY_* name of the server Job changes a setting", () => {
@@ -38,6 +39,7 @@ test("the names map to the settings the service reads", () => {
     CODEGRAPH_QUERY_BUILD_STORAGE_CLASS: "legion-dynamic",
     CODEGRAPH_QUERY_KUBE_API: "https://kubernetes.default.svc",
     CODEGRAPH_QUERY_KUBE_CA: "/ca.crt",
+    CODEGRAPH_QUERY_INSTANCE: "codegraph-query-check",
   });
   assert.equal(s.host, "127.0.0.1");
   assert.equal(s.port, 9123);
@@ -53,6 +55,8 @@ test("the names map to the settings the service reads", () => {
   assert.equal(s.storageClass, "legion-dynamic");
   assert.equal(s.k8sApi, "https://kubernetes.default.svc");
   assert.equal(s.k8sCaFile, "/ca.crt");
+  assert.equal(s.instance, "codegraph-query-check");
+  assert.throws(() => loadSettings({ CODEGRAPH_QUERY_INSTANCE: "Not_A_Label" }), /CODEGRAPH_QUERY_INSTANCE/);
 });
 
 test("defaults: listen on 0.0.0.0:8080, store at /data, Kubernetes auth by the metadata server, the deploy's entry", () => {
@@ -64,6 +68,8 @@ test("defaults: listen on 0.0.0.0:8080, store at /data, Kubernetes auth by the m
   assert.equal(s.k8sAuth, "metadata");
   assert.equal(s.entry, "/opt/codegraph-query/src/main.mjs");
   assert.equal(s.storageClass, "standard-rwo");
+  assert.equal(s.instance, "codegraph-query", "the server Job's name");
+  assert.equal(s.accessTtlMs, 300_000);
   assert.equal(s.maxBuilds, 2);
   assert.equal(s.maxQueries, 8);
   assert.deepEqual(

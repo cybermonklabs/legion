@@ -14,7 +14,7 @@ import { createAccess, tokenHash } from "./access.mjs";
 import { validateArgv } from "./argv.mjs";
 import { BaseRefused, createBucketReader, readEngine } from "./buckets.mjs";
 import { metadataTokenSource } from "./http.mjs";
-import { JOB_LABEL, createKube, jobManifest, jobName, jobState } from "./kube.mjs";
+import { createKube, jobManifest, jobName, jobSelector, jobState } from "./kube.mjs";
 import { createLogger } from "./log.mjs";
 import { runCodegraph } from "./run.mjs";
 import { createStore, sha256File } from "./store.mjs";
@@ -101,7 +101,6 @@ export function createService(settings, deps = {}) {
     gitBinary: settings.gitBinary,
     now,
     accessTtlMs: settings.accessTtlMs,
-    refTtlMs: settings.refTtlMs,
   });
   const engine = readEngine(settings.engineRoot);
   const kube =
@@ -230,7 +229,7 @@ export function createService(settings, deps = {}) {
   async function startBuild(prep) {
     const { info, commit } = prep;
     const id = info.repositoryId;
-    const name = jobName(id, commit);
+    const name = jobName(id, commit, settings.instance);
     const token = crypto.randomBytes(32).toString("base64url");
     const build = { name, prep, tokenHash: tokenHash(token), state: "job", startedAt: now() };
     builds.set(name, build);
@@ -250,6 +249,7 @@ export function createService(settings, deps = {}) {
       codeSha256: settings.codeSha256 || undefined,
       storageClass: settings.storageClass,
       podSpec: settings.jobPodSpec,
+      instance: settings.instance,
     });
     let created = await kube.createJob(manifest);
     if (created === "exists") {
@@ -381,9 +381,14 @@ export function createService(settings, deps = {}) {
     if (!commit) {
       const prepared = await prepare(info, requested, token);
       if (store.readReady(id, requested)) commit = requested;
-      else if (checked.refKind === "default" || checked.refKind === "branch") {
-        if (prepared.ok || prepared.status === 500)
+      // Only a branch other than the default branch may answer from its newest ready ancestor while its head is
+      // prepared (spec v41 R35); the default branch answers only at its head.
+      else if (checked.refKind === "branch") {
+        if (prepared.ok || prepared.status === 500) {
           commit = await trees.newestReadyAncestor(id, requested, store.listReady(id).map((r) => r.commit));
+          // Eviction may have removed it during the search; from here to the in-use mark below nothing waits.
+          if (commit && !store.readReady(id, commit)) commit = null;
+        }
       }
       if (!commit && !prepared.ok) {
         log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: prepared.status, refKind: checked.refKind });
@@ -625,8 +630,9 @@ export function createService(settings, deps = {}) {
 
   async function start() {
     try {
-      // Jobs of an earlier process: their build tokens are gone with it, so those still running are deleted.
-      for (const job of await kube.listJobs(JOB_LABEL)) if (jobState(job) === "running") await kube.deleteJob(job.metadata.name);
+      // Jobs of an earlier process of this instance: their build tokens are gone with it, so those still running are
+      // deleted. Another instance's Jobs in the namespace are not this one's.
+      for (const job of await kube.listJobs(jobSelector(settings.instance))) if (jobState(job) === "running") await kube.deleteJob(job.metadata.name);
     } catch {
       log({ event: "startup", state: "jobs-unlisted" });
     }

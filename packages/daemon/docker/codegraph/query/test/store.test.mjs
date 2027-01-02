@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { createStore } from "../src/store.mjs";
+import { EVICT_GRACE_MS, createStore } from "../src/store.mjs";
 import { tmpdir } from "./helpers.mjs";
 
 const ID = 1146927990;
@@ -66,6 +66,7 @@ test("eviction removes least recently used trees until 20% is free, keeping the 
     clock += 10;
     store.markUsed(ID, sha(c));
   }
+  clock += EVICT_GRACE_MS + 1; // every tree is past the grace time
   const inUse = new Set([`${ID}/${sha("c")}`]);
   const evicted = store.evict({
     inUse,
@@ -76,6 +77,24 @@ test("eviction removes least recently used trees until 20% is free, keeping the 
   assert.deepEqual(evicted.map((e) => e.commit), [sha("b"), sha("d")]);
   assert.deepEqual(store.listReady(ID).map((r) => r.commit).sort(), [sha("a"), sha("c")]);
   assert.ok(!fs.existsSync(store.checkoutPath(ID, sha("b"), "legion")));
+});
+
+test("eviction never removes a tree made ready or used within the grace time, so a commit built for a caller answers it", () => {
+  const root = tmpdir();
+  let clock = 1_000_000;
+  const store = createStore({ dataRoot: root, now: () => clock, freeRatio: () => 0 }); // a volume that never frees
+  for (const c of ["a", "b"]) {
+    const { staging, db } = stage(store, c);
+    store.install({ repositoryId: ID, commit: sha(c), name: "legion", staging, dbFile: db, source: "build" });
+  }
+  clock += EVICT_GRACE_MS + 1;
+  store.markUsed(ID, sha("a")); // a was used just now; b's last use is older than the grace time
+  const { staging, db } = stage(store, "c");
+  store.install({ repositoryId: ID, commit: sha("c"), name: "legion", staging, dbFile: db, source: "build" }); // c just became ready
+  assert.deepEqual(store.evict({}).map((e) => e.commit), [sha("b")]);
+  assert.deepEqual(store.listReady(ID).map((r) => r.commit).sort(), [sha("a"), sha("c")]);
+  clock += EVICT_GRACE_MS + 1;
+  assert.deepEqual(store.evict({}).map((e) => e.commit).sort(), [sha("a"), sha("c")], "past the grace time, both go");
 });
 
 test("eviction does nothing while 20% or more is free", () => {

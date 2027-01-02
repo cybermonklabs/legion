@@ -260,12 +260,12 @@ export async function fakeKube({ namespace = "engineering", tokens = ["kube-toke
       onCreate(job);
       return;
     }
-    if (req.method === "GET" && url.pathname === prefix) return send(200, { items: [...jobs.values()] });
-    if (req.method === "GET" && url.pathname === podPath) {
+    const selected = (items) => {
       const selector = (url.searchParams.get("labelSelector") || "").split(",").filter(Boolean).map((s) => s.split("="));
-      const items = [...pods.values()].filter((p) => selector.every(([k, v]) => p.metadata.labels[k] === v));
-      return send(200, { items });
-    }
+      return items.filter((item) => selector.every(([k, v]) => item.metadata.labels?.[k] === v));
+    };
+    if (req.method === "GET" && url.pathname === prefix) return send(200, { items: selected([...jobs.values()]) });
+    if (req.method === "GET" && url.pathname === podPath) return send(200, { items: selected([...pods.values()]) });
     if (url.pathname.startsWith(`${prefix}/`)) {
       const name = url.pathname.slice(prefix.length + 1);
       const job = jobs.get(name);
@@ -390,4 +390,19 @@ export function publishBase(gcs, engine, { bucket, repo, repositoryId, commit, r
 export function writeBaseIndex(gcs, engine, { bucket, repo, repositoryId, entries }) {
   const name = `v1/${repo}/repositories/${repositoryId}/engines/${engine.hash}/index.json`;
   gcs.put(bucket, name, JSON.stringify({ engine: { hash: engine.hash, release: engine.engine.cli, settings: {} }, entries, withdrawn: [], retired: [] }));
+}
+
+// One request on its own connection. A client that reuses an idle keep-alive connection can have it closed under it by
+// the server of this same process, whose event loop the synchronous reference builds block (ECONNRESET).
+export function call(url, { method = "GET", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks) }));
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
 }

@@ -11,6 +11,9 @@ import path from "node:path";
 
 const COMMIT = /^[0-9a-f]{40}$/;
 export const LOCAL_ONLY_GITIGNORE = "*\n"; // what `codegraph init --local-only` writes into .codegraph/.gitignore
+// A tree made ready or used this recently is never evicted: a commit built for a waiting caller must live long enough
+// to answer it, else a full volume would rebuild the same commit forever.
+export const EVICT_GRACE_MS = 30 * 60_000;
 
 export function sha256File(file) {
   const fd = fs.openSync(file, "r");
@@ -181,17 +184,21 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     }
   }
 
-  // Removes least recently used trees while less than minFreeRatio of the volume is free. inUse: Set of "<id>/<commit>".
+  // Removes least recently used trees while less than minFreeRatio of the volume is free, never one made ready or used
+  // within EVICT_GRACE_MS. inUse: Set of "<id>/<commit>".
   function evict({ inUse = new Set(), onEvict = () => {} } = {}) {
     const evicted = [];
     if (ratio() >= minFreeRatio) return evicted;
     const candidates = [];
+    const graceEnds = now() - EVICT_GRACE_MS;
     for (const id of repositoryIds()) {
       const ready = listReady(id);
       const keep = protectedCommit(id, ready.map((r) => r.commit));
       for (const r of ready) {
         if (r.commit === keep || inUse.has(`${id}/${r.commit}`)) continue;
-        candidates.push({ repositoryId: id, commit: r.commit, usedAt: usedAt(id, r.commit, r.ready) });
+        const used = usedAt(id, r.commit, r.ready);
+        if (used > graceEnds) continue;
+        candidates.push({ repositoryId: id, commit: r.commit, usedAt: used });
       }
     }
     candidates.sort((a, b) => a.usedAt - b.usedAt);
