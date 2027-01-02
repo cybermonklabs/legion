@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An offset page of `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` reads what its reader
+  may see in the snapshot that reads its rows and total, with or without `include`. A project made
+  private just before the page's snapshot no longer counts in its `total`, and no issue made in it
+  after that appears in the page. A `ref` filter is resolved in that snapshot too, except on a
+  continued list, with `changed_after` or `route_status`, and at a past time.
+time: 2027-01-02T07:13:15Z
+custom:
+  Issue: INFRA-8126

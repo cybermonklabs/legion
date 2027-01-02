@@ -130,8 +130,11 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 }
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
+	if !read.include.InSnapshot() {
+		return r.Context(), nil
+	}
 	ctx, viewer, err := read.snapshotViewer(r, tx)
-	if err == nil && read.include.InSnapshot() {
+	if err == nil {
 		row.projects = viewer.Sees
 	}
 	return ctx, err
