@@ -1,0 +1,13 @@
+ddl statements 15
+[ 31.9] new.up.sql set up
+[ 44.0] new.up.sql | stopped writes: ['older'] | another installation waited 6.13s rc 0  | stopped: ['FATAL:  terminating connection due to idle-in-transaction timeout server cl']
+[ 53.6] new.up.sql | stopped writes: ['this'] | another installation waited 4.22s rc 0  | stopped: ['FATAL:  terminating connection due to idle-in-transaction timeout server cl']
+[ 61.7] new.up.sql | stopped writes: ['older', 'older'] | another installation waited 3.75s rc 0  | stopped: ['FATAL:  terminating connection due to idle-in-transaction timeout server cl', 'held FATAL:  terminating connection due to idle-in-transaction timeout serv']
+[ 72.1] new.up.sql | stopped writes: ['this', 'this'] | another installation waited 4.93s rc 0  | stopped: ['FATAL:  terminating connection due to idle-in-transaction timeout server cl', 'held 1']
+[ 81.1] new.up.sql | stopped writes: ['older', 'this'] | another installation waited 3.70s rc 0  | stopped: ['FATAL:  terminating connection due to idle-in-transaction timeout server cl', 'held 1']
+[ 85.5]   attempts kept: installation:2, installation:2, installation:2, installation:2, installation:2
+[110.0] old.up.sql set up
+[130.3] old.up.sql | stopped writes: ['older'] | another installation waited 15.08s rc 0  | stopped: ['FATAL:  terminating connection due to idle-in-transaction timeout server cl']
+[134.6]   attempts kept: installation:2
+[137.5] limit inside | after: ['1s', '15s']
+[145.5] down beside a writer: rc 3 4.40s ERROR:  could not obtain lock on relation "public.merge_window_post_attempts"

@@ -1,0 +1,9 @@
+dispatch: merge main, which fixes the order of two index builds in a test (INFRA-10507)
+
+An observed run's title replaces a give-way's only for the merge window's own
+check, as on main, so the condition keeps main's two new cases and this
+branch's name for that check. main's new test of the fact wait counts and plants
+its attempts and its title in the check_run_* tables.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

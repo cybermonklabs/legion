@@ -1,0 +1,7 @@
+docs(dispatch): the journal's migration says that one release ends the copies and the old tables (INFRA-10507)
+
+The header described two steps, with a trigger that refuses a write between
+them. One release takes both, since no build writes the old tables by then.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

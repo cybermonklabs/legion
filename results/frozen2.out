@@ -1,0 +1,17 @@
+ddl statements 15
+[ 26.9] new.up.sql set up
+[ 33.8] new.up.sql | stopped connections: ('older',) | the other write is through 1.02 s after the first stop | ['ended by the server']
+[ 38.7] new.up.sql | stopped connections: ('this',) | the other write is through 1.03 s after the first stop | ['ended by the server']
+[ 45.1] new.up.sql | stopped connections: ('older', 'older') | the other write is through 2.02 s after the first stop | ['ended by the server', 'ended by the server']
+[ 52.4] new.up.sql | stopped connections: ('this', 'this') | the other write is through 2.06 s after the first stop | ['ended by the server', 'ended by the server']
+[ 58.7] new.up.sql | stopped connections: ('older', 'this') | the other write is through 2.04 s after the first stop | ['ended by the server', 'ended by the server']
+[ 64.9] new.up.sql | stopped connections: ('this', 'older') | the other write is through 2.02 s after the first stop | ['ended by the server', 'ended by the server']
+[ 70.8]   attempts kept: installation:2, installation:2, installation:2, installation:2, installation:2, installation:2
+[ 95.6] old.up.sql set up
+[114.9] old.up.sql | stopped connections: ('older',) | the other write is through 14.02 s after the first stop | ['NOT ended']
+[132.5] old.up.sql | stopped connections: ('this',) | the other write is through 14.08 s after the first stop | ['NOT ended']
+[139.9]   attempts kept: 
+[145.1] limit inside | after: ['1s', '15s']
+[152.0] down beside a writer: rc 3 ERROR:  could not obtain lock on relation "public.merge_window_post_attempts"
+[162.8] down again, alone: rc 0  | old table: installation:2,installation:2,installation:2,installation:2,installation:2,installation:2 | triggers left: 0
+[168.9] dropped

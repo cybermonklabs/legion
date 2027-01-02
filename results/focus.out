@@ -1,0 +1,1 @@
+legion-remote-test: packages/envoy/internal/dispatch/store/BUILD.bazel:3: :request_role_tests.bzl loads //bazel/go:defs.bzl, itself or through the .bzl files it loads, so it may declare a part that the read cannot see

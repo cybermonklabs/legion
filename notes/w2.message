@@ -1,0 +1,17 @@
+refactor(dispatch): the merge window's old journal tables are gone (INFRA-10507)
+
+check_run_verdicts and check_run_post_attempts hold the merge window's rows, and triggers still copied
+each write to and from merge_window_verdicts and merge_window_post_attempts for the builds that wrote that
+pair. Once the rollback floor names a release whose program uses the new pair alone, no build needs the
+copies.
+
+Two migrations delete one table each. Each first compares it with the table that stays and fails where the
+old one holds a row or a value that the new one lacks. The second also takes "mirrored:" off the
+installation of a copied attempt and drops the advisory lock that the triggers took. So the budget counts an
+installation under one name.
+
+The release in both waivers and in the changelog is the placeholder vX.Y.Z until the release of the copying
+migration has its number.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer
