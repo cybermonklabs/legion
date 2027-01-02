@@ -7,12 +7,7 @@ import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
-<<<<<<< 07a41aa152006f656115bac65b75771267a0179f
-=======
-import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
-import { hardBreakHandlers } from "./hard-break-before-html.js";
 import { lineFeedText } from "./line-feeds.js";
->>>>>>> origin/legion/INFRA-10563.editor-reader
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { markdownWriterSettings } from "./markdown-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";

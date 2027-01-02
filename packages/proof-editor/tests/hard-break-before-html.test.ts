@@ -212,11 +212,6 @@ const markRows: (readonly [
   name: string,
   content: readonly DocumentJSON[],
   written: string,
-<<<<<<< 07a41aa152006f656115bac65b75771267a0179f
-  read: string,
-=======
-  live?: string,
->>>>>>> origin/legion/INFRA-10563.editor-reader
 ])[] = [];
 for (const [mark, a] of marks) {
   markRows.push(
@@ -241,22 +236,12 @@ markRows.push(
   [
     "after a pipe opening the line, on a head row of one cell",
     [textNode("x"), breakNode, textNode("| b "), htmlNode(delimiterHtml)],
-<<<<<<< 07a41aa152006f656115bac65b75771267a0179f
-=======
-    'x\\\n\\| b <span a="b\n|-|-|\nc">\n',
->>>>>>> origin/legion/INFRA-10563.editor-reader
     'x\\\n| b <span a="b\n|-|-|\nc">\n',
-    delimiterHtml,
   ],
   [
     "after a pipe opening the line, on a head row of two cells",
     [textNode("x"), breakNode, textNode("| a | b "), htmlNode(delimiterHtml)],
-<<<<<<< 07a41aa152006f656115bac65b75771267a0179f
-=======
-    'x\\\n\\| a | b <span a="b\n    |-|-|\nc">\n',
->>>>>>> origin/legion/INFRA-10563.editor-reader
     'x\\\n| a | b <span a="b\n    |-|-|\nc">\n',
-    '<span a="b\n |-|-|\nc">',
   ]
 );
 for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {
@@ -284,11 +269,7 @@ for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {
   );
 }
 
-<<<<<<< 07a41aa152006f656115bac65b75771267a0179f
-for (const [name, content, written, read] of markRows) {
-=======
-for (const [name, content, written, liveWritten = written] of markRows) {
->>>>>>> origin/legion/INFRA-10563.editor-reader
+for (const [name, content, written] of markRows) {
   for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
     test(`both writers judge a delimiter row in HTML on a hard break's line ${name} ${where}`, async () => {
       const engine = await createHeadlessProof();
