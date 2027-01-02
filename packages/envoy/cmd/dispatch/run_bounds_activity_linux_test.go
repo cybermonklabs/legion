@@ -338,8 +338,12 @@ func (c cpuTimes) String() string {
 	return fmt.Sprintf("this test's %d CPUs busy %v, idle %v, stolen %v", c.cpus, c.busy, c.idle, c.stolen)
 }
 
-func allowedCPUs() cpuTimes {
-	status, _ := os.ReadFile("/proc/self/status")
+func allowedCPUs(pids ...int) cpuTimes {
+	var status []byte
+	for _, pid := range pids {
+		read, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		status = append(status, read...)
+	}
 	allowed := map[string]bool{}
 	for line := range strings.Lines(string(status)) {
 		list, ok := strings.CutPrefix(line, "Cpus_allowed_list:")

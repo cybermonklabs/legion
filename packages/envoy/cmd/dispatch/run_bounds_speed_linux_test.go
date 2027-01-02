@@ -187,7 +187,7 @@ func (s *runServer) costNow(t *testing.T) windowCost {
 	if cost.postgres, err = s.postgresSched(t.Context()); err != nil {
 		t.Fatalf("read the schedstat of Postgres's backends: %v", err)
 	}
-	cost.cpus = allowedCPUs()
+	cost.cpus = allowedCPUs(os.Getpid(), s.command.Process.Pid)
 	return cost
 }
 
@@ -387,7 +387,11 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 // holds busy measures nothing: where work of no process of the test's own takes more than
 // speedOtherWorkShare of its CPUs' time in the idle or the loaded window, the test fails and says
 // so, and asserts nothing of the read. Where speedExplainEnv is set, Postgres explains the server's
-// slow statements, and the test logs their plans for each window.
+// slow statements, and the test logs their plans for each window. The server runs as in a server
+// container of the size it is deployed with (speedServerCPUs): the server and its agent on that
+// many CPUs with GOMAXPROCS the same, and Postgres and this test on the others (launchHeld). On a
+// machine with fewer than twice as many CPUs, the server runs on every CPU of the test, and the
+// test says so.
 func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it times one server's reads, so it runs with no other test beside it
 	control := os.Getenv(speedControlEnv) == "1"
 	delayFile := filepath.Join(t.TempDir(), "fixed-read-delay")
@@ -406,11 +410,18 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 		}
 	}
 	s.writerDelay = speedFirstWord
-	s.launch(t, env...)
+	held := s.launchHeld(t, env...)
 	s.model.set(speedDecision, 0)
 	s.model.setFirst(speedFirstStep)
 	if err := s.round(t, nil); err != nil {
 		t.Fatalf("the round before the windows: %v\n%s", err, s.outputTail())
+	}
+	if held != nil {
+		threads, err := holdTree(s.command.Process.Pid, held)
+		if err != nil {
+			t.Fatalf("hold the server and its agent to their CPUs: %v", err)
+		}
+		t.Logf("c29: after the round, the server and its agent run %d threads, all on the server's CPUs", threads)
 	}
 	s.settle(t)
 	ctx := testwait.Context(t)
