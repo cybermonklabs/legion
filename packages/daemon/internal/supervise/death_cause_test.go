@@ -42,6 +42,8 @@ func TestADeadWorkerIsRestartedInItsSessionAndToldWhyItDied(t *testing.T) {
 	}
 }
 
+// Each run here stays up for an hour before its death, so each death's launch failure starts the launch count over
+// and the deaths with work outstanding are the count under test.
 func TestThreeDeathsInTurnsFailTheClaimAndANormalTurnBetweenThemClearsTheCount(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -49,20 +51,23 @@ func TestThreeDeathsInTurnsFailTheClaimAndANormalTurnBetweenThemClearsTheCount(t
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
 
+	h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 	h.observe(runtime.Gone)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	h.relaunched()
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 	h.observe(runtime.Gone)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 2})
 	h.relaunched()
 
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(StreamTurnEnd{Claim: testToken})
-	h.wantBudgets(Budgets{})
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 	h.observe(runtime.Gone)
 	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 	h.wantState(StateLaunching)
@@ -76,7 +81,10 @@ func TestADeathWithNoTurnOpenAndNothingPendingIsNotCounted(t *testing.T) {
 		t.Fatalf("the idle claim holds %+v, want nothing pending", p)
 	}
 
+	// Each run stays up for an hour before it dies, so each death's launch failure starts the count over: the deaths
+	// within the hour of each ready are TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp's.
 	for death := 1; death <= 3; death++ {
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		h.observe(runtime.Gone)
 		h.wantBudgets(Budgets{LaunchFailures: 1})
 		h.relaunched()
@@ -100,7 +108,9 @@ func TestADeathEndsTheTurnItInterruptedSoLaterIdleDeathsAreNotCharged(t *testing
 		t.Fatalf("the relaunched claim holds %+v, want the relaunch's sentence pending and nothing else", p)
 	}
 
+	// Each later run stays up for an hour before it dies, so its launch failure starts the count over.
 	for death := 2; death <= testLimits().LaunchFailures; death++ {
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		h.observe(runtime.Gone)
 		if got := h.state(); got == StateFailed {
 			t.Fatalf("death %d of the parked agent left the claim %s with budgets %+v, want it relaunched: "+
@@ -110,7 +120,7 @@ func TestADeathEndsTheTurnItInterruptedSoLaterIdleDeathsAreNotCharged(t *testing
 	}
 
 	h.wantState(StateReady)
-	h.wantBudgets(Budgets{Deaths: 1})
+	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 }
 
 func TestAFailedStartIsKeptBesideTheLastDeathsCause(t *testing.T) {
