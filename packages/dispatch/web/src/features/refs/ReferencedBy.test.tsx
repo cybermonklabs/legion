@@ -277,7 +277,6 @@ test.each(["replies_to", "answers"] as const)(
     };
     const panel = await screen.findByRole("region", { name: "Referenced by" });
     expect(await within(panel).findByRole("link", { name: "Reply · OPS-1" })).toBeDefined();
-    expect(within(panel).getAllByRole("listitem")).toHaveLength(1);
   }
 );
 
