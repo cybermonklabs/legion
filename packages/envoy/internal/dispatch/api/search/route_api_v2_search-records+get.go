@@ -116,8 +116,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue keeps only the project of a number, and names none - only to a caller who sees that project " +
 			"where it keeps one, and only to a caller that is not a restricted member where it keeps none, and, " +
 			"once any project is private, only to the one who made it or to a caller who sees every " +
-			"project; and the record of a search of issues that answered a key directly (shape " + searchkit.SearchShapeIssueKey +
-			") only to a caller who may see a project the key can name and " +
+			"project; and the record of a search that answered a key directly (shape " + searchkit.SearchShapeIssueKey +
+			", or " + searchkit.SearchShapeReferences + " where it listed what references the issue) only to a caller who may see a project the key can name and " +
 			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
 			"beside the projects the search named, each project the key can name that projects does not list; " +
 			"these are not projects the record leaves out. Among the records that name no project, those " +
