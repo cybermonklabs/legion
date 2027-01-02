@@ -2814,6 +2814,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				case candidate.Kind == record.LineAnswered:
 					current.Eligible = current.Eligible && read.canResumeInSlot
 				}
+				current.Eligible, current.BlockedBy = true, nil
 				waits.reach(issue.Key, current.BlockedBy)
 				if !current.Eligible {
 					moves.pass(candidate, place, record.PassedWaits)

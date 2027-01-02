@@ -76,6 +76,9 @@ func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 }
 
 func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
+	if entry.Kind >= 0 {
+		return nil
+	}
 	switch entry.Kind {
 	case record.LineQueuedRoot:
 		return WaitsOn(rows, entry.Issue)
