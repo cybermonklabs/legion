@@ -2,11 +2,15 @@ package checkkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -138,14 +142,25 @@ func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[strin
 	return nil
 }
 
+// storedPlanError is the failure to read a plan that the request does not name. So its answer is an error of the server,
+// and the class of the cause stays for a caller that asks for it.
+type storedPlanError struct{ *apicode.Refused }
+
+func (e storedPlanError) Error() string { return e.Cause.Error() }
+func (e storedPlanError) Unwrap() error { return e.Refused }
+
 func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.PlanDocument) (map[string]string, error) {
 	stored, err := versions.Text(ctx, q, doc.ArtifactID, doc.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("the selected plan %s has no version %d", doc.ArtifactID, doc.Version)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
 	}
 	tree, err := stored.Tree()
 	if err != nil {
-		return nil, fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
+		return nil, storedPlanError{&apicode.Refused{Code: apicode.InternalError, Message: "internal server error",
+			Cause: fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)}}
 	}
 	var roles map[string]string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
