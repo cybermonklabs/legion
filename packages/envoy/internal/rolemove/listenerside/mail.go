@@ -38,6 +38,7 @@ type mail struct {
 	id      string
 	sender  string
 	event   string
+	move    uint64
 	read    bool
 	*text
 }
@@ -46,7 +47,6 @@ type text struct {
 	stored bus.StoredMessage
 	item   contracts.Envelope
 	frame  []byte
-	move   uint64
 	notice bus.NoticeIdentity
 }
 
@@ -134,7 +134,7 @@ func readMail(f found) (*mail, *rolemove.Gap) {
 		mark, _ := markOf(f.subject)
 		m.mark = shared(mark)
 	}
-	t.move, _ = native.ParseRoleGroupNumber(f.header.Get(native.RoleMoveHeader))
+	m.move, _ = native.ParseRoleGroupNumber(f.header.Get(native.RoleMoveHeader))
 	t.notice = bus.NoticeIdentity{Nonce: id.New(), EventID: id.New()}
 	if _, unreadable := frame.RoleFrame(); unreadable == nil && (t.item.DedupeKey != m.id || t.item.HolderEpoch != nil) {
 		t.item.DedupeKey, t.item.HolderEpoch = m.id, nil
@@ -154,11 +154,18 @@ func sentID(stored bus.StoredMessage, item contracts.Envelope, name string) stri
 }
 
 func (m *mail) same(other *mail) bool {
-	return m.role == other.role && m.sender == other.sender && (m.id == other.id || m.event != "" && m.event == other.event)
+	return m.role == other.role && m.sender == other.sender && (m.id == other.id || m.event != "" && m.event == other.event) && m.sharesMove(other)
 }
 
-func (m *mail) ofAnotherMove(other *mail) bool {
-	return m.mark != "" && other.mark != "" && m.move != other.move
+func (m *mail) sharesMove(other *mail) bool {
+	if m.mark != "" && other.mark != "" {
+		return m.move == other.move
+	}
+	lane, forward := m, other
+	if lane.mark == "" {
+		lane, forward = forward, lane
+	}
+	return lane.move == 0 || lane.seq < forward.seq
 }
 
 func (m *mail) carriedBy(records []bus.StoredTakeoverRecord) bool {
@@ -238,17 +245,17 @@ func (l *logRead) unread(q question, waiting []*mail) (owed []judged, unknown []
 		}
 	}
 	owed = slices.DeleteFunc(owed, func(m judged) bool { return done[m.mail] })
-	slices.SortStableFunc(owed, func(a, b judged) int {
-		return cmp.Or(a.first.Compare(b.first), cmp.Compare(a.seq, b.seq))
-	})
-	return once(owed), unknown
+	slices.SortFunc(owed, func(a, b judged) int { return cmp.Compare(a.seq, b.seq) })
+	owed = once(owed)
+	slices.SortStableFunc(owed, func(a, b judged) int { return a.first.Compare(b.first) })
+	return owed, unknown
 }
 
 func once(owed []judged) []judged {
 	kept := owed[:0]
 	byID, byEvent := map[string][]int{}, map[string][]int{}
 	for _, m := range owed {
-		twin := slices.IndexFunc(slices.Concat(byID[m.id], byEvent[m.event]), func(at int) bool { return kept[at].same(m.mail) && !kept[at].ofAnotherMove(m.mail) })
+		twin := slices.IndexFunc(slices.Concat(byID[m.id], byEvent[m.event]), func(at int) bool { return kept[at].same(m.mail) })
 		if twin >= 0 {
 			at := slices.Concat(byID[m.id], byEvent[m.event])[twin]
 			if kept[at].end == nil && m.end != nil || kept[at].mark == "" && m.mark != "" && kept[at].end == nil {
