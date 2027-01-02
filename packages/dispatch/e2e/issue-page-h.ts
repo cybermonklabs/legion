@@ -40,14 +40,6 @@ export function marginSlot(page: Page): Locator {
   return page.getByTestId("issue-margin");
 }
 
-export function marginSection(page: Page, section: string): Locator {
-  return marginSlot(page).locator(`[data-margin-section="${section}"]`);
-}
-
-export function marginSectionDisclosure(page: Page, section: string): Locator {
-  return marginSection(page, section).getByRole("button").first();
-}
-
 export function propertyGroups(page: Page): Locator {
   return marginSlot(page).getByTestId("issue-property-groups");
 }

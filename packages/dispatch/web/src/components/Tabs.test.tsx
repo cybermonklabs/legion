@@ -125,23 +125,23 @@ function CountedTabs({ count, subject }: { count?: number; subject: string }) {
   );
 }
 
-test("a count that goes keeps its room as an invisible pill that is not read, pressed or focused; a count never shown, or shown for another subject, keeps none", async () => {
+test("a count that goes keeps its place as an empty box that is not read, pressed or focused; a count never shown, or shown for another subject, keeps none", async () => {
   const user = userEvent.setup();
   const view = render(<CountedTabs count={12} subject="CORE-1" />);
 
   try {
-    const shown = screen.getByRole("tab", { name: "Documents 12" }).querySelector("span");
+    const shown = screen
+      .getByRole("tab", { name: "Documents 12" })
+      .querySelector("[data-tab-count]");
     view.rerender(<CountedTabs subject="CORE-1" />);
     const documents = screen.getByRole("tab", { name: "Documents" });
     expect(documents).not.toHaveAttribute("aria-label");
     expect(documents.textContent).toBe("Documents");
-    const kept = documents.querySelector("span");
+    const kept = documents.querySelector("[data-count-room]");
     expect(kept).toHaveAttribute("aria-hidden", "true");
-    expect([...(kept?.classList ?? [])]).toEqual(
-      expect.arrayContaining([...(shown?.classList ?? ["a pill"]), "invisible"])
-    );
+    expect([...(kept?.classList ?? [])]).toEqual([...(shown?.classList ?? ["a figure"])]);
     expect(kept).toHaveAttribute("data-kept", "12");
-    expect(kept?.querySelectorAll("*")).toHaveLength(0);
+    expect(kept?.childNodes).toHaveLength(0);
     await user.click(kept ?? documents);
     expect(documents).toHaveFocus();
 
