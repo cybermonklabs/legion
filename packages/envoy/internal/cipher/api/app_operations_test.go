@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -188,6 +190,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	daemon.Repositories = setup.daemonRepositories
 	api.Register(mux, api.Deps{
 		PublicURL: server.URL,
+		Enroll:    &enroll.Service{Store: storetest.Open(t)},
 		APIAccounts: map[identity.Account]api.Account{
 			inCluster(dispatchAccount):  ciphertest.Caller(t, "dispatch"),
 			inCluster(appDaemonAccount): daemon,

@@ -123,7 +123,7 @@ func TestAMarkAboveTheStartGoesBackToIt(t *testing.T) {
 	session := rig.name(0)
 	rig.servedOnce(1)
 	from := rig.place()
-	start := lookStart(from)
+	start := look.StartOf(from)
 	first := rig.owns("first", rig.mail(session, "served"))
 	first.stop()
 	owed := rig.mail(session, "owed")
