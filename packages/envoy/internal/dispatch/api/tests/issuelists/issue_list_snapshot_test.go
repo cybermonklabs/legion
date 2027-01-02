@@ -18,20 +18,15 @@ import (
 func TestAnIssueListSnapshotHoldsItsConnectionUntilReleased(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	ctx, read, err := lists.ServerTakeIssueListReadForTest(&issues.Server{Server: served.Server}, context.Background())
+	ctx, read, err := lists.ServerBeginIssueListReadForTest(&issues.Server{Server: served.Server}, context.Background(),
+		func(batch *pgx.Batch) { batch.Queue("select 1") })
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lists.IssueListReadReleaseForTest(read, ctx)
-	if !poolguard.HoldsPooledConnection(ctx) {
-		t.Error("taking the stream's connection left no hold")
-	}
 	before := database.Pool.Stat().AcquiredConns()
 	if before < 1 {
-		t.Fatal("taking the stream's connection acquired none")
-	}
-	if err := lists.IssueListReadBeginForTest(read, ctx, func(batch *pgx.Batch) { batch.Queue("select 1") }); err != nil {
-		t.Fatal(err)
+		t.Fatal("beginning the stream's read acquired no connection")
 	}
 	for _, stage := range []string{"first", "middle"} {
 		if !poolguard.HoldsPooledConnection(ctx) {

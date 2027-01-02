@@ -13,6 +13,9 @@ func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSumma
 	}
 	sees := core.IssueKeySeen(ctx)
 	issueSummaryKeys(issues).Withhold(func(key string) bool { return !sees(key) })
+	for index := range issues {
+		core.WithholdPriorities(ctx, &issues[index].Advances, &issues[index].AdvancesRevision)
+	}
 }
 
 func issueSummaryKeys(issues []displaymodel.IssueSummary) core.IssueKeyProjection {

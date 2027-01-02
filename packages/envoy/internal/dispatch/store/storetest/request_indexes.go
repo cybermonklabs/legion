@@ -263,7 +263,6 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
 
 	"internal/dispatch/api/core/checkkit.ReadVerificationApproval":                 {"artifact_reviews"},
-	"internal/dispatch/api/issues/issuekit.LoadIssueForm":                          {"artifacts"},
 	"internal/dispatch/api/issues/results.(*Server).ResolveCheckRows":              {"artifact_reviews"},
 	"internal/dispatch/api/issues/results.indexedCheckBlock":                       {"artifact_reviews"},
 	"internal/dispatch/workflowstore.(*dependencyResultsReader).legacyReportBasis": {"events"},

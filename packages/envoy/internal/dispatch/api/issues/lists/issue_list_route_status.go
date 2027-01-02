@@ -16,7 +16,7 @@ func (s *Server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 	if !ListingRosterJudges(roster, rosterErr, routeStatus) {
 		needed := r.Context().Err() != nil
 		if !needed {
-			if err := s.Deps.Store.Pool.QueryRow(r.Context(), read.needsRoster, arguments...).Scan(&needed); err != nil {
+			if err := s.StoreOf(r.Context()).Pool.QueryRow(r.Context(), read.needsRoster, arguments...).Scan(&needed); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return core.RouteRoster{}, nil, false
 			}

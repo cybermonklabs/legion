@@ -390,7 +390,7 @@ func failedRows(err error) pgx.Rows {
 
 // RefusedAtCutError is a method that a read at a cut cannot use, refused before anything is sent.
 // The pool's methods that hand out a connection or copy are refused (decorator.CheckContext), and
-// so are ReadSnapshot, TakeReadSnapshot, ImportSnapshot, ImportSnapshotWithin, ImportSnapshotAtOnce,
+// so are ReadSnapshot, ImportSnapshot, ImportSnapshotWithin, ImportSnapshotAtOnce,
 // a BeginSet with settings (a BeginSet with none opens the cut's read-only transaction, as Begin
 // does), and a transaction whose begin query the caller writes (pgx.TxOptions.BeginQuery), because
 // that query sets its own access mode, and the decorator opens each transaction under a cut
