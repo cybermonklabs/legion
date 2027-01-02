@@ -897,6 +897,30 @@ func TestAPermanentInfrastructureFaultIsNotReportableUntilCommitted(t *testing.T
 	h.wantCalls("Spawn", 1)
 }
 
+func TestAnImportedTaskDoesNotReopenAPermanentInfrastructureFailure(t *testing.T) {
+	t.Parallel()
+	for _, permanent := range []bool{false, true} {
+		h := newBareHarness(t)
+		c := queuedClaim()
+		c.Generation, c.State, c.Session, c.SessionFile = 7, StateFailed, session, sessionFile
+		c.FailureCause, c.FailedAt = CauseLaunchRefused, h.clock.Now()
+		if permanent {
+			c.InfrastructureFailure = &InfrastructureFailure{ID: "permanent", Stage: fault.LaunchWorker,
+				Boundary: fault.KubernetesBoundary, Class: "permanent", Code: "Forbidden", Cause: CauseLaunchRefused, At: c.FailedAt}
+		}
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(h.store.load(c.Token))
+		resumed, err := h.m.ResumeImportedFailedTaskClaim(h.ctx, c.Generation, func(context.Context) (bool, error) {
+			return true, nil
+		})
+		if err != nil || resumed == permanent {
+			t.Fatalf("import over previous failure (permanent=%t): resumed=%t, err=%v", permanent, resumed, err)
+		}
+	}
+}
+
 func TestADeferredStopRetriesTheSameProcessAfterRestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -904,7 +928,12 @@ func TestADeferredStopRetriesTheSameProcessAfterRestart(t *testing.T) {
 	prior := h.locator()
 	refusal := apierrors.NewServiceUnavailable("API server is not ready")
 	h.rt.FailStop(refusal)
-	_ = h.handle(RequestEnd{Claim: h.token})
+	h.m.mu.Lock()
+	err := h.m.endClaim(h.ctx, StateFailed, CauseUnrecorded, "the claim has failed")
+	h.m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if calls := h.wantCalls("Stop", 1); calls[0].Locator != prior {
 		t.Fatalf("stop addressed %+v, want %+v", calls[0].Locator, prior)
@@ -912,11 +941,19 @@ func TestADeferredStopRetriesTheSameProcessAfterRestart(t *testing.T) {
 	if stop := h.store.load(h.token).UnconfirmedInfrastructureStop(); stop == nil || *stop != prior {
 		t.Fatalf("persisted stop debt = %+v, want %+v", stop, prior)
 	}
+	h.rt.FailStop(errBoom)
+	h.advance(fault.Backoff(0))
+	if calls := h.wantCalls("Stop", 2); calls[1].Locator != prior {
+		t.Fatalf("the temporary stop retry addressed %+v, want %+v", calls[1].Locator, prior)
+	}
+	if stop := h.store.load(h.token).UnconfirmedInfrastructureStop(); stop == nil || *stop != prior {
+		t.Fatalf("a second unclassified refusal lost the persistent stop for %+v: %+v", prior, stop)
+	}
 	h.restart()
 	h.rt.FailStop(nil)
 	h.advance(fault.Backoff(0))
-	if calls := h.wantCalls("Stop", 2); calls[1].Locator != prior {
-		t.Fatalf("stop after restart addressed %+v, want %+v", calls[1].Locator, prior)
+	if calls := h.wantCalls("Stop", 3); calls[2].Locator != prior {
+		t.Fatalf("stop after restart addressed %+v, want %+v", calls[2].Locator, prior)
 	}
 	if stop := h.store.load(h.token).UnconfirmedInfrastructureStop(); stop != nil {
 		t.Fatalf("the stopped process is still owed: %+v", stop)

@@ -4718,6 +4718,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 	}); err != nil {
 		return err
 	}
+	m.claim.InfrastructureChanged = false
 	m.confirmWork(c.WorkAdvance)
 	m.rowWritten(c.State)
 	return nil
@@ -4731,7 +4732,6 @@ func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	}
 	m.publishAnswered(err)
 	if err == nil {
-		m.claim.InfrastructureChanged = false
 		m.wroteCarried()
 		m.settleOwedWrite(ctx, "PutClaimAndDelivery")
 	}

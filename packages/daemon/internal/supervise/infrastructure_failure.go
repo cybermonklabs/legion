@@ -42,7 +42,7 @@ func (c Claim) PermanentInfrastructureFailure() *InfrastructureFailure {
 
 func (c Claim) hasStopFault() bool {
 	f := c.InfrastructureFailure
-	return f != nil && f.Stage == fault.StopWorker && f.Code != fault.UnknownCode
+	return f != nil && f.Stage == fault.StopWorker && (f.Code != fault.UnknownCode || f.PendingStop != nil)
 }
 
 // UnconfirmedInfrastructureStop is the process whose failed stop has not been settled.
@@ -100,17 +100,21 @@ func (m *Machine) stopInfrastructureFailure(ctx context.Context, err error) erro
 }
 
 func (m *Machine) recordStopFailure(ctx context.Context, err error, stop *infrastructureStop, deferred bool) error {
+	previous := m.claim.InfrastructureFailure
 	finding := m.infrastructureFailure(ctx, fault.StopWorker, CauseStopRefused, err)
 	if finding == nil {
 		return err
 	}
-	if finding.Code != fault.UnknownCode {
+	if stop == nil && previous != nil {
+		stop = previous.PendingStop
+	}
+	if finding.Code != fault.UnknownCode || deferred || previous != nil && previous.PendingStop != nil {
 		m.claim.InfrastructureFailure.PendingStop = stop
 	}
 	if finding.Class == fault.Permanent {
 		m.disarmAll()
 		why := storetext.FarSideError(fmt.Sprintf("%s: %s", finding.Label(), m.claim.InfrastructureFailure.Detail))
-		return errors.Join(err, m.persistEndedClaim(ctx, StateFailed, CauseStopRefused, why))
+		return errors.Join(err, m.persistEndedClaim(ctx, StateFailed, CauseUnrecorded, why))
 	}
 	saved := m.persist(ctx)
 	if deferred {
@@ -120,6 +124,9 @@ func (m *Machine) recordStopFailure(ctx context.Context, err error, stop *infras
 }
 
 func (m *Machine) armInfrastructureStop() {
+	if _, armed := m.timers[TimerInfrastructureStop]; armed {
+		return
+	}
 	f := m.claim.InfrastructureFailure
 	if f == nil || f.PendingStop == nil || f.Class != fault.Transient.String() {
 		return
