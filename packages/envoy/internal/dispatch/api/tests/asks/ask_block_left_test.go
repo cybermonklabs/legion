@@ -156,7 +156,7 @@ func TestAnAskWhoseBlockLeftItsDocumentKeepsItsQuestionsOneSource(t *testing.T) 
 			drainAskBlockChanges(t, database, documentService)
 			requireOneBacklink(t, handler, database, base, "the drain after refs.RebuildAll", question.Key, "/ask/")
 
-			returned := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			returned := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#q1}\nWhich way for " + question.Key +
 					"?\n\n* Follow east: the way it points\n* Hold: wait here\n:::\n"}},
 			}, "alice")

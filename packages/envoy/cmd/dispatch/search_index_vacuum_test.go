@@ -23,7 +23,7 @@ import (
 //
 //nolint:paralleltest // it needs the server that starts automatic VACUUMs every second, one test at a time.
 func TestASearchIndexStepLetsAnAutomaticVacuumFinish(t *testing.T) {
-	const index, pauseSetting = "search_items_bm25_message", "pg_textsearch.debug_segment_graph_snapshot_pause_ms"
+	const index, pauseSetting = "search_items_bm25_ask", "pg_textsearch.debug_segment_graph_snapshot_pause_ms"
 	ctx := testwait.ReadingContext(t)
 	database := storetest.Open(t)
 	conn, err := database.Pool.Acquire(ctx)
@@ -51,7 +51,7 @@ func TestASearchIndexStepLetsAnAutomaticVacuumFinish(t *testing.T) {
 	exec(`alter index ` + index + ` set (compaction = 'manual')`)
 	for n := range 9 {
 		exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-			values ('message', $1, now(), 'message', $1, 'alpha beta', to_tsvector('english', 'alpha beta'))`, fmt.Sprintf("vacuumed-%d", n))
+			values ('ask', $1, now(), 'ask', $1, 'alpha beta', to_tsvector('english', 'alpha beta'))`, fmt.Sprintf("vacuumed-%d", n))
 		exec(`select bm25_spill_index('` + index + `')`)
 	}
 	exec(`alter index ` + index + ` reset (compaction)`)

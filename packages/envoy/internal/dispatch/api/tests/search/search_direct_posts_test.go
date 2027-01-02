@@ -25,7 +25,7 @@ import (
 
 // TestNoSearchFindsADirectPost writes three posts of no issue and no document, each holding a word
 // no other post holds: a direct post written on this build; a direct message the base wrote, which
-// the bridge carries as S's direct post; and a broadcast's copy to S. Each is given what a comment of
+// stands as S's direct post; and a broadcast's copy to S. Each is given what a comment of
 // an issue holds for search, its search vector and the keyword table's version of it, which the
 // comment side's conditions keep from such a post: so the search arms' own leaving out of a comment
 // of no issue and no document is what the test holds, at the present and at a cut. Then each caller
@@ -224,7 +224,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	graphs(t, rig.Database)
 	served := rig.Handler
 	rig.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Set(searchkit.MeaningVectorArmsHeader, "on")
+		r.Header.Set(searchkit.MeaningVectorArmsHeader, "all")
 		served.ServeHTTP(w, r)
 	})
 	t.Run("by the meaning vector arms", func(t *testing.T) {
