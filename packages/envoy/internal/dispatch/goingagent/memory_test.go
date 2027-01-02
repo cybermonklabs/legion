@@ -13,7 +13,7 @@ import (
 
 func TestTheAgentClaimsNoNewRunNearItsMemoryLimit(t *testing.T) {
 	t.Parallel()
-	held := read(totalMemory)
+	held := heldMemory()
 	if held == 0 {
 		t.Fatal("the Go runtime reports no memory held, so no limit can be near it")
 	}
@@ -38,7 +38,7 @@ func TestTheAgentClaimsNoNewRunNearItsMemoryLimit(t *testing.T) {
 				t.Fatalf("Run = %v", err)
 			}
 			if claimed := claims.Load() != 0; claimed != tc.claims {
-				t.Errorf("with %d bytes held under a limit of %d, the agent claimed %d times, want claims %t", read(totalMemory), tc.limit, claims.Load(), tc.claims)
+				t.Errorf("with %d bytes held under a limit of %d, the agent claimed %d times, want claims %t", heldMemory(), tc.limit, claims.Load(), tc.claims)
 			}
 			if health := agent.health(); health.MemoryLimitBytes != tc.limit {
 				t.Errorf("the agent's renewal says its limit is %d, want %d", health.MemoryLimitBytes, tc.limit)
@@ -55,7 +55,7 @@ func TestHeapThatGoGaveBackDoesNotStopTheAgentsClaims(t *testing.T) {
 	}()
 	runtime.GC()
 	debug.FreeOSMemory()
-	samples := []metrics.Sample{{Name: totalMemory}, {Name: "/memory/classes/heap/released:bytes"}}
+	samples := []metrics.Sample{{Name: totalMemory}, {Name: releasedMemory}}
 	metrics.Read(samples)
 	total, released := samples[0].Value.Uint64(), samples[1].Value.Uint64()
 	if released < 128<<20 || released > total {
