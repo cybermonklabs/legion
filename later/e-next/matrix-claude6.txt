@@ -1,0 +1,16 @@
+claude-kept-stop|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-kept-card-at-a-stop|
+claude-kept-kill|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-kept-card-at-a-kill|
+claude-follows-stopped|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-follows-while-stopped|
+claude-ends-unread|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVICES_AGE_MS=420000|follows/native-ends-unread|
+claude-stop-steer-then-aside|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-after-a-second-send|
+claude-stop-card-question|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-beside-a-question-after-a-card|
+claude-relay-stop-aside-then-steer|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-after-a-second-send-on-the-relay-aside-first|
+claude-loses-a-project|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_AGENT_PROJECTS=PRIV|follows/native-loses-a-project|
+claude-quiet-killed|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVICES_AGE_MS=420000|follows/native-quiet-cards-after-a-kill|
+claude-quiet-clears|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVICES_AGE_MS=420000|follows/native-quiet-cards-at-a-clear|
+claude-role-there-and-back|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVER_SETS=one|follows/native-there-and-back|
+claude-paced|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real|follows/native-paced|
+claude-back-both-anew|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVER_SETS=one HOST_RECORDS_SERVICES_AGE_MS=420000|follows/native-goes-back-in-new-programs|
+cc-handled|claude||2.1.355||handled/record-before-answer handled/saved-cards-kill|
+cc-follows|claude||2.1.355||follows/restart-backlog|
+pi-back-on-the-relay|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_SERVER_SETS=one HOST_RECORDS_NEW_SESSION_PATH=legacy|follows/native-goes-back-on-the-relay|
