@@ -156,11 +156,7 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	defer m.stoppingProcess()()
 	var err error
-	if s.release {
-		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
-	} else {
-		err = m.deps.Runtime.Stop(ctx, *s.loc)
-	}
+	err = errors.New("the launcher's normal shutdown is unavailable")
 	if err != nil {
 		return err
 	}
