@@ -6093,6 +6093,9 @@ The judge lets nobody in, refuses nobody and stores nothing. You can start it an
 It costs the broker one more question for each sign-in, and the login's database as many reads again. It
 opens the connections of `BROKER_NATS_PATH_POOL_SIZE` and a few more for each copy.
 
+Scale the judge to zero before a planned restart of the hub. All sessions sign in again then, and the
+judge asks the broker about each of them, over the same connections to the database that the broker uses.
+
 ### Before the judge starts
 
 1. Give the hub the second queue (`loginJudge`), at each of its sets of servers. A session on the mail
@@ -6113,9 +6116,11 @@ with one line that says what it waits for:
 
 | It waits for | What to do |
 | --- | --- |
-| look 2: the login's database | The line says which of three it is. The judge's own database has another id than `ENVOY_LOGIN_DATABASE_ID`. Or the broker names another id. Or the broker names none yet, because it has not read it. A broker that is older than the route of the login, or that takes the judge for another account, is named too |
+| look 2: the login's database | The line says which of these it is. `the id of the login's database is not read yet`: the judge has not reached its database, or the broker has not made the tables there. The judge's own database has another id than `ENVOY_LOGIN_DATABASE_ID`. The broker names another id. Or the broker names none yet, because it has not read it. A broker that is older than the route of the login, or that takes the judge for another account, is named too |
 | look 3: the keys in the hub's file | One of the three seed files does not belong to the key in `ENVOY_LOGIN_HUB_KEYS`. The line names the file's setting |
 | the keys of the platforms | An issuer of the services' tokens does not answer. The judge tries again every ten seconds |
+| `the hub has not answered the judge, or is away` | Nothing, if it goes away within seconds. Else look whether today's servers run and whether the judge reaches them |
+| `the hub refused the service's key` | The hub's file does not have the key of `BROKER_NATS_SEED_FILE`. Give the judge the seed that belongs to the file |
 | `the hub's file names no second queue` | Give the hub the queue. The judge asks again after the server has restarted |
 
 The judge repeats both looks every ten seconds until they pass. `envoy_login_look_failed` is 1 for the
@@ -6126,17 +6131,12 @@ with `servers`, once for each set of servers.
 
 ### Comparing the two
 
-The judge and the broker each log one line for each sign-in, `natscallout: decided a sign-in`. Its member
-`sign_in` has the same fields in both. `program` says who wrote it, and `connection` is the same in both
-lines about one sign-in. Put the two lines with one `connection` side by side. `at_ms` and `took_ms` may
-differ. Everything else has to be equal.
+The judge and the broker each log one line for each sign-in, `natscallout: decided a sign-in`.
+`envoy-admin hub compare` reads both logs and says whether the two decided alike. "Comparing two logins
+at the hub" says how to get the logs, what the command leaves out, and what each of its exit codes means.
 
-A single difference can be no fault. Both programs get the question at the same moment. If the session's
-path, its list of projects or an end changes just then, each can be right. Such a difference does not
-come again at the session's next sign-in. One that comes again is real.
-
-Stop the judge once it has seen every kind of service and a session on each path that the stack uses, and
-no difference came again. Scale it to zero. Nothing else has to change.
+Stop the judge once the command has ended with 0 over a time in which every kind of service and a session
+on each path of the stack signed in. Scale it to zero. Nothing else has to change.
 
 ### Alerts while it runs
 

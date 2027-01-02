@@ -19,7 +19,7 @@ func TestTheProgramEndsWithACodeAndOneLineThatSaysWhy(t *testing.T) {
 	}{
 		"no settings":           {nil, 1, "ENVOY_LOGIN_MODE"},
 		"an unknown command":    {[]string{"judge"}, 2, "the command migrate alone"},
-		"an argument too many":  {[]string{"migrate", "now"}, 2, "takes no argument"},
+		"an address after it":   {[]string{"migrate", "postgres://login:example-password@db.example/login"}, 2, "takes no argument"},
 		"an unknown flag":       {[]string{"--port=1"}, 2, "flag provided but not defined"},
 		"no database to change": {[]string{"migrate"}, 1, config.NATSLoginDatabaseVariable},
 	} {
@@ -28,6 +28,7 @@ func TestTheProgramEndsWithACodeAndOneLineThatSaysWhy(t *testing.T) {
 		require.Equal(t, row.code, code, name)
 		require.Contains(t, stderr.String(), row.says, name)
 		require.Equal(t, 1, strings.Count(stderr.String(), "\n"), "%s: the lines of the log: %s", name, &stderr)
+		require.NotContains(t, stderr.String(), "example-password", name)
 		require.Empty(t, stdout.String(), name)
 	}
 }
