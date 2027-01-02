@@ -21,7 +21,7 @@ func testMixItems(t *testing.T, hour time.Time, incompressible int) string {
 	t.Helper()
 	noise := make([]byte, incompressible)
 	_, _ = rand.NewChaCha8([32]byte{}).Read(noise)
-	b, err := json.Marshal(mixItemsDocument{Schema: mixItemsSchema, Hour: hour, View: base64.StdEncoding.EncodeToString(noise), Complete: true})
+	b, err := json.Marshal(mixItemsDocument{Schema: mixItemsSchema, Hour: hour, View: base64.StdEncoding.EncodeToString(noise) + strings.Repeat(" ", incompressible/2), Complete: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestCampaignRefusesARunWhoseFilesOneSecretCannotHold(t *testing.T) {
 		items   int
 		refused string
 	}{
-		{name: "files that fit, and items in a Secret of their own", mix: 700 << 10, items: 900 << 10},
+		{name: "files that fit, and items in a Secret of their own", mix: 700 << 10, items: 700 << 10},
 		{name: "files that do not fit", mix: 1000 << 10, items: 1 << 10, refused: "mix.json 1024000 bytes"},
 		{name: "items that do not fit", mix: 1 << 10, items: 1100 << 10, refused: "items.json"},
 	} {

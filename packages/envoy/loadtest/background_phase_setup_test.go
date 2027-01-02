@@ -37,7 +37,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
 	settle := func(ctx context.Context) error {
-		_, err := c.database.Pool.Exec(ctx, `update events set published_at = now() where published_at is null`)
+		_, err := c.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where published_at is null`)
 		return err
 	}
 	if err := settle(ctx); err != nil {

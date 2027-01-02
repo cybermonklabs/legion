@@ -3058,7 +3058,7 @@ case $verb in
         cat "$FAKE_DIR/restore-source"
         ;;
       *"select pg_database_size('dispatch')"*) echo "${FAKE_RESTORED_BYTES:-10737418240}" ;;
-      *"pg_stat_get_tuples_updated('public.events'"*) echo "${FAKE_OUTBOX_DB:-0|0}" ;;
+      *'pg_stat_get_tuples_updated('*) echo "${FAKE_OUTBOX_DB:-0|0}" ;;
       *"alter system set max_wal_size = "*)
         printf '%s\n' "${cmd[-1]}" | cut -d"'" -f2 >>"$FAKE_DIR/max-wal-sizes"
         ;;
@@ -7789,10 +7789,11 @@ run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "redeploy of a copy with 2 replicas exited $RC"
 phases=$(awk '
   $3 == "scale" && $4 == "deployment" { print $5 "=" $7 }
+  $3 == "apply" { print "apply" }
   /drop database if exists dispatch with \(force\)/ { print "drop database dispatch" }
   /create database dispatch template dispatch_seed/ { print "create database dispatch" }
 ' "$fake/kubectl.log")
-[ "$phases" = $'dispatch=0\ndispatch=0\ndispatch-listener=0\nlistener=0\ndrop database dispatch\ncreate database dispatch\nlistener=1\ndispatch-listener=1\ndispatch=2' ] ||
+[ "$phases" = $'dispatch=0\napply\napply\ndispatch=0\ndispatch-listener=0\nlistener=0\ndrop database dispatch\ncreate database dispatch\nlistener=1\ndispatch-listener=1\ndispatch=2' ] ||
   fail "redeploy did not stop Dispatch for its image, reset the stopped copy, then start the listeners and 2 Dispatch servers: $phases"
 pass "redeploy stops Dispatch for its image, resets the stopped copy, then starts the listeners and the servers of state.json"
 
@@ -12185,7 +12186,7 @@ for bad in "--dump-bucket $restore_bucket --dump-prefix $restore_prefix --privat
   "${cloudsql_args[*]} --github-fake sample --github-fake-image $fimg --private-projects none --public-projects $public_projects --recovery-point $copy_recovery|--build-start <RFC3339 UTC> is required" \
   "${dump_args[*]} --github-fake sample --github-fake-image $fimg --multiple 5 --background-multiple 10 --phase-duration 5m --embed-pending 1500|tenfold: --background-multiple 10 is above the copy's multiple 5 (--multiple)" \
   "${dump_args[*]} --github-fake sample --github-fake-image $fimg|needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY" \
-  "${dump_args[*]} ${fake_args[*]:0:4} --webhook-no-record none --merge-window-no-record none --background-multiple 10 --phase-duration 3h --embed-pending 1500 --nats-volume 40Gi|tenfold: --nats-volume 40Gi is below 47Gi: its window of" \
+  "${dump_args[*]} ${fake_args[*]:0:4} --webhook-no-record none --merge-window-no-record none --background-multiple 10 --phase-duration 3h --embed-pending 1500 --nats-volume 40Gi|tenfold: --nats-volume 40Gi is below 56Gi: its window of" \
   "${dump_args[*]} --webhook-no-record none|tenfold: production's data needs --github-fake"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${flags[@]}" "${mix_args[@]}"
@@ -12786,7 +12787,7 @@ pass "a migrate Job that fails stops up, naming the failure's class, exit status
 
 part_migrate_receipts() {
 
-local commit_roll=dddddddddddddddddddddddddddddddddddddddd image mark
+local commit_roll=dddddddddddddddddddddddddddddddddddddddd image mark roll
 export FAKE_MIGRATE=carries
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-receipts-other
@@ -12803,15 +12804,18 @@ FAKE_PASS_RECEIPTS=$commit_ok run_cluster up "${up_args[@]}" --dispatch-commit "
 { ((RC == 0)) && [ -z "$(job_event create migrate-dispatch)" ] && grep -qF 'deployment dispatch: 1 pod(s) ready on /readyz' "$tmp/out"; } ||
   fail "up --no-migrate-job did not start the servers of a build whose receipts the database holds, or ran its migrate Job: exit $RC: $(cat "$tmp/out")"
 image=$(jq -r .images.dispatch "$LOADTEST_CLUSTER_ROOT"/lt-*/state.json)
-mark=$(wc -l <"$fake/kubectl.log")
-FAKE_PASS_RECEIPTS=$commit_ok run_cluster rollout --namespace "$ns" --to-commit "$commit_roll"
-{ ((RC != 0)) && grep -qF "holds no receipt of the build $commit_roll, and the servers of $commit_roll would wait" "$tmp/out" && grep -qF 'nothing was rolled' "$tmp/out"; } ||
-  fail "a roll of a run under --no-migrate-job did not refuse a build without receipts: exit $RC: $(cat "$tmp/out")"
-! awk -v b="$mark" 'NR > b && / apply --server-side /' "$fake/kubectl.log" | grep -q . || fail "a roll to a build without receipts rolled a Deployment"
-[ "$(jq -r .images.dispatch "$LOADTEST_CLUSTER_ROOT"/lt-*/state.json)" = "$image" ] || fail "state.json moved to the build that was refused"
+for roll in "rollout --to-commit" "roll --dispatch-commit"; do
+  mark=$(wc -l <"$fake/kubectl.log")
+  # shellcheck disable=SC2086 # the command and its flag
+  FAKE_PASS_RECEIPTS=$commit_ok run_cluster $roll "$commit_roll" --namespace "$ns"
+  { ((RC != 0)) && grep -qF "holds no receipt of the build $commit_roll, and the servers of $commit_roll would wait" "$tmp/out" && grep -qF 'nothing was rolled' "$tmp/out"; } ||
+    fail "${roll%% *} of a run under --no-migrate-job did not refuse a build without receipts: exit $RC: $(cat "$tmp/out")"
+  ! awk -v b="$mark" 'NR > b && / (apply --server-side|patch deployment) /' "$fake/kubectl.log" | grep -q . || fail "${roll%% *} to a build without receipts rolled a Deployment"
+  [ "$(jq -r .images.dispatch "$LOADTEST_CLUSTER_ROOT"/lt-*/state.json)" = "$image" ] || fail "state.json moved to the build that ${roll%% *} refused"
+done
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused roll exited $RC: $(cat "$tmp/out")"
-pass "up --no-migrate-job starts no server where release_pass_receipts holds another build's receipts alone, and says to leave the flag out; it starts them where the table holds the build's own, and a roll then refuses a build that has none, with nothing rolled"
+pass "up --no-migrate-job starts no server where release_pass_receipts holds another build's receipts alone, and says to leave the flag out; it starts them where the table holds the build's own, and rollout and roll then refuse a build that has none, with nothing rolled"
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
@@ -13140,8 +13144,12 @@ local -A classes=(
   [apply_dispatch_rank]=helper
   [apply_dispatch_fleet]=helper
   [postgres_up]="exempt: it scales the copy's Postgres, which holds no Dispatch server"
+  [nats_back]="exempt: it scales the copy's NATS, which holds no Dispatch server"
+  [nats_outage_measure]="exempt: it scales the copy's NATS, which holds no Dispatch server"
+  [open_docs_at_exit]="exempt: it scales the copy's NATS, which holds no Dispatch server"
   [dispatch_start]=guarded
   [dispatch_rollout]=guarded
+  [cmd_roll]=guarded
   [copy_run]=guarded
   [replay_prepare_start_dispatch]=guarded
   [replay_fleet_build_up]=guarded

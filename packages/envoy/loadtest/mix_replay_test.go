@@ -1116,15 +1116,21 @@ func TestReadMissedEventRowsReadsTheCopysEventsTable(t *testing.T) {
 	}
 	var published, failed int64
 	if err := database.Pool.QueryRow(ctx, `
-		insert into events (project_key, seq, type, actor, payload, notify, published_at, published_destinations)
-		values ('ACME', 1, 'project.created', '{"kind":"user","id":"alice"}', '{"key":"ACME","name":"Acme"}', false,
-			'2026-12-01T12:29:00Z', '{notifications.dispatch.project.ACME}')
+		with written as (
+			insert into events (project_key, seq, type, actor, payload, notify)
+			values ('ACME', 1, 'project.created', '{"kind":"user","id":"alice"}', '{"key":"ACME","name":"Acme"}', false)
+			returning id)
+		insert into event_delivery_state (id, published_at, published_destinations)
+		select id, '2026-12-01T12:29:00Z', '{notifications.dispatch.project.ACME}' from written
 		returning id`).Scan(&published); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		insert into events (project_key, seq, type, actor, payload, notify, publish_error)
-		values ('ACME', 2, 'comment.created', '{"kind":"user","id":"alice"}', '{"body":"a comment"}', true, 'nats: timeout')
+		with written as (
+			insert into events (project_key, seq, type, actor, payload, notify)
+			values ('ACME', 2, 'comment.created', '{"kind":"user","id":"alice"}', '{"body":"a comment"}', true)
+			returning id)
+		insert into event_delivery_state (id, publish_error) select id, 'nats: timeout' from written
 		returning id`).Scan(&failed); err != nil {
 		t.Fatal(err)
 	}
@@ -2271,8 +2277,11 @@ func TestBusDeliveriesAreReadFromTheEventsRows(t *testing.T) {
 			published = new(created.Add(*took))
 		}
 		if _, err := database.Pool.Exec(ctx, `
-			insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
-			select 'ACME', $1::int + n, $2, '{"kind":"user","id":"alice"}', $3::jsonb, false, $4, $5 from generate_series(1, $6::int) n`,
+			with written as (
+				insert into events (project_key, seq, type, actor, payload, notify, created_at)
+				select 'ACME', $1::int + n, $2, '{"kind":"user","id":"alice"}', $3::jsonb, false, $4 from generate_series(1, $6::int) n
+				returning id)
+			insert into event_delivery_state (id, published_at) select id, $5::timestamptz from written`,
 			seq, typ, payload, created, published, n); err != nil {
 			t.Fatal(err)
 		}

@@ -195,7 +195,7 @@ func (c backgroundCopy) clearTriggeredWork(t *testing.T) {
 	c.exec(t, `delete from search_term_queue`)
 	c.exec(t, `delete from search_coverage_deltas`)
 	c.exec(t, `delete from search_upkeep_marks`)
-	c.exec(t, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_pending; delete from backlink_marks; commit`)
+	c.clearBacklinkWork(t)
 }
 
 func (c backgroundCopy) oweApart(t *testing.T) {
@@ -303,7 +303,7 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	if strings.Contains(err.Error(), "compaction sweep (") || strings.Contains(err.Error(), "edit notices (") {
 		t.Errorf("step 1 names a loop it drained, or one that owed nothing: %v", err)
 	}
-	c.exec(t, `update events set published_at = now()`)
+	c.exec(t, `update event_delivery_state set published_at = now()`)
 	c.exec(t, `delete from task_progress_owed`)
 	read = nil
 	drained, err = drainPhaseLoops(ctx, conn, js, drains, time.Minute, 50*time.Millisecond, reader, seen, wait)
@@ -542,7 +542,7 @@ func TestStepOneDrainsTheUpkeepMarksAtOrBelowItsStartMark(t *testing.T) {
 	c := openBackgroundCopy(t)
 	c.bindIntakeDurables(t)
 	ctx := context.Background()
-	c.exec(t, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_pending; commit`)
+	c.clearBacklinkWork(t)
 	c.exec(t, `insert into search_upkeep_marks (source, kind, key, items)
 		select 'count', 'issue', 'm', 1 from generate_series(1, 3)`)
 	var mark int64
@@ -605,9 +605,9 @@ func TestStepOneDrainsTheCheckStatesSettlerLastToNoMarkDueNow(t *testing.T) {
 	marked, late := 0, false
 	serve := func(context.Context, time.Duration) bool {
 		switch {
-		case count(`select count(*) from events where published_at is null`) > 0:
+		case count(`select count(*) from event_delivery_outstanding`) > 0:
 			marked++
-			c.exec(t, `update events set published_at = now() where id = (select min(id) from events where published_at is null)`)
+			c.exec(t, `update event_delivery_state set published_at = now() where id = (select min(id) from event_delivery_outstanding)`)
 			c.exec(t, `select check_states_owe($1)`, "BGW-"+strconv.Itoa(marked))
 		case count(dueNow) > 0:
 			c.exec(t, `delete from check_states_owed where issue_key = (select min(issue_key) from check_states_owed where due_at <= now()) and due_at <= now()`)

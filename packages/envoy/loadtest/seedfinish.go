@@ -87,6 +87,7 @@ type seedFinisher struct {
 	imageMigrated           bool
 	now                     func() time.Time
 	sleep                   func(context.Context, time.Duration) bool
+	schemaDigest            func(context.Context) (string, error)
 	lg                      *log.Logger
 }
 
@@ -236,6 +237,7 @@ func runSeedFinish(args []string) error {
 		imageMigrated: f.imageMigrated,
 		now:           time.Now,
 		sleep:         func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
+		schemaDigest:  func(ctx context.Context) (string, error) { return storedSchemaDigest(ctx, connSnapshots{conn}) },
 		lg:            newLogger("seed-finish"),
 	}
 	if f.url != "" {

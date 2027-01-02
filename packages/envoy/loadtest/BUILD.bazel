@@ -587,6 +587,7 @@ go_library(
         "mix_read_forms.go",
         "mix_reads_more.go",
         "mix_redact.go",
+        "mix_references.go",
         "mix_replay.go",
         "mix_replay_run.go",
         "mix_request.go",
@@ -1494,6 +1495,10 @@ go_test(
     },  # keep
     services = ["postgres_dispatch"],
     shards = 4,  # keep
+    tools = [
+        "tar",
+        "yq",
+    ],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
@@ -3583,6 +3588,7 @@ go_test(
 # gazelle:exclude mix_population_test.go
 # gazelle:exclude mix_reads_more_test.go
 # gazelle:exclude mix_reads_test.go
+# gazelle:exclude mix_references_test.go
 # gazelle:exclude mix_registered_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_search_input_test.go
@@ -3666,6 +3672,7 @@ go_test(
         "mix_population_test.go",
         "mix_reads_more_test.go",
         "mix_reads_test.go",
+        "mix_references_test.go",
         "mix_registered_test.go",
         "mix_replay_test.go",
         "mix_search_input_test.go",
@@ -4106,7 +4113,7 @@ go_test(
         "stubembed_serve_test.go",
         "testmain_test.go",
     ],
-    data = ["//packages/envoy:go_tree"],
+    data = glob(["testdata/replay-seed/*"]) + ["//packages/envoy:go_tree"],
     deadline = 300,
     embed = [":loadtest_lib"],
     services = ["postgres"],
@@ -4754,15 +4761,20 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "named-shape",
     "open-docs",
     "prepare",
+    "prepare-fill-paused",
     "prepare-m1-life",
     "prepare-multiplied-resume-failed",
+    "prepare-no-build",
     "prewindow-failures",
     "requests-shape",
+    "rollout-marked",
     "shape-after-hour-lost",
     "shape-agents-order",
     "shape-connection-memory",
     "shape-connection-memory-split",
     "shape-data-cache",
+    "shape-failed-files",
+    "shape-image-restarts",
     "shape-long-prewarm",
     "shape-long-restarts",
     "shape-long-upkeep",
@@ -5693,8 +5705,10 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/bootwork",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",

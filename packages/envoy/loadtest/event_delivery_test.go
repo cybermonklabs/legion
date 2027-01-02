@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,96 +22,86 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const beforeDeliveryMigrations = `
-	alter table public.events add column caused_by text[];
-	create function public.dispatch_person_words_form_event_keys(text[], timestamptz, timestamptz) returns bigint
-		language sql as 'select 1::bigint'`
-
-var (
-	deliveryStateAdded = []string{
-		"20261229085819_event_delivery_state",
-		"20261229191607_event_delivery_insert_schedule",
-		"20270101120238_event_delivery_caused_by",
-	}
-	deliveryStateOnly = append(slices.Clone(deliveryStateAdded), "20270101185000_event_delivery_state_only")
-)
+const deliveriesInEvents = `
+	drop view public.event_delivery, public.event_delivery_outstanding, public.event_delivery_published;
+	do $$
+	declare
+		named name;
+	begin
+		for named in select tgname from pg_trigger
+			where tgrelid = 'public.events'::regclass and not tgisinternal and starts_with(tgname::text, 'event_delivery_') loop
+			execute format('drop trigger %I on public.events', named);
+		end loop;
+	end
+	$$;
+	alter table public.events
+		add column if not exists published_at timestamptz,
+		add column if not exists attempt_count integer not null default 0,
+		add column if not exists next_attempt_at timestamptz,
+		add column if not exists published_destinations text[] not null default '{}',
+		add column if not exists publish_error text;
+	drop table public.event_delivery_state cascade`
 
 const sentTopic = "notifications.dispatch.project.ACME"
 
 type deliveryFixture struct {
 	database                        *store.Store
-	url, relation                   string
+	url, table, relation            string
 	sent, retried, pending, waiting int64
 }
 
-func migrateDeliveries(t *testing.T, database *store.Store, names []string) {
-	t.Helper()
-	if len(names) == 0 {
-		return
-	}
-	texts := []string{beforeDeliveryMigrations}
-	for _, name := range names {
-		text, err := os.ReadFile(filepath.Join("testdata", "eventdelivery", name+".up.sql"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		texts = append(texts, string(text))
-	}
-	for i, text := range texts {
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			_, err := tx.Exec(t.Context(), text)
-			return err
-		}); err != nil {
-			t.Fatalf("migration %d of %q: %v", i, names, err)
-		}
-	}
-}
+type deliveryForm struct{ name, schema, table, relation string }
+
+var (
+	deliveriesBefore = deliveryForm{name: "before the move", schema: deliveriesInEvents, table: "events", relation: "events"}
+	deliveriesAfter  = deliveryForm{name: "after the move", table: "event_delivery_state", relation: "event_delivery"}
+)
 
 func eachDeliveryForm(t *testing.T, check func(t *testing.T, f deliveryFixture)) {
 	t.Helper()
-	for _, form := range []struct {
-		name            string
-		first, later    []string
-		table, relation string
-	}{
-		{name: "before the move", table: "events", relation: "events"},
-		{name: "while the state fills", later: deliveryStateAdded, table: "events", relation: "event_delivery"},
-		{name: "after the move", first: deliveryStateOnly, table: "event_delivery_state", relation: "event_delivery"},
-	} {
+	for _, form := range []deliveryForm{deliveriesBefore, deliveriesAfter} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			f := deliveryFixture{database: storetest.Open(t), relation: form.relation}
-			f.url = f.database.Pool.Config().ConnString()
-			exec := func(sql string, args ...any) {
-				t.Helper()
-				if _, err := f.database.Pool.Exec(t.Context(), sql, args...); err != nil {
-					t.Fatalf("%s: %v", sql, err)
-				}
-			}
-			add := func(seq int, typ, payload string) (id int64) {
-				t.Helper()
-				if err := f.database.Pool.QueryRow(t.Context(), `
-					insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-					values ('ACME-1', $1, $2, '{"kind":"user","id":"alice"}', $3::jsonb, false, '2026-12-01T12:00:00Z')
-					returning id`, seq, typ, payload).Scan(&id); err != nil {
-					t.Fatal(err)
-				}
-				return id
-			}
-			migrateDeliveries(t, f.database, form.first)
-			exec(`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`)
-			exec(`insert into issues (key, project_key, number, title, status, created_by, rank, last_seq)
-				values ('ACME-1', 'ACME', 1, 'Deliveries', 'todo', '{"kind":"user","id":"alice"}', 'a', 4)`)
-			f.sent = add(1, "comment.created", `{"id":"comment-sent"}`)
-			f.retried = add(2, "comment.created", `{"id":"comment-retried"}`)
-			f.pending = add(3, "subscription.remove_requested", `{"pending":true}`)
-			exec(`update `+form.table+` set published_at = '2026-12-01T12:00:00.2Z', published_destinations = array[$2::text] where id = $1`, f.sent, sentTopic)
-			exec(`update `+form.table+` set attempt_count = 3, next_attempt_at = now() + interval '1 hour', publish_error = 'nats: timeout' where id = $1`, f.retried)
-			migrateDeliveries(t, f.database, form.later)
-			f.waiting = add(4, "comment.created", `{"id":"comment-waiting"}`)
-			check(t, f)
+			check(t, openDeliveries(t, form))
 		})
 	}
+}
+
+func openDeliveries(t *testing.T, form deliveryForm) deliveryFixture {
+	t.Helper()
+	f := deliveryFixture{database: storetest.Open(t), table: form.table, relation: form.relation}
+	f.url = f.database.Pool.Config().ConnString()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.database.Pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	add := func(seq int, typ, payload string) (id int64) {
+		t.Helper()
+		if err := f.database.Pool.QueryRow(t.Context(), `
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ('ACME-1', $1, $2, '{"kind":"user","id":"alice"}', $3::jsonb, false, '2026-12-01T12:00:00Z')
+			returning id`, seq, typ, payload).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	if form.schema != "" {
+		if err := storetest.RunScript(t.Context(), f.database.Pool, form.schema); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`)
+	exec(`insert into issues (key, project_key, number, title, status, created_by, rank, last_seq)
+		values ('ACME-1', 'ACME', 1, 'Deliveries', 'todo', '{"kind":"user","id":"alice"}', 'a', 4)`)
+	f.sent = add(1, "comment.created", `{"id":"comment-sent"}`)
+	f.retried = add(2, "comment.created", `{"id":"comment-retried"}`)
+	f.pending = add(3, "subscription.remove_requested", `{"pending":true}`)
+	exec(`update `+form.table+` set published_at = '2026-12-01T12:00:00.2Z', published_destinations = array[$2::text] where id = $1`, f.sent, sentTopic)
+	exec(`update `+form.table+` set attempt_count = 3, next_attempt_at = now() + interval '1 hour', publish_error = 'nats: timeout' where id = $1`, f.retried)
+	f.waiting = add(4, "comment.created", `{"id":"comment-waiting"}`)
+	return f
 }
 
 func (f deliveryFixture) owed(t *testing.T) int64 {
@@ -244,12 +236,36 @@ func TestTheCopyProbePlantsADeliveryWhereTheDeliveriesStand(t *testing.T) {
 
 func TestTheSeedsExtraEventsStandPublished(t *testing.T) {
 	t.Parallel()
+	f := openDeliveries(t, deliveriesAfter)
+	if added := f.shell(t, functionOfScript(t, "stack.sh", "extend_events")+"extend_events dispatch_seed 9"); added != "5" {
+		t.Fatalf("extend_events added %q events to 4, want 5", added)
+	}
+	if owed, unpublished := f.owed(t), f.unpublished(t); owed != 2 || unpublished != 3 {
+		t.Errorf("with 5 more events %d are owed and %d unpublished, want the 2 and 3 of before", owed, unpublished)
+	}
+}
+
+func TestTheOutboxsAgeIsReadWhereTheDeliveriesStand(t *testing.T) {
+	t.Parallel()
 	eachDeliveryForm(t, func(t *testing.T, f deliveryFixture) {
-		if added := f.shell(t, functionOfScript(t, "stack.sh", "extend_events")+"extend_events dispatch_seed 9"); added != "5" {
-			t.Fatalf("extend_events added %q events to 4, want 5", added)
+		for _, sql := range []string{
+			`update events set created_at = now() - interval '1 day'`,
+			fmt.Sprintf(`update events set created_at = now() - interval '1 hour' where id = %d`, f.retried),
+			fmt.Sprintf(`update events set created_at = now() where id = %d`, f.waiting),
+			`update ` + f.table + ` set attempt_count = attempt_count; select pg_stat_force_next_flush()`,
+		} {
+			if _, err := f.database.Pool.Exec(t.Context(), sql); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
 		}
-		if owed, unpublished := f.owed(t), f.unpublished(t); owed != 2 || unpublished != 3 {
-			t.Errorf("with 5 more events %d are owed and %d unpublished, want the 2 and 3 of before", owed, unpublished)
+		got := f.shell(t, `eval "$(sed -n '/^OUTBOX_AGE_SQL="/,/"$/p' "$here/cluster/cluster.sh")"
+sql dispatch "$OUTBOX_AGE_SQL"`)
+		age, updated, both := strings.Cut(got, "|")
+		if seconds, err := strconv.Atoi(age); !both || err != nil || seconds < 3600 || seconds > 2*3600 {
+			t.Errorf("the outbox's oldest unsent event reads as %q, want the hour of the retried one", got)
+		}
+		if n, err := strconv.Atoi(updated); err != nil || n < 4 {
+			t.Errorf("the outbox's updates read as %q, want those of the 4 deliveries at least", got)
 		}
 	})
 }

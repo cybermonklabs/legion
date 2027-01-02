@@ -10331,7 +10331,7 @@ roll_settings_same() {
 cmd_roll() {
   parse "namespace run dispatch-commit migrate-deadline public-projects" "" "$@"
   positional 0 "no positional arguments"
-  local commit=${OPT[dispatch-commit]:-} image at patch rc=0 old events errs watched deadline unseen order i d was recorded=""
+  local commit=${OPT[dispatch-commit]:-} image at patch rc=0 old events errs watched deadline unseen order i d n was recorded=""
   [ -n "$commit" ] || die "roll: --dispatch-commit is required"
   valid commit "$commit" || die "roll: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   use_run
@@ -10344,9 +10344,13 @@ cmd_roll() {
   migrate_probe_start "$image"
   migrate_probe_result "$image"
   roll_settings_same "$image"
-  if "$MIGRATE_CARRIES" && state_is '.migrate_job != false'; then
-    migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on "${PROBE_VALUES[@]}" ||
-      die "roll: $MIGRATE_ERROR; nothing was rolled"
+  if "$MIGRATE_CARRIES"; then
+    if state_is '.migrate_job != false'; then
+      migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on "${PROBE_VALUES[@]}" ||
+        die "roll: $MIGRATE_ERROR; nothing was rolled"
+    else
+      migrate_job_skipped dispatch "the servers of $commit" "$commit" || die "roll: $MIGRATE_ERROR; nothing was rolled"
+    fi
   fi
   at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
   mkdir -p -- "$RUN_DIR/rolls"
@@ -10380,9 +10384,11 @@ cmd_roll() {
   was=$(state .images.dispatch)
   for i in $order; do
     # shellcheck disable=SC2016 # $i is jq's variable
-    d=$(deployments_jq 'deployments[$i].name' --argjson i "$i") || die "reading the name of the run's Dispatch Deployment $i from state.json failed"
+    d=$(deployments_jq 'deployments[$i] | "\(.name) \(.replicas)"' --argjson i "$i") ||
+      die "reading the name and replicas of the run's Dispatch Deployment $i from state.json failed"
+    n=${d#* } d=${d% *}
     ROLL_HOLDS=$d
-    workload_patch deployment "$d" "$patch" || die "kubectl could not patch deployment $d to $image, so it runs what it ran; state.json names $(state .images.dispatch)"
+    copy_server_change dispatch "" "$n" workload_patch deployment "$d" "$patch" || die "kubectl could not patch deployment $d to $image, so it runs what it ran; state.json names $(state .images.dispatch)"
     copy_is_ours "deployment $d" || die "refusing to record Dispatch's image after losing the copy's lock"
     if [ -z "$recorded" ]; then
       recorded=1
@@ -12133,10 +12139,13 @@ OUTBOX_DUMP_WAIT_SECONDS=120
 OUTBOX_DUMP_POLL_SECONDS=5
 OUTBOX_DUMP_BYTES=33554432
 OUTBOX_AGE_SECONDS=20
-OUTBOX_AGE_SQL="select coalesce(floor(greatest(extract(epoch from clock_timestamp() - least(
-    (select min(created_at) from public.events where published_at is null and next_attempt_at is null and (payload ->> 'pending') is distinct from 'true'),
-    (select min(created_at) from public.events where published_at is null and next_attempt_at is not null and (payload ->> 'pending') is distinct from 'true'))), 0)), 0),
-  pg_stat_get_tuples_updated('public.events'::regclass)"
+OUTBOX_AGE_SQL="select coalesce(floor(greatest((xpath('/row/age/text()', query_to_xml(case when to_regclass('public.event_delivery_outstanding') is null
+    then 'select extract(epoch from clock_timestamp() - least(
+      (select min(created_at) from public.events where published_at is null and next_attempt_at is null and (payload ->> ''pending'') is distinct from ''true''),
+      (select min(created_at) from public.events where published_at is null and next_attempt_at is not null and (payload ->> ''pending'') is distinct from ''true''))) as age'
+    else 'select extract(epoch from clock_timestamp() - min(created_at)) as age from public.event_delivery_outstanding' end,
+    false, true, '')))[1]::text::numeric, 0)), 0),
+  pg_stat_get_tuples_updated(coalesce(to_regclass('public.event_delivery_state'), 'public.events'::regclass))"
 OUTBOX_HOLD_RE='dispatch outbox: (took|released|lost) the publisher hold"'
 
 # shellcheck disable=SC2016 # $1 and $2 are awk's fields

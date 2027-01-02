@@ -42,7 +42,7 @@ func renderItemDrawsMarkdown(b *strings.Builder, draws []routeItemDraw) {
 			name += ", " + d.Kind
 		}
 		if d.ItemsOf != "" {
-			note = joinReasons("draws its issue from the items of "+d.ItemsOf, note)
+			note = joinReasons("draws what its query names from the items of "+d.ItemsOf, note)
 		}
 		fmt.Fprintf(b, "| %s | %d | %d | %d | %d | %s | %s |\n", mdCell(name), d.Items, d.StandInItems, d.Requests, d.StandInRequests, itemShare(d.StandInRequests, d.Requests), mdEscape(note))
 	}

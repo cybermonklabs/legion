@@ -714,13 +714,17 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 		}
 		rec.Sessions = append(rec.Sessions, session)
 	}
-	srv, _ := listenerRoute(t, secret, webhook.WithMergeState(&mergestate.Listener{Bucket: &mergestate.Bound{Client: nc}, Subscribers: held}))
+	listener := &mergestate.Listener{Bucket: &mergestate.Bound{Client: nc}, Subscribers: held}
+	srv, _ := listenerRoute(t, secret, webhook.WithMergeState(listener))
 	bucket, err := js.KeyValue(bus.MergeStateBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	due := func() int {
 		t.Helper()
+		if err := listener.WorkPushes(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		keys, err := bucket.Keys()
 		if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
 			t.Fatal(err)

@@ -9,8 +9,26 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+const firstTreeVersionOfASchema = 12
+
+type connSnapshots struct{ conn *pgx.Conn }
+
+func (c connSnapshots) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	return c.conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+}
+
+func storedSchemaDigest(ctx context.Context, db store.Snapshots) (string, error) {
+	if err := schemanodes.InstallFromStore(ctx, db); err != nil {
+		return "", err
+	}
+	return pmdoc.ServedSchema().Digest(), nil
+}
 
 const imageTreeCursorSQL = `select r.version, r.through, r.done
 	from public.text_tree_rebuild r
@@ -77,7 +95,8 @@ func imageTreeEligibleSQL() string {
 	)
 	select texts.kind, count(*), count(*) filter (where tree.sum is null)
 	from texts left join public.text_trees tree on tree.version = $2 and tree.mode = texts.mode
-		and tree.sum = sha256(convert_to(texts.text, 'UTF8'))
+		and tree.sum = case when $3 = '' then sha256(convert_to(texts.text, 'UTF8'))
+			else sha256(convert_to($3, 'UTF8') || sha256(convert_to(texts.text, 'UTF8'))) end
 	group by texts.kind order by texts.kind`
 }
 
@@ -106,7 +125,15 @@ func (f seedFinisher) checkImageDisplayTrees(ctx context.Context, db pgSession) 
 	if !done {
 		return fmt.Errorf("display trees: version %d is unfinished at cutoff %s", version, cutoff.UTC().Format(time.RFC3339))
 	}
-	rows, err := db.Query(ctx, imageTreeCountsSQL, cutoff, version)
+	var schema string
+	if version >= firstTreeVersionOfASchema {
+		digest, err := f.schemaDigest(ctx)
+		if err != nil {
+			return fmt.Errorf("display trees: read the block schema that names each tree: %w", err)
+		}
+		schema = pmdoc.DisplaySumDomain + digest
+	}
+	rows, err := db.Query(ctx, imageTreeCountsSQL, cutoff, version, schema)
 	if err != nil {
 		return fmt.Errorf("display trees: count eligible texts: %w", err)
 	}

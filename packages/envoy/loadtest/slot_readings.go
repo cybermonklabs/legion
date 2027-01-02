@@ -28,6 +28,8 @@ const (
 	stepEmbed         = "embed"
 	stepEmbedWait     = "embed_wait"
 	stepBM25Read      = "bm25_read"
+	stepSecondConn    = "second_connection"
+	stepWordsRead     = "words_read"
 	stepStatement     = "statement"
 	stepStatementPage = "statement_page"
 	stepPostMarks     = "post_marks"
@@ -54,8 +56,11 @@ var searchStepPlaces = map[string]searchStepPlace{
 	stepMeaningSlot:           outsideTheSlot,
 	"asks_at_cut":             outsideTheSlot,
 	"display":                 outsideTheSlot,
+	"rerank":                  outsideTheSlot,
 	stepBM25Read:              inTheSlot,
 	stepEmbedWait:             inTheSlot,
+	stepSecondConn:            inTheSlot,
+	stepWordsRead:             inTheSlot,
 	stepStatement:             inTheSlot,
 	"keyword_fallback":        inTheSlot,
 	stepPostMarks:             inTheSlot,
@@ -117,17 +122,19 @@ func (s slotSearch) postMarksInTheSlot() bool {
 // heldUS is how long a search that got a slot held it, with the names of the steps that
 // searchStepPlaces does not know, which it counts as held. A search of the present embeds its words
 // beside its first bm25_read and waits for them in embed_wait. A search at a past time has neither
-// step and waits for embed alone. A bm25_read after the first, or after statement, is
+// step and waits for embed alone, unless its server embeds the words beside second_connection and
+// words_read. A bm25_read after the first, or after statement, is
 // keyword_fallback's.
 func (s slotSearch) heldUS() (us int64, unknown []string) {
-	pastTime := s.shape != "" && s.step(stepBM25Read) == nil && s.step(stepEmbedWait) == nil
+	embedsBeside := slices.ContainsFunc([]string{stepBM25Read, stepEmbedWait, stepSecondConn, stepWordsRead}, func(name string) bool { return s.step(name) != nil })
+	embedsAlone := s.shape != "" && !embedsBeside
 	firstRead := true
 	for _, step := range s.steps {
 		place, known := searchStepPlaces[step.name]
 		held := place == inTheSlot
 		switch step.name {
 		case stepEmbed:
-			held = pastTime
+			held = embedsAlone
 		case stepBM25Read:
 			held, firstRead = firstRead, false
 		case stepStatement:
@@ -272,8 +279,8 @@ type slotWait struct {
 }
 
 // slotHold is how long the searches of the window held their slots. NoStatement counts the holds
-// that end at a failed first bm25_read, which leave out the wait for the search's connection. Slots
-// are those of all Processes together.
+// that end at a failed first bm25_read or words_read, which leave out the wait for the search's
+// connection. Slots are those of all Processes together.
 type slotHold struct {
 	Searches        int               `json:"searches"`
 	Seconds         *slotSeconds      `json:"seconds"`

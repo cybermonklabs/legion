@@ -6,7 +6,8 @@ again from its `raw/` cache, and holds what this build makes to what `loadgen` b
 ## What is here
 
 - `raw/` is replay-fetch's cache of production's answers (`issues.json`, `events/<key>/0.json`,
-  `artifacts/<key>.json`, `versions/<id>/<n>.json`, `blocks/<id>.json`): the input.
+  `artifacts/<key>.json`, `versions/<id>/<n>.json`, `blocks/<id>.json`): the input. They are answers of
+  `/api/v1`; the test puts their rows in the lists and documents of `/api/v2` before it reconstructs.
 - `state.json`, `window.jsonl`, `roster.json`, `docs/` and `bundle.meta.json` are the bundle that
   `loadgen` built at 4a5720f4 wrote from that cache, offline (every answer cached, no request
   sent): the expected output.

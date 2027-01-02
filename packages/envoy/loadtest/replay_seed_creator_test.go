@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -93,6 +94,23 @@ func TestASeedsSourceRecordHoldsTheManifestsCountOfUnindexedDocuments(t *testing
 	}
 }
 
+func runReplaySeedScripts(ctx context.Context, database *store.Store, names ...string) error {
+	for _, name := range names {
+		script, err := os.ReadFile(filepath.Join("testdata", "replay-seed", name))
+		if err != nil {
+			return err
+		}
+		if err := storetest.RunScript(ctx, database.Pool, string(script)); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func nameTheProjectsDefaultAssignee(ctx context.Context, database *store.Store) error {
+	return runReplaySeedScripts(ctx, database, "0116_project_default_assignee.up.sql", "20261111210103_projects_default_assignee_not_null.up.sql")
+}
+
 func openReplaySeedOfItsSession(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.OpenFrom(t, "the replay seed dump's schema, migration 114 (loadtest)", func(databaseURL string) error {
@@ -102,7 +120,7 @@ func openReplaySeedOfItsSession(t *testing.T) *store.Store {
 			return err
 		}
 		defer seed.Pool.Close()
-		return storetest.MigrateThrough(ctx, seed, replaySeedSchema)
+		return runReplaySeedScripts(ctx, seed, "tables-at-0114.sql")
 	})
 	session, err := json.Marshal(map[string]string{"kind": "session", "id": replaySeedActorID})
 	if err != nil {
@@ -121,21 +139,23 @@ func openReplaySeedOfItsSession(t *testing.T) *store.Store {
 	return database
 }
 
-// The control uses the same migration runner without fixture preparation, so a pass proves the
+// The control runs the same migrations without the fixture's preparation, so a pass proves the
 // preparation supplies the creator the refusing migration needs rather than suppressing its error.
-// It runs before the package's parallel tests, so its case time is its own two migrations and not a
-// wait behind the other tests of its target for a parallel slot.
-func TestTheReplaySeedReachesTheMigrateStepWithNothingToRefuse(t *testing.T) {
+// The migrations are those of the release that an old database must cross first
+// (store.ReleasesWithCoveredFiles): this tree's runner refuses the seed
+// (TestThisTreesMigrationsRefuseTheReplaySeedsAge).
+func TestThePreparedReplaySeedNamesItsProjectsDefaultAssignee(t *testing.T) {
+	t.Parallel()
 	t.Run("the old seed is refused", func(t *testing.T) {
 		t.Parallel()
 		database := openReplaySeedOfItsSession(t)
-		err := database.Migrate(context.Background())
+		err := nameTheProjectsDefaultAssignee(t.Context(), database)
 		if err == nil || !strings.Contains(err.Error(), "20261111210103 refuses") || !strings.Contains(err.Error(), "LINUX") {
 			t.Fatalf("old seed answered %v, want migration 20261111210103's refusal of LINUX", err)
 		}
 		t.Logf("old seed control: %v", err)
 	})
-	t.Run("the prepared seed crosses every migration", func(t *testing.T) {
+	t.Run("the prepared seed crosses the migration that refuses the old one", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		database := openReplaySeedOfItsSession(t)
@@ -162,8 +182,8 @@ func TestTheReplaySeedReachesTheMigrateStepWithNothingToRefuse(t *testing.T) {
 			t.Fatalf("wrong fixture preparation record: %s", report)
 		}
 		t.Logf("fixture preparation: %s", report)
-		if err := database.Migrate(ctx); err != nil {
-			t.Fatalf("the migrate step refused the prepared seed: %v", err)
+		if err := nameTheProjectsDefaultAssignee(ctx, database); err != nil {
+			t.Fatalf("the migration refused the prepared seed: %v", err)
 		}
 		var assignee string
 		var signedIn bool
@@ -176,6 +196,14 @@ func TestTheReplaySeedReachesTheMigrateStepWithNothingToRefuse(t *testing.T) {
 			t.Fatalf("LINUX names %q (signed in: %t), want %q, signed in", assignee, signedIn, seedPerson)
 		}
 	})
+}
+
+func TestThisTreesMigrationsRefuseTheReplaySeedsAge(t *testing.T) {
+	t.Parallel()
+	err := openReplaySeedOfItsSession(t).Migrate(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "none applied") || !strings.Contains(err.Error(), store.ReleasesWithCoveredFiles) {
+		t.Fatalf("the replay seed's database answered this tree's migrations with %v, want a refusal that names %s", err, store.ReleasesWithCoveredFiles)
+	}
 }
 
 func TestReplaySeedPreparationRefusesUnexpectedFixtures(t *testing.T) {

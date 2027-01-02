@@ -79,13 +79,13 @@ func TestStepOneReadsFinalOwedCountsAfterAPollCrossesItsBound(t *testing.T) {
 		t.Run(strconv.Itoa(left)+" left", func(t *testing.T) {
 			c := openBackgroundCopy(t)
 			ctx := context.Background()
-			c.exec(t, `update events set published_at = now()`)
+			c.exec(t, `update event_delivery_state set published_at = now()`)
 			c.exec(t, `insert into events (seq, type, actor, payload, notify)
 				select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
 			defs := withBound([]backgroundLoopDef{loopDef(t, "outbox publisher")}, "outbox publisher", 100*time.Millisecond)
 			wait := func(ctx context.Context, _ time.Duration) bool {
-				if _, err := c.database.Pool.Exec(ctx, `update events set published_at = now()
-					where id in (select id from events where published_at is null order by id limit $1)`, 2-left); err != nil {
+				if _, err := c.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now()
+					where id in (select id from event_delivery_outstanding order by id limit $1)`, 2-left); err != nil {
 					t.Error(err)
 				}
 				return sleepUntil(ctx, time.Now().Add(200*time.Millisecond))
@@ -192,12 +192,12 @@ func TestBackgroundPhaseFlagValidationKeepsItsRefusals(t *testing.T) {
 func TestStepOneLeavesCountsUnconfirmedAtItsTotalBound(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
-	c.exec(t, `update events set published_at = now()`)
+	c.exec(t, `update event_delivery_state set published_at = now()`)
 	c.exec(t, `insert into events (seq, type, actor, payload, notify)
 		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
 	wait := func(ctx context.Context, _ time.Duration) bool {
-		if _, err := c.database.Pool.Exec(ctx, `update events set published_at = now()
-			where id = (select min(id) from events where published_at is null)`); err != nil {
+		if _, err := c.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now()
+			where id = (select min(id) from event_delivery_outstanding)`); err != nil {
 			t.Error(err)
 		}
 		<-ctx.Done()

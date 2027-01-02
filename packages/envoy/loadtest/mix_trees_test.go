@@ -118,7 +118,7 @@ func TestTheReplaySendsDispatchTreesOnItsBrowserShare(t *testing.T) {
 	}
 	sums := make([][]byte, len(bodies))
 	for i, body := range bodies {
-		sum := pmdoc.TextSum(body)
+		sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 		sums[i] = sum[:]
 	}
 	held := func() int {

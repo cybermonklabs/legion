@@ -133,6 +133,7 @@ func (s *mixSetup) planHoles() {
 		}
 	}
 	s.planItems()
+	s.planReferences()
 }
 
 func correlatedPoolHole(e *mixEntry) string {

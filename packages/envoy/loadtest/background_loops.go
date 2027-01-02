@@ -438,6 +438,8 @@ var backgroundOutLoops = []backgroundOut{
 	{"log lines", "writes this process's diagnostic lines, and the lines of its stop, from two queues in memory (internal/dispatch/accesslog/lines.go's NewLines, cmd/dispatch/shutdown.go's startupState.startLogLines); per-process state, which no write owes work"},
 	{"access lines", "writes this process's access lines from a queue in memory (internal/dispatch/accesslog/lines.go's NewLines, cmd/dispatch/startup_http.go's startupState.startAccessLines); per-process state, which no write owes work"},
 	{"repack check", "waits for the scratch PostgreSQL server of an operator's command, which no serving process runs (cmd/dispatch/versions_repack_check.go's startRepackCluster)"},
+	{"CI backfill reads", "reads the heads of one run of an operator's command, which no serving process runs (cmd/dispatch/ci_backfill_run.go's ciBackfillRun.readAndPublish)"},
+	{"agent views", "asks each set of NATS servers at once for the agent of a session whose view a reader opens, and ends once one answers or the request does (internal/dispatch/acpview/relay.go's OnEachSet); it owes no stored work"},
 	{"readiness gate", "polls the release prerequisites of a step-on process until its gate opens, then stops (cmd/dispatch/startup_database.go's openDatabase); per-process"},
 	{"database open", "retries the open of a step-on process's database until it opens, before the process serves (cmd/dispatch/readyz.go's openStepDatabase); per-process"},
 	{"owed index build", "builds each index that a release declared and no migration step built, one at a time, a round each minute once a worker process serves, and defers to a search index build " +

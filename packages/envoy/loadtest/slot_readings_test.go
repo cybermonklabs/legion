@@ -107,8 +107,20 @@ func TestASearchsStepsGiveItsWaitAndItsHold(t *testing.T) {
 			outcome{asked: 1, held: 1, heldWithPostMarks: 1, holdS: 1.5},
 		},
 		"a step that the reading does not know": {
-			slotRecord{shape: "meaning-every", steps: "keys 1 ok;numnode 0 ok;embed 400000 ok;bm25_read 1000000 ok;embed_wait 0 ok;rerank 250000 ok;statement 1000000 ok;statement_page 100000 ok;post_marks 0 ok"},
-			outcome{asked: 1, held: 1, holdS: 2.25, unknown: map[string]int{"rerank": 1}},
+			slotRecord{shape: "meaning-every", steps: "keys 1 ok;numnode 0 ok;embed 400000 ok;bm25_read 1000000 ok;embed_wait 0 ok;second_rank 250000 ok;statement 1000000 ok;statement_page 100000 ok;post_marks 0 ok"},
+			outcome{asked: 1, held: 1, holdS: 2.25, unknown: map[string]int{"second_rank": 1}},
+		},
+		"a reranked search, which gave its slot back before": {
+			slotRecord{shape: "meaning-every", steps: "keys 1 ok;numnode 0 ok;embed 400000 ok;bm25_read 1000000 ok;embed_wait 0 ok;statement_page 100000 ok;statement 1000000 ok;rerank 250000 ok;post_marks 0 ok"},
+			outcome{asked: 1, held: 1, holdS: 2},
+		},
+		"a search at a past time that ranks its words on two connections": {
+			slotRecord{shape: "meaning-as-of", steps: "keys 1 ok;numnode 900 ok;embed 400000 ok;second_connection 5000 ok;words_read 600000 ok;embed_wait 20000 ok;statement_page 300000 ok;statement 350000 ok;post_marks 100000 ok;display 60000 ok"},
+			outcome{asked: 1, held: 1, holdS: 0.975},
+		},
+		"a search at a past time whose words' read failed": {
+			slotRecord{shape: "meaning-as-of", steps: "keys 1 ok;numnode 900 ok;embed 400000 canceled;second_connection 5000 ok;words_read 600000 timed_out"},
+			outcome{asked: 1, held: 1, noStatement: 1, holdS: 0.605},
 		},
 		"parallel helpers, whose summed time is no step's": {
 			slotRecord{shape: "meaning-every+vectors", steps: "keys 1 ok;numnode 0 ok;embed 400000 ok;bm25_read 1000000 ok;embed_wait 0 ok;statement_helpers 9000000 ok asked=4 opened=3;statement 1000000 ok;statement_page 100000 ok"},

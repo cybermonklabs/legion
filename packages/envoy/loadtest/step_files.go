@@ -11,7 +11,7 @@ const cpuProfileFileName = "cpu.pprof"
 const stepFileNotListed = "its name is not on the list of files that may go to the log"
 
 var stepFilesForLog = []string{
-	afterHourFile, "after-ready.json", "arrivals.json", attributionPassesFile,
+	afterHourFile, "after-ready.json", agentSessionsFile, "arrivals.json", attributionPassesFile,
 	backgroundBaseFile, backgroundBeforeFile, backgroundDrainFile, backgroundEndFile, backgroundHeldFile, backgroundStartFile, busStreamFile,
 	"census-*.md", "cgroup-readings.jsonl.gz", ciLaneFile, connectionMemoryStatesFile, copyRecordFile,
 	disturbedPodsFileName, effectsFaultsFile, fleetFile, shapeGraphsWarmFile,
@@ -44,7 +44,7 @@ var stepFilesKeptBack = []stepFilesHeld{
 		outboxHealthzFile, outboxWatchFile, "phase-probes", podClocksFile, prewindowLegionFile, "samples.json", "step-failed.json"}},
 	{"a dump's private projects and its places", []string{dumpSourcePart, restoreManifestFile}},
 	{"a process's profile", []string{cpuProfileFileName, "goroutines*.txt", "heap*.pprof", "heap*.txt"}},
-	{"an input of the run", []string{"graph-kinds.json", "hot-set-relations.txt", "mix-*.json", "mix-hour-*", "mix-items-*", "MIX-WEEK-*.md", "mix-top-up-*", "phase-mix", "plan", "production-answers.json", "production-tables.json", "query-delays.txt", "schedule", "schedule-*", "search-profile-*", "webhook-rates.json"}},
+	{"an input of the run", []string{"agent-sessions-of-the-hour.json", "graph-kinds.json", "hot-set-relations.txt", "mix-*.json", "mix-hour-*", "mix-items-*", "MIX-WEEK-*.md", "mix-top-up-*", "phase-mix", "plan", "production-answers.json", "production-tables.json", "query-delays.txt", "schedule", "schedule-*", "search-profile-*", "webhook-rates.json"}},
 	{"readings that a failed run's diagnosis does not need", []string{judgeProcessesFile, pgSizeFileName, probeFile, copyVectorsBeforeFile, copyVectorsAfterFile}},
 	{"what a judge wrote, from files that go to the log", []string{cloudsqlCPUFileName, cloudsqlIOFileName, connectionMemoryFile, reportFile, reportMarkdownFile, "route-cost.json", searchTimesFile}},
 	{"a mark that the run's parts leave each other", []string{"answer", "asked", "fix-room", "warmup-done", "window-end", "yield"}},

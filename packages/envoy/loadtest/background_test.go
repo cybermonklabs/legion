@@ -139,6 +139,14 @@ func (c backgroundCopy) bindIntakeDurables(t *testing.T) {
 	}
 }
 
+func (c backgroundCopy) clearBacklinkWork(t *testing.T) {
+	t.Helper()
+	if err := storetest.RunScript(t.Context(), c.database.Pool, `begin; set local dispatch.backlink_counts_worker = 'on';
+		delete from backlink_pending; delete from backlink_marks; commit`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (c backgroundCopy) phaseRecord(t *testing.T, multiple int) string {
 	t.Helper()
 	dir := filepath.Join(c.dir, "phase-"+strconv.Itoa(multiple))
@@ -776,6 +784,7 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 		messages         int
 	}{
 		{bus.DispatchDeliveryDurable, base + ".loadtest.github", 3},
+		{bus.DispatchPullRequestDurable, base + ".loadtest.pulls", 0},
 		{bus.DispatchLegionStateDurable, base + ".loadtest.legion", 4},
 	}
 	for _, consumer := range consumers {

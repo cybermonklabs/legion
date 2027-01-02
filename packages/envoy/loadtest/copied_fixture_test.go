@@ -39,11 +39,7 @@ func copyFixtureBuilt(seedBin string) *storetest.Built {
 }
 
 func populateCopyFixtureTemplate(ctx context.Context, seedBin, databaseURL, sessionMark string) error {
-	args := []string{"--database-url", databaseURL, "--scale", copyFixtureScale, "--no-migrate"}
-	if sessionMark != "" {
-		args = append(args, "--session-mark", sessionMark)
-	}
-	cmd := exec.CommandContext(ctx, seedBin, args...)
+	cmd := exec.CommandContext(ctx, seedBin, "--database-url", databaseURL, "--scale", copyFixtureScale, "--no-migrate")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -69,11 +65,30 @@ func populateCopyFixtureTemplate(ctx context.Context, seedBin, databaseURL, sess
 		return fmt.Errorf("the fixture holds %d issues, and dispatch-seed --scale %s planned %d", held, copyFixtureScale, want)
 	}
 
+	if sessionMark != "" {
+		if err := markFixtureSessions(ctx, database, sessionMark); err != nil {
+			return fmt.Errorf("mark the fixture's session actors: %w", err)
+		}
+	}
 	if err := addFixtureCheckResults(ctx, database); err != nil {
 		return fmt.Errorf("add fixture check results: %w", err)
 	}
 	if err := addFixtureStoredSessions(ctx, database, sessionMark); err != nil {
 		return fmt.Errorf("add fixture stored sessions: %w", err)
+	}
+	return nil
+}
+
+func markFixtureSessions(ctx context.Context, database *store.Store, mark string) error {
+	for _, held := range []struct{ table, actor string }{
+		{"events", "actor"}, {"workflow_nodes", "made_by"}, {"workflow_tuples", "who"}, {"graph_nodes", "made_by"}, {"graph_tuples", "who"},
+	} {
+		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`update %[1]s set %[2]s = %[2]s || jsonb_build_object('origin', jsonb_build_object(
+				'host', $1::text, 'machine', $1 || '-box', 'cwd', '/home/' || $1, 'tmux', $1 || ':0.0', 'pane', '%%' || $1,
+				'session_title', coalesce(nullif(%[2]s->'origin'->>'session_title', ''), $1 || ' rollout')))
+			where %[2]s->>'kind' = 'session'`, held.table, held.actor), mark); err != nil {
+			return fmt.Errorf("%s: %w", held.table, err)
+		}
 	}
 	return nil
 }

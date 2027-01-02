@@ -177,7 +177,11 @@ run_cluster replay-mix --namespace "$ns" rk --mix "$replay_mix_file" "${embed_ar
 arms=$(grep -oE -- '--rollout-at rolled|--kill-at deleted the dispatch-pod pod [^ ]+' "$tmp/out") || true
 [ "$arms" = $'--rollout-at rolled\n--kill-at deleted the dispatch-pod pod dispatch-5d9c' ] ||
   fail "--kill-at did not fire after --rollout-at's roll marked the copy; the arms that fired: ${arms//$'\n'/, }"
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster roll --namespace "$ns" --dispatch-commit cccccccccccccccccccccccccccccccccccccccc
+((RC == 0)) || fail "roll of an image-migrated copy exited $RC: $(cat "$tmp/out")"
+in_order "mark=$(rline "$serving_mark")" "patch=$(rline ' patch deployment dispatch ')"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --rollout-at on an image-migrated copy exited $RC: $(cat "$tmp/out")"
-pass "on an image-migrated copy, whose mark before a server starts is a kubectl exec -i that reads its input to the end, replay-mix --rollout-at leaves the --kill-at after it to fire"
+pass "on an image-migrated copy, whose mark before a server starts is a kubectl exec -i that reads its input to the end, replay-mix --rollout-at leaves the --kill-at after it to fire, and roll marks the copy before it patches a server"
 }

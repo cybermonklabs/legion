@@ -138,8 +138,8 @@ func relayCopyIntents(t *testing.T, ctx context.Context, pool *store.Pool, relay
 	t.Fatalf("the delivery intents are still pending after %d passes of the relay", tries)
 }
 
-// TestACopyOfAMarkedSeedHoldsNoSessionsTitleDirectoryOrHost seeds the per-kind fixture with
-// dispatch-seed --session-mark Predecessor, which writes the word into the host, machine,
+// TestACopyOfAMarkedSeedHoldsNoSessionsTitleDirectoryOrHost seeds the per-kind fixture and then
+// writes the word Predecessor (markFixtureSessions) into the host, machine,
 // directory, tmux place and pane of the origin of every session actor the seed writes, and into
 // the title of each but a Legion session's, whose title keeps the shape Legion reads; the fixture's
 // stored session titles hold it too. Through the server, with Envoy pointed at a listener stub

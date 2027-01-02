@@ -63,6 +63,7 @@ type mixPools struct {
 	personalOwner string
 	people        []string
 	itemRows      map[string]map[string]string
+	referenced    map[string][]mixReferencedNode
 	editSizes     map[string]int64
 	answered      map[string]bool
 	dry           bool
@@ -427,6 +428,9 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		return p, fmt.Errorf("mix pools: %w", err)
 	}
 	if err := loadMixItemRows(ctx, conn, &p, s); err != nil {
+		return p, fmt.Errorf("mix pools: %w", err)
+	}
+	if err := loadMixReferenced(ctx, conn, &p, s); err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
 	}
 	return p, nil

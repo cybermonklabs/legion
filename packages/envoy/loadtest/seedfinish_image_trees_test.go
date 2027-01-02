@@ -9,8 +9,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type imageTreeGateDB struct{ pgSession }
@@ -22,32 +25,62 @@ func (db imageTreeGateDB) QueryRow(ctx context.Context, sql string, args ...any)
 	return db.pgSession.QueryRow(ctx, sql, args...)
 }
 
+type imageTreeFixture struct {
+	db             *store.Store
+	version, older int
+	store          func(t *testing.T, mode pmdoc.DisplayMode, texts ...string)
+}
+
 func TestImageDisplayTreesUseNativeCutoffKindsModeAndVersion(t *testing.T) {
 	for _, schema := range append([]string{"compiled"}, fillCompatibilityServers(t)...) {
 		t.Run(schema, func(t *testing.T) {
 			t.Parallel()
-			var db *store.Store
-			if schema == "compiled" {
-				db = storetest.Open(t)
-			} else {
-				db = openFillCompatibilityDatabase(t, schema)
+			if schema != "compiled" {
+				f := imageTreeFixture{db: openFillCompatibilityDatabase(t, schema), version: firstTreeVersionOfASchema - 1, older: firstTreeVersionOfASchema - 2}
+				f.store = func(t *testing.T, mode pmdoc.DisplayMode, texts ...string) {
+					t.Helper()
+					f.storePlain(t, mode, f.version, texts...)
+				}
+				f.check(t)
+				return
 			}
-			checkImageDisplayTreeFixture(t, db)
+			f := imageTreeFixture{db: storetest.Open(t), version: pmdoc.DisplayTreeVersionNow(), older: pmdoc.DisplayTreeVersionNow() - 1}
+			f.store = func(t *testing.T, mode pmdoc.DisplayMode, texts ...string) {
+				t.Helper()
+				if err := texttrees.New(f.db.Pool).Store(t.Context(), mode, texts...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.check(t)
 		})
 	}
 }
 
-func checkImageDisplayTreeFixture(t *testing.T, db *store.Store) {
+func (f imageTreeFixture) storePlain(t *testing.T, mode pmdoc.DisplayMode, version int, texts ...string) {
 	t.Helper()
-	ctx := context.Background()
+	if _, err := f.db.Pool.Exec(t.Context(), `insert into text_trees (sum, mode, version, tree)
+		select sha256(convert_to(text, 'UTF8')), $1::smallint, $2::int, convert_to('{}', 'UTF8') from unnest($3::text[]) text`, int(mode), version, texts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f imageTreeFixture) check(t *testing.T) {
+	t.Helper()
+	ctx, db := context.Background(), f.db
 	exec := func(sql string, args ...any) {
 		t.Helper()
-		if _, err := db.Pool.Exec(ctx, sql, append([]any{pgx.QueryExecModeSimpleProtocol}, args...)...); err != nil {
-			t.Fatalf("%s: %v", sql, err)
+		for statement := range strings.SplitSeq(sql, ";\n") {
+			given := args
+			if !strings.Contains(statement, "$1") {
+				given = nil
+			}
+			if _, err := db.Pool.Exec(ctx, statement, given...); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
 		}
 	}
 	cutoff := time.Date(2031, 12, 29, 12, 0, 0, 0, time.UTC)
-	for _, version := range []int{40, 41} {
+	for _, version := range []int{f.older, f.version} {
 		if err := store.EnsureTextTreePartition(ctx, db.Pool, version); err != nil {
 			t.Fatal(err)
 		}
@@ -59,8 +92,8 @@ func checkImageDisplayTreeFixture(t *testing.T, db *store.Store) {
 		truncate text_trees;
 		delete from text_tree_builds;
 		delete from text_tree_rebuild`)
-	exec(`insert into text_tree_builds (build_commit, version, last_started) values ('older', 40, $1::timestamptz - interval '1 day'), ('native', 41, $1);
-		insert into text_tree_rebuild (version, through, done) values (40, $1::timestamptz, true), (41, $1, true)`, cutoff)
+	exec(`insert into text_tree_builds (build_commit, version, last_started) values ('older', $2::int, $1::timestamptz - interval '1 day'), ('native', $3::int, $1);
+		insert into text_tree_rebuild (version, through, done) values ($2::int, $1::timestamptz, true), ($3::int, $1, true)`, cutoff, f.older, f.version)
 	for _, row := range []struct {
 		body string
 		at   time.Time
@@ -78,6 +111,7 @@ func checkImageDisplayTreeFixture(t *testing.T, db *store.Store) {
 		values ('11111111-1111-4111-8111-111111111111', 1, 'A document version has no fill tree', $1::timestamptz - interval '1 hour')`, cutoff)
 	var logged strings.Builder
 	fin := seedFinisher{lg: log.New(&logged, "", 0), now: time.Now, timeout: time.Second,
+		schemaDigest: func(ctx context.Context) (string, error) { return storedSchemaDigest(ctx, db.Pool) },
 		sleep: func(context.Context, time.Duration) bool {
 			t.Fatal("the completed native fill's missing trees caused another wait")
 			return false
@@ -94,43 +128,43 @@ func checkImageDisplayTreeFixture(t *testing.T, db *store.Store) {
 		}
 	}
 	check("comment=2")
-	exec(`insert into text_trees (sum, mode, version, tree)
-		select sha256(convert_to(body, 'UTF8')), 0, 41, convert_to('{}', 'UTF8') from comments where issue_key = 'TREE-1'`)
+	comments := []string{"the eligible comment", "the inclusive lower boundary"}
+	f.store(t, pmdoc.DisplayLatest, comments...)
 	check("comment=2")
-	exec(`insert into text_trees (sum, mode, version, tree)
-		select sha256(convert_to(body, 'UTF8')), 2, 40, convert_to('{}', 'UTF8') from comments where issue_key = 'TREE-1'`)
+	f.storePlain(t, pmdoc.DisplayBody, f.older, comments...)
 	check("comment=2")
-	exec(`insert into text_trees (sum, mode, version, tree)
-		select sha256(convert_to(body, 'UTF8')), 2, 41, convert_to('{}', 'UTF8') from comments
-		where body in ('the eligible comment', 'the inclusive lower boundary')`)
+	if f.version >= firstTreeVersionOfASchema {
+		f.storePlain(t, pmdoc.DisplayBody, f.version, comments...)
+		check("comment=2")
+	}
+	f.store(t, pmdoc.DisplayBody, comments...)
 	check("")
 	for _, row := range []struct {
 		kind, sql string
-		mode      int
+		mode      pmdoc.DisplayMode
 		texts     []string
 	}{
-		{"message", `insert into messages (issue_key, author, body, created_at) values ('TREE-1', '{"kind":"user","id":"alice"}', 'Message', $1::timestamptz - interval '1 hour')`, 2, []string{"Message"}},
-		{"broadcast", `insert into broadcasts (author, body, delivery, created_at) values ('{"kind":"user","id":"alice"}', 'Broadcast', 'all', $1::timestamptz - interval '1 hour')`, 2, []string{"Broadcast"}},
+		{"message", `insert into messages (issue_key, author, body, created_at) values ('TREE-1', '{"kind":"user","id":"alice"}', 'Message', $1::timestamptz - interval '1 hour')`, pmdoc.DisplayBody, []string{"Message"}},
+		{"broadcast", `insert into broadcasts (author, body, delivery, created_at) values ('{"kind":"user","id":"alice"}', 'Broadcast', 'all', $1::timestamptz - interval '1 hour')`, pmdoc.DisplayBody, []string{"Broadcast"}},
 		{"ask", `insert into asks (issue_key, author, question, options, state, answer, created_at)
 			values ('TREE-1', '{"kind":"user","id":"alice"}', 'Question', '[{"id":"a","label":"Label","description":"Description"}]',
 			'answered', '{"user":"alice","selected":["a"],"text":"Answer","at":"2031-12-29T11:00:00Z"}', $1::timestamptz - interval '1 hour');
 			insert into asks (issue_key, author, question, state, resolution, created_at)
-			values ('TREE-1', '{"kind":"user","id":"alice"}', 'Resolved question', 'resolved', '{"kind":"withdrawn","reason":"Resolution","actor":{"kind":"user","id":"alice"},"at":"2031-12-29T11:00:00Z"}', $1::timestamptz - interval '1 hour')`, 0, []string{"Question", "Label", "Description", "Answer", "Resolved question", "Resolution"}},
+			values ('TREE-1', '{"kind":"user","id":"alice"}', 'Resolved question', 'resolved', '{"kind":"withdrawn","reason":"Resolution","actor":{"kind":"user","id":"alice"},"at":"2031-12-29T11:00:00Z"}', $1::timestamptz - interval '1 hour')`, pmdoc.DisplayLatest, []string{"Question", "Label", "Description", "Answer", "Resolved question", "Resolution"}},
 		{"review", `insert into artifact_reviews (artifact_id, version, state, actor, reason, created_at)
-			values ('11111111-1111-4111-8111-111111111111', 1, 'changes_requested', '{"kind":"user","id":"alice"}', 'Review', $1::timestamptz - interval '1 hour')`, 0, []string{"Review"}},
+			values ('11111111-1111-4111-8111-111111111111', 1, 'changes_requested', '{"kind":"user","id":"alice"}', 'Review', $1::timestamptz - interval '1 hour')`, pmdoc.DisplayLatest, []string{"Review"}},
 		{"result", `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, observed, commit_sha, verdict, actor, created_at)
-			values ('TREE-1', 'TREE-1', '11111111-1111-4111-8111-111111111111', 'check', 1, 'sum', 'tester', 'Result', repeat('a',40), 'pass', '{"kind":"user","id":"alice"}', $1::timestamptz - interval '1 hour')`, 0, []string{"Result"}},
+			values ('TREE-1', 'TREE-1', '11111111-1111-4111-8111-111111111111', 'check', 1, 'sum', 'tester', 'Result', repeat('a',40), 'pass', '{"kind":"user","id":"alice"}', $1::timestamptz - interval '1 hour')`, pmdoc.DisplayLatest, []string{"Result"}},
 		{"component", `insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 			values ('TREE', 'acme/repo', 'main', 1, '{"kind":"user","id":"alice"}');
 			insert into architecture_snapshots (project_key, commit, files, imported_at) values ('TREE', 'deadbeef', '{}', $1::timestamptz - interval '1 hour');
 			insert into components (project_key, id, title, prose, snapshot_id, source_id)
 			select 'TREE', 'front', 'Front', 'Component', snapshot.id, source.id from architecture_snapshots snapshot, architecture_sources source
-			where snapshot.project_key = 'TREE' and source.project_key = 'TREE'`, 0, []string{"Component"}},
+			where snapshot.project_key = 'TREE' and source.project_key = 'TREE'`, pmdoc.DisplayLatest, []string{"Component"}},
 	} {
 		exec(row.sql, cutoff)
 		check(row.kind + "=" + strconv.Itoa(len(row.texts)))
-		exec(`insert into text_trees (sum, mode, version, tree)
-			select sha256(convert_to(text, 'UTF8')), $1::smallint, 41, convert_to('{}', 'UTF8') from unnest($2::text[]) text`, row.mode, row.texts)
+		f.store(t, row.mode, row.texts...)
 		check("")
 	}
 	for _, row := range []struct {
@@ -146,8 +180,7 @@ func checkImageDisplayTreeFixture(t *testing.T, db *store.Store) {
 		exec(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			values ($1, 'tree-gate', $1, 'project', 'live', $2::jsonb, $3::timestamptz - interval '1 hour', '{"kind":"user","id":"alice"}', 0)`, row.kind, row.attributes, cutoff)
 		check(row.kind + "=" + strconv.Itoa(len(row.texts)))
-		exec(`insert into text_trees (sum, mode, version, tree)
-			select sha256(convert_to(text, 'UTF8')), 0, 41, convert_to('{}', 'UTF8') from unnest($1::text[]) text`, row.texts)
+		f.store(t, pmdoc.DisplayLatest, row.texts...)
 		check("")
 	}
 	exec(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -156,13 +189,13 @@ func checkImageDisplayTreeFixture(t *testing.T, db *store.Store) {
 		values ('block', 'lens/tree-gate#finding', 'part_of', 'lens', 'tree-gate', $1::timestamptz - interval '1 hour', '{"kind":"user","id":"alice"}', 0),
 		('block', 'lens/tree-gate#finding', 'text', 'value', 'Finding', $1::timestamptz - interval '1 hour', '{"kind":"user","id":"alice"}', 0)`, cutoff)
 	check("lens_block=1")
-	exec(`insert into text_trees (sum, mode, version, tree) values (sha256(convert_to('Finding', 'UTF8')), 0, 41, convert_to('{}', 'UTF8'))`)
+	f.store(t, pmdoc.DisplayLatest, "Finding")
 	check("")
-	if !strings.Contains(logged.String(), "version=41") || !strings.Contains(logged.String(), cutoff.Format(time.RFC3339)) {
+	if !strings.Contains(logged.String(), "version="+strconv.Itoa(f.version)+" ") || !strings.Contains(logged.String(), cutoff.Format(time.RFC3339)) {
 		t.Fatalf("tree gate did not report the native version and cutoff: %s", &logged)
 	}
-	exec(`delete from text_tree_rebuild where version = 41`)
+	exec(`delete from text_tree_rebuild where version = $1`, f.version)
 	check("no fill cursor")
-	exec(`insert into text_tree_rebuild (version, through, done) values (41, $1, false)`, cutoff)
+	exec(`insert into text_tree_rebuild (version, through, done) values ($2::int, $1, false)`, cutoff, f.version)
 	check("unfinished")
 }

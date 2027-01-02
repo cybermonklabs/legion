@@ -20,7 +20,7 @@ import (
 const oldShapeBundle = "testdata/bundle-4a5720f4"
 
 // A bundle replay-fetch wrote at 4a5720f4 still reads, and this build reconstructs the same bundle
-// from its raw cache: the same counts, window, roster and texts; a state that holds every value the
+// from its raw cache, its rows put in the lists of /api/v2: the same counts, window, roster and texts; a state that holds every value the
 // old one holds (the server's types carry more of each answer); and the same replay plan from
 // either.
 func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
@@ -46,6 +46,7 @@ func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	listRawAnswersAsV2(t, filepath.Join(out, bundleRawDir))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("the reconstruction asked for %s, which the fixture's cache holds", r.URL.Path)
 		http.Error(w, "no", http.StatusNotFound)
@@ -116,6 +117,68 @@ func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
 	}
 	if len(fromOld.Actions) == 0 {
 		t.Error("the plan holds no action, so the comparison compared nothing")
+	}
+}
+
+func listRawAnswersAsV2(t *testing.T, raw string) {
+	t.Helper()
+	files := func(pattern string) []string {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(raw, pattern))
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("the fixture's cache holds no %s (%v)", pattern, err)
+		}
+		return paths
+	}
+	read := func(path string, v any) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return b
+	}
+	write := func(path, format string, args ...any) {
+		t.Helper()
+		if err := os.WriteFile(path, fmt.Appendf(nil, format, args...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const list = `{"items":%s,"total":%d}`
+	latest := map[string]int{}
+	for _, path := range files("artifacts/*.json") {
+		var documents []struct {
+			ID       string          `json:"id"`
+			Versions json.RawMessage `json:"versions"`
+		}
+		read(path, &documents)
+		for _, d := range documents {
+			var versions []servedVersion
+			if err := json.Unmarshal(d.Versions, &versions); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(raw, "versions", d.ID)
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			write(filepath.Join(dir, "list.json"), list, d.Versions, len(versions))
+			for _, v := range versions {
+				latest[d.ID] = max(latest[d.ID], v.Number)
+			}
+		}
+	}
+	for _, path := range slices.Concat(files("issues.json"), files("artifacts/*.json"), files("events/*/*.json")) {
+		var rows []json.RawMessage
+		answer := read(path, &rows)
+		write(path, list, answer, len(rows))
+	}
+	for _, path := range files("blocks/*.json") {
+		var blocks []json.RawMessage
+		answer := read(path, &blocks)
+		write(path, `{"kind":"doc","latest_version":%d,"blocks":%s}`, latest[strings.TrimSuffix(filepath.Base(path), ".json")], answer)
 	}
 }
 

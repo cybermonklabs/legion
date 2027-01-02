@@ -34,7 +34,7 @@ func TestTheReportGivesTheStandInsOfEachRoute(t *testing.T) {
 		"| GET /api/v1/few | 50 | 5 | 200 | 20 | 10.0% |  |",
 		"| POST /api/v1/writes | 8 | 1 | 80 | 10 | 12.5% |  |",
 		"| POST /api/v1/writes, close | 8 | 8 | 80 | 80 | 100.0% |  |",
-		"| GET /api/v1/asked | 50 | 5 | 20 | 10 | 50.0% | draws its issue from the items of GET /api/v1/issues/{key} |",
+		"| GET /api/v1/asked | 50 | 5 | 20 | 10 | 50.0% | draws what its query names from the items of GET /api/v1/issues/{key} |",
 	}, "\n")
 	if !strings.Contains(md, rows+"\n") || strings.Contains(md, "/api/v1/held") {
 		t.Errorf("the report's stand-ins are not\n%s\nand no route without one:\n%s", rows, md)
