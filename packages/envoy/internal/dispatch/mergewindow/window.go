@@ -1356,9 +1356,9 @@ func (w *window) addPeerUnread(f *facts, q question) (string, []string) {
 	f.addRead(fact, cause, p.Number, peer)
 	beside := w.alsoUnread(q.q, fact)
 	for _, also := range beside {
-		f.addRead(also, "", p.Number, peer)
+		f.add(also, "", p.Number)
 	}
-	return fact, beside
+	return w.splitLower(q.q, fact, beside)
 }
 
 func (w *window) addUnreadFact(f *facts, q, pull int) (string, []string) {
@@ -1367,6 +1367,13 @@ func (w *window) addUnreadFact(f *facts, q, pull int) (string, []string) {
 	beside := w.alsoUnread(q, fact)
 	for _, also := range beside {
 		f.add(also, "", pull)
+	}
+	return w.splitLower(q, fact, beside)
+}
+
+func (w *window) splitLower(q int, fact string, beside []string) (string, []string) {
+	if w.takes != nil && slices.Contains(w.takes[q].lower, fact) {
+		return "", append([]string{fact}, beside...)
 	}
 	return fact, beside
 }
