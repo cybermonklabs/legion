@@ -302,6 +302,9 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 						kind = "a file's deletion"
 					}
 					latencies[kind] = append(latencies[kind], read.Sub(write.sent))
+					if took := read.Sub(write.sent); took > 1500*time.Millisecond {
+						t.Logf("SLOW the %s of %s: %v, last of its round: %t", stage.name, kind, took.Round(time.Millisecond), write.item.key.id == run[len(run)-1].key.id)
+					}
 				case bounded && read.After(giveUpAt):
 					t.Fatalf("the %s of %s %s is not in search_items %v after it was sent, and the test binary's deadline is near",
 						stage.name, write.item.key.kind, write.item.key.id, read.Sub(write.sent).Round(time.Millisecond))
