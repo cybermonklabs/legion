@@ -198,7 +198,17 @@ _READBACK_CLOSE_RANK = {
 }
 
 _READBACK_DEPENDENCY = {
+    "daemon_readback_dependency_earlier_test": "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask",
+    "daemon_readback_dependency_current_test": "TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask",
+    "daemon_readback_dependency_source_test": "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork",
 }
+
+_READBACK_DEPENDENCY_EARLIER = [
+    "daemon_readback_dependency_earlier_test",
+    "daemon_readback_dependency_source_test",
+]
+
+_EARLIER_DEPENDENCY_DISPATCH = "//packages/envoy/scripts:dispatch_dependency_wake_earlier_release"
 
 _READBACK_ROLE_WAKE = {
 }
@@ -805,11 +815,15 @@ def daemon_test_parts(daemon_test_env):
                 anchored([test]),
                 "-test.v",
             ],
+            data = [_EARLIER_DEPENDENCY_DISPATCH] if name in _READBACK_DEPENDENCY_EARLIER else None,
             deadline = 60,
+            env = daemon_test_env | {
+                "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH": "$(rlocationpath %s)" % _EARLIER_DEPENDENCY_DISPATCH,
+            } if name in _READBACK_DEPENDENCY_EARLIER else daemon_test_env,
             images = [],
             services = [
                 "nats_jetstream_pool",
-                "postgres",
+                "postgres_dispatch",
             ],
             shared = True,
             tags = [
