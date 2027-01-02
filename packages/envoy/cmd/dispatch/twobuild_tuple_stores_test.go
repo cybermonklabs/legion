@@ -163,8 +163,11 @@ func openTupleStores(t *testing.T) tupleStores {
 		stores[index] = &tupleStore{builds: builds, open: open, closed: closed}
 	}
 	settings := map[string]string{blockIndexWakeSetting: "1", "DISPATCH_TEST_SETTLE_DELAY": "100ms"}
-	stores[0].process = stores[0].builds.startPrevious(t, maps.Clone(settings))
-	stores[1].process = stores[1].builds.startCurrent(t, maps.Clone(settings))
+	stores[0].process = stores[0].builds.launchPrevious(t, maps.Clone(settings))
+	stores[1].builds.b = stores[1].builds.launchCurrent(t, stores[1].builds.databaseURL(t), maps.Clone(settings))
+	stores[1].process = stores[1].builds.b
+	waitTwoBuildHealthy(t, stores[0].process)
+	waitTwoBuildReady(t, stores[1].process)
 	for _, held := range stores {
 		held.name = held.builds.buildName(held.process)
 		held.process.createProject(t, open, "Two stores' open project")
@@ -199,7 +202,7 @@ func (s tupleStores) step(t *testing.T, what string, write func(*tupleStore)) {
 	for _, held := range s {
 		write(held)
 	}
-	s.compare(t, what)
+	s.compare(t, what, false)
 }
 
 func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleStore)) {
@@ -207,31 +210,49 @@ func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleSto
 	for _, held := range s {
 		write(held)
 	}
-	for _, held := range s {
-		held.settle(t)
-	}
-	s.compare(t, what)
+	s.compare(t, what, true)
 }
 
-func (s tupleStores) compare(t *testing.T, what string) {
+func (s tupleStores) compare(t *testing.T, what string, settled bool) {
 	t.Helper()
 	var answers [2][]string
-	for index, held := range s {
+	s.each(t, "after the step "+what, func(t *testing.T, index int, held *tupleStore) {
+		if settled {
+			held.settle(t)
+		}
 		held.endStep(t)
 		answers[index] = held.answers(t, len(held.cuts)-2)
-	}
+	})
 	requireTheSameLines(t, "after the step "+what, s, answers)
 }
 
 func (s tupleStores) requireOnePast(t *testing.T) {
 	t.Helper()
 	var past [2][]string
-	for index, held := range s {
+	s.each(t, "at the end of each step, read after the last", func(t *testing.T, index int, held *tupleStore) {
 		for cut := range held.cuts {
 			past[index] = append(past[index], held.served(t, held.labels(t), cut)...)
 		}
-	}
+	})
 	requireTheSameLines(t, "at the end of each step, read after the last", s, past)
+}
+
+func (s tupleStores) each(t *testing.T, what string, read func(t *testing.T, index int, held *tupleStore)) {
+	t.Helper()
+	var returned [2]bool
+	var running sync.WaitGroup
+	for index, held := range s {
+		running.Go(func() {
+			t.Run(what+", the store of the "+held.name, func(t *testing.T) {
+				read(t, index, held)
+				returned[index] = true
+			})
+		})
+	}
+	running.Wait()
+	if returned != [2]bool{true, true} {
+		t.FailNow()
+	}
 }
 
 type tupleStore struct {
