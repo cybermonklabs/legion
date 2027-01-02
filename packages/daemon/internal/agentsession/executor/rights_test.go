@@ -3,8 +3,10 @@
 package executor
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -311,5 +313,155 @@ func TestSettleRightEndsWithItsContext(t *testing.T) {
 				t.Fatalf("the executor still keeps %d closes after the handoff", kept)
 			}
 		})
+	}
+}
+
+// A follower holds its call's result while it tries to close the call's right, and only for
+// resultSettleBound: a right the log never takes would otherwise hold the turn for as long as the
+// executor lives. Past the bound the result is sent with the right still consumed and its close
+// kept, so the incarnation still owes evidence and the log refuses to complete a stop.
+//
+// Control: the same refusals with the bound set past the wait send no result in that time, so the
+// result in the first case was released by the bound and by nothing else.
+func TestAResultWaitsForItsRightOnlyUntilTheBound(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * time.Second
+	for _, tc := range []struct {
+		name    string
+		bound   time.Duration
+		control bool
+	}{
+		{name: "a_handoff_the_log_never_takes", bound: bound},
+		{name: "control_a_bound_past_the_wait", bound: time.Hour, control: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.e.resultSettleBound = tc.bound
+			w := watchRight(t, r, "one")
+			asked := refuseCallHandoffs(r, func(int32) error { return errHandoffRefused })
+
+			r.run("one", `true`)
+			testwait.Eventually(t, "the tool of call one to exit", func() bool {
+				rec, err := toolwrap.ReadRecord(recordPath(r.dir, r.sid, "one"))
+				return err == nil && rec != nil && rec.State == toolwrap.StateExited
+			})
+			sent := func() bool {
+				_, _, ok := r.log.result(t, r.sid, "one")
+				return ok
+			}
+			if tc.control {
+				if testwait.Holds(2*bound, testwait.Poll, sent) {
+					t.Fatalf("with the bound past the wait, the result was sent within %s while the log refused every handoff; this control shows nothing", 2*bound)
+				}
+				return
+			}
+			// The hold first: within the bound the result waits for the right.
+			if testwait.Holds(bound/2, testwait.Poll, sent) {
+				t.Fatal("the result of call one was sent before the bound while its right was open")
+			}
+			if res := r.result("one"); res.Status != event.StatusOK {
+				t.Fatalf("the result of call one after the bound is %+v; want its normal result", res)
+			}
+			seen := w.seen()
+			if len(seen) != 1 || seen[0].State != "consumed" {
+				t.Fatalf("the right read %+v as the result was sent; want it still consumed", seen)
+			}
+			if n := asked.Load(); n < 2 {
+				t.Fatalf("the log was asked for %d handoffs; want the release's and the follower's", n)
+			}
+			incarnation := uuid.MustParse(r.e.incarnation)
+			if state := openTicketState(t, r, incarnation, w.granted()); state != "consumed" {
+				t.Fatalf("the right of call one is %q after its result was sent; want still consumed", state)
+			}
+			if kept := keptCloses(r); kept != 1 {
+				t.Fatalf("the executor keeps %d closes after the bound; want the right's close kept", kept)
+			}
+			err := r.completeStop(t, r.requestStop(t))
+			if err == nil || !strings.Contains(err.Error(), "evidence") {
+				t.Fatalf("completing a stop with call one's right still open answered %v; want a refusal naming the evidence still owed", err)
+			}
+		})
+	}
+}
+
+// A right a fence discharged is settled from the log's row alone: settleRight answers
+// RightDischarged, and it asks the log for no close. The right is left consumed first: the log
+// refuses the handoff, and the follower's settle is off, so the result is sent and the close is
+// kept. A newer boot of the same executor on the same host then fences the incarnation, which
+// closes the right as discharged.
+//
+// Control: the same right with no fence. settleRight then tries the kept close, which the log
+// refuses, and answers ErrRightOpen once its caller gives up, so the count of closes asked is able
+// to see a close that settleRight should not have tried.
+func TestSettleRightReadsAFencesDischarge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		fence bool
+	}{
+		{name: "a_host_rebooted_fence", fence: true},
+		{name: "control_no_fence"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.e.skipResultSettle = true
+			w := watchRight(t, r, "one")
+			asked := refuseCallHandoffs(r, func(int32) error { return errHandoffRefused })
+
+			r.run("one", `true`)
+			if res := r.result("one"); res.Status != event.StatusOK {
+				t.Fatalf("the tool did not run: %+v", res)
+			}
+			attempt := w.granted()
+			incarnation := uuid.MustParse(r.e.incarnation)
+			if state := openTicketState(t, r, incarnation, attempt); state != "consumed" {
+				t.Fatalf("the right of call one is %q after its handoff was refused; want consumed", state)
+			}
+			if tc.fence {
+				fenceByNewBoot(t, r)
+			}
+			before := asked.Load()
+			ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+			defer cancel()
+			s, err := r.e.settleRight(ctx, r.sid, attempt)
+			tried := asked.Load() - before
+			if !tc.fence {
+				if !errors.Is(err, ErrRightOpen) || tried == 0 {
+					t.Fatalf("settleRight of a right no fence closed answered %+v, %v after %d closes; want ErrRightOpen after trying the close, or this control shows nothing", s, err, tried)
+				}
+				return
+			}
+			if err != nil || s.Outcome != RightDischarged || s.Right.State != "closed" || s.Right.ClosedReason != "discharged" {
+				t.Fatalf("settleRight after the fence answered %+v, %v; want RightDischarged from the closed row", s, err)
+			}
+			if tried != 0 {
+				t.Fatalf("settleRight asked the log for %d closes of a right the fence had discharged; want none", tried)
+			}
+		})
+	}
+}
+
+// fenceByNewBoot registers a newer boot of the rig's executor on the same host, and fences the
+// executor's incarnation with it under the executor's own role, as the log allows after a reboot.
+func fenceByNewBoot(t *testing.T, r *rig) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	old := uuid.MustParse(r.e.incarnationID())
+	host := cmp.Or(r.hostRef, rigHost)
+	fencer := sessionlog.OpenLoginForTest(t, ctx, r.log.PG, r.log.dsn, "agentsession_executor")
+	if _, err := r.log.RegisterExecutor(ctx, sessionlog.Registration{
+		Executor:    sessionlog.Executor{ID: r.e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef:     host + "-2",
+		Evidence:    EvidenceReaper,
+		RecordDirID: uuid.New(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fence := sessionlog.Fence{ExecutorID: r.e.cfg.ID, Incarnation: old, HostRef: host, Method: "host_rebooted", Proof: "test"}
+	fenced, sessions, err := fencer.FenceExecutor(ctx, fence)
+	if err != nil || fenced == 0 || !slices.Contains(sessions, r.sid) {
+		t.Fatalf("the fence of incarnation %s after a new boot answered %d, %v, %v; want session %s fenced", old, fenced, sessions, err, r.sid)
 	}
 }

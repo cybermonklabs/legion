@@ -192,6 +192,9 @@ type Executor struct {
 	// skipResultSettle is set by tests only. It is the control for settleBeforeResult: a follower
 	// that sends its result without settling the call's launch right first.
 	skipResultSettle bool
+	// resultSettleBound, when set by a test, replaces resultSettleBound for this executor's
+	// followers.
+	resultSettleBound time.Duration
 
 	directoryFallback sync.Once
 	// incarnationMu guards incarnation for credential, which work New starts in the background,

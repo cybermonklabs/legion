@@ -45,6 +45,8 @@ type pgLog struct {
 	beforeResult func(sid uuid.UUID, call string)
 	// adopted is every adoption close the log took, by attempt, with its reason.
 	adopted map[uuid.UUID]string
+	// dsn is the database the log was opened on, for a test that logs in under another role.
+	dsn string
 }
 
 // setAfterGrant sets or clears the afterGrant hook.
@@ -180,7 +182,8 @@ func newTestLog(t *testing.T) *pgLog {
 	// with nothing run, which reads identically to a green suite.
 	testdb.RequireUnderBazel(t)
 	ctx := testwait.Context(t)
-	l, err := sessionlog.Open(ctx, testdb.Database(t, "legion_executor"), sessionlog.Config{Lease: time.Hour})
+	dsn := testdb.Database(t, "legion_executor")
+	l, err := sessionlog.Open(ctx, dsn, sessionlog.Config{Lease: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +191,7 @@ func newTestLog(t *testing.T) *pgLog {
 	if _, err := l.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return &pgLog{PG: l, epochs: map[uuid.UUID]int64{}, appends: map[uuid.UUID][][]event.Kind{}}
+	return &pgLog{PG: l, dsn: dsn, epochs: map[uuid.UUID]int64{}, appends: map[uuid.UUID][][]event.Kind{}}
 }
 
 func (p *pgLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {

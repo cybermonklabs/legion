@@ -130,34 +130,63 @@ func (e *Executor) settleRight(ctx context.Context, sid, attempt uuid.UUID) (Rig
 	}
 }
 
+// resultSettleBound is how long a follower holds its call's result while it tries to close the
+// call's launch right. Past it the result is sent with the right still open. The close stays kept,
+// for retryCloses and EndProcesses to try again. The log refuses a fresh attempt of the call while
+// the right is open (agentsession_reserve_tool_attempt), and the incarnation owes evidence until
+// the right closes or a drain or a fence discharges it (agentsession_settle_reaper), so no stop
+// completes on the early result. Holding the result longer would hold the turn for a right the
+// log may never take, such as a clone whose reaper names no child and no empty leaf.
+const resultSettleBound = 2 * closeTimeout
+
 // settleBeforeResult settles the launch right of the follower's call before its result is sent, so
-// no result of a call reaches the log while this incarnation still holds the call's right open.
-// The attempt is the one this executor kept beside the call's record; it is removed only once the
-// result is durable. A call with no kept attempt, or whose right the log does not hold, is settled
-// already. A right held open under another incarnation closes through its holder, an adoption or
-// a fence, never here, so the result does not wait for it. A read that fails is read again.
+// no result of a call reaches the log while this incarnation still holds the call's right open,
+// for up to resultSettleBound. The attempt is the one this executor kept beside the call's record;
+// it is removed only once the result is durable. A call with no kept attempt, or whose right the
+// log does not hold, is settled already. A right held open under another incarnation closes
+// through its holder, an adoption or a fence, never here, so the result does not wait for it. A
+// read that fails is read again, within the same bound.
 func (o *output) settleBeforeResult() error {
 	kept, ok := o.e.keptAttempt(o.sid, o.call)
 	if !ok || kept.Attempt == uuid.Nil || o.e.skipResultSettle {
 		return nil
 	}
+	bound := resultSettleBound
+	if o.e.resultSettleBound > 0 {
+		bound = o.e.resultSettleBound
+	}
+	ctx, cancel := context.WithTimeout(o.e.ctx, bound)
+	defer cancel()
 	wait := retryFirst
 	for {
-		_, err := o.e.settleRight(o.e.ctx, o.sid, kept.Attempt)
+		_, err := o.e.settleRight(ctx, o.sid, kept.Attempt)
 		switch {
 		case err == nil, errors.Is(err, ErrNoRight), errors.Is(err, ErrRightHeldElsewhere):
 			return nil
-		case errors.Is(err, ErrRightOpen):
+		case o.e.ctx.Err() != nil:
 			return err
+		case ctx.Err() != nil:
+			o.boundPassed(kept.Attempt, bound, err)
+			return nil
 		}
 		o.e.cfg.Logf("executor: settle the launch right of %s/%s before its result, again in %s: %v", o.sid, o.call, wait, err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
 			wait = min(wait*2, retryLast)
-		case <-o.e.ctx.Done():
+		case <-ctx.Done():
 			timer.Stop()
-			return o.e.ctx.Err()
+			if err := o.e.ctx.Err(); err != nil {
+				return err
+			}
+			o.boundPassed(kept.Attempt, bound, err)
+			return nil
 		}
 	}
+}
+
+// boundPassed says that the follower sends its call's result with the call's right still open.
+func (o *output) boundPassed(attempt uuid.UUID, bound time.Duration, err error) {
+	o.e.cfg.Logf("executor: send the result of %s/%s with its launch right (attempt %s) still open after %s; its close is kept, and the incarnation owes evidence until the right closes: %v",
+		o.sid, o.call, attempt, bound, err)
 }
