@@ -42,25 +42,20 @@ const (
 	beforeKept       = "its row keeps what it changes, the issue's fields or its claim, and compares that"
 	beforeWrapped    = "its read answers the record inside one member"
 	beforeNoRecord   = "no read answers it and no list names it: it is one string of a member of the record above it"
-	beforeTwoValues  = "two path values name its record, where a list names its records by one"
 	beforeNoRead     = "no read at or above its path answers its record, and no list names it"
 	beforeManyAtOnce = "it changes many records at once, and its path names none of them"
 )
 
 // showsNothingNow is each PUT, PATCH and DELETE whose row shows no value of its record now, with why.
 var showsNothingNow = map[string]string{
-	"PATCH /api/v2/issues/{key}":                                        beforeKept,
-	"PUT /api/v2/issues/{key}/claim":                                    beforeKept,
-	"DELETE /api/v2/issues/{key}/claim":                                 beforeKept,
-	"PUT /api/v2/projects/{key}/access/persons/{email}":                 beforeNoRecord,
-	"DELETE /api/v2/projects/{key}/access/persons/{email}":              beforeNoRecord,
-	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}":    beforeTwoValues,
-	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": beforeTwoValues,
-	"PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}":            beforeTwoValues,
-	"DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}":         beforeTwoValues,
-	"PUT /api/v2/results/{id}/state state=retracted":                    beforeNoRead,
-	"PUT /api/v2/results/{id}/supersession":                             beforeNoRead,
-	"PATCH /api/v2/me/marks":                                            beforeManyAtOnce,
+	"PATCH /api/v2/issues/{key}":                           beforeKept,
+	"PUT /api/v2/issues/{key}/claim":                       beforeKept,
+	"DELETE /api/v2/issues/{key}/claim":                    beforeKept,
+	"PUT /api/v2/projects/{key}/access/persons/{email}":    beforeNoRecord,
+	"DELETE /api/v2/projects/{key}/access/persons/{email}": beforeNoRecord,
+	"PUT /api/v2/results/{id}/state state=retracted":       beforeNoRead,
+	"PUT /api/v2/results/{id}/supersession":                beforeNoRead,
+	"PATCH /api/v2/me/marks":                               beforeManyAtOnce,
 }
 
 // beforeWorld is a walkedWorld whose calls send every member of their body that the bar fills; a
@@ -218,10 +213,6 @@ func beforeReasonFault(catalogue goingapi.Catalogue, operation goingapi.Operatio
 		}
 		if _, held := catalogue.Named(http.MethodGet + " " + strings.Join(segments[:len(segments)-2], "/")); !held {
 			return "no read answers the record above it"
-		}
-	case beforeTwoValues:
-		if reads(operation.Pattern) || !strings.HasPrefix(segments[len(segments)-1], "{") || !strings.HasPrefix(segments[len(segments)-2], "{") {
-			return "its path does not end in two values, or a read answers it"
 		}
 	case beforeNoRead:
 		if above {

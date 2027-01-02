@@ -181,6 +181,8 @@ func walkedText(schema map[string]any, name string) string {
 		return "DEMO-7"
 	case "project", "project_key":
 		return "DEMO"
+	case "repo":
+		return "acme/specs"
 	}
 	return "Words of the " + strings.ReplaceAll(name, "_", " ")
 }

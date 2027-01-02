@@ -184,10 +184,13 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 
 // changedRecord is the record whose members the row of a change to a record (a PUT, a PATCH or a
 // DELETE) shows where the record callTarget read is not at the change's own path: the read of its
-// own path, where nothing there yet is no record, else the record of the longest path above it that
-// a list names, else, for a change to a member of the record of the placeholder before its last
-// segment, that record in the read its Records declares for the placeholder, else the record
-// callTarget read.
+// own path, where nothing there yet is no record, else, for a record that two or more path values
+// name after the path of a read (a project's spec source by {owner}/{repo}), the item of that read
+// whose member of the last placeholder, else its id, its key or its address, holds those values as
+// the path joins them, where nothing there yet is no record, else the record of the longest path
+// above it that a list names, else, for a change to a member of the record of the placeholder
+// before its last segment, that record in the read its Records declares for the placeholder, else
+// the record callTarget read.
 func changedRecord(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string, pattern string, record json.RawMessage) (string, json.RawMessage, error) {
 	if pattern == operation.Pattern {
 		return pattern, record, nil
@@ -203,6 +206,35 @@ func changedRecord(ctx context.Context, lookups Lookups, operation goingapi.Oper
 		}
 		return read.Pattern, record, err
 	}
+	segments := strings.Split(operation.Pattern, "/")
+	last := len(segments)
+	for strings.HasPrefix(segments[last-1], "{") {
+		last--
+	}
+	if list, held := lookups.Catalogue.Named(http.MethodGet + " " + strings.Join(segments[:last], "/")); held && len(segments)-last > 1 {
+		path, err := goingapi.Path(list.Pattern, values)
+		id, idErr := goingapi.Path(strings.Join(segments[last:], "/"), values)
+		if err != nil || idErr != nil {
+			return pattern, record, nil
+		}
+		if unescaped, err := url.PathUnescape(id); err == nil {
+			id = unescaped
+		}
+		records, _, whole, err := listedRecords(ctx, lookups, list, path, nil, id)
+		item, found := goingapi.RecordOf(goingapi.Operation{Of: operation.Pattern}, records, id)
+		switch {
+		case errors.As(err, new(Refusal)):
+			return "", nil, nil
+		case err != nil:
+			return "", nil, err
+		case found:
+			shown, err := json.Marshal(item)
+			return operation.Pattern, shown, err
+		case whole:
+			return "", nil, nil
+		}
+		return "", nil, errPastPages
+	}
 	for above := operation.Pattern; len(above) > len(pattern); {
 		above = above[:strings.LastIndex(above, "/")]
 		if lists := lookups.Catalogue.Lists(above); len(lists) != 0 && len(above) > len(pattern) {
@@ -213,7 +245,6 @@ func changedRecord(ctx context.Context, lookups Lookups, operation goingapi.Oper
 			return at, listed, err
 		}
 	}
-	segments := strings.Split(operation.Pattern, "/")
 	name, placeholder := strings.CutPrefix(strings.TrimSuffix(segments[len(segments)-2], "}"), "{")
 	named, sent := goingapi.RecordRead(operation.Records[name])
 	list, declared := lookups.Catalogue.Named(named)
