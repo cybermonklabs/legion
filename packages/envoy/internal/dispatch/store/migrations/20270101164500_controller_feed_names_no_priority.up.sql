@@ -154,7 +154,10 @@ begin
       from changed_priority c
       join public.priority_members m on m.priority_id = c.id
       join public.issues i on i.key = m.issue_key
-      where i.status <> 'done'
+      where i.status <> 'done' and not exists (
+        select 1 from public.priority_tuples s
+        where s.from_kind = 'priority' and s.from_id = c.id and s.kind = 'state' and s.to_kind = 'value'
+          and s.to_id = 'gone' and s.xmin = this_xact)
     ), numbered (project, ord, key, place, total) as (
       -- The keys of one project differ only in the number, so a shorter key has the lower one.
       select t.project, t.ord, t.key,
