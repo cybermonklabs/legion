@@ -34,7 +34,7 @@ func (s *roleSides) leasedSince(role string, side roleSide) bool {
 }
 
 func (s *roleSides) sawLease(role string, side roleSide, epoch uint64) {
-	if !side.leasesLost.IsZero() && !side.lostAfter(epoch) {
+	if !side.leasesLost.IsZero() {
 		s.leased.Store(role, side.leasesLost)
 	}
 }
