@@ -1,0 +1,37 @@
+{
+  "report": {
+    "overall": "The plan estimates 3 January around noon UTC, about a day and a half late. The sandbox integration and proofs are still ahead, and request rewriting and limits need approved guarantees before coding starts.",
+    "finished": "The third review of the first guarantees found only small corrections to the draft about which sites the proxy may reach and what it must log.",
+    "doing": "We’re getting the full proxy ready for our sandbox and building the checker for its logs. I’ll review the corrections to the guarantees.",
+    "blocked": [
+      {
+        "what": "per-sandbox integration",
+        "cause": "On 31 December I asked the sandbox team to cover any Linux guest. Integration waits for its revised design and your approval."
+      },
+      {
+        "what": "model gateway name-lookup change",
+        "cause": "The gateway team must merge its prerequisite and get the new guarantee about which name server it trusts approved."
+      }
+    ],
+    "from_you": "Nothing now. The gateway team will send the first guarantees for approval with a plain-language guide after my review.",
+    "tasks": [
+      {
+        "task": "gateway",
+        "line": "The full proxy passes in a simulator. Review and a fix to keep matching log entries together when storage fails are still due."
+      },
+      {
+        "task": "hawk",
+        "line": "One evaluation passed in private Hawk. The full run and review remain, including measuring processor time on decrypted traffic after the speed fix."
+      },
+      {
+        "task": "logkinds",
+        "line": "The proxy writes logs to cloud storage. We still need the checker to read them and a test that traffic waits until they’re saved."
+      },
+      {
+        "task": "statements",
+        "line": "The draft covers allowed sites, logging and unchanged tunnel traffic. After corrections and approval, the next drafts cover request changes, limits and monitors."
+      }
+    ]
+  },
+  "stray": []
+}

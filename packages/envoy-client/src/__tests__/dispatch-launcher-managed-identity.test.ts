@@ -11,6 +11,7 @@ import {
   tempDir,
   trackServer,
 } from "./launcher-test-support";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 afterEach(() => cleanupAll());
 
@@ -57,9 +58,9 @@ async function readMessage(dir: string, extra: Record<string, string>) {
   const received: string[] = [];
   const server = createServer((req, res) => {
     received.push(req.url ?? "");
-    if (req.url === "/api/v1/whoami") {
+    if (req.url === "/api/v2/me") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ kind: "agent", session: null, sign_in_required: false }));
+      res.end(JSON.stringify({ ...WHOAMI_NO_CUT, session: null }));
       return;
     }
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -99,7 +100,7 @@ for (const [name, host] of hosts) {
       [LAUNCHER_SOCKET_VARIABLE]: socketPath,
     });
     expect(received).toEqual([
-      "/api/v1/whoami",
+      "/api/v2/me",
       `/api/v1/messages/${MESSAGE_ID}?session=launcher-session`,
     ]);
     expect(code).toBe(0);
@@ -112,10 +113,7 @@ test("standalone Claude Code keeps the native session", async () => {
     CLAUDE_CODE_SESSION_ID: "native-session",
     DISPATCH_SESSION_ID: "another",
   });
-  expect(received).toEqual([
-    "/api/v1/whoami",
-    `/api/v1/messages/${MESSAGE_ID}?session=native-session`,
-  ]);
+  expect(received).toEqual(["/api/v2/me", `/api/v1/messages/${MESSAGE_ID}?session=native-session`]);
   expect(code).toBe(0);
 });
 

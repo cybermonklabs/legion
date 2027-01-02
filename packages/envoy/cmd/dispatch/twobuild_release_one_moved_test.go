@@ -613,8 +613,9 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	pinned := shapes[storetest.ShapePinned][0]
 	for path, want := range requested.marks {
 		want = strings.Replace(want, `"pinned_items:message:`+pinned+`"`, `{"kind":"comment","id":"`+pinned+`"}`, 1)
-		if got := releaseOneCall(t, head, http.MethodGet, "/api/v2/me/marks/"+path, nil, asReleaseOnePerson()); string(got.body) != want {
-			t.Errorf("release 1 answers alice's mark on %s with %s, want the base's answer with its pin by kind and id, %s", path, got, want)
+		got := releaseOneCall(t, head, http.MethodGet, "/api/v2/me/marks/"+path, nil, asReleaseOnePerson())
+		if known := strings.Replace(string(got.body), `,"muted":false`, "", 1); known != want {
+			t.Errorf("release 1 answers alice's mark on %s with %s, want the answer of the base, which knows no mute, with its pin by kind and id, %s", path, got, want)
 		}
 	}
 	direct := shapes[storetest.ShapePendingDirect][0]

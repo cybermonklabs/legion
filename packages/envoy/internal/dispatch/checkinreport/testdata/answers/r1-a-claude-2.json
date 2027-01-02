@@ -1,0 +1,45 @@
+{
+  "report": {
+    "overall": "No, not all of it by your morning. We are late, and I cannot yet say by how many hours. The main reason: the fix that lets a check on the merged code count is still a draft that conflicts with main. 11 other fixes that I follow are still open.",
+    "finished": "Merged to main: Dispatch now finds an agent's pull request from GitHub's events. When an issue's agent fails, Dispatch and the parent architect are told.",
+    "doing": "That merged-code check fix; refusing a plan in which no task checks the work; reviewer as the default role of a check task. I give a time when the first fix passes a real run.",
+    "blocked": [
+      {
+        "what": "",
+        "cause": "nothing"
+      }
+    ],
+    "from_you": "Nothing. Your answers tonight settled how checks work.",
+    "tasks": [
+      {
+        "task": "provider-delivery",
+        "line": "Staging Dispatch can read GitHub, and that is deployed. Left: prove that its short-lived grant accepts a later commit and refuses an unrelated one."
+      },
+      {
+        "task": "event-progress",
+        "line": "The fix that stops a slow statistics read from holding up events is still open. At the last report it conflicted with main."
+      },
+      {
+        "task": "issue-through-close",
+        "line": "On staging, one issue went from Todo to merged and closed in 22 minutes without a person. Left: a check on merged code must count."
+      },
+      {
+        "task": "parallel-delivery",
+        "line": "Workspace fixes merged. A check of two changes together can start on the wrong revision. Its three fixes are open."
+      },
+      {
+        "task": "shared-task",
+        "line": "Changes merged. Known fault: a stopped child issue moved to Todo can stay stopped if a Dispatch read fails. I have not seen its fix."
+      },
+      {
+        "task": "live-upgrade",
+        "line": "Open fixes: after a daemon restart a task can stay waiting and never start, and an import can drop earlier results."
+      },
+      {
+        "task": "deployed-proof",
+        "line": "When the open fixes merge, we run each check's tests once on main and record the results. If they pass, the work is done."
+      }
+    ]
+  },
+  "stray": []
+}

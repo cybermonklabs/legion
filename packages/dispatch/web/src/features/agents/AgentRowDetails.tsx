@@ -51,7 +51,7 @@ export function AgentRowDetails({
     () => (messages.data === undefined ? undefined : listedReplies(posts)),
     [messages.data, posts]
   );
-  // The conversation grows above the composer inside the same absolutely positioned row.
+  // The conversation grows above the composer inside the same row.
   // Exclude this box from window anchoring so an anchor below the inserted content cannot move
   // the window when a send lands after a loss the reader did not cause.
   return (

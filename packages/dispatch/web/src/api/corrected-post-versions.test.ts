@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Artifact, ArtifactVersionText, DispatchEvent, IssueDetails } from "@legion/contracts";
+import type { PageOfVersion } from "@legion/contracts/dispatch-api-v2";
+import type { InfiniteData } from "@tanstack/react-query";
 import { correction, readAroundAFailedRefetch } from "../__tests__/correction-feed";
 
 const COMMENT = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
@@ -83,23 +85,21 @@ test("a version a comment's delete renamed takes its new name in the document's 
   expect(read.kept).not.toContain(WORDS);
 });
 
-test("a version a comment's delete renamed takes its new name in a project document's read by its slug, whose refetch fails", async () => {
-  const project = documentRead({
-    issue_key: null,
-    name: "notes.md",
-    ref_key: "CORE/notes",
-    slug: "notes",
-  });
+test("a version a comment's delete renamed takes its new name in the pages of a project document's versions, whose refetch fails", async () => {
+  const versions: InfiniteData<PageOfVersion> = {
+    pageParams: [0],
+    pages: [{ items: documentRead().versions, limit: 50, offset: 0, total: 2 }],
+  };
   const event = {
     ...deleteEvent({ artifact_id: DOCUMENT, issue_key: null }),
     artifact_id: DOCUMENT,
     issue_key: null,
   } as unknown as DispatchEvent;
   const read = await readAroundAFailedRefetch(
-    ["artifact-ref", "CORE/notes"],
-    project,
+    ["artifact", DOCUMENT, "versions"],
+    versions,
     event,
-    versionNames
+    (cached) => cached?.pages[0]?.items?.map(({ summary }) => summary)
   );
   expect({ after: read.after, before: read.before }).toEqual({
     after: [null, RENAMED],

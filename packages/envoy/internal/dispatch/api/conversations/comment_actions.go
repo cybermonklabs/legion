@@ -242,6 +242,9 @@ func ReopenRefusal(comment model.Comment) error {
 	return nil
 }
 
+const editedMentionRefusalText = "400 MENTION_INPUT for a new body that names an agent the comment does not mention yet " +
+	"by a session id over 1,024 bytes"
+
 type EditCommentInput struct {
 	Body          string               `json:"body" required:"true"`
 	Actor         *model.Actor         `json:"actor"`
@@ -343,6 +346,10 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		if _, had := existingTargets[target]; had {
 			continue
+		}
+		if err := conversationkit.CheckMentionRoute(target); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		addedMentions = append(addedMentions, conversationkit.MentionForTarget(target, "steer"))
 	}

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -39,16 +40,18 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 		t.Fatal(err)
 	}
 	forward := httputil.NewSingleHostReverseProxy(origin)
-	var holdRead atomic.Bool
+	var holdRead, heldOne, refuseLater atomic.Bool
 	var stepPath string
 	reading := make(chan context.Context, 1)
 	released := make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if holdRead.Load() && req.Method == http.MethodGet && req.URL.Path == stepPath {
-			select {
-			case reading <- req.Context():
-			default:
+			if heldOne.CompareAndSwap(false, true) {
+				reading <- req.Context()
+			} else if refuseLater.Load() {
+				http.Error(w, "the proxy answers only the step read it held", http.StatusServiceUnavailable)
+				return
 			}
 			select {
 			case <-released:
@@ -139,6 +142,7 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 	var readMissed func()
 	r.restartWith(func() {
 		holdRead.Store(true)
+		refuseLater.Store(!holdCount)
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.KeepFinal(ctx, tx, key, final, "")
 		}); err != nil {
@@ -149,7 +153,7 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 			readMissed = recoveryRead.hold(r.key)
 		}
 	})
-	request := testwait.Receive(t, "the recovering daemon to request the delivered step from Dispatch", reading)
+	testwait.Receive(t, "the recovering daemon to request the delivered step from Dispatch", reading)
 	if holdCount {
 		defer readMissed()
 		countLock := holdLock(t, pool.Config(), old.Record.ID,
@@ -171,13 +175,13 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 		countLock.commit(t)
 	} else {
 		event, applied := eventProgressTitle(r, r.key, "Title committed while legacy step read is held")
-		if err := testwait.ReceiveWithin(t, 2*time.Second, "the held-read issue update to apply", "the delivered step read is outside the event path", applied); err != nil {
-			t.Fatal(err)
-		}
+		what := fmt.Sprintf("%s to apply event %s with title %q while the delivered step read is held", event.Key, event.id, event.title)
+		applyErr := testwait.Receive(t, what, applied)
 		var receipt bool
-		if err := pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
-			event.source, event.id).Scan(&receipt); err != nil || !receipt || request.Err() != nil {
-			t.Fatalf("issue event receipt = %t, read error = %v, request ended = %v", receipt, err, request.Err())
+		receiptErr := pool.QueryRow(testwait.Context(t), `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+			event.source, event.id).Scan(&receipt)
+		if applyErr != nil || receiptErr != nil || !receipt {
+			t.Fatalf("the issue event did not apply while the delivered step read was held: apply error %v, receipt %t, receipt read error %v", applyErr, receipt, receiptErr)
 		}
 		release()
 	}
@@ -201,6 +205,9 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 	if len(writes) != 1 || writes[0].Answers == nil || !slices.Equal(*writes[0].Answers, wantAmendment) {
 		t.Fatalf("recovered step %s queued %+v, want one amendment of %v", id, writes, wantAmendment)
 	}
+	if refuseLater.Swap(false) {
+		t.Log("the step read the proxy held until the issue event applied answered the daemon: the proxy refused every later read")
+	}
 	requireCountSettled := func() {
 		t.Helper()
 		var pending bool
@@ -211,13 +218,10 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 	requireCountSettled()
 	r.heldOutbox.release(r.key)
 	want := []stepAnswerRead{{Model: model, Calls: 3}}
-	var got stepRecordRead
-	if !testwait.Holds(3*time.Second, 20*time.Millisecond, func() bool {
-		got = readStep()
-		return got.Answers != nil && slices.Equal(*got.Answers, want)
-	}) {
-		t.Fatalf("after boot settled generation 2, Dispatch step %s has answers %v, want one correction of %v", id, got.Answers, want)
-	}
+	testwait.Until(t, fmt.Sprintf("Dispatch step %s to show one correction of %v after boot settled generation 2", id, want), func() (stepRecordRead, bool) {
+		got := readStep()
+		return got, got.Answers != nil && slices.Equal(*got.Answers, want)
+	})
 	testwait.Eventually(t, "the correction to leave the outbox", func() bool { return len(readAmendments()) == 0 })
 	r.heldOutbox.hold(r.key, record.OutboxKindStepRecord)
 	r.restart()

@@ -20,6 +20,7 @@ go_library(
         "inbox_counts.go",
         "inbox_dismiss.go",
         "inbox_dismiss_handlers.go",
+        "inbox_mute.go",
         "inbox_queries.go",
         "inbox_read.go",
         "inbox_scope.go",

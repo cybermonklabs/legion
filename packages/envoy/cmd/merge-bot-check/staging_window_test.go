@@ -275,6 +275,11 @@ func TestStagingWindowFromFile(t *testing.T) {
 			w.Journal = append(w.Journal, stagingRead{ID: windowS3, SHA: windowSHA, StartedAt: time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC),
 				EndedAt: new(time.Date(2026, 12, 20, 11, 1, 0, 0, time.UTC)), Verdict: "conflict", Pushes: []stagingPushRead{}})
 		}, 0, "conflict 1"},
+		{"started-in-the-window-and-ended-on-a-workflows-refusal", func(_ *testing.T, w *stagingWindowRecord) {
+			w.Journal = append(w.Journal, stagingRead{ID: windowS3, SHA: windowSHA, StartedAt: time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC),
+				EndedAt: new(time.Date(2026, 12, 20, 11, 1, 0, 0, time.UTC)), Verdict: "workflows_refused",
+				Pushes: []stagingPushRead{{N: 1, Ref: ref(windowS3, 1), Reason: "first", IntendedAt: time.Date(2026, 12, 20, 11, 0, 30, 0, time.UTC)}}})
+		}, 0, "workflows_refused 1"},
 		{"a-partial-job-list", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).JobsTotal = new(2) }, 3,
 			"run 9001's attempt-1 jobs list 1 of their total_count 2"},
 		{"a-job-list-with-no-total", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).JobsTotal = nil }, 3,

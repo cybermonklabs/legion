@@ -69,6 +69,7 @@ _READS_REST_ON = ["TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit"]
 _KINDS = [
     "TestALookupAnswersADeclarationAlone",
     "TestAWriteNamesWhatItAssertsByADeclaration",
+    "TestEveryDeclaredKindSaysWhatItIs",
 ]
 
 go_test(
@@ -139,6 +140,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/modeltest",
         "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/statements",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",

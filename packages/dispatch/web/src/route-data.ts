@@ -156,6 +156,13 @@ export const ROUTES = [
     load: "eager",
   },
   {
+    id: "priority-issues",
+    paths: ["/priority-issues"],
+    module: "features/priority-issues/PriorityIssuesPage.tsx",
+    component: "PriorityIssuesPage",
+    load: "lazy",
+  },
+  {
     id: "settings",
     paths: ["/settings"],
     module: "features/settings/SettingsPage.tsx",

@@ -128,13 +128,14 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 }
 
 // githubSessionGrant is one released pilot grant: its id, issued (the clock reading taken just
-// before the request for it was sent), its end (nil for a grant that ends with its session) and its
-// Airlock binding.
+// before the request for it was sent), its end (nil for a grant that ends with its session), its
+// Airlock binding and the token placeholder the relay sends.
 type githubSessionGrant struct {
-	id      string
-	issued  time.Time
-	expires *time.Time
-	airlock *AirlockRelease
+	id          string
+	issued      time.Time
+	expires     *time.Time
+	airlock     *AirlockRelease
+	placeholder string
 }
 
 // halfLife is the middle of the grant's life, from issued to its end. It needs a grant that ends.
@@ -166,7 +167,9 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 		return grant, errors.New("the pilot requires one Airlock binding and no released credential")
 	}
 	held := values.Airlock.Names[name]
-	if !placeholder.Whole(held.Value, placeholder.Prefix) || held.Value != values.Airlock.ProxyPassword ||
+	password := values.Airlock.ProxyPassword
+	if !placeholder.Whole(held.Value, placeholder.Prefix) ||
+		(password != held.Value && !placeholder.Whole(password, placeholder.ProxyPasswordPrefix)) ||
 		len(held.Slots) != 1 || held.Slots["value"] != held.Value ||
 		!slices.Equal(held.Hosts, []string{githubSessionAPI}) {
 		return grant, errors.New("the Airlock release is not a single token placeholder")
@@ -174,7 +177,7 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 	if values.ExpiresAt != nil && !time.Now().Before(*values.ExpiresAt) {
 		return grant, errors.New("the pilot grant has already expired")
 	}
-	return githubSessionGrant{id: *result.GrantID, issued: issued, expires: values.ExpiresAt, airlock: values.Airlock}, nil
+	return githubSessionGrant{id: *result.GrantID, issued: issued, expires: values.ExpiresAt, airlock: values.Airlock, placeholder: held.Value}, nil
 }
 
 func openGitHubSessionDir(dir string, ancestorOwner func(path string, uid int) int) (*os.Root, error) {
@@ -256,7 +259,7 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	api := githubSessionTransport(proxyURL, roots)
 	download := githubSessionTransport(proxyURL, nil)
 	return &githubSessionRoute{
-		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, api, download, redirects, stderr),
+		Handler: newGitHubSessionRelay(sentinel, g.placeholder, api, download, redirects, stderr),
 		close: func() {
 			api.CloseIdleConnections()
 			download.CloseIdleConnections()

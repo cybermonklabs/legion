@@ -29,12 +29,6 @@ func ValidServiceAccountEmail(account string) bool {
 	return googleServiceAccountEmail.MatchString(account)
 }
 
-var serviceAgent = regexp.MustCompile(`^service-(org-|folder-)?[0-9]+@|@gcp-sa-`)
-
-func IsServiceAgent(account string) bool {
-	return serviceAgent.MatchString(account)
-}
-
 type GoogleServiceAccount struct {
 	BaseURL string
 	HTTP    *http.Client
@@ -159,6 +153,7 @@ func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Clie
 	}
 	own.SetAuthHeader(request)
 	request.Header.Set("Content-Type", "application/json")
+	// arch: sends id=broker-google-identity in="Secrets broker" to="Other outside services" via="HTTP or HTTPS" crosses="Google access and identity tokens, token information, and security token exchange" direction="two-way" when="a google-login secret or BROKER_SERVICE_ACCOUNT_SECRETS"
 	payload, err := mintCall(mint, client, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
 	if err != nil {
 		return Minted{}, err

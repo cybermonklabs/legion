@@ -245,6 +245,8 @@ func (c *Client) listenerDialer() *net.Dialer {
 func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
 	parent := request.Context()
 	ctx, cancel := c.callDeadline.WithTimeout(c.clock, parent, c.window)
+	// arch: sends id=dispatch-envoy-send in="Dispatch server" to="Envoy listener" via="HTTP or HTTPS" crosses="Messages, role notifications, and publication receipts" direction="two-way" when="ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE"
+	// arch: sends id=dispatch-envoy-agent-queries in="Dispatch server" to="Envoy listener" via="HTTP or HTTPS" crosses="Session and role holder records, successor chains, and registration status" direction="two-way"
 	response, err := c.httpClient.Do(request.WithContext(ctx))
 	if err != nil {
 		err = c.windowEnded(err, ctx, parent)

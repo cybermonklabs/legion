@@ -562,6 +562,13 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 		{name: "items that dismiss one thread and restore another", path: marksRoute, route: marksRoute, want: "inbox_dismissed=1",
 			body:      func(t *testing.T) map[string]any { return items(dismiss(t, seed.Other), restore(seed.First)) },
 			dismissed: []string{seed.Other}, kept: []string{seed.First}},
+		{name: "items that mute a thread", path: marksRoute, route: marksRoute, want: "inbox_dismissed=1",
+			body: func(t *testing.T) map[string]any {
+				apitest.RequireTaken(t, "the restore of the thread to mute",
+					apitest.DispatchRequest(t, handler, http.MethodPatch, marksRoute, items(restore(seed.Other)), "alice"), http.StatusOK)
+				return testserver.MuteBodyV2(t, database, "alice", seed.Other)
+			},
+			dismissed: []string{seed.Other}},
 		{name: "items that only restore", path: marksRoute, route: marksRoute, want: "inbox_dismissed=0",
 			body: func(*testing.T) map[string]any { return items(restore(seed.Second)) },
 			kept: []string{seed.Second}},

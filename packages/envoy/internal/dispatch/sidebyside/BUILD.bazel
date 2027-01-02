@@ -6,6 +6,7 @@ go_library(
         "kinds.go",
         "lineids.go",
         "names.go",
+        "pathforms.go",
         "plan.go",
         "seal.go",
         "search.go",

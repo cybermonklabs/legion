@@ -24,6 +24,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -35,7 +36,6 @@ go_library(
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/platform/routing",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
     ],
 )
@@ -46,6 +46,7 @@ go_test(
     srcs = [
         "absent_fields_test.go",
         "call_test.go",
+        "checked_text_test.go",
         "declared_test.go",
         "document_members_test.go",
         "dry_run_test.go",
@@ -57,6 +58,7 @@ go_test(
         "openapi_served_test.go",
         "openapi_test.go",
         "priorities_test.go",
+        "recovered_write_test.go",
         "refusal_headers_test.go",
         "refused_key_test.go",
         "resource_kind_test.go",
