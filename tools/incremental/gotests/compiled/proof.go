@@ -120,9 +120,9 @@ func (v *proof) find(o *object, i int) error {
 		return v.copyAt(name, first.at, false)
 	}
 	// Functions that the compiler names by their content can differ and have one name, such as those that it makes for a defer in a generic function.
-	several := len(more) > 0 || i >= o.starts[1] && i < o.starts[3]
+	several := len(more) > 0 || o.hashed(i)
 	for _, one := range append([]stand{first}, more...) {
-		if !several || v.fits(n, one.at) {
+		if !several || v.fits(n, one.at, steps) {
 			return v.stands(n, one.at, false)
 		}
 	}
@@ -154,7 +154,7 @@ func (o *object) unnamed(i int) bool {
 		return false
 	}
 	name := o.called(i)
-	return i >= o.starts[1] && i < o.starts[3] || o.version(i) == staticABI || o.symbol(i)[12]&isItab != 0 ||
+	return o.hashed(i) || o.version(i) == staticABI || o.symbol(i)[12]&isItab != 0 ||
 		bytes.HasPrefix(name, []byte("type:")) || bytes.HasPrefix(name, []byte("go:string.")) || bytes.HasPrefix(name, []byte("runtime.gcbits.")) ||
 		bytes.HasSuffix(name, []byte("\u00b7f"))
 }
@@ -200,8 +200,9 @@ func (v *proof) same(o *object, i int, at uint64) error {
 	return nil
 }
 
-// fits says whether a copy of a symbol is the one at an address, as far as its own bytes and the names of what it leads to say. It notes nothing.
-func (v *proof) fits(n int, at uint64) bool {
+// fits says whether a copy of a symbol is the one at an address, as far as its own bytes say it, the names of what it leads to, and the bytes of what has
+// its name from its content, so many steps deep. Two copies can differ there alone. It notes nothing.
+func (v *proof) fits(n int, at uint64, deep int) bool {
 	o, i := v.p.at(n)
 	if v.same(o, i, at) != nil {
 		return false
@@ -225,13 +226,25 @@ func (v *proof) fits(n int, at uint64) bool {
 		if next < 0 {
 			continue
 		}
+		if was := v.at[next]; was != 0 {
+			if was != to {
+				return false
+			}
+			continue
+		}
 		q, j := v.p.at(next)
-		if was := v.at[next]; was != 0 && was != to || was == 0 && (q.unnamed(j) && v.same(q, j, to) != nil || !q.unnamed(j) && v.named(q, j, to) != nil) {
+		if !q.unnamed(j) && v.named(q, j, to) != nil || (q.unnamed(j) || q.hashed(j)) && deep > 0 && !v.fits(next, to, deep-1) {
 			return false
 		}
 	}
 	return true
 }
+
+// hashed says that a symbol has its name from its content, or that its content tells it from others of its name.
+func (o *object) hashed(i int) bool { return i >= o.starts[1] && i < o.starts[3] }
+
+// steps is how deep two copies are looked at to tell them apart.
+const steps = 6
 
 // copyAt notes where the thing stands that a name means, and which file has the copy of it that the program has. Each package that needs such a thing
 // can make one for itself, and the copies can differ, as where one package puts the code of a call in its place and another does not.
@@ -252,7 +265,7 @@ func (v *proof) copyAt(name *name, at uint64, table bool) error {
 		return name.against
 	}
 	for _, n := range name.copies {
-		if len(name.copies) > 1 && !v.fits(int(n), at) {
+		if len(name.copies) > 1 && !v.fits(int(n), at, steps) {
 			continue
 		}
 		name.node = n
@@ -291,7 +304,7 @@ func (v *proof) check(n int) error {
 	o, i := v.p.at(n)
 	at := v.at[n]
 	if err := v.same(o, i, at); err != nil {
-		return err
+		return fmt.Errorf("%w%s", err, v.differs(o, i, at))
 	}
 	v.Bytes += int(o.size(i))
 	if o.fixed(i) && !v.whole {
@@ -318,6 +331,33 @@ func (v *proof) check(n int) error {
 		return v.line(o, i, n)
 	}
 	return nil
+}
+
+// differs shows a person where a symbol has another byte than the program.
+func (v *proof) differs(o *object, i int, at uint64) string {
+	content := o.content(i)
+	code, ok := v.l.bytes(at, uint64(o.size(i)))
+	if !ok || code == nil {
+		return fmt.Sprintf(" (%d bytes at %#x)", o.size(i), at)
+	}
+	for k := range code {
+		in := false
+		for what := range o.places(i) {
+			off := int(binary.LittleEndian.Uint32(what))
+			in = in || k >= off && k < off+int(what[4])
+		}
+		if was := byteAt(content, k); !in && was != code[k] {
+			return fmt.Sprintf(" (byte %d of %d at %#x is %#x and not %#x)", k, len(code), at, code[k], was)
+		}
+	}
+	return ""
+}
+
+func byteAt(content []byte, k int) byte {
+	if k < len(content) {
+		return content[k]
+	}
+	return 0
 }
 
 // place says whether a place in a symbol leads to what the file names there.
@@ -496,10 +536,11 @@ func (v *proof) table(o *object, r ref, at uint64, i int) error {
 		return nil
 	case !is:
 		// What an assembler's file says of the values that it was called with, where it says nothing (cmd/link/internal/ld, ignoreFuncData).
-		if n >= 0 {
-			if q, j := v.p.at(n); len(q.content(j)) == 0 {
-				return nil
-			}
+		if n < 0 {
+			return nil
+		}
+		if q, j := v.p.at(n); len(q.content(j)) == 0 {
+			return nil
 		}
 		return errNoTable
 	}

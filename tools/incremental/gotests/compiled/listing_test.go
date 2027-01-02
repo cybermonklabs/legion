@@ -27,6 +27,9 @@ type whole struct {
 	// Left is how many symbols the program does not have.
 	Left     int
 	Packages int
+	// Unlisted are packages of which the listing says nothing, and Linker is how many symbols the linker itself writes, or takes from the C compiler.
+	Unlisted []string
+	Linker   int
 	Wrong    []string
 }
 
@@ -297,7 +300,17 @@ func (w *whole) compare(p *Program, from io.Reader) error {
 			}
 		}
 	}
+	for pkg := range files {
+		if !compiled[pkg] {
+			w.Unlisted = append(w.Unlisted, pkg)
+		}
+	}
+	slices.Sort(w.Unlisted)
 	for n, why := range p.proof.against {
+		if o, i := p.at(n); o.pkg == "runtime/cgo" || byLinker[o.name(i)] {
+			w.Linker++
+			continue
+		}
 		w.wrong("the program has %s in another way: %v", p.title(n), why)
 	}
 	for _, name := range p.strangers {
@@ -333,6 +346,10 @@ func (p *Program) uncovered() (names []string) {
 	slices.Sort(names)
 	return names
 }
+
+// byLinker are things of Go's own packages that the compiler leaves for the linker to fill in (cmd/link/internal/ld, symtab.go, lib.go and fips140.go).
+var byLinker = map[string]bool{"runtime.buildVersion": true, "runtime.defaultGOROOT": true, "runtime.modinfo": true, "runtime.firstmoduledata": true,
+	"runtime.lastmoduledatap": true, "runtime.runtime_inittasks": true, "go:fipsinfo": true}
 
 // way is a line of Wrong without what is special to one symbol.
 func way(wrong string) string {

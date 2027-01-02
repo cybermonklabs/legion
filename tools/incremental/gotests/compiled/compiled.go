@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -262,7 +263,12 @@ func newObject(pkg string, data []byte) (o *object, err error) {
 		o.starts[i] = int(o.at[blockSymbols+i]-o.at[blockSymbols]) / symbolSize
 	}
 	for at := o.at[blockPackages]; at < o.at[blockPackages+1]; at += 8 {
-		o.packages = append(o.packages, o.text(at))
+		// The dots behind the last slash of a path are written as %2e (cmd/internal/objabi.PathToPrefix).
+		pkg, err := url.PathUnescape(o.text(at))
+		if err != nil {
+			return nil, err
+		}
+		o.packages = append(o.packages, pkg)
 	}
 	for at := o.at[blockFiles]; at < o.at[blockFiles+1]; at += 8 {
 		name := o.text(at)
