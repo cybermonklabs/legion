@@ -9,7 +9,8 @@ import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/clie
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
-import { plainWrite, Writes } from "../writes/write-store";
+import { plainWrite } from "../writes/write-kind";
+import { Writes } from "../writes/write-store";
 import { DEFINE_BOUND_MS, DefineFailedError, runningDefine } from "./define-write";
 
 const restores: { mockRestore: () => void }[] = [];
@@ -156,7 +157,7 @@ test("a transient final read retries without losing a later stream draft", async
         )
       );
       await settle();
-      expect(run.drafts.current()?.[0]?.meaning).toBe("Still writing");
+      expect(run.drafts.get()?.[0]?.meaning).toBe("Still writing");
       expect(get).toHaveBeenCalledTimes(1);
       await tick(1_000);
       expect(await result).toBe(done);
@@ -190,7 +191,7 @@ test("a dropped Define stream clears the old draft before the recovered attempt 
     const draft = Promise.withResolvers<string>();
     const recovered = Promise.withResolvers<string>();
     const unsubscribe = run.drafts.subscribe(() => {
-      const meaning = run.drafts.current()?.[0]?.meaning;
+      const meaning = run.drafts.get()?.[0]?.meaning;
       if (meaning === "Old draft") draft.resolve(meaning);
       if (meaning === "Recovered draft") recovered.resolve(meaning);
     });
@@ -209,7 +210,7 @@ test("a dropped Define stream clears the old draft before the recovered attempt 
       await settle();
       await tick(1_000);
       expect(stream).toHaveBeenCalledTimes(2);
-      expect(run.drafts.current()).toBeUndefined();
+      expect(run.drafts.get()).toBeUndefined();
       const newStream = await successor.promise;
       newStream.enqueue(
         encoder.encode(
