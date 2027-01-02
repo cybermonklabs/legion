@@ -8,7 +8,10 @@ go_library(
         "role_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/legionclaim",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = ["//packages/envoy/internal/contracts"],
 )
 
