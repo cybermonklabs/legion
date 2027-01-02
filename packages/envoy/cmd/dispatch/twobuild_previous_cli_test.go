@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,16 +24,7 @@ const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n"
 
 var eightAskAttributes = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="`)
 
-var (
-	previousCLIAskOpener    = regexp.MustCompile(`(?m)^[> \t-]*:{3,}ask\{[^\n]*$`)
-	previousCLIAskAttribute = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="[^"]*"`)
-)
-
-func withoutTheEightAskAttributes(markdown string) string {
-	return previousCLIAskOpener.ReplaceAllStringFunc(markdown, func(line string) string {
-		return previousCLIAskAttribute.ReplaceAllString(line, "")
-	})
-}
+var previousCLIAskOpener = regexp.MustCompile(`(?m)^[> \t-]*:{3,}ask\{[^\n]*$`)
 
 // If this test fails because it is brittle, delete it.
 func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild(t *testing.T) {
@@ -97,49 +87,22 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	if requestedAt != number {
 		t.Errorf("the spec holds an open approval request at version %d, want one at its latest version %d: %+v", requestedAt, number, open)
 	}
-	if number <= proseVersion {
-		t.Errorf("the spec's latest version is %d, want one newer than %d, the prose write's: the answer, the decline and the resolve wrote none", number, proseVersion)
+	if number != proseVersion {
+		t.Errorf("the spec's latest version is %d, want %d, the prose write's: the answer, the decline and the resolve write none", number, proseVersion)
 	}
-
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		t.Fatalf("read the spec's latest version: %v\n%s", err, markdown)
+	if eightAskAttributes.MatchString(markdown) {
+		t.Errorf("version %d of the spec stores a server-owned ask attribute:\n%s", number, markdown)
 	}
-	for _, want := range []struct {
-		block, ask, state string
-	}{{"first", first, asks.StateAnswered}, {"second", second, asks.StateAnswered}, {"third", third, asks.StateResolved}, {"fourth", fourth, asks.StateResolved}} {
-		node := askBlockOf(tree, want.block)
-		if node == nil {
-			t.Errorf("the spec's latest version holds no ask block %s:\n%s", want.block, markdown)
-			continue
-		}
+	for _, want := range []struct{ ask, state string }{
+		{first, asks.StateAnswered}, {second, asks.StateAnswered}, {third, asks.StateResolved}, {fourth, asks.StateResolved},
+	} {
 		state, answeredBy, answeredAt := nodeAnswerOf(t, ctx, builds, want.ask)
-		if state != want.state || node.Attrs.Block["state"] != state {
-			t.Errorf("block %s's opener holds state %v, want its node's %q (the node holds %q)", want.block, node.Attrs.Block["state"], want.state, state)
-		}
-		if want.state == asks.StateAnswered && (node.Attrs.Block["answered_by"] != answeredBy || node.Attrs.Block["answered_at"] != answeredAt || answeredBy == "" || answeredAt == "") {
-			t.Errorf("block %s's opener holds answered_by %v and answered_at %v, want its node's %q and %q", want.block, node.Attrs.Block["answered_by"], node.Attrs.Block["answered_at"], answeredBy, answeredAt)
-		}
-		if want.state != asks.StateAnswered {
-			for _, name := range []string{"answered_by", "answered_at"} {
-				if value, held := node.Attrs.Block[name]; held {
-					t.Errorf("block %s, whose ask is %s, holds %s=%v", want.block, want.state, name, value)
-				}
-			}
-		}
-		for _, name := range []string{"selected", "answer", "invalid"} {
-			if value, held := node.Attrs.Block[name]; held {
-				t.Errorf("block %s's opener in version %d holds %s=%v", want.block, number, name, value)
-			}
+		if answered := want.state == asks.StateAnswered; state != want.state || answered != (answeredBy != "" && answeredAt != "") {
+			t.Errorf("the node of ask %s holds state %q, answered_by %q and answered_at %q, want state %q", want.ask, state, answeredBy, answeredAt, want.state)
 		}
 	}
-	text := current.documentText(t, spec)
-	if eightAskAttributes.MatchString(text) {
-		t.Errorf("GET /api/v1/artifacts/%s/text serves a server-owned ask attribute:\n%s", spec, text)
-	}
-	if want := withoutTheEightAskAttributes(markdown); text != want {
-		t.Errorf("GET /api/v1/artifacts/%s/text serves\n%s\nwant the spec's version %d with none of the eight server-owned ask attributes, character for character:\n%s",
-			spec, text, number, want)
+	if text := current.documentText(t, spec); text != markdown {
+		t.Errorf("GET /api/v1/artifacts/%s/text serves\n%s\nwant the spec's version %d, character for character:\n%s", spec, text, number, markdown)
 	}
 	t.Logf("the previous build's CLI requested approval:\n%s\nthe spec's version %d:\n%s", requested, number, markdown)
 }
@@ -167,17 +130,6 @@ func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, 
 	}
 	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), &version)
 	return number, version.Markdown
-}
-
-func askBlockOf(tree *pmdoc.Node, blockID string) *pmdoc.Node {
-	var found *pmdoc.Node
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "ask" && node.ID() == blockID {
-			found = node
-		}
-		return found == nil
-	})
-	return found
 }
 
 func nodeAnswerOf(t *testing.T, ctx context.Context, builds *twoBuilds, askID string) (state, answeredBy, answeredAt string) {
