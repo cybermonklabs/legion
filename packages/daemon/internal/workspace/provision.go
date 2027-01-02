@@ -646,6 +646,13 @@ func (start taskCheckout) openError(ctx context.Context, err error) error {
 	return err
 }
 
+func (start taskCheckout) checkReviewedParent(ctx context.Context, run Runner, task Workspace, dir, head string) error {
+	if _, err := RunChecked(ctx, run, []string{"git", "--no-lazy-fetch", "--no-replace-objects", "merge-base", "--is-ancestor", start.revision, head}, nil, dir); err != nil {
+		return start.openError(ctx, fmt.Errorf("the retrospective workspace %s does not contain its reviewed parent %s: %w", task.Dir, start.revision, err))
+	}
+	return nil
+}
+
 func taskCheckoutLayoutMismatch(err error) bool {
 	var layout workspaceLayoutError
 	if !errors.As(err, &layout) {
@@ -714,7 +721,8 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 	}
 	checkedOut := false
 	if exists {
-		if _, _, _, err := taskGitWorktreeTarget(task); err != nil {
+		_, _, linked, err := taskGitWorktreeTarget(task)
+		if err != nil {
 			return Workspace{}, start.openError(ctx, err)
 		}
 		checkedOut, err = CheckedOut(ctx, run, task)
@@ -725,6 +733,19 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 			return task, removeCheckoutMarker(task.Dir)
 		}
 		if !checkedOut || start.revision == "" && !start.existingOnly {
+			if start.requireBase {
+				dir, head := task.Dir, "HEAD"
+				if !linked {
+					dir = task.Clone
+					head, err = restoredHead(ctx, run, task)
+					if err != nil {
+						return Workspace{}, start.openError(ctx, err)
+					}
+				}
+				if err := start.checkReviewedParent(ctx, run, task, dir, head); err != nil {
+					return Workspace{}, err
+				}
+			}
 			if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
 				return Workspace{}, start.openError(ctx, err)
 			}
@@ -792,6 +813,13 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 		return Workspace{}, err
 	}
 	store.unlock()
+	if start.requireBase {
+		// Finishing a checkout writes files. Judge the Git head after any stale
+		// workspace recovery, but before materializing its tree.
+		if err := start.checkReviewedParent(ctx, run, task, task.Dir, "HEAD"); err != nil {
+			return Workspace{}, err
+		}
+	}
 	if checkedOut {
 		err = removeCheckoutMarker(task.Dir)
 	} else {
@@ -799,12 +827,6 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 	}
 	if err != nil {
 		return Workspace{}, err
-	}
-	if start.requireBase {
-		_, err := RunChecked(ctx, run, []string{"git", "--no-lazy-fetch", "--no-replace-objects", "merge-base", "--is-ancestor", start.revision, "HEAD"}, nil, task.Dir)
-		if err != nil {
-			return Workspace{}, start.openError(ctx, fmt.Errorf("the retrospective workspace %s does not contain its reviewed parent %s: %w", task.Dir, start.revision, err))
-		}
 	}
 	return task, nil
 }

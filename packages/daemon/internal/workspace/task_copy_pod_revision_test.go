@@ -105,6 +105,7 @@ func TestRetroCheckoutRejectsTheSameTreeOnTheWrongParent(t *testing.T) {
 	base := strings.TrimSpace(runSetup(t, issue.Dir, append(git, "rev-parse", "refs/heads/main")...))
 	wrong := strings.TrimSpace(runSetup(t, issue.Dir, append(git, "commit-tree", tree, "-p", base, "-m", "A different commit with the same tree")...))
 	runSetup(t, issue.Dir, append(git, "update-ref", "refs/heads/wrong", wrong)...)
+	fromOrigin(t, run, issue.Clone, "jj", "git", "fetch", "--branch", "reviewed", "--branch", "wrong", "--ignore-working-copy", "-R", issue.Clone)
 	name := NativeRetroWorktree(req.Issue, "retro/first", reviewed)
 	open := func(revision string) (Workspace, error) {
 		return ProvisionPodTaskAt(ctx, run, issue.Dir, issue.DefaultBranch, name, revision, req.Origin, req.Log, RequireBase)
@@ -119,12 +120,29 @@ func TestRetroCheckoutRejectsTheSameTreeOnTheWrongParent(t *testing.T) {
 	if err := os.WriteFile(edit, []byte(localEdit), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := open(reviewed); got.Dir != "" || err == nil {
-		t.Fatalf("the requested review accepted the same tree on the wrong revision: %v, %v", got, err)
+	reject := func(t *testing.T) {
+		t.Helper()
+		got, err := open(reviewed)
+		var mismatch *TaskCheckoutUnavailable
+		if got.Dir != "" || !errors.As(err, &mismatch) || mismatch.Revision != reviewed {
+			t.Fatalf("opening the wrong working copy at %s returned %v, %v", reviewed, got, err)
+		}
+		if data, err := os.ReadFile(edit); err != nil || string(data) != localEdit {
+			t.Fatalf("the refusal changed the existing edit: %q, %v", data, err)
+		}
 	}
-	if data, err := os.ReadFile(edit); err != nil || string(data) != localEdit {
-		t.Fatalf("the refusal changed the existing edit: %q, %v", data, err)
-	}
+	t.Run("checked out", reject)
+	t.Run("registered before checkout", func(t *testing.T) {
+		runSetup(t, copy.Dir, "jj", "sparse", "set", "--clear", "-R", copy.Dir)
+		tracked := filepath.Join(copy.Dir, "reviewed.txt")
+		if _, err := os.Stat(tracked); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the unfinished fixture already contains the tracked file: %v", err)
+		}
+		reject(t)
+		if _, err := os.Stat(tracked); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the refused launch checked out a file from the wrong parent: %v", err)
+		}
+	})
 }
 
 func TestRetroCheckoutRestoresTheReviewedParentBeforeAndAfterSquash(t *testing.T) {
