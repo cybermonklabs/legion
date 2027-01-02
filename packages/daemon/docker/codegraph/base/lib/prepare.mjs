@@ -32,7 +32,6 @@ import {
   forgetReader,
   forgetReadersIn,
   recordReader,
-  refreshReader,
   removeTree,
   removeUnreadBase,
   repositoryDir,
@@ -42,7 +41,7 @@ import {
   withLock,
 } from "./podstore.mjs";
 import { pointedContainer, reapContainers } from "./pointer.mjs";
-import { markReader, readBase } from "./reader.mjs";
+import { keepBase, markReader } from "./reader.mjs";
 import { errorReason } from "./reason.mjs";
 import { openBackend, readJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
@@ -665,24 +664,26 @@ async function publishIndex(staging, indexDir, receipt, env) {
   fs.writeFileSync(staged, `${JSON.stringify(prior ? { ...record, previous: prior } : record)}\n`);
   fsyncPath(staged);
   await pausePoint("publish", env);
-  // A path-mode index gets its base-reader file before its pointer moves in, so every kill after the pointer's rename
-  // leaves the launcher the file that starts the refresh after a move (PRCReview at 7225c75f). A kill before it, or a
-  // rollback, leaves the file beside an index with no path-mode container: after a move, one refresh finds none and
-  // writes the new path in it.
-  if (pathMode(receipt)) markReader(indexDir, true);
   // The pointer's rename is the commit and the last step that can fail: until it, the replaced index's pointer stays in
-  // place and names its container, so that container's reader record stays live for gc, and no rollback puts a pointer
-  // back. The replaced container's base is read from its header now (reader.mjs readBase), since reapContainers may
-  // remove the container after the commit. Its record is rewritten at this path first: in a checkout that moved with
-  // no read since, the record still names the old path and keeps the base only for the grace period, and gc may run
-  // before the commit (PRCReview at 5ac387ad). A container the layer cannot read, or a store lock that stays taken,
-  // leaves the record as it is.
-  const previous = pointedContainer(target);
-  let replaced = null;
-  try {
-    replaced = previous ? readBase(target, env) : null;
-    if (replaced) await refreshReader(replaced.container, replaced);
-  } catch {}
+  // place and names its container, and no rollback puts a pointer back. That container's record is rewritten at this
+  // path first, under its repository's store lock (reader.mjs keepBase; PagesLead's rule A): in a checkout that moved
+  // with no read since, the record still names the old path and keeps the base only for the grace period, and gc may
+  // run before the commit (PRCReview at 5ac387ad and 015d7508). The lock to take first is that of the receipt in place,
+  // else the new one's; the pointer is read only under it, also where there is none. Any error there stops the publish
+  // with the index, its records and its base-reader file as they were (rule B). keepBase returns the base from the
+  // container's header, since reapContainers may remove the container after the commit.
+  const replaced = await keepBase(target, env, {
+    lock: {
+      root: storeRoot(env),
+      repo: (prior ?? receipt).repo,
+      repositoryId: (prior ?? receipt).repositoryId,
+    },
+  });
+  // A path-mode index gets its base-reader file before its pointer moves in, and after the replaced record was written,
+  // so every kill after the pointer's rename leaves the launcher the file that starts the refresh after a move
+  // (PRCReview at 7225c75f). A kill before it, or a rollback, leaves the file beside the index in place, whose record
+  // names this path.
+  if (pathMode(receipt)) markReader(indexDir, true);
   // A container moved in before a failed rename stays unnamed; the next publish removes it (reapContainers).
   for (const name of fs.readdirSync(staging))
     if (name.startsWith("codegraph.db.cgcow-"))
@@ -731,19 +732,25 @@ async function publishIndex(staging, indexDir, receipt, env) {
       fsyncPath(indexDir);
     } catch {}
   }
-  reapContainers(indexDir);
-  const current = pointedContainer(target);
-  forgetReadersIn(
-    storeRoot(env),
-    receipt.repo,
-    receipt.repositoryId,
-    indexDir,
-    current && path.join(indexDir, current)
-  );
+  // After the commit, each step is best effort: one that fails leaves what it would remove (a container, a record that
+  // keeps a base longer, a base-reader file that starts one refresh after a move), and never acts on a read that failed.
+  try {
+    reapContainers(indexDir);
+    const current = pointedContainer(target);
+    forgetReadersIn(
+      storeRoot(env),
+      receipt.repo,
+      receipt.repositoryId,
+      indexDir,
+      current && path.join(indexDir, current)
+    );
+  } catch {}
   // The replaced container's record, in the repository its header names: after a publish for another repository (the
   // checkout's origin changed), forgetReadersIn does not see it.
-  if (replaced) forgetReader(replaced.repoDir, replaced.container);
-  markReader(indexDir, pathMode(receipt));
+  try {
+    if (replaced) forgetReader(replaced.repoDir, replaced.container);
+    markReader(indexDir, pathMode(receipt));
+  } catch {}
 }
 
 // Runs stock sync on the staged index directory name (CODEGRAPH_DIR), with the shared-page layer preloaded where it is

@@ -1,0 +1,4 @@
+// The publication stopped by a gc pass and a kill at each of its calls, part 1 of 6 (fault-sweep.mjs).
+import { publishSweep } from "./fault-sweep.mjs";
+
+publishSweep("gc-kill", 1, 6);

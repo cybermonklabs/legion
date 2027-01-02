@@ -6,7 +6,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { cowInfo } from "./cow.mjs";
-import { baseOfPath, forgetReader, refreshReader } from "./podstore.mjs";
+import { withLockFile } from "./holds.mjs";
+import {
+  baseOfPath,
+  baseThere,
+  forgetReader,
+  moveReader,
+  storeLockPath,
+  storeRoot,
+} from "./podstore.mjs";
 import { pointedContainer } from "./pointer.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
@@ -14,6 +22,8 @@ import { pausePoint } from "./testhooks.mjs";
 // compares it with the directory's path to start the refresh; nothing reads a store, a repository or a base from it.
 // Prepare writes and removes it; the refresh only rewrites it (main).
 export const READER_FILE = "base-reader";
+
+const RECEIPT = "base-receipt.json";
 
 // Writes the base-reader file of an index directory whose container a reader record keeps (kept): its path; else no
 // file, so the launcher runs no refresh there.
@@ -31,10 +41,9 @@ export function markReader(indexDir, kept) {
 // The stored base that the shared-page index at dbPath (a pointer) names by the store's path, from its container's
 // header (cowInfo's base_path; podstore's baseOfPath): { root, repo, repositoryId, repoDir, generation, container },
 // container being the container's path; null for an index that is no pointer, or one whose container names its base
-// by a link (link mode keeps its base by that link). Throws when the layer cannot read the container, so a caller can
-// tell a failed read from an index with no base to keep. The container and its base come from one layer call, which
-// resolves the pointer once: a prepare that replaces the pointer between two reads cannot pair one container with
-// another's base (PRCReview).
+// by a link (link mode keeps its base by that link). Throws when the pointer or the container cannot be read: an error
+// never reads as "no container" (rule B). The container and its base come from one layer call, which resolves the
+// pointer once, so a prepare that replaces the pointer between two reads cannot pair one container with another's base.
 export function readBase(dbPath, env = process.env) {
   if (!pointedContainer(dbPath)) return null;
   const info = cowInfo(dbPath, env);
@@ -44,40 +53,82 @@ export function readBase(dbPath, env = process.env) {
   return base && { ...base, container: path.join(path.dirname(dbPath), info.container) };
 }
 
+// The store lock that keepBase takes first: that of the repository the receipt next to dbPath names, in the store at
+// root. Only the lock: keepBase reads the pointer and the header under it and goes on only when the header names that
+// repository. Null where the receipt does not read.
+export function receiptLock(dbPath, root) {
+  try {
+    const receipt = JSON.parse(fs.readFileSync(path.join(path.dirname(dbPath), RECEIPT), "utf8"));
+    if (typeof receipt?.repo === "string" && Number.isSafeInteger(receipt.repositoryId))
+      return { root, repo: receipt.repo, repositoryId: receipt.repositoryId };
+  } catch {}
+  return null;
+}
+
+const sameRepository = (a, b) =>
+  a.root === b.root && a.repo === b.repo && a.repositoryId === b.repositoryId;
+
+// Keeps the base of the path-mode container that the pointer at dbPath names by a reader record at the container's
+// current path (PagesLead's rules A and B). Under the store lock of the base's repository, which gc and every deletion
+// of a base hold, it reads the pointer and the container's header, checks that the base is there, writes the record
+// (podstore moveReader), and reads the pointer again; no gc pass can run between a read and the write it decides. The
+// lock to take comes from lock (receiptLock), else from a first read of the header; a header that names another
+// repository than the lock's moves to that repository's lock. A pointer that names another container after the write
+// drops the record and starts again. Any error throws with the records as they were. Returns the base, with gone when
+// its database is not there (nothing to keep), or null when the pointer names no path-mode container.
+export async function keepBase(dbPath, env = process.env, { lock = null, waitSeconds = 10 } = {}) {
+  let held = lock;
+  for (let round = 1; round <= 3; round++) {
+    if (!held) {
+      const first = pointedContainer(dbPath);
+      held = readBase(dbPath, env);
+      if (!held) {
+        if (pointedContainer(dbPath) === first) return null;
+        continue;
+      }
+    }
+    const lockOf = held;
+    const outcome = await withLockFile(
+      storeLockPath(lockOf.root, lockOf.repo, lockOf.repositoryId),
+      async () => {
+        const first = pointedContainer(dbPath);
+        const base = readBase(dbPath, env);
+        await pausePoint("reader-read", env);
+        if (!base) return pointedContainer(dbPath) === first ? { base: null } : { again: null };
+        if (!sameRepository(base, lockOf)) return { again: base };
+        if (!baseThere(base)) return { base: { ...base, gone: true } };
+        moveReader(base, base.container);
+        if (pointedContainer(dbPath) === path.basename(base.container)) return { base };
+        forgetReader(base.repoDir, base.container);
+        return { again: null };
+      },
+      { waitSeconds }
+    );
+    if (!("again" in outcome)) return outcome.base;
+    held = outcome.again;
+  }
+  throw new Error("the pointer changed on every read");
+}
+
 // codegraph-base reader <index directory>: rewrites the reader record of the container that the directory's pointer
-// names at the directory's current path, then its base-reader file. The pointer and its container's header alone give
-// the container, the store, the repository and the base (readBase), so no kill between two renames of prepare can
-// make the refresh join files that name different ones (PagesLead; PRCReview at 23523518, 7225c75f and 7a317207).
+// names at the directory's current path (keepBase), then its base-reader file. The pointer and its container's header
+// alone give the container, the store, the repository and the base, so no kill between two renames of prepare can make
+// the refresh join files that name different ones (PagesLead; PRCReview at 23523518, 7225c75f and 7a317207); the
+// receipt names only the lock to take first.
 //
-// A prepare in the same checkout can replace the pointer while this runs, and forgets the replaced container's records
-// after its commit. So after writing a record, the refresh reads the pointer again: when it names another container
-// now, the record goes and the refresh runs again (a commit after that read comes before the prepare's forget, which
-// then removes the record). And the refresh never removes the base-reader file, only writes the directory's path in
-// it: a refresh that found no path-mode container must not remove the file that a prepare committing beside it has just
-// written. A file beside an index with no path-mode container costs one refresh after each move. A read of the
-// container that fails while the pointer stays leaves the file as it was, so the next read tries again (PRCReview at
-// 5ac387ad); the record at the old path keeps the base for the grace period meanwhile.
+// The base-reader file comes last, and only when keepBase returned: after the record was written and the pointer read
+// again with the same result, or after it found no path-mode container or no base to keep. Any error leaves the file as
+// it was, so the next read tries again, while the record at the old path keeps the base for the grace period (rule B;
+// PRCReview at 5ac387ad and 015d7508). The refresh never removes the file: a prepare that commits beside it may have
+// just written it. A file beside an index with no path-mode container costs one refresh after each move.
 //
 // Exits 0 whatever happens, since the read that runs it must go on.
 export async function main(args, env = process.env) {
   const indexDir = path.resolve(args[0] ?? ".");
   const db = path.join(indexDir, "codegraph.db");
   try {
-    for (let round = 1; round <= 3; round++) {
-      const before = pointedContainer(db);
-      let base;
-      try {
-        base = readBase(db, env);
-      } catch (error) {
-        if (pointedContainer(db) === before) throw error;
-        continue;
-      }
-      await pausePoint("reader-read", env);
-      if (base) await refreshReader(base.container, base);
-      const now = pointedContainer(db);
-      if (base ? path.basename(base.container) === now : now === before) break;
-      if (base) forgetReader(base.repoDir, base.container);
-    }
+    await keepBase(db, env, { lock: receiptLock(db, storeRoot(env)) });
+    await pausePoint("reader-marking", env);
     markReader(indexDir, true);
   } catch (error) {
     process.stderr.write(`codegraph-base reader: ${error.message}\n`);

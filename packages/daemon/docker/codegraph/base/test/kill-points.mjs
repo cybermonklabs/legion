@@ -1,18 +1,22 @@
 // The kill-point test of cow-kill-points-<scenario>.test.mjs, one file per publish so each stays well inside the 60 s
 // limit of its Bazel target. Every rename point of a path-mode prepare, in turn (PagesLead; PRCReview at 23523518,
-// 7225c75f and 7a317207): the prepare is killed right after its Nth rename, the checkout moves, a read runs through the
-// image's launcher, the reader records age past the grace period, every base that is read has a newer one beside it,
-// and gc runs. The checkout's index still answers each time; where the prepare replaced an index, it also answers right
-// after the kill, before the launcher could install one. Three publishes: a checkout's first (PRCReview at 7225c75f);
-// one that replaces a path-mode index of REPO with REPO's newer base (at 23523518); and one that replaces it after the
+// 7225c75f, 7a317207 and 015d7508): the prepare is killed right after its Nth rename, the checkout's index answers a
+// direct query (in a first publish, once its pointer is in place), the checkout moves, a read runs through the image's
+// launcher, the reader records age past the grace period, every base that is read has a newer one beside it, and gc
+// runs. The checkout's index still answers each time. Three publishes: a checkout's first (PRCReview at 7225c75f); one
+// that replaces a path-mode index of REPO with REPO's newer base (at 23523518); and one that replaces it after the
 // checkout's origin changed to MIRROR, another listed repository (at 7a317207). A refresh that joined the receipt, the
-// base-reader file and the pointer chose another base or repository at some of these points.
+// base-reader file and the pointer chose another base or repository at some of these points. A live reader holds the
+// replaced index throughout (liveReader), so the renames include the set-aside of its log's mirror (PRCReview at
+// 015d7508).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { collectRepository, READER_GRACE_MS } from "../lib/podstore.mjs";
+import { pointedContainer } from "../lib/pointer.mjs";
 import { layerDir, pathEnv, query } from "./cow.mjs";
 import { BUILDER, ENGINE, HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
 import { checkoutAt, FAKE_CLI, git, repo, run, tmpdir, writeConfig } from "./helpers.mjs";
@@ -20,6 +24,9 @@ import { REAL } from "./mutant.mjs";
 import { start } from "./store-helpers.mjs";
 import { launcherImage } from "./stub-argv/rows.mjs";
 
+const COW_LIB = pathToFileURL(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "lib", "cow.mjs")
+).href;
 const MIRROR = "github.com/example/legion-mirror";
 const MIRROR_ID = 81950;
 
@@ -91,6 +98,35 @@ function world() {
   return { e, dir, commits, preload, older: older.json.generation, newer: null };
 }
 
+// A reader of the index in dir that stays open, as a CodeGraph server's does, through the layer in write-ahead-log
+// mode as stock CodeGraph opens it, after one commit: the container's log and the log's mirror beside the pointer
+// stay while it lives, so a publish folds the log and sets the pointer's sidecars aside. Resolves to its process.
+async function liveReader(e, dir) {
+  const db = path.join(dir, ".codegraph", "codegraph.db");
+  const child = spawn(
+    process.execPath,
+    [
+      "--disable-warning=ExperimentalWarning",
+      "--input-type=module",
+      "-e",
+      `import { openDatabase } from ${JSON.stringify(COW_LIB)};
+const handle = openDatabase(${JSON.stringify(db)}, {}, process.env);
+handle.exec("PRAGMA journal_mode=WAL");
+handle.exec("CREATE TABLE IF NOT EXISTS live_reader(x)");
+console.log("ready");
+setInterval(() => handle.prepare("SELECT count(*) FROM sqlite_master").get(), 60_000);`,
+    ],
+    { env: e, stdio: ["ignore", "pipe", "inherit"] }
+  );
+  const ready = await new Promise((resolve) => {
+    child.stdout.once("data", () => resolve(true));
+    child.once("exit", () => resolve(false));
+  });
+  assert.ok(ready, "CONTROL: the reader opened the index");
+  assert.ok(fs.statSync(`${db}-wal`).size > 0, "CONTROL: the reader's log has a mirror");
+  return child;
+}
+
 // A checkout in a store of its own; for "replace" and "switch", with a path-mode index of REPO's base at commits[0],
 // and then REPO's newer base in the buckets ("replace") or MIRROR as its origin ("switch"). The "replace" checkout
 // starts at commits[0], whose own base its first prepare picks, and then moves its HEAD to commits[3], which the newer
@@ -116,18 +152,26 @@ function checkout(w, scenario) {
   return { e, dir };
 }
 
-// The prepare of dir with the rename preload: killed after rename killAt, or counting into log.
-function prepare(w, e, dir, { killAt, log } = {}) {
-  return start(["prepare", dir], {
-    ...e,
-    NODE_OPTIONS: `--require="${w.preload}"`,
-    ...(killAt ? { KILL_AT: String(killAt) } : {}),
-    ...(log ? { RENAMES_LOG: log } : {}),
-  }).done;
+// The prepare of dir with the rename preload: killed after rename killAt, or counting into log. Where dir has an
+// index, a live reader holds it until the prepare ends (liveReader).
+async function prepare(w, e, dir, { killAt, log } = {}) {
+  const reader = fs.existsSync(path.join(dir, ".codegraph", "codegraph.db"))
+    ? await liveReader(e, dir)
+    : null;
+  try {
+    return await start(["prepare", dir], {
+      ...e,
+      NODE_OPTIONS: `--require="${w.preload}"`,
+      ...(killAt ? { KILL_AT: String(killAt) } : {}),
+      ...(log ? { RENAMES_LOG: log } : {}),
+    }).done;
+  } finally {
+    reader?.kill("SIGKILL");
+  }
 }
 
 // The image's codegraph (the launcher) with the fake CLI as CodeGraph's and the layer in libexec/cgcow.
-function launcherQuery(e, cwd) {
+export function launcherQuery(e, cwd) {
   const { codegraph, lock } = launcherImage(REAL.root);
   const libexec = path.join(path.dirname(path.dirname(codegraph)), "libexec");
   fs.rmSync(path.join(libexec, "codegraph"));
@@ -190,11 +234,17 @@ export function killPointsTest(scenario) {
     const names = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
     const renames = names.length;
     assert.ok(renames >= 4, `CONTROL: the prepare renamed ${renames} times`);
+    if (scenario !== "first")
+      assert.ok(
+        names.includes("codegraph.db.old-wal"),
+        "CONTROL: the log's mirror is a kill point"
+      );
     // Container names end in a random id, and staging directories in a random suffix.
     t.diagnostic(
       `${renames} kill points: ${names.map((name) => name.replace(/-[0-9a-f]{32}$|\.[A-Za-z0-9]{6}$/, "-*")).join(", ")}`
     );
     const failures = [];
+    let committed = 0;
     for (let killAt = 1; killAt <= renames; killAt++) {
       const { e, dir } = checkout(w, scenario);
       const killed = await prepare(w, e, dir, { killAt });
@@ -203,8 +253,12 @@ export function killPointsTest(scenario) {
         "SIGKILL",
         `CONTROL: killed at rename ${killAt}: ${killed.stderr}`
       );
-      // A replaced index answers at every kill point before anything can repair it: the old pointer or the new one.
-      const direct = scenario === "first" ? null : query(dir);
+      // The index answers at every kill point before anything can repair it: the old pointer or the new one. A first
+      // publish has no index before its pointer moves in.
+      const pointer = pointedContainer(path.join(dir, ".codegraph", "codegraph.db")) !== null;
+      if (pointer) committed++;
+      const direct = query(dir);
+      const answers = direct.code === 0 || (scenario === "first" && !pointer);
       const moved = path.join(tmpdir("cgb-moved."), "checkout");
       fs.renameSync(dir, moved);
       const read = launcherQuery(e, moved);
@@ -216,16 +270,21 @@ export function killPointsTest(scenario) {
       ])
         collected.push((await collectRepository(e.CODEGRAPH_BASES_STORE, r, id)).deleted.length);
       const after = query(moved);
-      if ((direct && direct.code !== 0) || read.code !== 0 || after.code !== 0)
+      if (!answers || read.code !== 0 || after.code !== 0)
         failures.push({
           killAt,
-          direct: direct && { code: direct.code, out: direct.out.trim().slice(0, 200) },
+          direct: { code: direct.code, pointer, out: direct.out.trim().slice(0, 200) },
           read: read.code,
           deleted: collected,
           query: after.code,
           out: after.out.trim().slice(0, 200),
         });
     }
+    if (scenario === "first")
+      assert.ok(
+        committed > 0 && committed < renames,
+        `CONTROL: ${committed} of ${renames} kill points come after the pointer's rename`
+      );
     assert.deepEqual(failures, [], `of ${renames} kill points`);
   });
 }

@@ -72,7 +72,7 @@ export function readersDir(repoDir) {
 }
 
 // How long a reader record keeps its base after its container's path is gone. The checkout may have moved: the next
-// codegraph read in it rewrites the record at the new path (codegraph-launcher.sh runs refreshReader). The time counts
+// codegraph read in it rewrites the record at the new path (codegraph-launcher.sh runs reader.mjs). The time counts
 // from the record's mtime, which prepare, that rewrite and each gc pass that finds the container in use set. After it,
 // the index of a moved checkout that no read touched fails with "cgcow: base missing", and its next prepare installs
 // it again (README.md).
@@ -130,34 +130,34 @@ export function baseOfPath(basePath) {
   return { root, repo, repositoryId, repoDir, generation };
 }
 
-// Rewrites the record of container, a path-mode container at its current path after its checkout moved, for base
-// (baseOfPath of its header's base path), under the repository's store lock, which gc holds while it reads the records
-// and deletes: a pass sees the old record or the new one, never neither (PRCReview at 23523518). It writes the new
-// record first, then deletes the container's records at other paths (its file name holds the layer's random id for
-// it). It writes none when the base is gone. A wait that runs out rewrites nothing; the old record keeps the base for
-// the grace period, and the next read tries again. Returns whether a record names the container.
-export async function refreshReader(container, base, { waitSeconds = 10 } = {}) {
-  return withLockFile(
-    storeLockPath(base.root, base.repo, base.repositoryId),
-    () => {
-      if (!fs.existsSync(path.join(basesDir(base.repoDir), base.generation, "codegraph.db")))
-        return false;
-      recordReader(base.repoDir, { generation: base.generation, container });
-      for (const { file, record } of readerRecords(base.repoDir))
-        if (
-          typeof record?.container === "string" &&
-          record.container !== container &&
-          path.basename(record.container) === path.basename(container)
-        )
-          fs.rmSync(file, { force: true });
-      return true;
-    },
-    { waitSeconds }
-  );
+// Whether the stored base (baseOfPath's) still has its database, read under the repository's store lock: false only for
+// a file that is not there; any other error throws, since an error never reads as "no base" (PagesLead's rule B).
+export function baseThere(base) {
+  try {
+    return fs.statSync(path.join(basesDir(base.repoDir), base.generation, "codegraph.db")).isFile();
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
+// Writes the record of container, a path-mode container at its current path, for base (baseOfPath of its header's base
+// path), then deletes the container's records at other paths (its file name holds the layer's random id for it). The
+// caller holds the repository's store lock, which gc and every deletion of a base hold while they read the records:
+// a pass sees the old record or the new one, never neither (PRCReview at 23523518). reader.mjs keepBase calls it.
+export function moveReader(base, container) {
+  recordReader(base.repoDir, { generation: base.generation, container });
+  for (const { file, record } of readerRecords(base.repoDir))
+    if (
+      typeof record?.container === "string" &&
+      record.container !== container &&
+      path.basename(record.container) === path.basename(container)
+    )
+      fs.rmSync(file, { force: true });
 }
 
 // Deletes the stored base of generation in repoDir unless a reader record reads it, under the repository's store lock
-// (lockPath, storeLockPath's), which gc and refreshReader hold while they read and change the records, so no refresh
+// (lockPath, storeLockPath's), which gc and the reader refresh hold while they read and change the records, so no refresh
 // moves a record between the read and the delete (PRCReview at 7225c75f). Returns whether it deleted the base.
 export async function removeUnreadBase(lockPath, repoDir, generation) {
   return withLockFile(
@@ -186,17 +186,25 @@ export function forgetReadersIn(root, repo, repositoryId, indexDir, keep = null)
         fs.rmSync(file, { force: true });
 }
 
-// The reader records of a repository and engine: [{ file, record }], record null where the file does not parse.
+// The reader records of a repository and engine: [{ file, record }], record null where the file does not parse or went.
 // The readers directory is read as the store's other directories are (storeNames): never through a link, and one it
-// cannot read throws; a record that is no regular file reads as null.
+// cannot read throws; a record that is no regular file reads as null. A record file it cannot read throws: an error
+// never reads as a record that keeps nothing (rule B).
 function readerRecords(repoDir) {
   return (storeNames(readersDir(repoDir)) ?? [])
     .filter((name) => !name.startsWith(".") && name.endsWith(".json"))
     .map((name) => {
       const file = path.join(readersDir(repoDir), name);
+      let text;
       try {
         if (!fs.lstatSync(file).isFile()) return { file, record: null };
-        return { file, record: JSON.parse(fs.readFileSync(file, "utf8")) };
+        text = fs.readFileSync(file, "utf8");
+      } catch (error) {
+        if (error.code === "ENOENT") return { file, record: null };
+        throw error;
+      }
+      try {
+        return { file, record: JSON.parse(text) };
       } catch {
         return { file, record: null };
       }
@@ -207,13 +215,26 @@ function readerRecords(repoDir) {
 // path is gone and the record was written or seen live less than READER_GRACE_MS ago; else null, also for a container
 // in place that no pointer names (an index replaced it, or a prepare died before it moved the pointer). The store
 // serves the checkouts of one pod (or one host), so each container path means the same file to gc as to the pod step.
+// A read that fails throws, so gc keeps the repository's bases for that pass.
 function readerState({ file, record }, now = Date.now()) {
   if (typeof record?.container !== "string") return null;
-  if (fs.existsSync(record.container)) return pointerNames(record.container) ? "live" : null;
+  if (present(record.container)) return pointerNames(record.container) ? "live" : null;
   try {
     return now - fs.statSync(file).mtimeMs < READER_GRACE_MS ? "moved" : null;
-  } catch {
-    return null;
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+// Whether file is there: false only when it is not; any other error throws (rule B: an error never reads as "gone").
+function present(file) {
+  try {
+    fs.lstatSync(file);
+    return true;
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+    throw error;
   }
 }
 

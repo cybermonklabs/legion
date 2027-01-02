@@ -68,14 +68,20 @@ test("GC during a moved reader refresh keeps the base while the record changes p
   );
 });
 
-// The refresh of the moved checkout at index, stopped after it read the pointer and the container's header, while
-// prepare publishes in the checkout: { refresh, published }.
-async function refreshDuringPrepare(env, moved, index) {
-  const pause = pauseAt("reader-read");
+// A prepare of moved that stops before its pointer's rename, a refresh of index that stops at point, then the prepare
+// commits and ends, then the refresh goes on: { refresh, published }. The prepare's store lock (keepBase) comes before
+// its stop, and the refresh's point is under that lock ("reader-read") or after it ("reader-marking"), so the prepare's
+// commit falls between the refresh's read and its writes.
+async function refreshDuringPrepare(env, moved, index, point) {
+  const commit = pauseAt("between-renames");
+  const preparing = start(["prepare", moved], { ...env, ...commit.env });
+  await reached(commit.dir, "between-renames");
+  const pause = pauseAt(point);
   const refresh = start(["reader", index], { ...env, ...pause.env });
-  await reached(pause.dir, "reader-read");
-  const published = run(["prepare", moved], env);
-  release(pause.dir, "reader-read");
+  await reached(pause.dir, point);
+  release(commit.dir, "between-renames");
+  const published = await preparing.done;
+  release(pause.dir, point);
   return { refresh: await refresh.done, published };
 }
 
@@ -94,7 +100,7 @@ test("a prepare that replaces the pointer during a moved refresh leaves no recor
   const moved = path.join(tmpdir(), "moved");
   fs.renameSync(checkout, moved);
   const index = path.join(moved, ".codegraph");
-  const { refresh, published } = await refreshDuringPrepare(env, moved, index);
+  const { refresh, published } = await refreshDuringPrepare(env, moved, index, "reader-read");
   assert.equal(published.code, 0, published.stdout + published.stderr);
   assert.equal(
     published.json.generation,
@@ -136,7 +142,12 @@ test("a refresh that found no path-mode index keeps the base-reader file that a 
   const moved = path.join(tmpdir(), "moved");
   fs.renameSync(checkout, moved);
   const movedIndex = path.join(moved, ".codegraph");
-  const { refresh, published } = await refreshDuringPrepare(env, moved, movedIndex);
+  const { refresh, published } = await refreshDuringPrepare(
+    env,
+    moved,
+    movedIndex,
+    "reader-marking"
+  );
   assert.equal(published.code, 0, published.stdout + published.stderr);
   assert.equal(published.json.baseRef, "path", "control: a path-mode publish");
   assert.equal(refresh.code, 0, refresh.stdout + refresh.stderr);

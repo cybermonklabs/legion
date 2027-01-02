@@ -1,0 +1,4 @@
+// The publication stopped by an I/O error at each of its calls, part 2 of 6 (fault-sweep.mjs).
+import { publishSweep } from "./fault-sweep.mjs";
+
+publishSweep("eio", 2, 6);
