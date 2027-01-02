@@ -161,6 +161,66 @@ func TestAnEventWithNoMessageOnItsOwnSubjectHoldsNothingBackWhileAnotherCopyWait
 	}
 }
 
+func TestASessionThatEnvoyRefusesAndTheIssuesOwnSubjectAreDecidedApart(t *testing.T) {
+	t.Parallel()
+	const refused = "session-refused"
+	claimants, refuseds := contracts.LegacyAgentSubject(ownSubjectClaimant), contracts.LegacyAgentSubject(refused)
+	own := contracts.DispatchIssueSubject("TT", "TT-1", "message.created")
+	for _, row := range []struct {
+		name            string
+		keep            func(reader *ownSubjectReader, event int64)
+		throughAtOnce   bool
+		first, readable map[string]int
+	}{
+		{
+			name:          "the issue's own message is left out",
+			keep:          func(reader *ownSubjectReader, event int64) { reader.withheld = []int64{event} },
+			throughAtOnce: true,
+			first:         map[string]int{claimants: 1},
+			readable:      map[string]int{claimants: 1},
+		},
+		{
+			name: "the issue's own message cannot be read",
+			keep: func(reader *ownSubjectReader, _ int64) {
+				reader.fails = map[string]error{"TT-1": context.DeadlineExceeded}
+			},
+			first:    map[string]int{claimants: 1},
+			readable: map[string]int{claimants: 1, own: 1},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOwnSubjectRig(t, "TT-1")
+			placeSessions(t, rig.database, map[string][]string{refused: {tieToMember}})
+			execAll(t, rig.database, projectClosed, `update issues set route = 'session:`+refused+`' where key = 'TT-1'`)
+			envoy := &standInEnvoy{refusals: map[string]string{refused: "outside_projects"}}
+			rig.outbox.deps.PrivateCopyRefusal = envoy.refusal
+			event := rig.says(t, "TT-1")
+			row.keep(rig.reader, event)
+			pass := func(when string, want map[string]int, through bool) {
+				t.Helper()
+				rig.scan(t)
+				sent := map[string]int{}
+				for _, item := range rig.publisher.all() {
+					sent[item.Topic]++
+				}
+				requireIDs(t, "sent "+when, sent, want)
+				requireIDs(t, "ended without a copy "+when, refusedDestinationsOf(t, rig.database, event), map[string]string{refuseds: "outside_projects"})
+				requireIDs(t, "through "+when, publishedAt(t, rig.database, event) != nil, through)
+				asked := map[askedCopy]int{}
+				for _, one := range envoy.asked {
+					asked[one]++
+				}
+				requireIDs(t, "Envoy asked "+when, asked, map[askedCopy]int{{ownSubjectClaimant, "TT"}: 1, {refused, "TT"}: 1})
+			}
+			pass("at first", row.first, row.throughAtOnce)
+			rig.reader.withheld, rig.reader.fails = nil, nil
+			rig.triesAt(t, "null", event)
+			pass("once every message can be read", row.readable, true)
+		})
+	}
+}
+
 func TestAnEventThatWaitsForItsNextTryKeepsItsPlaceAndIsNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newOwnSubjectRig(t, "TT-1")
