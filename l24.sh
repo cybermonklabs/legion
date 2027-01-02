@@ -1,0 +1,2 @@
+# l24.sh <label> <dist>: WebKit 390, Chromium 390, WebKit 820, one after the other.
+cd $TMPDIR/t2/prod; for c in ${CASES:-webkit:390 chromium:390 webkit:820}; do e=${c%:*}; w=${c#*:}; ENGINE=$e WIDTHS=$w TOUCH=1 PLAYWRIGHT_BROWSERS_PATH=$([ $e = webkit ] && echo /legion/scratch/tmp/pw || echo /legion/scratch/cache/ms-playwright) SCRIPT=l24.mjs bash draw.sh $1 $2 400 2>&1 | grep -v '^dispatch proxy\|pid=' | cut -c1-300; done

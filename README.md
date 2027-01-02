@@ -39,11 +39,25 @@ The scripts hold no answers of a server and no pictures; each run reads what it 
 | `l19.mjs`, `l19b.mjs` | the last 7 days; the tabs of another project, `OTHER=<project key>` |
 | `l20.mjs`, `l22.mjs` | taps above, on and below a parent's key, and on the title's first line over it |
 | `l9n.mjs` | an empty Done whose projects could not be read: an outage, a refusal |
+| `l24.mjs`, `l24.sh`, `l24cmp.py` | who takes a press at each point of a title's box, one build against another; run the older build first, and delete `l24-anchors-*.json` before a new pair |
 | `cells.mjs`, `cellsdiff.py`, `engines.sh` | each cell, one engine or build against another |
 
 ## The running server
 
 `bash live.sh` prints the commit that serves and which merges it holds, then runs `plook.mjs` in both engines.
 `ENGINES=webkit bash live.sh` runs one engine.
+
+Each of these runs with `ENGINE=webkit PLAYWRIGHT_BROWSERS_PATH=<dir> bash run.sh <script> <seconds>`, except where the table says otherwise:
+
+| Script | What it looks at |
+| --- | --- |
+| `p4.mjs` | the titles of `PAGES` pages: whole, cut with the sign, cut without it |
+| `p6728.mjs` | one issue, `KEY`, found by search, as a picture |
+| `names.mjs` | the labels and the names on page `PAGE`, and each raw session id |
+| `order.mjs` | Done by Title against the table library's own order, `PAGES` pages |
+| `press.mjs` | a press on a plan and on a rating, against the answer; the labels of the issues in `KEYS` |
+| `full.mjs`, `rig.mjs` | Chromium alone: each drawn fact against the answer, two pages, the order by Title, the address of Finished; `EMPTY=<project key>:<why>,...` adds projects with no done issue |
+| `facts-both.py` | no browser, `python3 -I facts-both.py <offset>:<count> ...`: the list's facts against the route behind Finished |
+
 `rigp.mjs` passes each GET on and refuses everything else.
 Answers of 403 for a person's inbox, pins and agents come from the session's own rights.
