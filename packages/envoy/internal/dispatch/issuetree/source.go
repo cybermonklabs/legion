@@ -376,7 +376,9 @@ func visiblePlacement(kind, id, issue, actor, viewer string) string {
 				left join document_blocks parent on parent.artifact_id=d.artifact_id and parent.block_id=d.parent_block_id
 				where child.kind='block' and d.node_id=child.id
 				union all
-				select 'issue',c.issue_key from comments c where child.kind='comment' and c.id=` + store.CanonicalUUID("child.id") + `
+				select case when coalesce(c.answers,c.reply_to) is not null then 'comment' when c.ask_id is not null then 'ask' else 'issue' end,
+					coalesce(coalesce(c.answers,c.reply_to,c.ask_id)::text,c.issue_key)
+				from comments c where child.kind='comment' and c.id=` + store.CanonicalUUID("child.id") + `
 				union all
 				select 'issue',a.issue_key from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where child.kind='ask' and a.id=` + store.CanonicalUUID("child.id") + `
 			) placement_parent

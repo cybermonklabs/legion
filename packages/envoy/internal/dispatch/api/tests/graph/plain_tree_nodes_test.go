@@ -428,3 +428,38 @@ func TestAWithdrawnCheckStaysWhileAPostStandsUnderIt(t *testing.T) {
 		}
 	}
 }
+
+// TestThePlainTreeBranchReadStopsWhereTheIssueReadStops: a requirement under alice's reply to a
+// comment she keeps for herself, and the check under it, are in no row of bob's issue read, and
+// his branch read of either is refused as one of a node the issue does not hold; alice reads both
+// in each read. Production change that fails it: a branch read that steps from a comment straight
+// to its issue past a parent its reader may not see.
+func TestThePlainTreeBranchReadStopsWhereTheIssueReadStops(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	h := seedHiddenParent(t, rig.handler, rig.database, rig.issue)
+	requirement := rig.requirement("alice", h.comment)
+	check := rig.check("alice", requirement.Address)
+	req, chk := addressedNode(requirement.Address).ID, addressedNode(check.Address).ID
+	absent := plainBranchStatus(t, rig, uuid.NewString(), "bob")
+	if read, _ := plainTreeOf(t, rig.handler, rig.issue, nil, "bob"); len(specRowsOf(read.Nodes)) != 0 {
+		t.Errorf("bob's issue read lists %v under a comment he may not see", specRowsOf(read.Nodes))
+	}
+	for _, id := range []string{req, chk} {
+		if status := plainBranchStatus(t, rig, id, "bob"); status != absent || status == http.StatusOK {
+			t.Errorf("bob's branch read of %s answers %d, and of a node the issue does not hold %d", id, status, absent)
+		}
+	}
+	mine, _ := plainTreeOf(t, rig.handler, rig.issue, nil, "alice")
+	want := []string{
+		fmt.Sprintf("check %s settled under requirement %s", chk, req),
+		fmt.Sprintf("requirement %s settled under comment %s", req, addressedNode(h.comment).ID),
+	}
+	if got := specRowsOf(mine.Nodes); !slices.Equal(got, want) {
+		t.Errorf("alice's issue read lists\n  %v\nwant\n  %v", got, want)
+	}
+	branch, _ := plainTreeOf(t, rig.handler, rig.issue, url.Values{"branch": {req}}, "alice")
+	if got := specRowsOf(branch.Nodes); !slices.Equal(got, want[:1]) {
+		t.Errorf("alice's branch read of the requirement lists %v, want its check", got)
+	}
+}
