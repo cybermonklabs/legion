@@ -140,7 +140,8 @@ function offerOutcome(
       return { ...outcome, agent, sessionId, words };
     case "refused":
       return { ...outcome, words };
-    default:
+    case "queued":
+    case "sent":
       return { ...outcome, agent, words };
   }
 }

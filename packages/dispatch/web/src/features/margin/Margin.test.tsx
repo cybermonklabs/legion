@@ -3,7 +3,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -3784,11 +3784,13 @@ test.each(["reader request", "stored arrival"] as const)(
     function Composes(): ReactNode {
       useFillMarginSlot(fill);
       const { cancelCompose, composes, revealCompose } = useMargin();
-      held.arrive = () => revealCompose(markComposerAnchor.artifact);
-      held.cancel = () => {
-        const compose = composes.get(markComposerAnchor.artifact);
-        if (compose?.open !== undefined) cancelCompose(markComposerAnchor.artifact, compose.seq);
-      };
+      useLayoutEffect(() => {
+        held.arrive = () => revealCompose(markComposerAnchor.artifact);
+        held.cancel = () => {
+          const compose = composes.get(markComposerAnchor.artifact);
+          if (compose?.open !== undefined) cancelCompose(markComposerAnchor.artifact, compose.seq);
+        };
+      }, [cancelCompose, composes, revealCompose]);
       return <MarkComposerProbe />;
     }
     const view = render(

@@ -8191,9 +8191,9 @@ test("a clearing frame leaves the ring's open panel open and saying so, the next
 });
 
 function OpenDialog(): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => undefined, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose: () => undefined, open: true });
   return (
-    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Search" ref={containerRef} role="dialog">
       <input aria-label="Search words" />
     </div>
   );

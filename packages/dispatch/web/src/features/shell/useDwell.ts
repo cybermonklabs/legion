@@ -1,5 +1,5 @@
 import { focusManager } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useInsertionEffect, useRef, useState } from "react";
 
 const DWELL_THRESHOLD = 0.75;
 export const DWELL_MS = 1_000;
@@ -118,22 +118,35 @@ function watchReadable(element: Element, listener: EntryListener): () => void {
   };
 }
 
+interface DwellRound {
+  readonly resetKey: string;
+  readonly stops: Map<Element, () => void>;
+  readonly timers: Map<Element, number>;
+  readonly visible: Set<Element>;
+}
+
+function dwellRound(resetKey: string): DwellRound {
+  return { resetKey, stops: new Map(), timers: new Map(), visible: new Set() };
+}
+
 export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptions): DwellRef {
   const elements = useRef(new Set<Element>());
   const attach = useRef<
     | { readonly start: (element: Element) => void; readonly stop: (element: Element) => void }
     | undefined
   >(undefined);
+  const [round, setRound] = useState(() => dwellRound(resetKey));
+  if (round.resetKey !== resetKey) setRound(dwellRound(resetKey));
   const latest = useRef({ onDwell, shouldDwell });
-  latest.current = { onDwell, shouldDwell };
+  useInsertionEffect(() => {
+    latest.current = { onDwell, shouldDwell };
+  });
 
   useEffect(() => {
     if (!enabled) {
       return;
     }
-    const visible = new Set<Element>();
-    const timers = new Map<Element, number>();
-    const stops = new Map<Element, () => void>();
+    const { stops, timers, visible } = round;
     let active = true;
     const cancel = (target: Element) => {
       const timer = timers.get(target);
@@ -183,8 +196,10 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
       for (const unwatch of stops.values()) unwatch();
       stops.clear();
       for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+      visible.clear();
     };
-  }, [enabled, resetKey]);
+  }, [enabled, round]);
   return useCallback((element: Element | null) => {
     if (element === null) return undefined;
     elements.current.add(element);

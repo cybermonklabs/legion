@@ -131,12 +131,17 @@ export function ListFrame({ box, children }: ListFrameProps): ReactNode {
     style: box.style,
     tabIndex: box.tabIndex,
   };
-  return box.element === "section" ? (
-    <section {...attributes} ref={box.ref}>
-      {children}
-    </section>
-  ) : (
-    <div {...attributes} ref={box.ref}>
+  if (box.element === "section") {
+    const { ref } = box;
+    return (
+      <section {...attributes} ref={ref}>
+        {children}
+      </section>
+    );
+  }
+  const { ref } = box;
+  return (
+    <div {...attributes} ref={ref}>
       {children}
     </div>
   );

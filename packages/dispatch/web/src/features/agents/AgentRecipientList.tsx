@@ -1,5 +1,6 @@
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useState } from "react";
 
+import type { Agent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useCachedAgentText } from "../refs/AgentName";
 import { registeredAgent, useAgentRows } from "../refs/agent-registry";
@@ -12,6 +13,15 @@ interface AgentRecipientListProps {
   readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
+function withTitles(
+  held: ReadonlyMap<string, string>,
+  agents: readonly Agent[]
+): ReadonlyMap<string, string> {
+  const titles = new Map(held);
+  for (const agent of agents) titles.set(agent.session_id, agent.title);
+  return titles;
+}
+
 export function AgentRecipientList({
   disabled,
   label,
@@ -22,10 +32,10 @@ export function AgentRecipientList({
   const { agents, isError, isPending, refetch } = useAgentRows();
   const text = useCachedAgentText();
   const [open, setOpen] = useState(false);
-  const seen = useRef<Map<string, string> | null>(null);
-  seen.current ??= new Map();
-  const titles = seen.current;
-  for (const agent of agents) titles.set(agent.session_id, agent.title);
+  const [titles, setTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
+  if (agents.some((agent) => titles.get(agent.session_id) !== agent.title)) {
+    setTitles(withTitles(titles, agents));
+  }
 
   const options = [
     ...agents.map((agent) => agent.session_id),

@@ -15,9 +15,7 @@ export function useDraftReveal(
   const [shown, setShown] = useState<string | undefined>(undefined);
   const target = holds ? (frame ?? (shown === undefined ? undefined : settled)) : frame;
   const done = frame === undefined && shown !== undefined && shown === target;
-  useEffect(() => {
-    setShown(target);
-  }, [target]);
+  if (shown !== target) setShown(target);
   useEffect(() => {
     if (!done) return undefined;
     const release = window.setTimeout(() => setShown(undefined), SETTLE_HOLD_MS);

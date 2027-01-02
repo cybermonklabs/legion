@@ -1,8 +1,8 @@
 import {
   createContext,
-  createElement,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -31,22 +31,25 @@ export function FollowingReaderActsProvider({
   const inherited = useContext(FollowingReaderActs);
   const following = useFollowing();
   const own = useRef<AbortController | undefined>(undefined);
-  return createElement(
-    FollowingReaderActs.Provider,
-    { value: inherited ?? own },
-    inherited === undefined
-      ? createElement(FollowingReaderActsWatch, { choice, into: own, key: following })
-      : null,
-    children
+  const land = useCallback((landing: AbortController) => {
+    own.current = landing;
+  }, []);
+  return (
+    <FollowingReaderActs.Provider value={inherited ?? own}>
+      {inherited === undefined ? (
+        <FollowingReaderActsWatch choice={choice} key={following} onLanding={land} />
+      ) : null}
+      {children}
+    </FollowingReaderActs.Provider>
   );
 }
 
 function FollowingReaderActsWatch({
   choice,
-  into,
+  onLanding,
 }: {
   choice: IssuePageChoice | undefined;
-  into: ReaderActs;
+  onLanding: (landing: AbortController) => void;
 }): null {
   const watch = useDelayedFocus();
   const following = useFollowing();
@@ -64,9 +67,9 @@ function FollowingReaderActsWatch({
         detailsDialogOpeningFocus(into)
     );
     noteActsFollowing(landing, following);
-    into.current = landing;
+    onLanding(landing);
     return () => landing.abort();
-  }, [choice, following, into, watch]);
+  }, [choice, following, onLanding, watch]);
   return null;
 }
 

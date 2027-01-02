@@ -4,10 +4,14 @@ import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/reac
 import { act, renderHook, screen } from "@testing-library/react";
 import {
   createElement,
+  createRef,
   Fragment,
   type ReactNode,
+  type Ref,
+  type RefObject,
   StrictMode,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useState,
@@ -23,7 +27,8 @@ import {
   DraftNaming,
   namesValues,
 } from "../refs/agent-registry";
-import { readAgentStates } from "../refs/agent-registry-store";
+import { agentsQuery } from "../refs/agent-registry-data";
+import { readAgentStates, registryOf } from "../refs/agent-registry-store";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -337,6 +342,60 @@ test("a plain line's names are kept while a registry poll names the deleted post
   }
 });
 
+test("a plain line's names are kept while the full list's poll changes only a session the line does not name, and follow a rename of one it names", () => {
+  const writer = "writer-session";
+  const helper = "helper-session";
+  const other = "other-session";
+  const comment = "dispatch://KEY-1/comment/c-deleted";
+  const by: Actor = { id: writer, kind: "session" };
+  const deleted = new Map<string, PostDeletion>([[comment, { at: "2026-11-05T10:00:00Z", by }]]);
+  const cited = new Map([[comment, { author: { id: helper, kind: "session" } }]]);
+  const published = publishedNames(new Map([[comment, ""]]), { cited, deleted });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const full = registryOf(client).page.count("full");
+  const poll = (agents: readonly Agent[]) =>
+    client.setQueryData(agentsQuery().queryKey, [...agents]);
+  poll([listed(writer, "Planner", 1), listed(helper, "Helper", 1), listed(other, "Other", 1)]);
+  const names = renderHook(() => useIssueNames("KEY-1"), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          ReferenceNamesProvider,
+          null,
+          createElement(Publisher, { published }),
+          children
+        )
+      ),
+  });
+  try {
+    const first = names.result.current;
+    act(() => {
+      poll([
+        listed(writer, "Planner", 1),
+        listed(helper, "Helper", 1),
+        listed(other, "Renamed", 2),
+      ]);
+    });
+    expect(names.result.current, "a rename of a session the line does not name").toBe(first);
+    act(() => {
+      poll([
+        listed(writer, "Planner", 1),
+        listed(helper, "Builder", 2),
+        listed(other, "Renamed", 2),
+      ]);
+    });
+    expect(names.result.current, "a rename of the cited post's author").not.toBe(first);
+    expect(line(names.result.current, comment)).toBe(
+      `See KEY-1 · comment by Builder · ${POST_MARK_WORDS.deleted_by} Planner.`
+    );
+  } finally {
+    names.unmount();
+    full();
+  }
+});
+
 test("a plain line draws a name the page still reads as its kind, and one it read as none as written", () => {
   const block = "dispatch://KEY-1/spec#b-r1";
   const issue = "dispatch://KEY-9";
@@ -451,20 +510,18 @@ const NOTHING_DRAWN: Scene = {
 };
 
 interface StageControl {
-  set?: (scene: Scene) => void;
+  set: (scene: Scene) => void;
 }
 
 function Stage({
-  control,
   folds,
+  ref,
 }: {
-  readonly control: StageControl;
   readonly folds: Folds;
+  readonly ref: Ref<StageControl>;
 }): ReactNode {
   const [{ author, draft, issue }, setScene] = useState(NOTHING_DRAWN);
-  useEffect(() => {
-    control.set = setScene;
-  }, [control]);
+  useImperativeHandle(ref, () => ({ set: setScene }), []);
   return citedPage(
     author,
     createElement(
@@ -519,7 +576,7 @@ async function take(
     folds,
     navigate,
   }: {
-    readonly control: StageControl;
+    readonly control: RefObject<StageControl | null>;
     readonly folds: Folds;
     readonly navigate: (to: string) => Promise<void>;
   }
@@ -528,7 +585,7 @@ async function take(
   const show = async (next: Scene) => {
     life.scene = next;
     await act(async () => {
-      control.set?.(next);
+      control.current?.set(next);
     });
   };
   const fold = async (which: "draft" | "issue", folded: boolean) => {
@@ -571,7 +628,9 @@ async function take(
     case "unfold draft":
       await fold(step === "unfold issue" ? "issue" : "draft", false);
       break;
-    default:
+    case "to /agents":
+    case "to /issues/CORE-1":
+    case "to /issues/CORE-1/asks/a-1":
       life.route = step.slice("to ".length);
       if (!onIssuePage(life.route)) life.folded.issue = false;
       await navigate(life.route);
@@ -699,7 +758,7 @@ test.each(
     const view = page(() =>
       ["s-1", "s-3", "s-4", "s-5"].map((id) => session(id, { title: title(id) }))
     );
-    const control: StageControl = {};
+    const control = createRef<StageControl>();
     const folds: Folds = new Map();
     const life: Lifetime = {
       drafted: new Set(),
@@ -709,7 +768,7 @@ test.each(
       scene: NOTHING_DRAWN,
     };
     try {
-      const stage = createElement(Stage, { control, folds });
+      const stage = createElement(Stage, { folds, ref: control });
       await view.show(mode === "" ? stage : createElement(StrictMode, null, stage));
       for (const [at, step] of steps.entries()) {
         const after = `after ${steps.slice(0, at + 1).join(", ")}`;

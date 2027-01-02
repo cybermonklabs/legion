@@ -837,11 +837,11 @@ export function MentionComposer({
     changedSave,
     editBody: edit?.body,
     editId: edit?.id,
-    followedBlocks,
+    followedBlocksRef: followedBlocks,
     newer: (id, body) => {
       if (hostEdit?.id === id) setReadComment({ against: hostEdit.body, body, id });
     },
-    previousBody,
+    previousBodyRef: previousBody,
   });
   const newerRead = editRead.newerRead;
   const heldEdit = outgoing.held?.request.edit;

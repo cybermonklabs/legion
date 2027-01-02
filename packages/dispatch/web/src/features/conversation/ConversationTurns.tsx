@@ -222,21 +222,19 @@ export function DrawnTurns({
   useEffect(() => {
     onFocusDrawn(focusDrawn ? focusId : undefined);
   }, [focusDrawn, focusId, onFocusDrawn]);
-  const elements = useMemo(() => new Map<string, ReactNode>(), [cards, shown, turnProps]);
-  const turns = shown.slice(0, drawnCount).map((item, index) => {
-    const kept = elements.get(item.id);
-    if (kept !== undefined) return kept;
-    const element = (
-      <ConversationTurn
-        {...turnProps(item)}
-        cards={cards}
-        first={index < FIRST_CARDS}
-        firstScreen={index === 0}
-        key={item.id}
-      />
-    );
-    elements.set(item.id, element);
-    return element;
-  });
+  const elements = useMemo(
+    () =>
+      shown.map((item, index) => (
+        <ConversationTurn
+          {...turnProps(item)}
+          cards={cards}
+          first={index < FIRST_CARDS}
+          firstScreen={index === 0}
+          key={item.id}
+        />
+      )),
+    [cards, shown, turnProps]
+  );
+  const turns = elements.slice(0, drawnCount);
   return <KeptSelection within="[data-turn]">{turns}</KeptSelection>;
 }

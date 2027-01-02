@@ -1,8 +1,8 @@
-import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { abortOnReaderAct } from "../../components/reader-acts";
 import { usePageReadsPending } from "../refs/reference-reads-together";
+import { AddressActsWatch } from "./AddressActsWatch";
 import type { MarginProps } from "./Margin";
 import { MARGIN_COLUMN_CLASS, type MarginLayout, useMarginLayout } from "./useMarginLayout";
 
@@ -11,16 +11,15 @@ const Margin = lazy(() => import("./Margin").then((module) => ({ default: module
 export function MarginColumn(props: MarginProps): ReactNode {
   const { key } = useLocation();
   const addressActs = useRef<AbortController | undefined>(undefined);
-  useLayoutEffect(() => {
-    const acts = abortOnReaderAct();
-    addressActs.current = acts;
-    return () => acts.abort();
-  }, [key]);
-  if (!useMarginNeeded(useMarginLayout(props))) return null;
+  const watch = <AddressActsWatch actsRef={addressActs} key={key} />;
+  if (!useMarginNeeded(useMarginLayout(props))) return watch;
   return (
-    <Suspense fallback={<MarginColumnFallback {...props} />}>
-      <Margin {...props} addressActs={addressActs} />
-    </Suspense>
+    <>
+      {watch}
+      <Suspense fallback={<MarginColumnFallback {...props} />}>
+        <Margin {...props} addressActs={addressActs} />
+      </Suspense>
+    </>
   );
 }
 

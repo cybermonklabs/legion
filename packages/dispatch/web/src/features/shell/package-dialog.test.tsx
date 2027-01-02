@@ -81,6 +81,25 @@ test("a package dialog is in the register that dialogOpen reads while it is open
   view.unmount();
 });
 
+test("a package dialog closes by the onClose of its newest render", async () => {
+  const closed: string[] = [];
+  const page = (name: string) => (
+    <KeymapProvider>
+      <Page onClose={() => closed.push(name)} />
+    </KeymapProvider>
+  );
+  const view = render(page("first"));
+  try {
+    const user = await openRename(view);
+    view.rerender(page("newest"));
+    await user.keyboard("{Escape}");
+    await act(afterFrameAndTasks);
+    expect(closed).toEqual(["newest"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 function Confirm({ onClose }: { onClose: () => void }) {
   const dialog = usePackageDialog({ onClose });
   return (
@@ -318,9 +337,9 @@ test("an Escape that the page binds in the dialog runs first, and the next Escap
 });
 
 function HandDrawn({ onClose }: { onClose: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Inner" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Inner" ref={containerRef} role="dialog">
       <button type="button">Inner control</button>
     </div>
   );

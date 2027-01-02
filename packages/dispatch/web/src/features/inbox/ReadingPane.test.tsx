@@ -37,7 +37,11 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
-import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import {
+  installResizeObserver,
+  type WatchedScroll,
+  watchScrolls,
+} from "../../__tests__/scroll-box";
 import {
   type AskSnoozeMark,
   answerAskAnswers,
@@ -1308,6 +1312,85 @@ test("on a phone the card holds its Approve, and its item draws no approval stat
   } finally {
     view.unmount();
     read.resolve(phoneSpec("approved"));
+  }
+});
+
+test("an approval's document keeps the floor of its tallest draw while it is read, and another request starts the floor afresh", async () => {
+  getArtifactWithVersions.mockReturnValue(new Promise<never>(() => {}));
+  const sizes = installResizeObserver();
+  const { rerender, view } = renderPane({ ask: approvalAsk(undefined, { id: "ask-floor-1" }) });
+  const drawnAt = (height: number): string => {
+    const drawn = approvalItem().firstElementChild;
+    if (!(drawn instanceof HTMLElement)) throw new Error("the floor holds no drawn document");
+    drawn.getBoundingClientRect = () => new DOMRect(0, 0, 600, height);
+    sizes.resize(drawn);
+    return approvalItem().style.minHeight;
+  };
+  try {
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-1"));
+    expect(drawnAt(480)).toBe("480px");
+    expect(drawnAt(300)).toBe("480px");
+    rerender(approvalAsk(undefined, { id: "ask-floor-1" }));
+    expect(drawnAt(300)).toBe("480px");
+    rerender(approvalAsk(undefined, { id: "ask-floor-2" }));
+    expect(drawnAt(300)).toBe("300px");
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
+test("an approval's column opens another request at its top once its document is read, and a move of the reader first keeps the column where it is", async () => {
+  const reads = {
+    "artifact-1": Promise.withResolvers<Artifact>(),
+    "artifact-2": Promise.withResolvers<Artifact>(),
+  };
+  getArtifactWithVersions.mockImplementation((id) => reads[id as keyof typeof reads].promise);
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  const seed = (client: QueryClient) => {
+    for (const artifactId of Object.keys(reads)) {
+      client.setQueryData(["artifact", artifactId, "version", 3], versionText(3, "# Earlier"));
+      client.setQueryData(["artifact", artifactId, "version", 4], versionText(4, "# Spec"));
+    }
+  };
+  const ask = (id: string, artifactId: string) =>
+    approvalAsk(EARLIER_APPROVAL, {
+      approval: { ...approvalAsk().approval, approved: EARLIER_APPROVAL, artifact_id: artifactId },
+      id,
+    } as Partial<InboxRow>);
+  const scrolledColumn = (): HTMLElement => {
+    const column = screen
+      .getByTestId("inbox-pane")
+      .querySelector<HTMLElement>("[data-inbox-pane-scroller]");
+    if (column === null) throw new Error("the pane draws no scroller");
+    Object.defineProperty(column, "scrollTop", { configurable: true, value: 300, writable: true });
+    return column;
+  };
+  const scrollsOf = (column: HTMLElement) =>
+    scrolls.filter(({ element }) => element === column).map(({ how, with: args }) => [how, args]);
+  const { rerender, view } = renderPane({ ask: ask("ask-top-1", "artifact-1"), seed });
+  try {
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-1"));
+    const first = scrolledColumn();
+    fireEvent.wheel(first);
+    rerender(ask("ask-top-1", "artifact-1"));
+    await act(async () => reads["artifact-1"].resolve(phoneSpec("awaiting")));
+    await within(approvalItem()).findByLabelText("Document version 4");
+    expect(scrollsOf(first)).toEqual([]);
+
+    rerender(ask("ask-top-2", "artifact-2"));
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-2"));
+    const second = scrolledColumn();
+    await act(async () =>
+      reads["artifact-2"].resolve({ ...phoneSpec("awaiting"), id: "artifact-2" })
+    );
+    await within(approvalItem()).findByLabelText("Document version 4");
+    expect(scrollsOf(second)).toEqual([["scrollTo", [{ top: 0 }]]]);
+  } finally {
+    view.unmount();
+    stopWatching();
+    for (const read of Object.values(reads)) read.resolve(phoneSpec("awaiting"));
   }
 });
 

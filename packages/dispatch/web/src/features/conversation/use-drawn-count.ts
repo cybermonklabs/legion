@@ -18,34 +18,45 @@ function covering(
   return 0;
 }
 
+interface Step {
+  readonly added: number;
+  readonly askedAt: number;
+}
+
+interface Drawn {
+  readonly cards: readonly { readonly id: string }[];
+  readonly count: number;
+  readonly resetKey: string;
+  readonly step?: Step;
+}
+
 export function useDrawnCount(cards: readonly { readonly id: string }[], resetKey: string): number {
-  const [drawn, setDrawn] = useState({ cards, count: FIRST_STEP, resetKey });
+  const [drawn, setDrawn] = useState<Drawn>({ cards, count: FIRST_STEP, resetKey });
   const count =
     drawn.resetKey !== resetKey
       ? FIRST_STEP
       : drawn.cards === cards
         ? drawn.count
         : Math.max(drawn.count, covering(drawn.cards, drawn.count, cards));
-  if (drawn.cards !== cards || drawn.resetKey !== resetKey) setDrawn({ cards, count, resetKey });
+  if (drawn.cards !== cards || drawn.resetKey !== resetKey) {
+    setDrawn({ ...drawn, cards, count, resetKey });
+  }
   const total = cards.length;
-  const pace = useRef<{ size: number; out?: { added: number; askedAt: number } }>({
-    size: FIRST_STEP,
-  });
+  const stepSize = useRef(FIRST_STEP);
+  const step = drawn.step;
   useLayoutEffect(() => {
-    const step = pace.current.out;
     if (step === undefined) return;
-    pace.current.out = undefined;
     const perCard = Math.max(performance.now() - step.askedAt, 1) / Math.max(step.added, 1);
-    pace.current.size = Math.min(MOST_STEP, Math.max(1, Math.floor(STEP_BUDGET_MS / perCard)));
-  }, [count]);
+    stepSize.current = Math.min(MOST_STEP, Math.max(1, Math.floor(STEP_BUDGET_MS / perCard)));
+  }, [step]);
   useEffect(() => {
     if (count >= total) return;
-    const step = setTimeout(() => {
-      const size = pace.current.size;
-      pace.current.out = { added: Math.min(size, total - count), askedAt: performance.now() };
-      setDrawn((current) => ({ ...current, count: count + size }));
+    const next = setTimeout(() => {
+      const size = stepSize.current;
+      const asked = { added: Math.min(size, total - count), askedAt: performance.now() };
+      setDrawn((current) => ({ ...current, count: count + size, step: asked }));
     }, 0);
-    return () => clearTimeout(step);
+    return () => clearTimeout(next);
   }, [count, total]);
   return Math.min(count, total);
 }

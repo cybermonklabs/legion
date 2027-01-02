@@ -166,8 +166,10 @@ test("a failed read line that leaves the page gives the focus to the next Retry 
 const saying: { drawn: boolean; tell?: (drawn: boolean) => void } = { drawn: false };
 
 function SayingView({ onAddressDrawn }: ViewSlotProps): ReactNode {
-  saying.tell = onAddressDrawn;
-  useLayoutEffect(() => onAddressDrawn(saying.drawn));
+  useLayoutEffect(() => {
+    saying.tell = onAddressDrawn;
+    onAddressDrawn(saying.drawn);
+  });
   return <div data-stand-in-view="" />;
 }
 
@@ -358,7 +360,10 @@ test("a switch keeps the view it leaves in the page, hidden and drawn no more, u
 const focused: { id: string | undefined } = { id: undefined };
 
 function FocusedNodeProbe(): ReactNode {
-  focused.id = useFocusedNode()?.id;
+  const id = useFocusedNode()?.id;
+  useLayoutEffect(() => {
+    focused.id = id;
+  }, [id]);
   return null;
 }
 
@@ -978,7 +983,9 @@ test.each(["reader stays", "reader act", "unrelated focus loss"] as const)(
     const held: { arrive?: () => void } = {};
     function LateRetryView(): ReactNode {
       const [failed, setFailed] = useState(false);
-      held.arrive = () => setFailed(true);
+      useLayoutEffect(() => {
+        held.arrive = () => setFailed(true);
+      }, []);
       return (
         <>
           {failed && (

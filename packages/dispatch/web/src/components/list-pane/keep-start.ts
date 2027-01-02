@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useInsertionEffect, useLayoutEffect, useRef } from "react";
 
 import { changedAskOf, changeEndPress } from "../../features/inbox/answer-changes";
 import { pressOfWrite, type WritePress } from "../focus-place";
@@ -8,17 +8,19 @@ export function useKeepStart<Row extends ListRow>(
   keptRow: () => Row | undefined,
   idOf: (row: Row) => string
 ): (id: string) => KeepBegun | undefined {
-  const renders = useRef(0);
-  renders.current += 1;
-  const thisRender = renders.current;
+  const commits = useRef(0);
   const record = useRef<(KeepBegun & { id: string; endedIn: number | undefined }) | null>(null);
+  useInsertionEffect(() => {
+    commits.current += 1;
+  });
   useLayoutEffect(() => {
+    const thisCommit = commits.current;
     const row = keptRow();
     const start = record.current;
     if (row === undefined) {
       if (start === null) return;
-      if (start.endedIn === undefined) record.current = { ...start, endedIn: thisRender };
-      else if (start.endedIn !== thisRender) record.current = null;
+      if (start.endedIn === undefined) record.current = { ...start, endedIn: thisCommit };
+      else if (start.endedIn !== thisCommit) record.current = null;
       return;
     }
     const id = idOf(row);

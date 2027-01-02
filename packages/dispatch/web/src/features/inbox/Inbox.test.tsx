@@ -1048,6 +1048,28 @@ test("an address with an agent and section=needs-you lists every ask of the agen
   }
 });
 
+test("section=needs-you lists the asks waiting on the reader and none waiting on an agent", async () => {
+  const mine = issueAsk({ id: "ask-mine", question: "Waiting on you" });
+  const agents = issueAsk({
+    id: "ask-agents",
+    last_reply: { author: { id: "alice", kind: "user" }, created_at: new Date().toISOString() },
+    waiting_on: "agent",
+    question: "Waiting on the agent",
+  });
+  const rows = [mine, agents];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const { unmount } = renderInbox("/?section=needs-you&group=none");
+  try {
+    await within(await screen.findByTestId("inbox-list")).findByText("Waiting on you");
+    await waitFor(() => expect(rowIds()).toEqual(["ask-mine"]));
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("Inbox filtered to an agent with no open asks says so and still offers to clear", async () => {
   const user = userEvent.setup();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);

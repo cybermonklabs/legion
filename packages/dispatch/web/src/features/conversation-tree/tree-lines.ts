@@ -127,7 +127,7 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
       return ["post", "question"];
     case "constraint":
       return ["post", "question", "requirement"];
-    default:
+    case "post":
       if (parent.node.kind === "message") return [];
       return parent.person ? ["post", "question", "requirement"] : ["post", "question"];
   }

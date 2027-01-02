@@ -133,16 +133,16 @@ function Hunk({
   let oldLine = hunk.oldStart;
   let newLine = hunk.newStart;
   let offset = 0;
-  const lines = hunk.lines.map((line) => {
+  const lines: (AgentStreamDiffHunk["lines"][number] & { from: number; number: number })[] = [];
+  for (const line of hunk.lines) {
     const removed = line.kind === "removed";
-    const numbered = { ...line, from: offset, number: removed ? oldLine : newLine };
+    lines.push({ ...line, from: offset, number: removed ? oldLine : newLine });
     if (line.kind !== "added") oldLine += 1;
     if (!removed) {
       newLine += 1;
       offset += line.text.length + 1;
     }
-    return numbered;
-  });
+  }
   const keys = occurrenceKeys(lines, ({ kind, number }) => `${kind}-${number}`);
   return lines.map((line, index) => {
     return (

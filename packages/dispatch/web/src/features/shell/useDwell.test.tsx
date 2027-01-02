@@ -522,3 +522,51 @@ test("an element that is out of the page as its watch begins again dwells once i
     screen.restore();
   }
 });
+
+test("a new resetKey makes an element on screen wait a full second again, and a render with the same key does not", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver(() => ({}));
+  const dwelled: Element[] = [];
+  function Keyed({ resetKey }: { resetKey: string }): ReactNode {
+    const ref = useDwell({ enabled: true, onDwell: (element) => dwelled.push(element), resetKey });
+    return (
+      <p data-testid="keyed" ref={ref}>
+        Keyed
+      </p>
+    );
+  }
+  const view = render(<Keyed resetKey="one" />);
+  try {
+    const element = view.getByTestId("keyed");
+    await jump(0);
+    await jump(600);
+    view.rerender(<Keyed resetKey="one" />);
+    await jump(0);
+    await jump(400);
+    expectSameElements(dwelled, [element]);
+    view.rerender(<Keyed resetKey="two" />);
+    await jump(0);
+    await jump(900);
+    expectSameElements(dwelled, [element]);
+    await jump(100);
+    expectSameElements(dwelled, [element, element]);
+  } finally {
+    view.unmount();
+    screen.restore();
+  }
+});
+
+test("a dwell asks and tells the callbacks of the newest render", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const told: string[] = [];
+  const view = render(<Watched onDwell={() => told.push("first")} shouldDwell={() => false} />);
+  try {
+    view.rerender(<Watched onDwell={() => told.push("newest")} shouldDwell={() => true} />);
+    await dwellOn(screen, view.getByTestId("watched"));
+    expect(told).toEqual(["newest"]);
+  } finally {
+    view.unmount();
+    screen.restore();
+  }
+});

@@ -11,7 +11,7 @@
  * `PANE_MIN_WIDTH`: the grid holds both at every width from the split (`columnTemplate`).
  */
 
-import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { putTheBoxAt } from "../../features/doc/readers-place";
 import {
@@ -21,6 +21,8 @@ import {
 } from "../../features/shell/useDialog";
 import { useUserPreference } from "../../hooks/userPreference";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
+
+export { useSearchFocusAcrossLayouts } from "./search-focus-across-layouts";
 
 /** How wide the list column is to begin with: room for a row's title beside its marks. At the
  *  split width the list gives way, so the pane keeps its own minimum. */
@@ -94,42 +96,6 @@ export function useInboxLayout(pane: boolean): InboxLayout {
     setListWidth,
     tightHead: pane && middle,
   };
-}
-
-/**
- * Hands search focus to the box in the new layout, or to the visible control that replaces it.
- * Read the focus while the old search box is still mounted. The phone list only draws its search
- * box while search is open.
- */
-export function useSearchFocusAcrossLayouts(
-  phonePage: boolean,
-  search: RefObject<HTMLInputElement | null>,
-  phoneSearching: boolean,
-  setPhoneSearching: (open: boolean) => void,
-  fallbackFocus: (() => HTMLElement | null) | undefined
-): void {
-  const heldFocus = useRef(false);
-  const layoutWas = useRef(phonePage);
-  if (layoutWas.current !== phonePage) {
-    layoutWas.current = phonePage;
-    heldFocus.current = search.current !== null && document.activeElement === search.current;
-  }
-  useLayoutEffect(() => {
-    if (!heldFocus.current) return;
-    if (fallbackFocus !== undefined) {
-      const stop = fallbackFocus();
-      if (stop === null) return;
-      heldFocus.current = false;
-      stop.focus({ preventScroll: true });
-      return;
-    }
-    if (phonePage && !phoneSearching) {
-      setPhoneSearching(true);
-      return;
-    }
-    heldFocus.current = false;
-    search.current?.focus();
-  });
 }
 
 /** The phone layout's opened item: the box around it (`ref`), which a swipe across it is read

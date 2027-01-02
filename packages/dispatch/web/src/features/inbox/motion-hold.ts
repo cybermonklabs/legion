@@ -12,9 +12,11 @@ export function useMotionHold<T>(
   root: RefObject<HTMLElement | null>,
   { of, settleMs = 400 }: { of?: unknown; settleMs?: number } = {}
 ): T {
-  const [held, setHeld] = useState<{ readonly data: T } | null>(null);
-  const shown = held === null ? data : held.data;
+  const [held, setHeld] = useState<{ readonly data: T; readonly of: unknown } | null>(null);
+  if (held !== null && held.of !== of) setHeld(null);
+  const shown = held === null || held.of !== of ? data : held.data;
   const drawn = useRef(shown);
+  const subject = useRef(of);
   const movingNow = useRef(false);
   const pressed = useRef(false);
   const timer = useRef<number | undefined>(undefined);
@@ -33,7 +35,7 @@ export function useMotionHold<T>(
     if (pressed.current) return;
     if (!movingNow.current) {
       movingNow.current = true;
-      setHeld({ data: drawn.current });
+      setHeld({ data: drawn.current, of: subject.current });
     }
     timer.current = window.setTimeout(stopMoving, settleMs);
   }, [settleMs, stopMoving]);
@@ -43,7 +45,7 @@ export function useMotionHold<T>(
     window.clearTimeout(timer.current);
     if (movingNow.current) return;
     movingNow.current = true;
-    setHeld({ data: drawn.current });
+    setHeld({ data: drawn.current, of: subject.current });
   }, []);
   const release = useCallback(() => {
     if (!pressed.current) return;
@@ -104,8 +106,8 @@ export function useMotionHold<T>(
   }, [leave, move, press, release]);
 
   useLayoutEffect(() => {
+    subject.current = of;
     movingNow.current = false;
-    setHeld(null);
   }, [of]);
 
   useLayoutEffect(() => {

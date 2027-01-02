@@ -29,7 +29,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -2915,7 +2915,9 @@ function drawClosableForm(
   let setIssueClosed: (isClosed: boolean) => void = () => {};
   const ClosableForm = (): ReactNode => {
     const [isClosed, setClosed] = useState(false);
-    setIssueClosed = setClosed;
+    useLayoutEffect(() => {
+      setIssueClosed = setClosed;
+    }, []);
     return (
       <>
         <button type="button">Before the form</button>
@@ -3144,16 +3146,18 @@ test("inside NoTooltips Escape on an editor's Save or Cancel closes the editor a
 });
 
 function ClosingFieldForm({
-  closes,
   field,
+  hand,
   shut,
 }: {
-  closes: { run?: () => void };
   field: IssueField;
+  hand: (close: () => void) => void;
   shut: () => void;
 }): ReactNode {
   const [closed, setClosed] = useState(false);
-  closes.run = () => setClosed(true);
+  useLayoutEffect(() => {
+    hand(() => setClosed(true));
+  }, [hand]);
   return <OpenFieldForm field={field} isClosed={closed} onClose={shut} />;
 }
 
@@ -3166,8 +3170,10 @@ test.each(FIELD_EDITORS)(
     const unemulate = emulateChromiumFocusFixup();
     const view = draw(
       <ClosingFieldForm
-        closes={closes}
         field={field}
+        hand={(close) => {
+          closes.run = close;
+        }}
         shut={() => {
           shuts += 1;
         }}

@@ -143,14 +143,16 @@ export function useOpenedSubagent({
     }
   }, [child, location, navigate, sessionId]);
 
-  const seenKey = useRef(location.key);
-  useEffect(() => {
-    if (seenKey.current === location.key) return;
-    seenKey.current = location.key;
-    if (navigationType !== NavigationType.Pop) return;
-    const marked = markedChild(location.state, sessionId);
-    setChild((shown) => (shown !== null && shown.id === marked ? shown : null));
-  }, [location.key, location.state, navigationType, sessionId]);
+  const [seenKey, setSeenKey] = useState(location.key);
+  if (seenKey !== location.key) {
+    setSeenKey(location.key);
+    if (
+      navigationType === NavigationType.Pop &&
+      child !== null &&
+      child.id !== markedChild(location.state, sessionId)
+    )
+      setChild(null);
+  }
 
   const backNow = useRef(back);
   useLayoutEffect(() => {

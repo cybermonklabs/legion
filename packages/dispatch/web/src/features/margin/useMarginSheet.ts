@@ -719,7 +719,7 @@ export function useMarginSheet(
       ? routeItemKey
       : undefined;
 
-  useMarginListeners({
+  const listenForCards = useMarginListeners({
     composer: shownComposer,
     focus,
     margin: marginRef,
@@ -732,7 +732,6 @@ export function useMarginSheet(
     setTab,
     sheetExpanded: drawer === undefined ? sheetExpanded : drawer.open,
     tab,
-    visibleArtifact,
   });
 
   return {
@@ -764,6 +763,7 @@ export function useMarginSheet(
       decisions,
       historicalAsks,
       keptDrafts,
+      listenForCards,
       marginRef,
       isClosed,
       issueError: issue.error,

@@ -801,6 +801,28 @@ test("a writer's editor draws the reading of a text the server cannot read as ma
   expect(onSave).toHaveBeenCalledTimes(1);
 });
 
+test("a writer's clean editor draws the server's reading when only the form of the same text changes, and an equal rerender draws nothing again", async () => {
+  const { editor, onSave, rerender } = described(PLAN, true, displayTree(PLAN), true);
+  const { box, handle } = await editor();
+  expect(within(box).getByRole("heading", { name: "Why" })).toBeDefined();
+  rerender(PLAN, true, PLAN_AS_TEXT, false);
+  drawsReading(box, PLAN);
+  const drawn = box.innerHTML;
+  const redraws = spyOn(handle, "setDocumentJSON");
+  const imports = spyOn(handle, "setMarkdown");
+  try {
+    rerender(PLAN, true, asText(PLAN), false);
+    drawsReading(box, PLAN);
+    expect(box.innerHTML).toBe(drawn);
+    expect(redraws).not.toHaveBeenCalled();
+    expect(imports).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  } finally {
+    redraws.mockRestore();
+    imports.mockRestore();
+  }
+});
+
 test("a writer's write that ends without landing, after the server said it cannot read the stored text as markdown, leaves the editor on that text's reading", async () => {
   const { editor, onSave, rerender } = described(PLAN, true, displayTree(PLAN), true);
   const answer = Promise.withResolvers<WriteAnswer>();

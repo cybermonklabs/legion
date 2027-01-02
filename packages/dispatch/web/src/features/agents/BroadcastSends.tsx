@@ -1,7 +1,7 @@
 import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useId, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { broadcastQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
@@ -53,8 +53,7 @@ export function useBroadcastQueue(composing: boolean): {
   const rows = useWriteSelection("broadcasts", [EVERY_WRITE], broadcastRows);
   const [openedAt] = useState(Date.now);
   const press = useSubmitGuard();
-  const composingNow = useRef(composing);
-  composingNow.current = composing;
+  const composingNow = useEffectEvent(() => composing);
 
   useEffect(() => {
     const [only, ...others] = rows;
@@ -63,7 +62,7 @@ export function useBroadcastQueue(composing: boolean): {
       others.length > 0 ||
       only.status !== "sent" ||
       only.submittedAt < openedAt ||
-      composingNow.current
+      composingNow()
     ) {
       return;
     }

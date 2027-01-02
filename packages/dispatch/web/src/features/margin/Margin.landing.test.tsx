@@ -55,6 +55,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { Margin } from "./Margin";
+import { MarginColumn } from "./MarginColumn";
 import { MarginProvider, marginReplySendKey, useMargin } from "./margin-context";
 import {
   anchoredAsk,
@@ -367,6 +368,65 @@ test("a link to a card beside its document opens Details on it, and a link to a 
     scrollTo.mockRestore();
   }
 });
+
+function SecondCardLink(): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <button onClick={() => navigate(markedCommentPath(secondComment.id))} type="button">
+      Open the second card
+    </button>
+  );
+}
+
+for (const shell of ["margin", "margin column"] as const) {
+  test(`after the reader closes Details, a link to another card beside its document opens Details on it, drawn by the ${shell}`, async () => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const scrollTo = stubScrollTo();
+    const view = render(
+      <MemoryRouter initialEntries={[markedCommentPath(comment.id)]}>
+        <QueryClientProvider client={landingClient([comment, secondComment])}>
+          <MarginProvider>
+            <Details>
+              <SecondCardLink />
+              <SelectedItemLabel />
+              {shell === "margin" ? <Margin /> : <MarginColumn />}
+            </Details>
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id)
+      );
+      await marginSettled();
+      expect(
+        screen.getByTestId("desktop-margin-shell").hasAttribute("hidden"),
+        "the first card's address left Details closed"
+      ).toBe(false);
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      await marginSettled();
+      expect(
+        screen.getByTestId("desktop-margin-shell").hasAttribute("hidden"),
+        "Details opened again after its Close"
+      ).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Open the second card" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(secondComment.id)
+      );
+      await marginSettled();
+      expect(
+        screen.getByTestId("desktop-margin-shell").hasAttribute("hidden"),
+        "the second card's address left Details closed"
+      ).toBe(false);
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+      scrollTo.mockRestore();
+    }
+  });
+}
 
 function OpenDetails(): ReactNode {
   const drawer = useMarginDrawer();
@@ -1038,6 +1098,87 @@ test("a reader who lands on a comment link can select a Needs you ask", async ()
       expect(screen.getByLabelText("Selected margin item").textContent).toBe(anchoredAsk.id)
     );
     expect(screen.getByTestId("margin-comment-comment-1").getAttribute("aria-current")).toBeNull();
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    scrollTo.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+function MarkRecordingDocument({
+  active,
+  asked,
+}: {
+  active: string[][];
+  asked: string[];
+}): null {
+  const { registerDocument } = useMargin();
+  useEffect(() => {
+    registerDocument(
+      stubDocumentBridge(specArtifact.id, {
+        focusMark: (markId) => {
+          asked.push(`mark ${markId}`);
+        },
+        setActiveMarks: (markIds) => {
+          active.push([...markIds]);
+        },
+      })
+    );
+    return () => registerDocument(undefined);
+  }, [active, asked, registerDocument]);
+  return null;
+}
+
+test("a Needs you ask that arrives after the margin drew marks its words under the pointer, and a press on it brings them into the document's view", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const scrollTo = stubScrollTo();
+  const getAsk = answerAnchoredAsk();
+  const active: string[][] = [];
+  const asked: string[] = [];
+  const client = landingClient([comment]);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <MarkRecordingDocument active={active} asked={asked} />
+          <SelectedItemLabel />
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByTestId("margin-comment-comment-1");
+    await user.click(screen.getByRole("tab", { name: "Pinned" }));
+    await user.click(screen.getByRole("tab", { name: "Comments" }));
+    act(() => {
+      for (const queryKey of [
+        ["inbox"],
+        ["asks", issue.key],
+        issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey,
+      ]) {
+        client.setQueryData(queryKey, [anchoredAsk]);
+      }
+    });
+    const ask = await screen.findByTestId(`ask-${anchoredAsk.id}`);
+    active.length = 0;
+    await user.hover(ask);
+    await waitFor(() =>
+      expect(active.at(-1), "the pointer over the ask left its words unmarked").toEqual(["m-2"])
+    );
+    await user.unhover(ask);
+    await waitFor(() =>
+      expect(active.at(-1), "the ask's words stayed marked after the pointer left").toEqual([])
+    );
+    await user.click(ask);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Selected margin item").textContent).toBe(anchoredAsk.id)
+    );
+    expect(asked, "the press left the ask's words out of the document's view").toContain(
+      "mark m-2"
+    );
   } finally {
     view.unmount();
     restoreMatchMedia();

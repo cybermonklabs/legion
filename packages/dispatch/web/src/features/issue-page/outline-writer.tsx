@@ -171,13 +171,16 @@ export function OutlineWriterProvider({
     return keptKind === "ask" ? "ask" : "comment";
   });
   const [answer, setAnswer] = useState<AnswerTarget | undefined>(undefined);
-  const [landing, setLanding] = useState<HeldLanding | undefined>(undefined);
-  const landed = useCallback(() => setLanding(undefined), []);
+  const [armed, setArmed] = useState<
+    { readonly act: AbortController | undefined; readonly landing: HeldLanding } | undefined
+  >(undefined);
+  const landing = armed?.landing;
+  const landed = useCallback(() => setArmed(undefined), []);
   const detailsAct = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
-    const act = detailsAct.current;
+    const act = armed?.act;
     return () => act?.abort();
-  }, [landing]);
+  }, [armed]);
   const [editing, setEditing] = useState<{ readonly body: string; readonly id: string }>();
   const [statement, setStatement] = useState<StatementTarget | undefined>(
     () => store.get(sendKey)?.request.statement
@@ -192,7 +195,7 @@ export function OutlineWriterProvider({
       detailsAct.current?.abort();
       detailsAct.current = undefined;
       if (asked.mayFocus?.() === false) {
-        setLanding(undefined);
+        setArmed(undefined);
         return;
       }
       const { under } = asked;
@@ -207,12 +210,15 @@ export function OutlineWriterProvider({
         history && drawer?.open === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
       const act = opensDetails ? abortOnReaderAct() : undefined;
       detailsAct.current = act;
-      setLanding({
-        ...asked,
-        in: history ? "history" : "outline",
-        leavesHistory: heldNow && !history,
-        mayFocus: act === undefined ? asked.mayFocus : () => !act.signal.aborted,
-        opensDetails,
+      setArmed({
+        act,
+        landing: {
+          ...asked,
+          in: history ? "history" : "outline",
+          leavesHistory: heldNow && !history,
+          mayFocus: act === undefined ? asked.mayFocus : () => !act.signal.aborted,
+          opensDetails,
+        },
       });
       if (opensDetails) drawer.setOpen(true, "reader");
     },

@@ -148,9 +148,9 @@ test("the Escape that ends an input method's composition closes neither form", a
 
 function Sheet({ children }: { children: ReactNode }): ReactNode {
   const [open, setOpen] = useState(true);
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
   return open ? (
-    <div aria-label={SHEET} ref={dialog.containerRef} role="dialog">
+    <div aria-label={SHEET} ref={containerRef} role="dialog">
       {children}
     </div>
   ) : null;

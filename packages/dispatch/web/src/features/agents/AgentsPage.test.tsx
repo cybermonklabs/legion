@@ -3946,6 +3946,76 @@ test("a queued broadcast goes out as soon as the one ahead is answered, with the
   }
 });
 
+test("a broadcast answered over an empty composer opens its own page", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    await type(
+      user,
+      within(region).getByRole("textbox", { name: "Broadcast message" }),
+      "Stand down."
+    );
+    await user.click(within(region).getByRole("button", { name: "Send to 1" }));
+    expect(await screen.findByRole("heading", { name: "Broadcast to 1 agent" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a broadcast answered while the next one is being written keeps the Agents page, also once that composer is emptied", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+  const held = Promise.withResolvers<void>();
+  page.createBroadcast.mockImplementationOnce(async (input) => {
+    await held.promise;
+    return {
+      author: { id: "alice", kind: "user" },
+      body: input.body,
+      created_at: "2026-09-14T00:00:00Z",
+      delivery: input.delivery,
+      excluded: [],
+      id: "broadcast-held",
+      recipients: [],
+    };
+  });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = within(region).getByRole("checkbox", { name: "Select Planner for broadcast" });
+    await user.click(planner);
+    await type(user, within(region).getByRole("textbox", { name: "Broadcast message" }), "First.");
+    await user.click(within(region).getByRole("button", { name: "Send to 1" }));
+    await screen.findByTitle("First.");
+    await user.click(planner);
+    const field = within(region).getByRole("textbox", { name: "Broadcast message" });
+    await type(user, field, "Second.");
+
+    held.resolve();
+    const sends = screen.getByRole("region", { name: "Sends" });
+    expect(await within(sends).findByRole("link", { name: "Sent to 0 agents" })).toBeTruthy();
+    await afterFrameAndTasks();
+    expect(screen.getByRole("region", { name: "Agents" })).toBeTruthy();
+
+    await user.clear(field);
+    await user.click(planner);
+    expect(within(region).queryByRole("textbox", { name: "Broadcast message" })).toBeNull();
+    await afterFrameAndTasks();
+    expect(screen.getByRole("region", { name: "Agents" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /^Broadcast to/ })).toBeNull();
+  } finally {
+    held.resolve();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 const broadcastLate =
   "Still sending to 1 agent — Dispatch has not confirmed it yet. It keeps trying, and the broadcast is made once.";
 

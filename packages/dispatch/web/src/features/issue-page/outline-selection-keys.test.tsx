@@ -276,6 +276,7 @@ function detailsModel(): MarginSheetModel {
       issueFetching: false,
       issuePending: false,
       keptDrafts: [],
+      listenForCards: () => () => {},
       marginRef: { current: null },
       needsYou: [ask],
       onSelectCard: () => {},

@@ -12,7 +12,7 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { createRef, type ReactNode, type RefObject, useImperativeHandle } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import {
@@ -92,8 +92,9 @@ function CurrentRoute(): ReactNode {
   return <output data-testid="current-route">{location.pathname}</output>;
 }
 
-function Navigation({ into }: { into: { go?: NavigateFunction } }): null {
-  into.go = useNavigate();
+function Navigation({ into }: { into: RefObject<NavigateFunction | null> }): null {
+  const go = useNavigate();
+  useImperativeHandle(into, () => go, [go]);
   return null;
 }
 
@@ -151,7 +152,7 @@ function renderBoard(
 ) {
   const { list: listIssues, requests } = answerBoardReads(list, state);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
-  const navigation: { go?: NavigateFunction } = {};
+  const navigation = createRef<NavigateFunction>();
   const tree = (edges: boolean | undefined, board = true) => (
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
@@ -167,7 +168,7 @@ function renderBoard(
   return {
     navigate(to: string) {
       act(() => {
-        void navigation.go?.(to);
+        void navigation.current?.(to);
       });
     },
     leave() {
@@ -567,6 +568,56 @@ test("the first healthy roster read refreshes an existing Unclaimed fallback", a
       await within(todo).findByRole("article", { name: "CORE-2 Formerly held card" })
     ).toBeVisible();
     expect(screen.queryByTestId("unclaimed-unchecked")).toBeNull();
+  } finally {
+    cleanup();
+    registry.mockRestore();
+  }
+});
+
+test("each roster answer reads an Unclaimed fallback again, also when its holders stay, and a rerender without an answer does not", async () => {
+  const holder = runningAgent({ session_id: "holding-session" });
+  const registry = spyOn(api, "listAgents").mockResolvedValue([holder]);
+  const rows = [issue({ key: "CORE-1", status: "todo", title: "Free card" })];
+  const { cleanup, queryClient, requests, setShowEdges } = renderBoard(
+    {},
+    false,
+    rows,
+    "/projects/CORE?unclaimed=1"
+  );
+  try {
+    await screen.findByRole("region", { name: "Project board" });
+    await act(async () => {
+      await queryClient.fetchQuery(agentsQuery());
+    });
+    const page = boardPageQuery("CORE", { claim: "takeable" }, { status: "todo" });
+    await act(async () => {
+      queryClient.setQueryData(
+        page.queryKey,
+        (old) =>
+          old && {
+            ...old,
+            pages: old.pages.map((row) => ({ ...row, claimWarning: "unreachable" as const })),
+          }
+      );
+    });
+    expect(screen.getByTestId("unclaimed-unchecked")).toBeVisible();
+    const todoReads = () =>
+      requests.filter(
+        (params) =>
+          params.get("claim") === "takeable" &&
+          params.get("status") === "todo" &&
+          params.get("limit") === "50"
+      ).length;
+    const before = todoReads();
+    setShowEdges(false);
+    await afterFrameAndTasks();
+    expect(todoReads()).toBe(before);
+    registry.mockResolvedValue([{ ...holder, title: "Renamed live session" }]);
+    await act(async () => {
+      await queryClient.fetchQuery({ ...agentsQuery(), staleTime: 0 });
+    });
+    await waitFor(() => expect(todoReads()).toBe(before + 1));
+    await waitFor(() => expect(screen.queryByTestId("unclaimed-unchecked")).toBeNull());
   } finally {
     cleanup();
     registry.mockRestore();
@@ -3586,9 +3637,9 @@ test("board: checking - a second drop while the first is checking waits behind i
 });
 
 function AnotherDialog(): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose: () => {}, open: true });
   return (
-    <div aria-label="Another dialog" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Another dialog" ref={containerRef} role="dialog">
       <button type="button">In another dialog</button>
     </div>
   );
@@ -4666,3 +4717,26 @@ for (const returnByChoice of [false, true]) {
     }
   });
 }
+
+test("j on the last loaded card keeps the focus there through a rerender that draws no new card, and the first card of the page that lands takes it", async () => {
+  const user = userEvent.setup();
+  const column = pagedTodoColumn();
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const last = await within(board).findByRole("article", { name: "CORE-50 Row 50" });
+    showColumnEnd(within(board).getByRole("region", { name: "Todo" }));
+    await waitFor(() => expect(column.nextReads()).toBe(1));
+    act(() => last.focus());
+    await user.keyboard("j");
+    column.setShowEdges(false);
+    await afterFrameAndTasks();
+    expect(last).toHaveFocus();
+    expect(within(board).queryByRole("article", { name: "CORE-51 Row 51" })).toBeNull();
+    await act(async () => column.nextPage.resolve());
+    const firstNew = await within(board).findByRole("article", { name: "CORE-51 Row 51" });
+    await waitFor(() => expect(firstNew).toHaveFocus());
+    expect(column.nextReads()).toBe(1);
+  } finally {
+    column.end();
+  }
+});

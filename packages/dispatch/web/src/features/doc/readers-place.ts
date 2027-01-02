@@ -302,7 +302,7 @@ function howFarIntoView(
       return box.bottom - port.bottom;
     case "center":
       return (box.top + box.bottom) / 2 - (port.top + port.bottom) / 2;
-    default:
+    case "nearest":
       return nearestScroll(box, port);
   }
 }

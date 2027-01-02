@@ -785,7 +785,7 @@ test.each(["reader act", "unrelated focus loss"] as const)(
     function HeldStage(): ReactNode {
       const [mounted, setMounted] = useState(false);
       held.mount = () => setMounted(true);
-      return mounted ? <AddressedStage held={{}} issue={verifiedIssue()} /> : null;
+      return mounted ? <AddressedStage hand={() => undefined} issue={verifiedIssue()} /> : null;
     }
     const view = renderAtBrowserEntry(
       presetPath(KEY, "spec"),

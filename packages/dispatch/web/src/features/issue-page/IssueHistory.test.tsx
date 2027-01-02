@@ -39,7 +39,16 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import {
+  type ComponentProps,
+  createRef,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useImperativeHandle,
+  useLayoutEffect,
+  useState,
+} from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
@@ -310,7 +319,10 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
   let writer: OutlineWriter | undefined;
   function Probe(): ReactNode {
-    writer = useOutlineWriter();
+    const drawn = useOutlineWriter();
+    useLayoutEffect(() => {
+      writer = drawn;
+    });
     return null;
   }
   const history = (
@@ -379,7 +391,10 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
         ["threads", false],
         ["conversation", true],
       ] as const) {
-        const view = drawHistory(undefined, { at: presetPath(KEY, preset), writer: {} });
+        const view = drawHistory(undefined, {
+          at: presetPath(KEY, preset),
+          writer: { current: undefined },
+        });
         try {
           const turn = await waitFor(() => {
             const drawn = document.querySelector<HTMLElement>('[data-history-item="m-turn"]');
@@ -528,11 +543,11 @@ function drawHistory(
     at?: string;
     cached?: { key: QueryKey; rows: unknown };
     container?: HTMLElement;
-    details?: HeldDetails;
+    details?: RefObject<HeldDetails | null>;
     eventFeed?: boolean;
     published?: PublishedReferences;
     visitMark?: number;
-    writer?: HeldWriter;
+    writer?: RefObject<OutlineWriter | undefined | null>;
   } = {}
 ): DrawnHistory {
   const queryClient = new DispatchQueryClient({
@@ -565,7 +580,7 @@ function drawHistory(
       drawn
     ) : (
       <OutlineWriterProvider issueKey={KEY} openAsks={issue.open_asks}>
-        <WriterProbe held={writer} />
+        <WriterProbe ref={writer} />
         {drawn}
       </OutlineWriterProvider>
     );
@@ -573,7 +588,7 @@ function drawHistory(
     <MemoryRouter initialEntries={at === undefined ? undefined : [at]}>
       <QueryClientProvider client={queryClient}>
         {eventFeed ? <HistoryEventFeed /> : null}
-        {details === undefined ? written : <ShellDetails held={details}>{written}</ShellDetails>}
+        {details === undefined ? written : <ShellDetails ref={details}>{written}</ShellDetails>}
       </QueryClientProvider>
     </MemoryRouter>,
     container === undefined ? {} : { container }
@@ -586,24 +601,26 @@ function HistoryEventFeed(): null {
   return null;
 }
 
-interface HeldWriter {
-  writer?: OutlineWriter;
-}
-
-function WriterProbe({ held }: { readonly held: HeldWriter }): null {
-  held.writer = useOutlineWriter();
+function WriterProbe({ ref }: { readonly ref: Ref<OutlineWriter | undefined> }): null {
+  const writer = useOutlineWriter();
+  useImperativeHandle(ref, () => writer, [writer]);
   return null;
 }
 
 interface HeldDetails {
-  open?: boolean;
-  setOpen?: (open: boolean) => void;
+  readonly open: boolean;
+  readonly setOpen: (open: boolean) => void;
 }
 
-function ShellDetails({ children, held }: { children: ReactNode; held: HeldDetails }): ReactNode {
+function ShellDetails({
+  children,
+  ref,
+}: {
+  children: ReactNode;
+  ref: Ref<HeldDetails>;
+}): ReactNode {
   const [open, setOpen] = useState(true);
-  held.open = open;
-  held.setOpen = setOpen;
+  useImperativeHandle(ref, () => ({ open, setOpen }), [open]);
   const drawer: MarginDrawer = {
     closedByReader: () => false,
     open,
@@ -2191,8 +2208,8 @@ async function drawLandingHistory({
   foot.setAttribute(FOOT_BOX_ATTRIBUTE, "");
   foot.setAttribute("data-testid", FOOT_BOX_TEST_ID);
   const field = foot.appendChild(document.createElement("textarea"));
-  const details: HeldDetails = {};
-  const held: HeldWriter = {};
+  const details = createRef<HeldDetails>();
+  const held = createRef<OutlineWriter | undefined>();
   const { queryClient, unmount } = drawHistory(undefined, {
     container: box,
     ...(phone ? { details } : {}),
@@ -2230,15 +2247,15 @@ async function drawLandingHistory({
     if (!phone) act(() => field.focus());
     return {
       box,
-      detailsOpen: () => details.open,
+      detailsOpen: () => details.current?.open,
       field,
       queryClient,
       restore,
       setDetailsOpen: (open) =>
         act(async () => {
-          details.setOpen?.(open);
+          details.current?.setOpen(open);
         }),
-      writer: () => held.writer,
+      writer: () => held.current ?? undefined,
     };
   } catch (error) {
     restore();
@@ -2468,6 +2485,23 @@ test("on a phone, a reply sent from a turn of a thread under the history's first
       "Details opened again without the history drawn down to the thread the reply answers",
     newer: 25,
   });
+});
+
+test("on a phone, the Details act a history landing arms stands while the writer draws again with that landing, and ends with the landing", async () => {
+  const { restore, writer } = await sendPhoneReply({});
+  try {
+    const landing = writer()?.landing;
+    expect(landing?.mayFocus?.(), "the landing's act ended as it was armed").toBe(true);
+    const before = writer();
+    act(() => writer()?.setKind("ask"));
+    expect(writer(), "the writer was not drawn again").not.toBe(before);
+    expect(writer()?.landing, "a change of the line's kind replaced the landing").toBe(landing);
+    expect(landing?.mayFocus?.(), "a draw that kept the landing ended its act").toBe(true);
+    act(() => writer()?.landed());
+    expect(landing?.mayFocus?.(), "the act outlived the landing").toBe(false);
+  } finally {
+    restore();
+  }
 });
 
 // If this test fails because it is brittle, delete it.
@@ -4299,23 +4333,22 @@ function handoffPath(id: string): string {
 interface AddressedPage {
   readonly bodies: Mock<typeof api.getHandoffBodies>;
   readonly headingLandings: () => number;
-  readonly hold: AddressHold;
+  readonly hold: RefObject<AddressHold | null>;
   readonly landed: readonly Element[];
   readonly near: IntersectionControl;
   readonly restore: () => void;
 }
 
 interface AddressHold {
-  isOpen?: boolean;
-  navigate?: NavigateFunction;
-  open?: (open: boolean) => void;
+  readonly isOpen: boolean;
+  readonly navigate: NavigateFunction;
+  readonly open: (open: boolean) => void;
 }
 
-function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
+function DetailsAtAddress({ ref }: { ref: Ref<AddressHold> }): ReactNode {
   const [open, setOpen] = useState(false);
-  hold.isOpen = open;
-  hold.navigate = useNavigate();
-  hold.open = setOpen;
+  const navigate = useNavigate();
+  useImperativeHandle(ref, () => ({ isOpen: open, navigate, open: setOpen }), [navigate, open]);
   const drawer: MarginDrawer = {
     closedByReader: () => false,
     open,
@@ -4361,11 +4394,11 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
-  const hold: AddressHold = {};
+  const hold = createRef<AddressHold>();
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
-        <DetailsAtAddress hold={hold} />
+        <DetailsAtAddress ref={hold} />
       </QueryClientProvider>
     </MemoryRouter>,
     { container: box }
@@ -4424,7 +4457,7 @@ describe("an address lands as its table says", () => {
       await waitFor(() =>
         expect(entryMarked(entry), "the handoff's address marked no entry").toBe(true)
       );
-      expect(page.hold.isOpen, "the handoff's address left Details shut").toBe(true);
+      expect(page.hold.current?.isOpen, "the handoff's address left Details shut").toBe(true);
       expect(entryMarked(`handoff:${NEWER}`), "an entry the address does not name is marked").toBe(
         false
       );
@@ -4443,7 +4476,7 @@ describe("an address lands as its table says", () => {
         document.querySelector<HTMLElement>(`[data-history-entry="${entry}"]`) as HTMLElement
       ).findByText(`The body of ${ADDRESSED}`);
 
-      act(() => page.hold.navigate?.(handoffPath(ADDRESSED)));
+      act(() => page.hold.current?.navigate(handoffPath(ADDRESSED)));
       await waitFor(() =>
         expect(
           landingsOn(page, entry),
@@ -4460,12 +4493,12 @@ describe("an address lands as its table says", () => {
     handoffsRead().mockResolvedValue([listedHandoff(ADDRESSED, 60)]);
     const page = drawAtAddress(`/issues/${KEY}`);
     try {
-      act(() => page.hold.open?.(true));
+      act(() => page.hold.current?.open(true));
       await waitFor(() => expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "true"));
       await userEvent.click(handoffFold(ADDRESSED));
       expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "false");
 
-      act(() => page.hold.navigate?.(handoffPath(ADDRESSED)));
+      act(() => page.hold.current?.navigate(handoffPath(ADDRESSED)));
       await waitFor(() =>
         expect(
           handoffFold(ADDRESSED),
@@ -4510,9 +4543,10 @@ describe("an address lands as its table says", () => {
     try {
       const history = await screen.findByTestId("issue-history");
       await within(history).findByText(ANSWER_LINES.handoff_missing);
-      expect(page.hold.isOpen, "an address of no handoff of the issue left Details shut").toBe(
-        true
-      );
+      expect(
+        page.hold.current?.isOpen,
+        "an address of no handoff of the issue left Details shut"
+      ).toBe(true);
       expect(document.querySelector('[data-history-entry][aria-current="true"]')).toBe(null);
       await waitFor(() =>
         expect(page.headingLandings(), "the address did not land on the History heading").toBe(1)
@@ -4543,7 +4577,7 @@ describe("an address lands as its table says", () => {
       try {
         const history = await screen.findByTestId("issue-history");
         await within(history).findByText(ANSWER_LINES.handoff_missing);
-        expect(page.hold.isOpen, `the address of ${id} left Details shut`).toBe(true);
+        expect(page.hold.current?.isOpen, `the address of ${id} left Details shut`).toBe(true);
         expect(document.querySelector('[data-history-entry][aria-current="true"]')).toBe(null);
         await waitFor(() =>
           expect(page.headingLandings(), "the address did not land on the History heading").toBe(1)
@@ -4609,7 +4643,7 @@ describe("an address lands as its table says", () => {
       await waitFor(() =>
         expect(landingsOn(page, "run:implement-1"), "/steps did not land on the newest run").toBe(1)
       );
-      expect(page.hold.isOpen, "/steps left Details shut").toBe(true);
+      expect(page.hold.current?.isOpen, "/steps left Details shut").toBe(true);
       expect(landingsOn(page, "run:plan-1") + landingsOn(page, "run:other-1")).toBe(0);
       expect(page.headingLandings()).toBe(0);
     } finally {
@@ -4623,7 +4657,7 @@ describe("an address lands as its table says", () => {
       await waitFor(() =>
         expect(page.headingLandings(), "/steps with no run did not land on the heading").toBe(1)
       );
-      expect(page.hold.isOpen).toBe(true);
+      expect(page.hold.current?.isOpen).toBe(true);
       expect(page.landed).toEqual([]);
     } finally {
       page.restore();
@@ -4643,7 +4677,7 @@ describe("an address lands as its table says", () => {
           1
         )
       );
-      expect(page.hold.isOpen).toBe(true);
+      expect(page.hold.current?.isOpen).toBe(true);
       expect(page.landed).toEqual([]);
     } finally {
       page.restore();
@@ -4656,12 +4690,12 @@ describe("an address lands as its table says", () => {
     const entry = `handoff:${ADDRESSED}`;
     try {
       await waitFor(() => expect(landingsOn(page, entry)).toBe(1));
-      act(() => page.hold.navigate?.(`/issues/${KEY}`));
+      act(() => page.hold.current?.navigate(`/issues/${KEY}`));
       await waitFor(() => expect(entryMarked(entry)).toBe(false));
       await userEvent.click(handoffFold(ADDRESSED));
       expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "false");
 
-      act(() => page.hold.navigate?.(-1));
+      act(() => page.hold.current?.navigate(-1));
       await waitFor(() => expect(entryMarked(entry)).toBe(true));
       await settle();
       expect(landingsOn(page, entry), "Back to the address brought its entry into view again").toBe(

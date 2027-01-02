@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useImperativeHandle, useRef, useState } from "react";
 
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -220,7 +220,7 @@ function Harness({
     storedPending,
     viewport,
   });
-  control.current = follow;
+  useImperativeHandle(control, () => follow, [follow]);
   return (
     <div data-testid={VIEWPORT_TESTID} key={viewportKey} ref={attach}>
       {}

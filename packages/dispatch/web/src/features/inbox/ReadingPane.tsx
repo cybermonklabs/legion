@@ -388,7 +388,7 @@ function ApprovalBody({
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const nextChangeAt = useRef({ at: 0, of: "" });
-  const hold = useRef<SectionHold | undefined>(undefined);
+  const hold = useRef<{ request: string; section: SectionHold } | undefined>(undefined);
   const [asked, setAsked] = useState<
     { artifactId: string; askId: string; version?: number } | undefined
   >(undefined);
@@ -494,21 +494,26 @@ function ApprovalBody({
     if (column === null) {
       return;
     }
-    const held = holdSection(column);
-    hold.current = held;
+    const section = holdSection(column);
+    hold.current = { request: ask.id, section };
     return () => {
-      held.release();
+      section.release();
       hold.current = undefined;
     };
   }, [ask.id]);
   useEffect(() => {
     const column = scroller.current;
     const held = hold.current;
-    if (opened === undefined || column === null || held?.writes() !== true) {
+    if (
+      opened === undefined ||
+      column === null ||
+      held?.request !== opened ||
+      !held.section.writes()
+    ) {
       return;
     }
     putTheBoxAt(column, 0);
-    held.release();
+    held.section.release();
   }, [opened]);
 
   const stepping = `${ask.id}:${shownId}:${shownVersion ?? ""}`;
@@ -569,7 +574,7 @@ function ApprovalBody({
         documentLink={failed}
         documents={
           <div data-inbox-approval-content="">
-            <ApprovalDocumentFloor per={ask.id} settled={pickLanded || pickFailed}>
+            <ApprovalDocumentFloor settled={pickLanded || pickFailed}>
               {onPhone && documents.length > 1 ? (
                 <div className="mb-3 flex flex-wrap">
                   <RequestAwaits documents={documents} />

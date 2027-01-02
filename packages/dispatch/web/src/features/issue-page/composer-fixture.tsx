@@ -4,7 +4,7 @@ import { Button } from "@legion/design/ui";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
@@ -246,15 +246,18 @@ function ViewRows(): ReactNode {
 export type BoxTree = TreeNode | ((comments: readonly CommentWithTrees[]) => TreeNode);
 
 function Page({
-  held,
+  hand,
   place,
   root,
 }: {
-  held: { writer?: OutlineWriter };
+  hand: (writer: OutlineWriter | undefined) => void;
   place: Place;
   root: BoxTree;
 }): ReactNode {
-  held.writer = useOutlineWriter();
+  const writer = useOutlineWriter();
+  useLayoutEffect(() => {
+    hand(writer);
+  }, [hand, writer]);
   const comments = useQuery({ ...issueCommentsQuery(KEY), enabled: typeof root === "function" });
   const tree = typeof root === "function" ? root(comments.data ?? []) : root;
   const point = useCurrentPoint(tree);
@@ -319,7 +322,13 @@ export function drawBoxPage(
             <NoTooltips>
               <OutlineWriterProvider issueKey={KEY} key={writerMount} openAsks={[]}>
                 <IssueScope />
-                <Page held={held} place={at} root={drawn} />
+                <Page
+                  hand={(writer) => {
+                    held.writer = writer;
+                  }}
+                  place={at}
+                  root={drawn}
+                />
               </OutlineWriterProvider>
             </NoTooltips>
           </MarginProvider>

@@ -23,7 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -3114,7 +3114,9 @@ test("Add lists Assignee once a header drawn after it draws the assignee's contr
 function renderInShellDrawer(held: { drawer?: MarginDrawer }): () => void {
   function ShellDrawer(): ReactNode {
     const drawer = useMarginDrawerState("CORE-1");
-    held.drawer = drawer;
+    useLayoutEffect(() => {
+      held.drawer = drawer;
+    }, [drawer]);
     return (
       <MarginSlotProvider drawer={drawer}>
         <FollowingReaderActsProvider>

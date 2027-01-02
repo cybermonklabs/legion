@@ -15,6 +15,7 @@ import {
   type Keymap,
   keyTokens,
   MOD_KEY_LABEL,
+  type KeymapScope,
   type ShortcutEffect,
   takesPageKeys,
   useKeymap,
@@ -362,6 +363,48 @@ test("useKeymap reads a binding's effect and label as the newest render declares
     expect(read()).toEqual({ effect: "moves nothing", label: "Copy the ask's reference" });
   } finally {
     view.unmount();
+  }
+});
+
+test("useKeymap registers its bindings again when their ids, keys or scope change, and not on a render that keeps them", () => {
+  const field = document.body.appendChild(document.createElement("input"));
+  let fired = 0;
+  const declared = (keys: string, inEditable: boolean): KeyBinding => ({
+    effect: "moves nothing",
+    id: "copy-ref",
+    inEditable,
+    keys,
+    label: "Copy the reference",
+    run: () => {
+      fired += 1;
+    },
+  });
+  const press = (key: string) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+    field.dispatchEvent(event);
+    appKeymap.handleKeyDown(event);
+  };
+  const scopeOf = () => appKeymap.describe().find((entry) => entry.id === "copy-ref")?.scope;
+  const view = renderHook(
+    ({ binding, scope }: { binding: KeyBinding; scope: KeymapScope }) =>
+      useKeymap(scope, [binding]),
+    { initialProps: { binding: declared("y", false), scope: "global" } }
+  );
+  try {
+    press("y");
+    view.rerender({ binding: declared("y", true), scope: "global" });
+    press("y");
+    expect(fired).toBe(0);
+    view.rerender({ binding: declared("u", true), scope: "global" });
+    press("y");
+    press("u");
+    expect(fired).toBe(1);
+    expect(scopeOf()).toBe("global");
+    view.rerender({ binding: declared("u", true), scope: "inbox" });
+    expect(scopeOf()).toBe("inbox");
+  } finally {
+    view.unmount();
+    field.remove();
   }
 });
 

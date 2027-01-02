@@ -19,7 +19,7 @@ export interface DetailsErrorLineProps {
   readonly onRetry?: () => void;
   readonly refused?: string | undefined;
   readonly retryRef?: Ref<HTMLButtonElement>;
-  readonly retried?: RefObject<boolean>;
+  readonly retriedRef?: RefObject<boolean>;
   readonly retrying?: boolean;
 }
 
@@ -30,12 +30,13 @@ export function DetailsErrorLine({
   onRetry,
   refused,
   retryRef,
-  retried,
+  retriedRef,
   retrying = false,
 }: DetailsErrorLineProps): ReactNode {
+  const pressedOn = useRef<number | undefined | null>(null);
   useEffect(() => {
-    if (retried !== undefined) retried.current = false;
-  }, [failure, retried]);
+    if (retriedRef !== undefined && pressedOn.current !== failure) retriedRef.current = false;
+  }, [failure, retriedRef]);
   return (
     <div className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}>
       {isAgentListRefilling(error) ? (
@@ -50,7 +51,8 @@ export function DetailsErrorLine({
       {onRetry === undefined ? null : (
         <PageButton
           onClick={() => {
-            if (retried !== undefined) retried.current = true;
+            pressedOn.current = failure;
+            if (retriedRef !== undefined) retriedRef.current = true;
             onRetry();
           }}
           pending={retrying}
@@ -73,18 +75,18 @@ export function useTitlesRetry(
   const drawn = useRef(key);
   drawn.current = key;
   const pressedFor = useRef<string | null>(null);
-  const { retried: pressed, retryRef } = useRetryHandOff((left) =>
+  const { retriedRef: pressedRef, retryRef } = useRetryHandOff((left) =>
     pressedFor.current === key ? to(left) : null
   );
   const onRetry = () => {
     const pressedKey = key;
     pressedFor.current = pressedKey;
-    pressed.current = true;
+    pressedRef.current = true;
     void retryRead(read)().then((answer) => {
       if (pressedFor.current !== pressedKey) return;
       if (drawn.current === pressedKey && !answer.isError) return;
       pressedFor.current = null;
-      pressed.current = false;
+      pressedRef.current = false;
     });
   };
   return { onRetry, retryRef };

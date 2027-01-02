@@ -30,7 +30,28 @@ export function documentWord(
     case "document":
     case "spec":
       return kindWord(route, issue);
-    default:
+    case "activity":
+    case "agent-session":
+    case "artifacts":
+    case "ask":
+    case "check":
+    case "children":
+    case "collaborators":
+    case "comment":
+    case "component":
+    case "conversation":
+    case "dashboard":
+    case "decisions":
+    case "handoff":
+    case "issue":
+    case "message":
+    case "person":
+    case "plan":
+    case "requirement":
+    case "role":
+    case "steps":
+    case "threads":
+    case "verification":
       return undefined;
   }
 }
@@ -57,7 +78,19 @@ export function kindWord(route: DispatchReferenceRoute, issue: string | undefine
     case "requirement":
     case "check":
       return kinds[route.kind];
-    default:
+    case "activity":
+    case "artifacts":
+    case "children":
+    case "collaborators":
+    case "conversation":
+    case "dashboard":
+    case "decisions":
+    case "handoff":
+    case "issue":
+    case "plan":
+    case "steps":
+    case "threads":
+    case "verification":
       return route.key;
   }
 }

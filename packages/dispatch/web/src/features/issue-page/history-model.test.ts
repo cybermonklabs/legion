@@ -305,6 +305,17 @@ test("an approval request's asking and answer are lines of the history, as the c
   ]);
 });
 
+test("an event of a type this reader does not know is a line of the history as Activity lists it", () => {
+  seq = 0;
+  const events = [event("artifact.archived", minute(1), {})];
+  const activity = activityLines(events);
+
+  expect(listedIn(activity, events[0]?.id ?? -1).words).toEqual([
+    "recorded event artifact.archived",
+  ]);
+  expect([...historyLines(events)]).toEqual([...activity]);
+});
+
 test("an answer a later answer replaced is a line of the history, and only the question's current answer is left to the conversation", () => {
   seq = 0;
   const events = [

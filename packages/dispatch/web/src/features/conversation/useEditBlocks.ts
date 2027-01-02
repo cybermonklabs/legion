@@ -1,4 +1,5 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import { type RefObject, useEffect, useEffectEvent, useState } from "react";
 
 import { api } from "../../api/client";
 import { type FollowedBlocks, followEdit, spansFromBlocks, textareaValue } from "./block-spans";
@@ -21,51 +22,71 @@ interface EditBlocksInput {
   readonly changedSave: number | undefined;
   readonly editBody: string | undefined;
   readonly editId: string | undefined;
-  readonly followedBlocks: RefObject<FollowedBlocks | undefined>;
+  readonly followedBlocksRef: RefObject<FollowedBlocks | undefined>;
   readonly newer: (id: string, body: string) => void;
-  readonly previousBody: RefObject<string>;
+  readonly previousBodyRef: RefObject<string>;
+}
+
+interface BodyAnswer {
+  readonly answer: CommentBodyV2;
+  readonly etag: string;
 }
 
 export function useEditBlocks({
   changedSave,
   editBody,
   editId,
-  followedBlocks,
+  followedBlocksRef,
   newer,
-  previousBody,
+  previousBodyRef,
 }: EditBlocksInput): EditRead {
   const [snapshot, setSnapshot] = useState<EditSnapshot>();
-  const held = useRef<EditSnapshot | undefined>(undefined);
-  const [outcome, setOutcome] = useState<{
-    readonly error?: unknown;
-    readonly reading: boolean;
-    readonly save: number | undefined;
-  }>();
   const [retries, setRetries] = useState(0);
-  const latest = useRef({ changedSave, editBody, newer });
-  latest.current = { changedSave, editBody, newer };
+  const readsEdit = (id = editId, body = editBody) =>
+    id !== undefined && body !== undefined && !(snapshot?.id === id && snapshot.body === body);
+  const readsSave = editId !== undefined && !(changedSave === undefined && retries === 0);
+  const [outcome, setOutcome] = useState<
+    | {
+        readonly error?: unknown;
+        readonly reading: boolean;
+        readonly save: number | undefined;
+      }
+    | undefined
+  >(() => (readsEdit() || readsSave ? { reading: true, save: changedSave } : undefined));
+  const [drawn, setDrawn] = useState({ changedSave, editBody, editId, retries });
+  const editMoved = drawn.editBody !== editBody || drawn.editId !== editId;
+  const saveMoved = drawn.changedSave !== changedSave || drawn.retries !== retries;
+  if (editMoved || saveMoved) {
+    setDrawn({ changedSave, editBody, editId, retries });
+    if ((editMoved && readsEdit()) || (saveMoved && readsSave)) {
+      setOutcome({ reading: true, save: changedSave });
+    }
+  }
 
-  const read = (id: string): (() => void) => {
+  const landed = useEffectEvent(
+    (id: string, save: number | undefined, { answer, etag }: BodyAnswer): void => {
+      const opened = editBody ?? answer.body;
+      const value = textareaValue(answer.body);
+      const spans = answer.indexed
+        ? spansFromBlocks(answer.body, value, answer.blocks ?? [])
+        : undefined;
+      const blocks = spans === undefined ? undefined : { etag, spans, value };
+      followedBlocksRef.current =
+        answer.body === opened
+          ? followEdit(blocks, previousBodyRef.current, undefined, undefined)
+          : blocks;
+      setSnapshot({ body: answer.body, etag, id });
+      setOutcome({ reading: false, save });
+      if (answer.body !== opened) newer(id, answer.body);
+    }
+  );
+
+  const read = useEffectEvent((id: string): (() => void) => {
     let current = true;
-    const save = latest.current.changedSave;
-    setOutcome({ reading: true, save });
+    const save = changedSave;
     api.getCommentBody(id).then(
-      ({ answer, etag }) => {
-        if (!current) return;
-        const opened = latest.current.editBody ?? answer.body;
-        const value = textareaValue(answer.body);
-        const spans = answer.indexed
-          ? spansFromBlocks(answer.body, value, answer.blocks ?? [])
-          : undefined;
-        const blocks = spans === undefined ? undefined : { etag, spans, value };
-        followedBlocks.current =
-          answer.body === opened
-            ? followEdit(blocks, previousBody.current, undefined, undefined)
-            : blocks;
-        held.current = { body: answer.body, etag, id };
-        setSnapshot(held.current);
-        setOutcome({ reading: false, save });
-        if (answer.body !== opened) latest.current.newer(id, answer.body);
+      (answered) => {
+        if (current) landed(id, save, answered);
       },
       (error: unknown) => {
         if (current) setOutcome({ error, reading: false, save });
@@ -74,18 +95,21 @@ export function useEditBlocks({
     return () => {
       current = false;
     };
-  };
+  });
+
+  const readEdited = useEffectEvent(() => (editId === undefined ? undefined : read(editId)));
+
+  const alreadyRead = useEffectEvent((id: string, body: string) => !readsEdit(id, body));
 
   useEffect(() => {
-    if (editId === undefined || editBody === undefined) return;
-    if (held.current?.id === editId && held.current.body === editBody) return;
-    followedBlocks.current = undefined;
+    if (editId === undefined || editBody === undefined || alreadyRead(editId, editBody)) return;
+    followedBlocksRef.current = undefined;
     return read(editId);
-  }, [editBody, editId]);
+  }, [editBody, editId, followedBlocksRef]);
 
   useEffect(() => {
-    if (editId === undefined || (changedSave === undefined && retries === 0)) return;
-    return read(editId);
+    if (changedSave === undefined && retries === 0) return;
+    return readEdited();
   }, [changedSave, retries]);
 
   const shown = snapshot?.id === editId ? snapshot : undefined;

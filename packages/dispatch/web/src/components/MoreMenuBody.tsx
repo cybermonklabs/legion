@@ -7,7 +7,14 @@ import {
   type MenuPopupProps,
   type MenuProps,
 } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
 import type { BarActionProps } from "./BarAction";
@@ -127,8 +134,7 @@ export function MoreMenuBody({
     else shut({ preventScroll: press });
   };
   const pressedOutside = useRef(false);
-  const hear = useRef((_event: MouseEvent) => {});
-  hear.current = ({ detail, target, type }) => {
+  const hear = useEffectEvent(({ detail, target, type }: MouseEvent) => {
     const outside = !holds(target);
     if (type === "pointerdown") pressedOutside.current = outside;
     else if (!outside) pressedOutside.current = false;
@@ -136,9 +142,9 @@ export function MoreMenuBody({
       pressedOutside.current = false;
       if (!onAnchor(target)) shut({ preventScroll: true });
     }
-  };
+  });
   useLayoutEffect(() => {
-    const listen = (event: MouseEvent) => hear.current(event);
+    const listen = (event: MouseEvent) => hear(event);
     const heard = ["pointerdown", "pointerup", "click"] as const;
     for (const type of heard) document.addEventListener(type, listen, true);
     return () => {

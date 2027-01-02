@@ -240,7 +240,17 @@ function useNamedActorsAuthor(
       ]),
     [cached, cited, deleted]
   );
-  return useMemo(() => author, [actors, cited, deleted, generation]);
+  const [kept, setKept] = useState({ actors, author, cited, deleted, generation });
+  if (
+    kept.actors === actors &&
+    kept.cited === cited &&
+    kept.deleted === deleted &&
+    kept.generation === generation
+  ) {
+    return kept.author;
+  }
+  setKept({ actors, author, cited, deleted, generation });
+  return author;
 }
 
 export function useIssueNames(issueKey: string | undefined): LineNames {

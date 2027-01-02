@@ -3,7 +3,7 @@ import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
@@ -779,14 +779,15 @@ interface ReportingMargin {
 
 function ReportedDecisions({
   decisions,
-  margin,
+  onCommit,
 }: {
   decisions: readonly DecisionMarginItem[];
-  margin: ReportingMargin;
+  onCommit: (publish: (placements: ReadonlyMap<string, MarkPlacement>) => void) => void;
 }): ReactNode {
   const { blockPlacements, setBlockPlacements } = useMargin();
-  margin.publish = setBlockPlacements;
-  margin.renders += 1;
+  useLayoutEffect(() => {
+    onCommit(setBlockPlacements);
+  });
   return (
     <>
       <p data-block-id="p-plan">The plan.</p>
@@ -828,7 +829,13 @@ test("each placement report places a decision card again where its block and its
   const view = render(
     <MemoryRouter>
       <MarginProvider>
-        <ReportedDecisions decisions={decisions} margin={margin} />
+        <ReportedDecisions
+          decisions={decisions}
+          onCommit={(publish) => {
+            margin.publish = publish;
+            margin.renders += 1;
+          }}
+        />
       </MarginProvider>
     </MemoryRouter>
   );

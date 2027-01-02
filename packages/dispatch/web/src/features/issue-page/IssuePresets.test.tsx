@@ -262,14 +262,14 @@ test("a press on the one control leaves the focus where it is, then opens its me
 
 function DialogOverTheRow(): ReactNode {
   const [open, setOpen] = useState(false);
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
   return (
     <>
       <button onClick={() => setOpen(true)} type="button">
         Open over the row
       </button>
       {open ? (
-        <div aria-label="Over the row" ref={dialog.containerRef} role="dialog">
+        <div aria-label="Over the row" ref={containerRef} role="dialog">
           <p>Words of the dialog</p>
           <button type="button">in the dialog</button>
         </div>

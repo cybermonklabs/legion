@@ -1,6 +1,6 @@
 import { Icon, Listbox, ListboxRow } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef } from "react";
-import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
+import { Timestamp, useTickedReading } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -210,13 +210,22 @@ export function DetailAndSeen({
   );
 }
 
-function RefRowDetail({ marks, row }: { marks?: AgentStateWords; row: RefPickerRow }): ReactNode {
+export function RefRowDetail({
+  marks,
+  row,
+}: {
+  marks?: AgentStateWords;
+  row: RefPickerRow;
+}): ReactNode {
   const tooltips = useTooltips();
-  useRelativeTimeTick(row.seen !== undefined);
-  if (row.detail === "" && row.seen === undefined) return null;
-  const now = Date.now();
+  const { seen } = row;
+  const seenLabel = useTickedReading(
+    (now) => (seen === undefined ? undefined : (relativeTimeLabel(new Date(seen), now) ?? seen)),
+    seen !== undefined
+  );
+  if (row.detail === "" && seen === undefined) return null;
   const words = (
-    <DetailAndSeen detail={row.detail} now={now} seen={row.seen}>
+    <DetailAndSeen detail={row.detail} seen={seen}>
       {row.kind === "role" && row.agent !== undefined ? (
         <>
           <RowAgent agent={row.agent} marks={marks} />
@@ -231,12 +240,7 @@ function RefRowDetail({ marks, row }: { marks?: AgentStateWords; row: RefPickerR
   return (
     <TruncatedText
       className={`text-xs ${textOptionDescription}`}
-      title={[
-        row.detail,
-        row.seen === undefined ? "" : (relativeTimeLabel(new Date(row.seen), now) ?? row.seen),
-      ]
-        .filter((part) => part !== "")
-        .join(" · ")}
+      title={[row.detail, seenLabel ?? ""].filter((part) => part !== "").join(" · ")}
     >
       {words}
     </TruncatedText>

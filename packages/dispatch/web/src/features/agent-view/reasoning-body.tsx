@@ -100,7 +100,7 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
   const [drawn, setDrawn] = useState<DrawnBody | null>(null);
   const [readerIn, setReaderIn] = useState(false);
   const [, scrollEnded] = useReducer((count: number) => count + 1, 0);
-  const drawnHeld = useRef(false);
+  const [drawnHeld, setDrawnHeld] = useState(false);
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
   const letGo = useCallback(() => {
@@ -118,7 +118,7 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
     turn,
     newest,
     () => {
-      if (holding.current !== undefined || holdLine === undefined || !drawnHeld.current) return;
+      if (holding.current !== undefined || holdLine === undefined || !drawnHeld) return;
       holding.current = holdLine();
       setLineHeld(true);
     },
@@ -153,15 +153,16 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
   }, [readerIn, takeDrawn]);
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
   const waitsForTheScroll =
-    near && drawnHeld.current && !readerIn && !running && theReaderIsScrolling();
+    near && drawnHeld && !readerIn && !running && theReaderIsScrolling();
   useEffect(() => {
     if (!waitsForTheScroll) return;
     const stop = watchTheReadersScroll(scrollEnded);
     if (!theReaderIsScrolling()) scrollEnded();
     return stop;
   }, [waitsForTheScroll]);
-  drawnHeld.current = (!near || waitsForTheScroll) && !readerIn && !running;
-  if (drawnHeld.current) {
+  const held = (!near || waitsForTheScroll) && !readerIn && !running;
+  if (held !== drawnHeld) setDrawnHeld(held);
+  if (held) {
     const size =
       drawn !== null && drawn.text === markdown && drawn.width === width
         ? `${drawn.height}px`

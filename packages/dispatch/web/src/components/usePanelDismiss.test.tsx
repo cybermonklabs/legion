@@ -81,9 +81,9 @@ test("a press in a panel opened from inside the popover leaves it open, and once
 });
 
 function Dialog({ label, onClose }: { label: string; onClose: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label={label} ref={dialog.containerRef} role="dialog">
+    <div aria-label={label} ref={containerRef} role="dialog">
       <input aria-label={`${label} words`} />
     </div>
   );

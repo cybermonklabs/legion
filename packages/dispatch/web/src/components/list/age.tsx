@@ -57,6 +57,31 @@ export function useRelativeTimeTick(enabled = true): void {
   }, [enabled]);
 }
 
+export function useTickedReading<Reading extends string | boolean | undefined>(
+  read: (now: number) => Reading,
+  ticking = true
+): Reading {
+  const snapshot = () => read(Date.now());
+  return useSyncExternalStore(ticking ? subscribe : noTick, snapshot, snapshot);
+}
+
+class DrawnInstant {
+  #held: number | undefined;
+
+  at(now: number, words: (at: number) => string): number {
+    if (this.#held === undefined || words(this.#held) !== words(now)) {
+      this.#held = now;
+    }
+    return this.#held;
+  }
+}
+
+export function useDrawnInstant(words: (now: number) => string, ticking = true): number {
+  const [instant] = useState(() => new DrawnInstant());
+  const snapshot = () => instant.at(Date.now(), words);
+  return useSyncExternalStore(ticking ? subscribe : noTick, snapshot, snapshot);
+}
+
 export function exactTimeLabel(at: Date): string {
   return at.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }

@@ -3,8 +3,8 @@ import {
   type RefObject,
   useCallback,
   useContext,
+  useEffectEvent,
   useLayoutEffect,
-  useRef,
   useState,
 } from "react";
 
@@ -102,8 +102,7 @@ export function usePanelNesting(
 ): { readonly hold: HoldPanel; readonly inner: ReadonlySet<HTMLElement> } {
   const enclosing = useContext(EnclosingPanel);
   const [inner] = useState(() => new Set<HTMLElement>());
-  const close = useRef(closeUnderDialog);
-  close.current = closeUnderDialog;
+  const close = useEffectEvent(closeUnderDialog);
   const hold = useCallback<HoldPanel>(
     (held) => {
       inner.add(held);
@@ -117,10 +116,7 @@ export function usePanelNesting(
   );
   useLayoutEffect(() => (panel === null ? undefined : enclosing?.(panel)), [enclosing, panel]);
   useLayoutEffect(
-    () =>
-      panel === null
-        ? undefined
-        : closeUnderDialogs(panel, anchorRef, inner, () => close.current()),
+    () => (panel === null ? undefined : closeUnderDialogs(panel, anchorRef, inner, () => close())),
     [anchorRef, inner, panel]
   );
   return { hold, inner };

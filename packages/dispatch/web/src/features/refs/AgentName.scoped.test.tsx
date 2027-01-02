@@ -89,3 +89,35 @@ test("the state mark: running shows no seen time from a states read and its seen
     full.mockRestore();
   }
 });
+
+test("the state mark's seen time reads the clock at each drawing: twenty minutes, then thirty once the clock moves on and the name draws again", async () => {
+  const stalledId = "5a5a5a5a5a5a5a5a";
+  const rows: Agent[] = [
+    { ...listed(stalledId, "Stalled", Date.now() - 20 * 60_000), state: "unresponsive" },
+  ];
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf(rows));
+  const name = () => <AgentName actor={{ id: stalledId, kind: "session" }} />;
+  const client = newClient();
+  const { view } = renderWith(name(), client);
+  const clock = spyOn(Date, "now");
+  try {
+    await waitFor(() =>
+      expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
+        "Unresponsive · seen 20 minutes ago"
+      )
+    );
+    clock.mockReturnValue(Date.now() + 10 * 60_000);
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>{name()}</QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
+      "Unresponsive · seen 30 minutes ago"
+    );
+  } finally {
+    clock.mockRestore();
+    view.unmount();
+    states.mockRestore();
+  }
+});

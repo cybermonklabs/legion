@@ -1,9 +1,15 @@
 import { Button, IconButton, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
-import { abortOnReaderAct } from "../../components/reader-acts";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useCloseOnLink } from "../../hooks/useCloseOnLink";
 import { useColumnSide } from "../../hooks/useColumnEdges";
@@ -22,6 +28,7 @@ import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot"
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
+import { AddressActsWatch } from "./AddressActsWatch";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
@@ -54,12 +61,7 @@ export function Margin({
   const { key } = useLocation();
   const own = useRef<AbortController | undefined>(undefined);
   const addressActs = given ?? own;
-  useLayoutEffect(() => {
-    if (given !== undefined) return;
-    const acts = abortOnReaderAct();
-    own.current = acts;
-    return () => acts.abort();
-  }, [given, key]);
+  const watch = given === undefined ? <AddressActsWatch actsRef={own} key={key} /> : null;
   const model = useMarginSheet(addressActs);
   const {
     columnShown,
@@ -105,21 +107,25 @@ export function Margin({
 
   if (drawer !== undefined) {
     return (
-      <DetailsDrawer
-        drawer={drawer}
-        model={model}
-        onWidthChange={setClampedMarginWidth}
-        width={marginWidth}
-      />
+      <>
+        {watch}
+        <DetailsDrawer
+          drawer={drawer}
+          model={model}
+          onWidthChange={setClampedMarginWidth}
+          width={marginWidth}
+        />
+      </>
     );
   }
 
   if (!draws) {
-    return null;
+    return watch;
   }
 
   return (
     <>
+      {watch}
       {railShown ? (
         <aside
           aria-label="Collapsed margin"
@@ -234,19 +240,17 @@ function DetailsDrawer({
   const { open, page, setOpen } = drawer;
   useDetailsFocusKeeper(box, open);
   useColumnSide(box, open && !isPhoneViewport);
-  const setOpenNow = useRef(setOpen);
-  setOpenNow.current = setOpen;
-  const pageNow = useRef(page);
-  pageNow.current = page;
+  const closeByReader = useEffectEvent(() => setOpen(false, "reader"));
+  const pageTakesLeaveFocus = useEffectEvent(() => page?.takesLeaveFocus() === true);
   const phoneOpen = open && isPhoneViewport;
   const restorePhone = useMarginDialogReturn(
     phoneOpen,
     PHONE_VIEWPORT_QUERY,
     () => drawer.closedByReader() || model.readerNavigated()
   );
-  const sheet = useDialog<HTMLElement>({
+  const { containerRef: sheetRef } = useDialog<HTMLElement>({
     initialFocusRef: closeButton,
-    onClose: () => setOpenNow.current(false, "reader"),
+    onClose: () => setOpen(false, "reader"),
     open: phoneOpen,
     restoreFocusTo: restorePhone,
   });
@@ -259,7 +263,7 @@ function DetailsDrawer({
             id: "details.close",
             keys: "Shift+M",
             label: "Open or close Details",
-            run: () => setOpenNow.current(false, "reader"),
+            run: () => setOpen(false, "reader"),
             when: () => document.activeElement?.closest('[role="dialog"]') === box.current,
           },
         ]
@@ -267,7 +271,7 @@ function DetailsDrawer({
   );
   const opener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    const leavesFocus = pageNow.current?.takesLeaveFocus() === true;
+    const leavesFocus = pageTakesLeaveFocus();
     if (!open || isPhoneViewport) return;
     const drawerBox = box.current;
     const active = document.activeElement;
@@ -293,7 +297,7 @@ function DetailsDrawer({
       if (dialogOpen()) return;
       if (box.current?.querySelector('[role="menu"]') != null) return;
       event.preventDefault();
-      setOpenNow.current(false, "reader");
+      closeByReader();
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => {
@@ -331,7 +335,7 @@ function DetailsDrawer({
         hidden={!open}
         ref={(element) => {
           box.current = element;
-          sheet.containerRef.current = element;
+          sheetRef.current = element;
         }}
         role={isPhoneViewport ? "dialog" : undefined}
         style={isPhoneViewport ? undefined : { width: `${width}px` }}

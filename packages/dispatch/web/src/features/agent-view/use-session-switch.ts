@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
 import {
@@ -122,24 +122,23 @@ export function useSessionSwitch(
 
   useEffect(() => () => window.clearTimeout(deadline.current), []);
 
-  useEffect(() => {
-    if (active?.messageId === undefined) return;
-    if (active.phase !== "waiting" && active.phase !== "unanswered") return;
-    const answer = storedAnswer(stored ?? [], sessionId, active.messageId);
-    if (answer === undefined) return;
-    if (
-      answer.phase === active.phase &&
-      answer.status.words === active.status.words &&
-      answer.status.reply?.id === active.status.reply?.id
-    )
-      return;
-    window.clearTimeout(deadline.current);
-    setCurrent((previous) =>
-      previous?.id === active.id
-        ? { ...previous, phase: answer.phase, status: answer.status }
-        : previous
-    );
-  }, [active, sessionId, stored]);
+  const answer = useMemo(
+    () =>
+      active?.messageId !== undefined &&
+      (active.phase === "waiting" || active.phase === "unanswered")
+        ? storedAnswer(stored ?? [], sessionId, active.messageId)
+        : undefined,
+    [active, sessionId, stored]
+  );
+  if (
+    active !== null &&
+    answer !== undefined &&
+    (answer.phase !== active.phase ||
+      answer.status.words !== active.status.words ||
+      answer.status.reply?.id !== active.status.reply?.id)
+  ) {
+    setCurrent({ ...active, phase: answer.phase, status: answer.status });
+  }
 
   const run = useCallback(
     async (

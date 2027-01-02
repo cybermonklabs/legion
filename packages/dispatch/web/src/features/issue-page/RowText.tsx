@@ -150,14 +150,12 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
 }
 
 function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
-  const first = useRef(true);
+  const last = useRef(drawn);
   const called = useRef(onRedrawn);
   called.current = onRedrawn;
   useLayoutEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
+    if (last.current === drawn) return;
+    last.current = drawn;
     called.current?.();
   }, [drawn]);
 }

@@ -7,18 +7,18 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 
 function Palette({ onClose }: { onClose: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Search" ref={containerRef} role="dialog">
       <button type="button">Search</button>
     </div>
   );
 }
 
 function FieldPalette({ onClose }: { onClose: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Search" ref={containerRef} role="dialog">
       {/* biome-ignore lint/a11y/noAutofocus: a field that takes the focus as it is drawn is the case under test */}
       <input aria-label="Search for" autoFocus />
     </div>
@@ -26,9 +26,9 @@ function FieldPalette({ onClose }: { onClose: () => void }) {
 }
 
 function Sheet({ onClose, onSearch }: { onClose: () => void; onSearch: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Sheet" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Sheet" ref={containerRef} role="dialog">
       <button onClick={onSearch} type="button">
         Open search
       </button>

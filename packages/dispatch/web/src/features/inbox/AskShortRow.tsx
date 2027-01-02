@@ -225,7 +225,9 @@ export function AskShortRow({
                 {unread ? <UnreadDot /> : null}
               </>
             );
-          default:
+          case "approval":
+          case "handled":
+          case "kind":
             return shortRowMark(row, part);
         }
       }}

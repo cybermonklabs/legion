@@ -44,9 +44,12 @@ export function ViewPlanSlot({
 }: SlotProps & Partial<Pick<ViewSlotProps, "acts" | "onAddressDrawn">>): ReactNode {
   const { hash, key: arrival, search, state } = useLocation();
   const spec = primarySpec(issue);
-  const address = issueAddress(route, search, hash, spec?.slug);
+  const address = useMemo(
+    () => issueAddress(route, search, hash, spec?.slug),
+    [hash, route, search, spec?.slug]
+  );
   const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
-  const artifact = roleDocument(issue, "plan");
+  const artifact = useMemo(() => roleDocument(issue, "plan"), [issue]);
   const planId = artifact?.id;
   const planBlocks = useQuery({ ...artifactBlocksQuery(planId ?? ""), enabled: false });
   const specId = spec?.id;

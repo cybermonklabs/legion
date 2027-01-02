@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, type Mock, mock, spyOn, test } from "bun:test";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { createRef, type ReactNode, type Ref, useImperativeHandle, useState } from "react";
 
 import type { BarActionProps } from "./BarAction";
 import { MoreMenu } from "./MoreMenu";
@@ -177,6 +177,72 @@ test("a press outside shuts View with the More that holds it, so More opens agai
   await user.click(more);
   expect(screen.getByRole("menuitem", { name: "View" })).toHaveFocus();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+interface ViewPage {
+  readonly drawAgain: () => void;
+  readonly dropView: () => void;
+}
+
+function MoreThatDropsView({ page }: { page: Ref<ViewPage> }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState(true);
+  const [, setDrawn] = useState(0);
+  useImperativeHandle(
+    page,
+    () => ({ drawAgain: () => setDrawn((drawn) => drawn + 1), dropView: () => setShown(false) }),
+    []
+  );
+  return (
+    <MoreMenu
+      actions={[action("Mark all read")]}
+      display={
+        shown
+          ? {
+              label: "View",
+              onOpenChange: setOpen,
+              open,
+              sections: [
+                {
+                  id: "layout",
+                  onChange: () => undefined,
+                  options: [{ label: "Board", value: "board" }],
+                  value: "board",
+                },
+              ],
+            }
+          : undefined
+      }
+    />
+  );
+}
+
+test("a page that takes View away while View is open shuts More, and a page drawn again with View still there leaves More open", async () => {
+  const user = userEvent.setup();
+  const page = createRef<ViewPage>();
+  render(<MoreThatDropsView page={page} />);
+  await user.click(screen.getByRole("button", { name: "More" }));
+  await user.click(screen.getByRole("menuitem", { name: "View" }));
+  expect(screen.getByRole("dialog", { name: "View" })).toBeTruthy();
+
+  act(() => page.current?.drawAgain());
+  expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "View" })).toBeTruthy();
+
+  act(() => page.current?.dropView());
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("a page that takes View away while View is shut leaves More open", async () => {
+  const user = userEvent.setup();
+  const page = createRef<ViewPage>();
+  render(<MoreThatDropsView page={page} />);
+  await user.click(screen.getByRole("button", { name: "More" }));
+
+  act(() => page.current?.dropView());
+
+  expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "View" })).toBeNull();
 });
 
 test("the arrow keys go round from the last item to the first and back", async () => {

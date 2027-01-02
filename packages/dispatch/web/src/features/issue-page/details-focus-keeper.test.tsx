@@ -3,7 +3,16 @@ import type { Subscriber } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  createRef,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { statesOf } from "../../__tests__/registry-states";
@@ -77,19 +86,19 @@ interface Handle<S> {
 function Fixture<S>({
   active,
   draw,
-  handle,
   hidden,
   initial,
+  ref,
 }: {
   active: boolean;
   draw: Draw<S>;
-  handle: Handle<S>;
   hidden: boolean;
   initial: S;
+  ref: Ref<Handle<S>>;
 }): ReactNode {
   const box = useRef<HTMLElement | null>(null);
   const [state, setState] = useState(initial);
-  handle.set = setState;
+  useImperativeHandle(ref, () => ({ set: setState }), []);
   useDetailsFocusKeeper(box, active);
   return (
     <>
@@ -116,7 +125,7 @@ interface Drawn<S> {
 }
 
 function drawBox<S>(active: boolean, initial: S, draw: Draw<S>): Drawn<S> {
-  const handle: Handle<S> = { set: () => undefined };
+  const handle = createRef<Handle<S>>();
   let props = { active, hidden: false };
   let asked = new Map<number, FrameRequestCallback>();
   let made = 0;
@@ -132,15 +141,15 @@ function drawBox<S>(active: boolean, initial: S, draw: Draw<S>): Drawn<S> {
     <Fixture
       active={props.active}
       draw={draw}
-      handle={handle}
       hidden={props.hidden}
       initial={initial}
+      ref={handle}
     />
   );
   const view = render(fixture());
   return {
     change: async (state) => {
-      await act(async () => handle.set(state));
+      await act(async () => handle.current?.set(state));
       await settled();
     },
     frame: async () => {
@@ -152,7 +161,7 @@ function drawBox<S>(active: boolean, initial: S, draw: Draw<S>): Drawn<S> {
     },
     land: async (state) => {
       await onFakeClock(async () => {
-        outsideAct(() => handle.set(state));
+        outsideAct(() => handle.current?.set(state));
         await reactTasks();
       });
     },
@@ -616,6 +625,37 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
     await settled();
     expect(retry.isConnected, "the read that answered left the line").toBe(false);
     expect(focusName(), "a read the reader did not press for took Retry away").toBe(PAGE);
+  } finally {
+    box.unmount();
+    client.clear();
+    restore();
+  }
+});
+
+test("a Retry whose read answers hands the focus on by itself, its press kept through each render of the same failure", async () => {
+  const restore = chromiumLayout();
+  const reads: ReturnType<typeof Promise.withResolvers<string>>[] = [];
+  const read = () => {
+    const answer = Promise.withResolvers<string>();
+    reads.push(answer);
+    return answer.promise;
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const box = drawBox(false, null, () => (
+    <QueryClientProvider client={client}>
+      <FailedRow read={read} />
+    </QueryClientProvider>
+  ));
+  try {
+    await act(async () => reads[0]?.reject(new Error("the row could not be read")));
+    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
+    await take(retry, "key");
+    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+    await box.redraw({});
+    await act(async () => reads[1]?.resolve("The row"));
+    await settled();
+    expect(retry.isConnected, "the read that answered left the line").toBe(false);
+    expect(focusName(), "a render of the same failure forgot the reader's press").toBe("Collapse");
   } finally {
     box.unmount();
     client.clear();

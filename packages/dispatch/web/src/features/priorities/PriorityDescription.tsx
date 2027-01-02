@@ -170,11 +170,20 @@ function redraw(
   stop(held);
 }
 
-function follow(held: Held, latest: Latest, fail: (failure: Failure) => void): void {
-  if (held.fromTree === (latest.reading !== undefined)) return;
+function followForm(
+  held: Held,
+  markdown: string,
+  tree: DisplayTree | undefined,
+  fail: (failure: Failure) => void
+): void {
   if (held.sent.some((one) => one.state === "out" || one.state === "landed")) return;
   if (heldText(held) !== held.base) return;
-  redraw(held, latest.description, latest.reading, fail);
+  redraw(held, markdown, tree, fail);
+}
+
+function follow(held: Held, latest: Latest, fail: (failure: Failure) => void): void {
+  if (held.fromTree === (latest.reading !== undefined)) return;
+  followForm(held, latest.description, latest.reading, fail);
 }
 
 function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): void {
@@ -227,7 +236,9 @@ export function PriorityDescription({
     });
   };
   const latest = useRef({ description, kept, reading, send, setKept, writes });
-  latest.current = { description, kept, reading, send, setKept, writes };
+  useLayoutEffect(() => {
+    latest.current = { description, kept, reading, send, setKept, writes };
+  });
   const { createEditor } = useContext(DocumentRuntime);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
@@ -363,7 +374,8 @@ export function PriorityDescription({
 
   useEffect(() => {
     const current = held.current;
-    if (current !== undefined) follow(current, latest.current, setFailure);
+    if (current === undefined || current.fromTree !== fromMarkdown) return;
+    followForm(current, description, latest.current.reading, setFailure);
   }, [description, fromMarkdown]);
 
   useEffect(() => {

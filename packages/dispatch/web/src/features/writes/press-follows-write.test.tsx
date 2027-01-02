@@ -234,9 +234,11 @@ function ScopedSaves({
     write: () => attemptB(),
   });
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
+  const [wasReleased, setWasReleased] = useState(released);
+  if (released !== wasReleased) {
+    setWasReleased(released);
     if (released) setBusy(false);
-  }, [released]);
+  }
   return (
     <main>
       <button type="button">Back</button>
@@ -588,8 +590,8 @@ function RenameDialog({
   const container = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const region = container.current;
+    const back = opener.current;
     return () => {
-      const back = opener.current;
       if (region === null || back === null) return;
       back.focus({ preventScroll: true });
       if (document.activeElement === back) armHeldControl(back, region);

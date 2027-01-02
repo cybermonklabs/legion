@@ -11,7 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode, RefObject } from "react";
+import type { ReactNode } from "react";
 import {
   useCallback,
   useEffect,
@@ -88,12 +88,14 @@ function columnAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, COLUMN_SELECTOR);
 }
 
-function QuestionOpening({ tookFocusFrom }: { tookFocusFrom: RefObject<Element | null> }): null {
+function QuestionOpening({
+  tookFocusFrom,
+}: {
+  tookFocusFrom: (element: Element | null) => void;
+}): null {
   useLayoutEffect(() => {
-    tookFocusFrom.current = document.activeElement;
-    return () => {
-      tookFocusFrom.current = null;
-    };
+    tookFocusFrom(document.activeElement);
+    return () => tookFocusFrom(null);
   }, [tookFocusFrom]);
   return null;
 }
@@ -219,7 +221,7 @@ export function IssueBoard({
     clickBelongsToDrop.current = true;
     setDragged(null);
   };
-  const { columns, boardLanes } = useMemo(() => {
+  const board = useMemo(() => {
     const columnsForLane = (lane?: PriorityLane): BoardColumn[] =>
       issueStatuses.map((status) => {
         const view =
@@ -233,23 +235,7 @@ export function IssueBoard({
         : [],
     };
   }, [lanes, projection.snapshot]);
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
-    landCard();
-    if (over === null) return;
-    const key = String(active.id);
-    const visible = moveView.cards();
-    if (lanes) {
-      const target = laneDropTarget(visible, key, String(over.id));
-      if (target !== undefined) {
-        moveWithFocus(key, target, target.lane, "drag");
-      }
-      return;
-    }
-    const target = dropTarget(visible, key, String(over.id));
-    if (target !== undefined) {
-      moveWithFocus(key, target, undefined, "drag");
-    }
-  };
+  const { columns, boardLanes } = board;
   const isCollapsed = useCallback(
     (status: IssueStatus) => !showEdges && (status === "icebox" || status === "done"),
     [showEdges]
@@ -270,6 +256,9 @@ export function IssueBoard({
   const followsPriorityPick = usePriorityPick();
   const lastPressedKey = useRef<string | null>(null);
   const questionTookFocusFrom = useRef<Element | null>(null);
+  const questionTookFocus = useCallback((element: Element | null) => {
+    questionTookFocusFrom.current = element;
+  }, []);
   const boardNode = (selector: string) => boardRef.current?.querySelector<HTMLElement>(selector);
   const projectReads = { queryKey: boardProjectKey(project) };
   const nextFocus = useRef<{
@@ -353,23 +342,126 @@ export function IssueBoard({
     if (card == null) setWanted(key);
     else card.focus();
   };
+  function moveWithFocus(
+    key: string,
+    target: { status: IssueStatus; insertionIndex: number },
+    lane: PriorityLane | undefined,
+    madeBy: "drag" | "keys"
+  ): void {
+    const pressed = boardCard(key);
+    const press = {};
+    lastPressedKey.current = key;
+    if (moveFocus.current?.key !== key) moveFocus.current = null;
+    const scrollBox = pressed?.closest('[data-layout-scroll="board"]');
+    const scroller = pressed == null ? null : whatScrolls(pressed);
+    const where = () => [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
+    const pressedAt = where();
+    const movedSince = (at: readonly number[]) =>
+      where().some((now, index) => Math.abs(now - (at[index] ?? now)) > 1);
+    const inTheCard = (node: Element | null) =>
+      node !== null && cardAround(node)?.dataset.boardCard === key;
+    const claim = () => (moveFocus.current?.press === press ? moveFocus.current : null);
+    const ours = (node: Element | null): node is Element =>
+      inTheCard(node) || (node !== null && node === claim()?.held);
+    const claimFocus = (held: Element, scrolled: boolean) => {
+      moveFocus.current = {
+        at: where(),
+        column: laneColumnSelector(target.status, lane === undefined ? null : laneKey(lane)),
+        ended: false,
+        held,
+        key,
+        landing: `[data-board-card="${key}"]`,
+        press,
+        scrolled,
+        where,
+      };
+    };
+    const placed = () => {
+      if (madeBy === "keys") {
+        const column = moveView
+          .cards()
+          .filter(
+            (issue) =>
+              issue.status === target.status &&
+              (lane === undefined || issuePriority(issue).level === lane)
+          );
+        const position = column.findIndex((issue) => issue.key === key);
+        if (position !== -1 || target.status === "done") {
+          setAnnouncement(announceMove(key, target.status, position + 1, column.length));
+        }
+      }
+      const active = document.activeElement;
+      const stood = ours(active) ? active : questionTookFocusFrom.current;
+      if (lastPressedKey.current === key && ours(stood)) {
+        claimFocus(stood, movedSince(pressedAt));
+      }
+    };
+    const restored = () => {
+      if (lastPressedKey.current !== key) return;
+      const active = document.activeElement;
+      const own = claim();
+      if (!ours(active)) {
+        if (own !== null) moveFocus.current = null;
+        return;
+      }
+      claimFocus(active, (own?.scrolled ?? false) || movedSince(own?.at ?? pressedAt));
+    };
+    const listener = { placed, restored };
+    const moved =
+      lanes && lane !== undefined
+        ? moveCardToLane(key, target.status, lane, target.insertionIndex, listener)
+        : moveCard(key, target.status, target.insertionIndex, listener);
+    void moved.finally(() => {
+      const own = claim();
+      if (own === null) return;
+      const drawOwed = queryClient.isFetching(projectReads) > 0 || !own.held.isConnected;
+      if (drawOwed) own.ended = true;
+      else moveFocus.current = null;
+    });
+  }
   const focusWanted = useEffectEvent((key: string) => {
-    const card = boardCard(key);
-    card?.focus();
-    card?.scrollIntoView({ block: "center", inline: "nearest" });
-    setWanted(null);
+    const card = boardRef.current?.querySelector<HTMLElement>(`[data-board-card="${key}"]`);
+    if (card == null) {
+      setWanted(null);
+      return;
+    }
+    card.focus();
+    card.scrollIntoView({ block: "center", inline: "nearest" });
   });
   useLayoutEffect(() => {
     if (wanted !== null) focusWanted(wanted);
   }, [wanted]);
-  const focusFirstNew = useEffectEvent(() => {
+  const onDragEnd = ({ active, over }: DragEndEvent) => {
+    landCard();
+    if (over === null) return;
+    const key = String(active.id);
+    const visible = moveView.cards();
+    if (lanes) {
+      const target = laneDropTarget(visible, key, String(over.id));
+      if (target !== undefined) {
+        moveWithFocus(key, target, target.lane, "drag");
+      }
+      return;
+    }
+    const target = dropTarget(visible, key, String(over.id));
+    if (target !== undefined) {
+      moveWithFocus(key, target, undefined, "drag");
+    }
+  };
+  const focusedLaneColumns = (laneId: string | null, shown = board): BoardColumn[] =>
+    lanes && laneId !== null
+      ? (shown.boardLanes.find((entry) => laneKey(entry.lane) === laneId)?.columns ?? [])
+      : shown.columns;
+  const focusFirstNew = useEffectEvent((shown: typeof board) => {
     const next = nextFocus.current;
     if (next === null) return;
     if (document.activeElement !== next.held) {
       nextFocus.current = null;
       return;
     }
-    const cards = focusedLaneColumns(next.laneId).find(({ status }) => status === next.status);
+    const cards = focusedLaneColumns(next.laneId, shown).find(
+      ({ status }) => status === next.status
+    );
     const firstNew = cards?.issues[next.shown];
     if (firstNew !== undefined) {
       nextFocus.current = null;
@@ -381,11 +473,7 @@ export function IssueBoard({
       }
     }
   });
-  useLayoutEffect(() => focusFirstNew(), [projection.snapshot]);
-  const focusedLaneColumns = (laneId: string | null): BoardColumn[] =>
-    lanes && laneId !== null
-      ? (boardLanes.find((entry) => laneKey(entry.lane) === laneId)?.columns ?? [])
-      : columns;
+  useLayoutEffect(() => focusFirstNew(board), [board]);
   const currentLaneId = (): string | null => {
     const explicit = columnAround(document.activeElement)?.dataset.boardLane;
     if (explicit !== undefined) {
@@ -495,83 +583,6 @@ export function IssueBoard({
     neighbourPress.current = null;
     moveWithFocus(key, target, lane, "keys");
   };
-  function moveWithFocus(
-    key: string,
-    target: { status: IssueStatus; insertionIndex: number },
-    lane: PriorityLane | undefined,
-    madeBy: "drag" | "keys"
-  ): void {
-    const pressed = boardCard(key);
-    const press = {};
-    lastPressedKey.current = key;
-    if (moveFocus.current?.key !== key) moveFocus.current = null;
-    const scrollBox = pressed?.closest('[data-layout-scroll="board"]');
-    const scroller = pressed == null ? null : whatScrolls(pressed);
-    const where = () => [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
-    const pressedAt = where();
-    const movedSince = (at: readonly number[]) =>
-      where().some((now, index) => Math.abs(now - (at[index] ?? now)) > 1);
-    const inTheCard = (node: Element | null) =>
-      node !== null && cardAround(node)?.dataset.boardCard === key;
-    const claim = () => (moveFocus.current?.press === press ? moveFocus.current : null);
-    const ours = (node: Element | null): node is Element =>
-      inTheCard(node) || (node !== null && node === claim()?.held);
-    const claimFocus = (held: Element, scrolled: boolean) => {
-      moveFocus.current = {
-        at: where(),
-        column: laneColumnSelector(target.status, lane === undefined ? null : laneKey(lane)),
-        ended: false,
-        held,
-        key,
-        landing: `[data-board-card="${key}"]`,
-        press,
-        scrolled,
-        where,
-      };
-    };
-    const placed = () => {
-      if (madeBy === "keys") {
-        const column = moveView
-          .cards()
-          .filter(
-            (issue) =>
-              issue.status === target.status &&
-              (lane === undefined || issuePriority(issue).level === lane)
-          );
-        const position = column.findIndex((issue) => issue.key === key);
-        if (position !== -1 || target.status === "done") {
-          setAnnouncement(announceMove(key, target.status, position + 1, column.length));
-        }
-      }
-      const active = document.activeElement;
-      const stood = ours(active) ? active : questionTookFocusFrom.current;
-      if (lastPressedKey.current === key && ours(stood)) {
-        claimFocus(stood, movedSince(pressedAt));
-      }
-    };
-    const restored = () => {
-      if (lastPressedKey.current !== key) return;
-      const active = document.activeElement;
-      const own = claim();
-      if (!ours(active)) {
-        if (own !== null) moveFocus.current = null;
-        return;
-      }
-      claimFocus(active, (own?.scrolled ?? false) || movedSince(own?.at ?? pressedAt));
-    };
-    const listener = { placed, restored };
-    const moved =
-      lanes && lane !== undefined
-        ? moveCardToLane(key, target.status, lane, target.insertionIndex, listener)
-        : moveCard(key, target.status, target.insertionIndex, listener);
-    void moved.finally(() => {
-      const own = claim();
-      if (own === null) return;
-      const drawOwed = queryClient.isFetching(projectReads) > 0 || !own.held.isConnected;
-      if (drawOwed) own.ended = true;
-      else moveFocus.current = null;
-    });
-  }
   const focusedCard = () => cardAround(document.activeElement) !== null;
   const copyFocusedCard = (form: "key" | "reference") => {
     const key = cardAround(document.activeElement)?.dataset.boardCard;
@@ -774,7 +785,7 @@ export function IssueBoard({
   const questionDialog =
     question === undefined ? null : (
       <>
-        <QuestionOpening tookFocusFrom={questionTookFocusFrom} />
+        <QuestionOpening tookFocusFrom={questionTookFocus} />
         <ParentStatusDialog question={question} />
       </>
     );

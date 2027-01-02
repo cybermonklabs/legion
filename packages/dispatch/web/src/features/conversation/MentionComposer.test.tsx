@@ -103,6 +103,7 @@ import type {
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
+import { HeldSends } from "./held-sends";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
@@ -2691,6 +2692,98 @@ test("an open edit takes a comment saved meanwhile as its text trimmed, and offe
     });
   } finally {
     getCommentBody.mockRestore();
+  }
+});
+
+test("an open edit reads its comment again when the body it opened on changes, and not on a draw of the same edit", async () => {
+  const getCommentBody = spyOn(api, "getCommentBody")
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockResolvedValue(bodyRead("B"));
+  const { rerender, view } = renderComposer({ edit: { body: "B", id: "comment-1" } });
+  try {
+    await screen.findByRole("button", { name: "Retry" });
+    rerender({ edit: { body: "B", id: "comment-1" } });
+    await act(async () => {});
+    const afterSameEdit = getCommentBody.mock.calls.length;
+    rerender({ edit: { body: "C", id: "comment-1" } });
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledTimes(2));
+    expect(afterSameEdit, "the reads once the same edit drew again").toBe(1);
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+  }
+});
+
+test("an edit that moves to another comment after a Retry reads only the other comment", async () => {
+  const user = userEvent.setup();
+  const getCommentBody = spyOn(api, "getCommentBody")
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockResolvedValue(bodyRead("B"));
+  const { rerender, view } = renderComposer({ edit: { body: "B", id: "comment-1" } });
+  try {
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    rerender({ edit: { body: "D", id: "comment-2" } });
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(getCommentBody.mock.calls, "the comments read").toEqual([
+      ["comment-1"],
+      ["comment-1"],
+      ["comment-2"],
+    ]);
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+  }
+});
+
+test("a Retry of a failed body read takes the failure line and the Retry away while its read is out", async () => {
+  const user = userEvent.setup();
+  const second = Promise.withResolvers<BodyAnswer>();
+  const getCommentBody = spyOn(api, "getCommentBody")
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockReturnValueOnce(second.promise);
+  const { view } = renderComposer({ edit: { body: "B", id: "comment-1" } });
+  try {
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledTimes(2));
+    const reading = {
+      line: document.body.textContent?.includes(EDIT_READ_FAILED),
+      retry: screen.queryByRole("button", { name: "Retry" }) !== null,
+    };
+    await act(async () => {
+      second.resolve(bodyRead("B"));
+      await second.promise;
+    });
+    expect(reading, "the composer while the Retry's read is out").toEqual({
+      line: false,
+      retry: false,
+    });
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+  }
+});
+
+test("a composer keeps its draft once per change of its words, and not on a draw of the same words", async () => {
+  const user = userEvent.setup();
+  const keep = spyOn(HeldSends.prototype, "keep");
+  const { rerender, view } = renderComposer();
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    const before = keep.mock.calls.length;
+    await user.keyboard("ab");
+    const typed = keep.mock.calls.slice(before).map(([, kept]) => kept.draft.body);
+    rerender({});
+    rerender({});
+    expect({ drawn: keep.mock.calls.length - before - typed.length, typed }).toEqual({
+      drawn: 0,
+      typed: ["a", "ab"],
+    });
+  } finally {
+    view.unmount();
+    keep.mockRestore();
   }
 });
 

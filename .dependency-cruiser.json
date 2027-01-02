@@ -266,7 +266,7 @@
           "^packages/dispatch/web/src/features/issue-page/page-structure\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/page-words\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/property-labels\\.ts$",
-          "^packages/dispatch/web/src/features/issue-page/reader-acts\\.ts$",
+          "^packages/dispatch/web/src/features/issue-page/reader-acts\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/role-document-tab\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/row-references\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/scroll-box\\.ts$",

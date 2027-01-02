@@ -3,7 +3,7 @@ import type { Actor, Comment, IssueAskRow, IssueDetails, MessageRead } from "@le
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -45,7 +45,10 @@ function drawWriter(
   client.setQueryData(["issue-messages", "CORE-1"], [...messages]);
   const held: { writer?: OutlineWriter } = {};
   function Capture(): null {
-    held.writer = useOutlineWriter();
+    const writer = useOutlineWriter();
+    useLayoutEffect(() => {
+      held.writer = writer;
+    });
     return null;
   }
   const view = render(

@@ -9,11 +9,14 @@ import {
 } from "@tanstack/react-query";
 import {
   createContext,
+  createElement,
+  type ReactElement,
   useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { useLocation } from "react-router-dom";
@@ -74,9 +77,10 @@ function agentRegistryPollMs(): number {
 
 function useNamedValues(names: RegistryNames): readonly string[] {
   const values = namesValues(names);
-  const kept = useRef(values);
-  if (!sameValues(kept.current, values)) kept.current = values;
-  return kept.current;
+  const [kept, keep] = useState(values);
+  if (sameValues(kept, values)) return kept;
+  keep(values);
+  return values;
 }
 
 const NO_VALUES: readonly string[] = [];
@@ -377,6 +381,35 @@ export function registryTitlesNow(client: QueryClient): Pick<AgentRegistry, "tit
   return sourceTitles(listed === undefined ? ledger.titles() : registryLookup(listed).titles);
 }
 
+interface SourcedNames {
+  readonly draft: string | undefined;
+  readonly names: TextNames;
+  readonly page: RegistryPage;
+  readonly sources: readonly unknown[];
+}
+
+function sourcedNames(
+  page: RegistryPage,
+  draft: string | undefined,
+  sources: readonly unknown[]
+): SourcedNames {
+  return { draft, names: new TextNames(page, draft === undefined), page, sources };
+}
+
+function madeFor(
+  made: SourcedNames,
+  page: RegistryPage,
+  draft: string | undefined,
+  sources: readonly unknown[]
+): boolean {
+  return (
+    made.page === page &&
+    made.draft === draft &&
+    made.sources.length === sources.length &&
+    made.sources.every((source, index) => Object.is(source, sources[index]))
+  );
+}
+
 export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   readonly name: (sessionId: string) => void;
   readonly registry: Pick<AgentRegistry, "title" | "titles">;
@@ -385,7 +418,10 @@ export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   const { page } = registryOf(client);
   const held = useContext(ReferenceReadsHeld);
   const draft = useContext(DraftNaming);
-  const names = useMemo(() => new TextNames(page, draft === undefined), [draft, page, ...sources]);
+  const [made, remake] = useState(() => sourcedNames(page, draft, sources));
+  const current = madeFor(made, page, draft, sources) ? made : sourcedNames(page, draft, sources);
+  if (current !== made) remake(current);
+  const { names } = current;
   const name = useSyncExternalStore(names.subscribe, names.snapshot, names.snapshot);
   const counted = !useContext(CachedNaming);
   useEffect(() => {
@@ -408,22 +444,26 @@ function namingPage(pathname: string, inThreads: boolean): string {
   return route?.kind === "threads" ? buildIssuePath({ key: route.key, kind: "threads" }) : pathname;
 }
 
-export function AgentRegistryPoller(): null {
-  const client = useQueryClient();
-  const { page } = registryOf(client);
-  const { pathname, search } = useLocation();
-  const here = useThreadsHere(pathname, search);
-  const naming = namingPage(pathname, here.threads || here.undecided);
+function PageVisit({ page }: { readonly page: RegistryPage }): null {
   const restarting = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
     const release = page.awaitHold();
     restarting.current = release;
     return release;
-  }, [page, naming]);
+  }, [page]);
   useEffect(() => {
     page.restart();
     restarting.current?.();
-  }, [page, naming]);
+  }, [page]);
+  return null;
+}
+
+export function AgentRegistryPoller(): ReactElement {
+  const client = useQueryClient();
+  const { page } = registryOf(client);
+  const { pathname, search } = useLocation();
+  const here = useThreadsHere(pathname, search);
+  const naming = namingPage(pathname, here.threads || here.undecided);
   const { chunks, full, states } = useSyncExternalStore(
     page.subscribe,
     page.pollState,
@@ -445,5 +485,5 @@ export function AgentRegistryPoller(): null {
       staleTime: pollMs,
     })),
   });
-  return null;
+  return createElement(PageVisit, { key: naming, page });
 }

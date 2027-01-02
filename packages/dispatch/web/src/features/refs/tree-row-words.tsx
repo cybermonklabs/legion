@@ -2,8 +2,8 @@ import {
   createContext,
   type ReactNode,
   useContext,
+  useInsertionEffect,
   useLayoutEffect,
-  useRef,
   useState,
 } from "react";
 
@@ -39,6 +39,36 @@ function askedOf(rows: TreeRows | undefined): RowsAsked {
   };
 }
 
+class HeldRows implements TreeRows {
+  #words: ReadonlyMap<string, string>;
+  #told = false;
+  readonly #listeners = new Set<() => void>();
+
+  constructor(words: ReadonlyMap<string, string>) {
+    this.#words = words;
+  }
+
+  readonly holds: HoldsTreeRow = (address) => this.#words.has(address);
+
+  readonly follow = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+
+  hold(words: ReadonlyMap<string, string>): void {
+    this.#words = words;
+    this.#told = false;
+  }
+
+  tell(): void {
+    if (this.#told) return;
+    this.#told = true;
+    for (const listener of this.#listeners) listener();
+  }
+}
+
 export function TreeRowWordsHeld({
   children,
   words,
@@ -46,21 +76,13 @@ export function TreeRowWordsHeld({
   readonly children: ReactNode;
   readonly words: ReadonlyMap<string, string>;
 }): ReactNode {
-  const now = useRef(words);
-  now.current = words;
-  const listeners = useRef(new Set<() => void>());
-  const [rows] = useState<TreeRows>(() => ({
-    holds: (address) => now.current.has(address),
-    follow: (listener) => {
-      listeners.current.add(listener);
-      return () => {
-        listeners.current.delete(listener);
-      };
-    },
-  }));
+  const [rows] = useState(() => new HeldRows(words));
+  useInsertionEffect(() => {
+    rows.hold(words);
+  }, [rows, words]);
   useLayoutEffect(() => {
-    for (const listener of listeners.current) listener();
-  }, [words]);
+    rows.tell();
+  });
   return (
     <TreeRowsHeld.Provider value={rows}>
       <TreeRowWords.Provider value={words}>{children}</TreeRowWords.Provider>

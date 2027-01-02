@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { Chip } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -195,22 +195,24 @@ function renderPane(
   const syncArchitectureSource = spyOn(api, "syncArchitectureSource");
   const patchIssue = answerIssuePatches();
   const getIssue = spyOn(api, "getIssue");
-  const page = <ArchitecturePage project="CORE" />;
-  const view = render(
+  const page = () => <ArchitecturePage project="CORE" />;
+  const drawn = () => (
     <MemoryRouter initialEntries={[SENTINEL, `${ARCHITECTURE}${search}`]} initialIndex={1}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          {inMain ? <main>{page}</main> : page}
+          {inMain ? <main>{page()}</main> : page()}
           <LocationProbe />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(drawn());
   return {
     getArchitecture,
     getIssue,
     patchIssue,
     queryClient,
+    redraw: () => view.rerender(drawn()),
     restore: () => {
       view.unmount();
       getArchitecture.mockRestore();
@@ -921,6 +923,33 @@ test("a failed import shows the banner with the last model's commit and hatches 
     expect(rowFor("Legion")).toHaveClass("border-dashed");
   } finally {
     stale.restore();
+  }
+});
+
+test("a source's staleness reads the clock at each drawing: nothing moves before seventy minutes, and the source and its rows turn stale once the clock passes them and the page draws again", async () => {
+  const now = Date.parse("2026-11-19T12:00:00Z");
+  setSystemTime(new Date(now));
+  const pane = renderPane(
+    fixture({
+      sources: [legionSource({ last_sync_at: new Date(now - 69 * 60_000).toISOString() })],
+    })
+  );
+  try {
+    expect(await screen.findByTestId("architecture-source")).not.toHaveTextContent("(stale)");
+    expect(rowFor("Legion")).not.toHaveClass("border-dashed");
+
+    setSystemTime(new Date(now + 30_000));
+    pane.redraw();
+    expect(screen.getByTestId("architecture-source")).not.toHaveTextContent("(stale)");
+    expect(rowFor("Legion")).not.toHaveClass("border-dashed");
+
+    setSystemTime(new Date(now + 60_001));
+    pane.redraw();
+    expect(screen.getByTestId("architecture-source")).toHaveTextContent("(stale)");
+    expect(rowFor("Legion")).toHaveClass("border-dashed");
+  } finally {
+    pane.restore();
+    setSystemTime();
   }
 });
 

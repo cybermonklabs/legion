@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { useInboxCount } from "./useInboxCount";
@@ -10,7 +10,9 @@ let rerender: (() => void) | undefined;
 
 function UnrelatedRead() {
   const [renders, setRenders] = useState(0);
-  rerender = () => setRenders((count) => count + 1);
+  useLayoutEffect(() => {
+    rerender = () => setRenders((count) => count + 1);
+  }, []);
   useQuery({
     queryFn: async () => renders,
     queryKey: ["unrelated"],

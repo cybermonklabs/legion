@@ -14,7 +14,7 @@ import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { documentReadHandler } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -202,7 +202,10 @@ let navigateTo: NavigateFunction | undefined;
 
 function Where(): ReactNode {
   const { key, pathname, search } = useLocation();
-  navigateTo = useNavigate();
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    navigateTo = navigate;
+  }, [navigate]);
   return <output data-entry={key} data-testid="where">{`${pathname}${search}`}</output>;
 }
 

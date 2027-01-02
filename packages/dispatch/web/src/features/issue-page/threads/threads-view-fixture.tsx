@@ -2,7 +2,7 @@ import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
@@ -118,13 +118,18 @@ interface Held {
   pathname?: string;
 }
 
-function AtAddress({ held }: { held: Held }): ReactNode {
+function AtAddress({ hand }: { hand: (held: Held) => void }): ReactNode {
   useKeymapScope("issue");
   const { pathname, search } = useLocation();
   const [issue, setIssue] = useState(ISSUE);
-  held.close = () => setIssue({ ...ISSUE, closed_at: "2026-11-27T09:00:00Z" });
-  held.navigate = useNavigate();
-  held.pathname = pathname;
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    hand({
+      close: () => setIssue({ ...ISSUE, closed_at: "2026-11-27T09:00:00Z" }),
+      navigate,
+      pathname,
+    });
+  }, [hand, navigate, pathname]);
   const route = parseIssuePath(pathname, search);
   return route === undefined ? null : <ThreadsView issue={issue} route={route} />;
 }
@@ -157,7 +162,11 @@ export function drawThreads(
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
           <main>
-            <AtAddress held={held} />
+            <AtAddress
+              hand={(drawn) => {
+                Object.assign(held, drawn);
+              }}
+            />
           </main>
         </NoTooltips>
       </AppProviders>

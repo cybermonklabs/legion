@@ -27,25 +27,25 @@ export function NewMessageThread({
   readonly onSent: (message: Message) => void;
 }): ReactNode {
   const text = useCachedAgentText();
-  const live = useAgentRows();
+  const { agents, current: listed, isPending } = useAgentRows();
   const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
   const [chosen, setChosen] = useState<string>();
   const listId = useId();
-  const settled = !live.isPending && !collaborators.isPending;
+  const settled = !isPending && !collaborators.isPending;
   const parties = useMemo((): ReadonlyMap<string, Party> => {
     if (!settled) return new Map();
-    const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
+    const stopped = current
+      ? stoppedRoleOptions(agents, collaborators.data?.agents ?? [], text)
       : [];
     const listed: readonly Party[] = [
-      ...mentionOptions(live.agents, text).map((option) => ({
+      ...mentionOptions(agents, text).map((option) => ({
         delivery: plainDelivery([option.capabilities]),
         option,
       })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
     return new Map(listed.map((one) => [one.option.target, one]));
-  }, [collaborators.data, live.agents, live.current, settled, text]);
+  }, [agents, collaborators.data, current, settled, text]);
   const party = chosen === undefined ? undefined : parties.get(chosen);
   const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
   const list = useListbox({

@@ -108,7 +108,31 @@ export function useRequestDocuments(
     }
     return { artifact: read.data, document, state: approved ? "approved" : "awaiting" };
   });
-  return useDrawnThroughOwnAnswer(ask.id, drawn);
+  return useDrawnThroughOwnAnswer(ask.id, drawn, sameDocuments);
+}
+
+function sameDocument(drawn: RequestDocument, next: RequestDocument): boolean {
+  return (
+    drawn.state === next.state &&
+    drawn.artifact === next.artifact &&
+    drawn.document.artifact_id === next.document.artifact_id &&
+    drawn.document.name === next.document.name &&
+    drawn.document.requested_version === next.document.requested_version &&
+    drawn.document.version === next.document.version
+  );
+}
+
+function sameDocuments(
+  drawn: readonly RequestDocument[],
+  next: readonly RequestDocument[]
+): boolean {
+  return (
+    drawn.length === next.length &&
+    drawn.every((document, at) => {
+      const other = next[at];
+      return other !== undefined && sameDocument(document, other);
+    })
+  );
 }
 
 export function requestAwaitsDecision(documents: readonly RequestDocument[]): boolean {

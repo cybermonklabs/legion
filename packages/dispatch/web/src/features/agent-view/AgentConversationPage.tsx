@@ -136,6 +136,8 @@ function livePresence(
   return listFact === "gone" ? "not-listed" : status;
 }
 
+const STOP_NOT_CONFIRMED = "Dispatch could not confirm whether the turn stopped.";
+
 const NOT_ANSWERING_WHY =
   "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running.";
 
@@ -383,8 +385,11 @@ export function AgentConversationPage({
         case "cannot_stop":
           result = answer.reason ?? "This session could not stop the turn.";
           break;
+        case undefined:
+          result = STOP_NOT_CONFIRMED;
+          break;
         default:
-          result = "Dispatch could not confirm whether the turn stopped.";
+          result = STOP_NOT_CONFIRMED;
       }
     } catch (error) {
       const { anew, made, what } = STOPPED_TURN_STOP_WORDS;

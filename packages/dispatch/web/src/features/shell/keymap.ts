@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import {
+  type RefObject,
+  useInsertionEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -655,25 +662,84 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
 export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true });
 
-export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): void {
-  const latest = useRef(bindings);
-  latest.current = bindings;
-  const signature = bindings.map((binding) => `${binding.id}=${keysOf(binding).join(",")}`).join();
+function signatureOf(bindings: readonly KeyBinding[]): string {
+  return bindings.map((binding) => `${binding.id}=${keysOf(binding).join(",")}`).join();
+}
+
+function proxiesOf(
+  latest: RefObject<readonly KeyBinding[]>,
+  bindings: readonly KeyBinding[]
+): KeyBinding[] {
+  return bindings.map((binding, index) => ({
+    ...binding,
+    get effect() {
+      return latest.current[index]?.effect ?? binding.effect;
+    },
+    get label() {
+      return latest.current[index]?.label ?? binding.label;
+    },
+    run: (event: KeyboardEvent) => latest.current[index]?.run(event),
+    when: () => latest.current[index]?.when?.() !== false,
+  }));
+}
+
+/** Registers `bindings` in `scope` while the caller is mounted. Bindings drawn in render are
+ *  given as the array. Bindings whose `run` or `when` read a ref are given as `build`, which is
+ *  called only in the layout effect of each commit, so no ref is read in render: the registry
+ *  holds what it built from the commit on, before any later event reads it. */
+export function useKeymap(
+  scope: KeymapScope,
+  bindings: readonly KeyBinding[] | (() => readonly KeyBinding[])
+): void {
+  useDrawnKeymap(scope, typeof bindings === "function" ? null : bindings);
+  useBuiltKeymap(scope, typeof bindings === "function" ? bindings : null);
+}
+
+function useDrawnKeymap(scope: KeymapScope, bindings: readonly KeyBinding[] | null): void {
+  const latest = useRef<readonly KeyBinding[]>(bindings ?? []);
+  useInsertionEffect(() => {
+    if (bindings !== null) latest.current = bindings;
+  });
+  const signature = bindings === null ? null : signatureOf(bindings);
+  const [registered, setRegistered] = useState({ bindings, scope, signature });
+  if (registered.scope !== scope || registered.signature !== signature) {
+    setRegistered({ bindings, scope, signature });
+  }
 
   useLayoutEffect(() => {
-    const proxies = latest.current.map((binding, index) => ({
-      ...binding,
-      get effect() {
-        return latest.current[index]?.effect ?? binding.effect;
-      },
-      get label() {
-        return latest.current[index]?.label ?? binding.label;
-      },
-      run: (event: KeyboardEvent) => latest.current[index]?.run(event),
-      when: () => latest.current[index]?.when?.() !== false,
-    }));
-    return appKeymap.register(scope, proxies);
-  }, [scope, signature]);
+    if (registered.bindings === null) return;
+    return appKeymap.register(registered.scope, proxiesOf(latest, registered.bindings));
+  }, [registered]);
+}
+
+function useBuiltKeymap(scope: KeymapScope, build: (() => readonly KeyBinding[]) | null): void {
+  const latest = useRef<readonly KeyBinding[]>([]);
+  const registered = useRef<{
+    readonly scope: KeymapScope;
+    readonly signature: string;
+    readonly unregister: () => void;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (build === null) return;
+    const bindings = build();
+    latest.current = bindings;
+    const signature = signatureOf(bindings);
+    const held = registered.current;
+    if (held !== null && held.scope === scope && held.signature === signature) return;
+    held?.unregister();
+    registered.current = {
+      scope,
+      signature,
+      unregister: appKeymap.register(scope, proxiesOf(latest, bindings)),
+    };
+  });
+  useLayoutEffect(
+    () => () => {
+      registered.current?.unregister();
+      registered.current = null;
+    },
+    []
+  );
 }
 
 export function useKeymapScope(scope: KeymapScope | null): void {

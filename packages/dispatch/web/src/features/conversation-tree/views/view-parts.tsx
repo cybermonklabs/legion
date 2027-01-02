@@ -132,7 +132,8 @@ function toneOf(row: TreeRow): BulletTone {
       return row.kind;
     case "question":
       return row.node.answer === undefined ? "question" : "decision";
-    default:
+    case "answer":
+    case "post":
       return row.person ? "person" : "agent";
   }
 }

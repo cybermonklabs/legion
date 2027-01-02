@@ -2,14 +2,13 @@ import type { Actor, DisplayTree } from "@legion/contracts";
 import {
   createContext,
   type ReactNode,
-  useCallback,
   useContext,
   useId,
   useLayoutEffect,
   useMemo,
   useReducer,
-  useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { type AgentText, actorLabelText } from "./AgentName";
 import { plainHeadlineText, type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
@@ -29,7 +28,15 @@ export function linkTitleMax(route: DispatchReferenceRoute | undefined): number 
     case "comment":
     case "message":
       return TITLE_HEADLINE_MAX;
-    default:
+    case "check":
+    case "component":
+    case "document":
+    case "issue":
+    case "person":
+    case "requirement":
+    case "role":
+    case "session":
+    case undefined:
       return Number.POSITIVE_INFINITY;
   }
 }
@@ -377,38 +384,65 @@ interface Projected {
   readonly pointers: ReadonlyMap<string, string>;
 }
 
-export function ReferenceNamesProvider({ children }: { children: ReactNode }): ReactNode {
-  const [{ cited, value }, publish] = useReducer(withPublication, NO_PUBLICATIONS);
-  const reported = useRef(new Map<string, Named>());
-  const [version, setVersion] = useState(0);
-  const onName = useCallback<NameReport>((reference, named) => {
-    const all = reported.current;
-    const now = all.get(reference);
+function projectedOf(reported: ReadonlyMap<string, Named>): Projected {
+  const names = new Map<string, string>();
+  const lines = new Map<string, string>();
+  const pointers = new Map<string, string>();
+  const blank = new Set<string>();
+  for (const [reference, { line, name, pointer }] of reported) {
+    if (name === "") blank.add(reference);
+    else if (name !== undefined) names.set(reference, name);
+    if (line !== undefined && line !== "") lines.set(reference, line);
+    if (pointer !== undefined && pointer !== "") pointers.set(reference, pointer);
+  }
+  return {
+    blank: blank.size === 0 ? NO_REFERENCES : blank,
+    lines: lines.size === 0 ? NO_NAMES : lines,
+    names: names.size === 0 ? NO_NAMES : names,
+    pointers: pointers.size === 0 ? NO_NAMES : pointers,
+  };
+}
+
+class NameReports {
+  readonly #reported = new Map<string, Named>();
+  readonly #listeners = new Set<() => void>();
+  #version = 0;
+  #view: { readonly at: number; readonly projected: Projected } | undefined;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+
+  readonly version = (): number => this.#version;
+
+  readonly report: NameReport = (reference, named) => {
+    const now = this.#reported.get(reference);
     if (now?.name === named?.name && now?.line === named?.line && now?.pointer === named?.pointer) {
       return;
     }
-    if (named === undefined) all.delete(reference);
-    else all.set(reference, named);
-    setVersion((count) => count + 1);
-  }, []);
-  const projected = useMemo<Projected>(() => {
-    const names = new Map<string, string>();
-    const lines = new Map<string, string>();
-    const pointers = new Map<string, string>();
-    const blank = new Set<string>();
-    for (const [reference, { line, name, pointer }] of reported.current) {
-      if (name === "") blank.add(reference);
-      else if (name !== undefined) names.set(reference, name);
-      if (line !== undefined && line !== "") lines.set(reference, line);
-      if (pointer !== undefined && pointer !== "") pointers.set(reference, pointer);
-    }
-    return {
-      blank: blank.size === 0 ? NO_REFERENCES : blank,
-      lines: lines.size === 0 ? NO_NAMES : lines,
-      names: names.size === 0 ? NO_NAMES : names,
-      pointers: pointers.size === 0 ? NO_NAMES : pointers,
-    };
-  }, [version]);
+    if (named === undefined) this.#reported.delete(reference);
+    else this.#reported.set(reference, named);
+    this.#version += 1;
+    for (const listener of this.#listeners) listener();
+  };
+
+  viewAt(version: number): Projected {
+    if (this.#view?.at === version) return this.#view.projected;
+    const projected = projectedOf(this.#reported);
+    this.#view = { at: version, projected };
+    return projected;
+  }
+}
+
+export function ReferenceNamesProvider({ children }: { children: ReactNode }): ReactNode {
+  const [{ cited, value }, publish] = useReducer(withPublication, NO_PUBLICATIONS);
+  const [reports] = useState(() => new NameReports());
+  const version = useSyncExternalStore(reports.subscribe, reports.version, reports.version);
+  const projected = reports.viewAt(version);
+  const onName = reports.report;
   const { ambiguous, asked, deleted, edited, gone, readings, statuses, unnamed } = value;
   const known = useMemo<KnownReferences>(
     () => ({

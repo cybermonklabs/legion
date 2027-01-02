@@ -124,6 +124,13 @@ export function ToolRunParts({
             const Data = data.by_name[part.name];
             return Data === undefined ? null : <Data {...part} />;
           }
+          case "audio":
+          case "file":
+          case "generative-ui":
+          case "image":
+          case "indicator":
+          case "source":
+            return null;
           default: {
             if (!("indices" in part) || part.type.startsWith(GONE_PREFIX)) return null;
             const run = part.type.startsWith(RUN_PREFIX)
