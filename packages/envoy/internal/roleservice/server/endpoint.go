@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -131,11 +132,15 @@ func (e *Endpoint) serve(subject native.RoleServiceCaller, data []byte) *nats.Ms
 	if refusal != nil {
 		return refusal
 	}
-	answer, err := e.sender.Send(context.Background(), caller, request)
+	ctx, changed := context.Background(), neverChanged
+	if subject.Kind == native.RoleCallerListener {
+		ctx, changed = roleservice.PassedOn(ctx)
+	}
+	answer, err := e.sender.Send(ctx, caller, request)
 	if err != nil {
 		return errorAnswer(err)
 	}
-	return e.answer(answer)
+	return saysChanged(e.answer(answer), changed)
 }
 
 func (e *Endpoint) admit(subject native.RoleServiceCaller, data []byte) (caller Caller, request native.RoleSendRequest, refusal *nats.Msg) {

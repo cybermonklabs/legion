@@ -51,6 +51,7 @@ type SendInput struct {
 	EventID      string
 	There        string
 	ThereEventID string
+	Sent         *Sent
 	Recorded     *Outcome
 	Mailbox      string
 	Public       Public
@@ -137,6 +138,9 @@ func Send(in SendInput) SendDecision {
 	d := SendDecision{Answer: answer, Store: answer.Result != SendRefused && !in.Found}
 	if !recorded {
 		d.Record = &Outcome{Answer: answer, Mailbox: in.Mailbox, Words: in.Words}
+		if answer.Result != SendRefused {
+			d.Record.Sent = in.Sent
+		}
 	}
 	return d
 }

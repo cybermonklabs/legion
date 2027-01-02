@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -250,6 +251,31 @@ func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 			PutGroup(t, conn, bucket, key, group)
 		}
 	}
+}
+
+// Stop keeps both groups in the state that Serve writes, until the returned function is called or the test ends. A role
+// service gives up a stop that has the same number for a second, so this one gets a new number before that.
+func Stop(t testing.TB, conn *nats.Conn, small, rest roles.Group) (end func()) {
+	t.Helper()
+	Serve(t, conn, small, rest)
+	over := make(chan struct{})
+	var writes sync.WaitGroup
+	writes.Go(func() {
+		for {
+			select {
+			case <-over:
+				return
+			case <-time.After(300 * time.Millisecond):
+				Serve(t, conn, small, rest)
+			}
+		}
+	})
+	end = sync.OnceFunc(func() {
+		close(over)
+		writes.Wait()
+	})
+	t.Cleanup(end)
+	return end
 }
 
 // PutGroup writes the record of one group into one of its stores, as it is.

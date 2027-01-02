@@ -44,7 +44,7 @@ func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger
 		}
 	}
 	shifts := &Shifts{
-		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
+		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit), StopWait: roleservice.StopWait},
 		Calls:  calls(values.NATSURLs),
 		Stores: func() (*nats.Conn, error) { return ConnectStores(values, logger) },
 		Hub:    HubServes,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +66,7 @@ func TestASendThatTheServiceServesIsCountedByItsOutcome(t *testing.T) {
 	engine.Refuse(t.Context(), holder, native.RoleRefuseRequest{
 		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq},
 		Reason:             native.DeadLetterReason{Kind: "unreadable"},
-	})
+	}, nil)
 	counts("publish.refused", seriesOf("session", "ended", "recipient_refused"))
 	engine = world.EngineOn(storetest.Around(world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 		if call.Name == "Outcomes.Write" {
@@ -87,6 +88,18 @@ func TestASendThatTheServiceServesIsCountedByItsOutcome(t *testing.T) {
 	}, answer)
 	engine = world.Engine()
 	counts("publish.no-outcome", seriesOf("session", "delivered", ""))
+	var ended atomic.Bool
+	stores := storetest.Around(world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Outcomes.Write" {
+			defer ended.Store(true)
+		}
+		return do()
+	})
+	stores.Stands = func() bool { return !ended.Load() }
+	engine = world.EngineOn(stores)
+	counts("publish.ended", seriesOf("session", "unavailable", "stores_maybe_stored"))
+	engine = world.Engine()
+	counts("publish.ended", seriesOf("session", "delivered", ""))
 	world.Serve(roleservice.Groups{StoreTime: world.Now()})
 	engine = world.Engine()
 	counts("publish.no-group", seriesOf("session", "unavailable", "stores_unavailable"))
