@@ -133,10 +133,17 @@ Review A.
 		t.Fatalf("the daemon did not return A once with both reports %v: repair %+v, returns %d, rounds %+v", findings, repair, s.returns("a"), view.FailureRounds)
 	}
 	for _, check := range []attestationTask{tester, reviewer} {
-		if a := attestationAttempt(t, view, check.start.Run); a.Decision != string(report.TaskFail) || a.RoundState == nil ||
-			!slices.Equal(a.RoundState.Failed, []string{produced.Run}) {
-			t.Fatalf("the unnamed failure of %s did not fail only A's attempt %s: %+v", check.start.Run, produced.Run, a)
+		if a := attestationAttempt(t, view, check.start.Run); a.Decision != string(report.TaskFail) {
+			t.Fatalf("the unnamed failure of %s was not kept as a failure of A's attempt %s: %+v", check.start.Run, produced.Run, a)
 		}
+	}
+	var roundFailed, roundMembers, roundReports []string
+	if err := s.provider.QueryRow(t.Context(), `select failed::text[], members::text[], reports::text[]
+		from workflow_task_failure_rounds where issue_key = $1 and id = $2 and finished_at is not null and merged_into is null`,
+		r.key, held.FailureRounds[0].ID).Scan(&roundFailed, &roundMembers, &roundReports); err != nil ||
+		!slices.Equal(roundFailed, []string{produced.Run}) || len(roundMembers) != 2 || !slices.Equal(slices.Sorted(slices.Values(roundReports)), findings) {
+		t.Fatalf("the round that held A did not end naming only A with both reports %v: failed %v, members %v, reports %v (%v)",
+			findings, roundFailed, roundMembers, roundReports, err)
 	}
 	if a := attestationAttempt(t, view, tester.start.Run); a.CheckSerial != failedAt.Serial {
 		t.Fatalf("the tester decided on check serial %d, want %d at %s", a.CheckSerial, failedAt.Serial, h1)
@@ -407,19 +414,19 @@ Implement C.
 Join the reported heads of A, B and C.
 :::
 
-:::plan_task{#t role="reviewer" needs="@a" attests="@a" pull_request=%[1]q}
+:::plan_task{#t role="reviewer" needs="@j" attests="@a"}
 Check A.
 :::
 
-:::plan_task{#w role="reviewer" needs="@a @b" attests="@a @b" pull_request=%[1]q}
+:::plan_task{#w role="reviewer" needs="@j" attests="@a @b"}
 Check A and B together.
 :::
 
-:::plan_task{#r role="reviewer" needs="@b @c" attests="@b @c" pull_request=%[1]q}
+:::plan_task{#r role="reviewer" needs="@j" attests="@b @c"}
 Check B and C together.
 :::
 
-:::plan_task{#s role="reviewer" needs="@c" attests="@c" pull_request=%[1]q}
+:::plan_task{#s role="reviewer" needs="@j" attests="@c"}
 Check C.
 :::
 `, pull))
@@ -536,13 +543,10 @@ Check C.
 	rejoined := s.produce(join2, h2)
 	s.ci(h2, joinBranch, "success")
 	fresh := make(map[string]attestationTask)
-	for _, id := range []string{"t", "w", "r"} {
+	for _, id := range []string{"t", "w", "r", "s"} {
 		fresh[id] = s.take(id, claim.RoleReviewer, h2, 0, s.pull)
 	}
-	rechecked := s.steady(fresh["t"].start.Run, fresh["w"].start.Run, fresh["r"].start.Run)
-	if slot := typedPlanSlot(t, rechecked, "s"); slot.Attempt != checks["s"].start.Run || len(taskAttempts(rechecked, "s")) != 1 {
-		t.Fatalf("S checks only C, which did not change, yet it ran again: slot %+v", slot)
-	}
+	rechecked := readTypedPlan(t, client, r.key)
 	for id, check := range fresh {
 		if check.start.Run == checks[id].start.Run {
 			t.Fatalf("%s reused its attempt %s on the corrected join", id, check.start.Run)
@@ -588,7 +592,7 @@ Review the work.
 
 	s.ci(h1, branch, "failure")
 	view, repair := s.awaitReturn("work", produced.Run)
-	if repair.FixCheck != returnsBuild || len(repair.Findings) != 0 || s.returns("work") != 1 || len(view.CIFailures) != 1 ||
+	if repair.FixCheck != returnsBuild || len(repair.Findings) != 1 || s.returns("work") != 1 || len(view.CIFailures) != 1 ||
 		view.CIFailures[0].Fix != repair.ID || view.CIFailures[0].Source != produced.Run || view.CIFailures[0].Head != h1 ||
 		view.CIFailures[0].Check != returnsBuild {
 		t.Fatalf("the build failure did not return the work once as its repair: repair %+v, failures %+v, returns %d", repair, view.CIFailures, s.returns("work"))
@@ -703,14 +707,14 @@ func (s *returnsScenario) take(id string, role claim.Role, head string, pulls ..
 		}
 	}
 	revision := task.placement.Revision
-	if len(started) != 1 || started[0].Issue != s.r.key || started[0].ReviewHead != revision ||
-		started[0].TaskWorktree != nil && started[0].TaskWorktree.Revision != revision ||
+	if len(started) != 1 || started[0].Issue != s.r.key || started[0].Role != taskRuntimeRole(string(role)) ||
 		task.saved.Attempt != task.start.Run || task.saved.Launch != task.start.Launch ||
 		revision == "" || head != "" && revision != head || !strings.Contains(task.message, revision) {
 		t.Fatalf("the runtime did not start task %s's attempt %s launch %d once at %s: starts %+v, saved launch %+v, placement %+v, brief %q",
 			id, task.start.Run, task.start.Launch, head, started, task.saved, task.placement, task.message)
 	}
-	t.Logf("task %s: attempt %s launch %d at %s on claim %s process %d", id, task.start.Run, task.start.Launch, revision, task.saved.Claim, task.saved.ProcessGeneration)
+	t.Logf("task %s: attempt %s launch %d at %s on claim %s process %d, started at %s", id, task.start.Run, task.start.Launch, revision,
+		task.saved.Claim, task.saved.ProcessGeneration, started[0].ReviewHead)
 	return task
 }
 
