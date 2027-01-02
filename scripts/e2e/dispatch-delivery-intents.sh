@@ -12,7 +12,8 @@
 #     bash scripts/e2e/dispatch-delivery-intents.sh [--timing [--build-from <commit>]]
 #   # → "dispatch delivery intents e2e: PASS in <n>s", exit 0
 #
-# No agent runs: internal/testnats/cmd/fixturesessions keeps the presence of two sessions, and the
+# No agent runs: internal/testnats/cmd/fixturesessions keeps the presence of two sessions, and in the
+# native cases that of one more, which the driver starts and stops, and the
 # driver beside this script (dispatch-delivery-intents.ts) counts the copies of each write that each
 # session can read, in the log and in the mailbox of the role that one of them claims at the role
 # service. Dispatch sends to a role through that service alone (DISPATCH_ROLE_DELIVERY=service). The
@@ -50,6 +51,15 @@
 #                              for the session that claims it, the events in their order
 #   controller-feed            an event of the controller feed while no controller runs: nothing is
 #                              stored until a session claims the role, then one copy
+#   native-running             a message, a mention and an event of an issue that the session
+#                              follows: one copy of each
+#   native-stopped             a message to a session that has stopped: it settles queued, and the
+#                              session has one copy once it runs again
+#   native-private             a comment on an issue of a private project that mentions two
+#                              sessions: one copy for the one whose rights name the project, none
+#                              for the other
+#   native-role                two messages to a role whose holder takes asides alone: one copy of
+#                              the aside, and the steer fails with the name of the holder
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
@@ -201,7 +211,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   if [ -n "$work" ]; then
-    for owned in dispatch role-service; do
+    for owned in dispatch role-service case-session; do
       ! record_pid_file "$work/$owned.pid" owned_pid || stop_pid "$owned_pid"
     done
   fi
@@ -481,6 +491,9 @@ status=0
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=$work/logs/role-service.log \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=$work/role-service.pid \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=$work/role-service-nats-token \
+    DELIVERY_INTENTS_E2E_SESSION_BIN=$work/bin/fixturesessions \
+    DELIVERY_INTENTS_E2E_SESSION_LOG=$work/logs/case-session.log \
+    DELIVERY_INTENTS_E2E_SESSION_PID_FILE=$work/case-session.pid \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
     bun --no-env-file "$driver" "$dispatch_url" "$nats_url"
 ) || status=$?

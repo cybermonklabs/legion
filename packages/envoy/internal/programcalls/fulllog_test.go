@@ -177,6 +177,7 @@ func TestATryThatGotNoAnswerMayHaveStoredTheMessage(t *testing.T) {
 	got := testwait.Receive(t, "the answer", answered)
 	require.Equal(t, listenerwire.CodeMaybeStored, got.says(t, http.StatusServiceUnavailable).Code, got.body)
 	require.True(t, strings.HasPrefix(got.says(t, http.StatusServiceUnavailable).Error, contracts.BusUnansweredPrefix+": "), got.body)
+	require.NotContains(t, got.body, bus.ErrStreamFull.Error(), "the last try found room, so the log was full no more")
 }
 
 func TestACallerThatGoesAwayEndsTheWaitForAFullLog(t *testing.T) {

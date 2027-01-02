@@ -117,7 +117,7 @@ func todayServices(t *testing.T, step string) []todayClient {
 
 func todayCaptures() map[string][]string {
 	return map[string][]string{
-		bus.Stream:                bus.StreamCapturableSubjects(),
+		bus.Stream:                append(bus.StreamCapturableSubjects(), native.SessionListPrefix+">"),
 		topology.CIEventsStream:   {topology.CIEventsSubjects},
 		topology.CICopiesStream:   {topology.CICopiesSubjects},
 		topology.CIReceiptsStream: {topology.CIReceiptsSubjects},

@@ -89,7 +89,7 @@ That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of t
 `internal/testnats/cmd/fixturesessions` keeps the presence of the two sessions, `dintents-a` and `dintents-b`, and the driver reads for both:
 it counts each stored message of Envoy's log on a subject that names the session, and each copy that the role service hands the session from the mailbox of a role that it holds.
 `dintents-a` claims the role `dintents-role` at the role service.
-Dispatch runs with `DISPATCH_ROLE_DELIVERY=service`, so it sends to a role through the role service alone; the timing run leaves that setting out.
+Dispatch runs with `DISPATCH_ROLE_DELIVERY=service`, so it sends to a role through the role service alone, and with `DISPATCH_PRIVATE_SWITCH=DPV`, so one case can make that project private; the timing run leaves both settings out.
 The person every write names is `delivery-intents`, through the trusted header (`DISPATCH_IDENTITY=header:X-Dispatch-User`), and the issue is `DIN-1`.
 
 Each item below names a case and how it is driven, then which copies each session must have for the case to pass.
@@ -175,6 +175,25 @@ So each of the five also reads the role service's own count, `envoy_role_service
 - `controller-feed` — the driver writes an event of the controller feed of the project into the database, since nothing writes one yet, while nobody holds `legion-din-controller`; then `dintents-a` claims the role
 
   nothing stored before the claim; after it, one copy for `dintents-a` from the outbox's ordinary tries: no claim wakes the event, and the first try to end after the claim can have asked for the holder before it, so the case waits for the second
+
+The four `native` cases are about a session that is not one of the two.
+The driver starts `fixturesessions` for it at the case's start and stops it at the end, with the topics, projects and delivery modes that the case needs.
+
+- `native-running` — `dintents-running` follows an issue; the person sends it a direct message, comments mentioning it, and comments on the issue that it follows
+
+  the message settles `sent`; one copy of each for `dintents-running`, the event's on the topic that it follows, and none for `dintents-b`
+
+- `native-stopped` — `dintents-stopped` has run and is gone; the person sends it a direct message, and then it runs again
+
+  the message settles `queued`; one copy for `dintents-stopped`, none for `dintents-b`
+
+- `native-private` — the person makes the project `DPV` private and comments on an issue of it, mentioning `dintents-member`, whose rights name `DPV`, and `dintents-b`, whose rights do not
+
+  one copy for `dintents-member`, none for `dintents-b`
+
+- `native-role` — `dintents-aside`, which takes asides alone, holds `dintents-aside-role`; the person sends the role an aside and then a steer
+
+  the aside settles `sent`, with one copy for `dintents-aside` and the role service's count as above; the steer settles `failed` with an error that names the holder and the mode, and nothing of it is stored
 
 A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.

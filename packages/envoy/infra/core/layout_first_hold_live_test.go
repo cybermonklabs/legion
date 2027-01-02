@@ -112,9 +112,9 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	require.Equal(t, bus.Stream, streamInfoName(t, info.Data), "the released operator's stream info")
 
 	lane := "notifications.role.p1.layout"
-	sub, err := clients[rigListenerHost].SubscribeSync(lane)
+	sub, err := clients[rigHost].SubscribeSync(lane)
 	require.NoError(t, err)
-	require.NoError(t, clients[rigListenerHost].Flush())
+	require.NoError(t, clients[rigHost].Flush())
 	require.NoError(t, clients[rigDispatch].Publish(lane, []byte("lane")))
 	_, err = sub.NextMsg(testwait.UntilGiveUp(t))
 	require.NoError(t, err, "the role-lane publish reached no CLIENTS subscriber")
@@ -207,10 +207,9 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 		})
 	}
 	t.Run("kept-lane", func(t *testing.T) {
-		listener := static(t, r.s.url, rigListener, r.hub.seeds[rigListener])
-		subject := bus.KeptExpiredSubjectPrefix + "p1.s1"
-		requireStored(t, listener.Conn, notifications, subject)
 		dispatch := static(t, r.s.url, rigDispatch, r.hub.seeds[rigDispatch])
+		subject := bus.KeptExpiredSubjectPrefix + "p1.s1"
+		requireStored(t, dispatch.Conn, notifications, subject)
 		msg := requireAPIAnswer(t, dispatch.Conn, "$JS.API.STREAM.MSG.GET."+bus.Stream, []byte(`{"last_by_subj":"`+subject+`"}`))
 		var answer struct {
 			Message struct {
@@ -232,7 +231,7 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 // holder, a client of CLIENTS allowed every subject publishes notifications.envoy.kept.zz.x, which
 // the stream's kept-lane capture takes and no family row covers, and it comes back as the server's
 // no-responders status while the stream's count stays; its twin, the same client's publish of a
-// kept expiry notice, which CLIENTS' listeners write, is stored.
+// kept expiry notice, which Dispatch in CLIENTS writes, is stored.
 func TestAResidualKeptPublishFromCLIENTSIsNotStored(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {

@@ -723,7 +723,6 @@ exports_files(
     [
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
-        "fixtures/envoy-session-no-interests.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
         "fixtures/takeover-host-frames.json",

@@ -1,8 +1,6 @@
 # nats-visible-login-needs-each-project: a login has to name each project of a login entry, and not one of them.
 # package: ./internal/visible/
 # must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/message/login-names-one-of-two-projects
-# package: ./cmd/listener/
-# must fail: TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord/the_login_names_one_of_two_projects
 # package: ./internal/roleservice/
 # must fail: TestEachHolderReadsACopyOnlyIfItsLoginNamesAProjectThatTheCopyAsksFor
 --- a/packages/envoy/listenerwire/native/protected_projects.go

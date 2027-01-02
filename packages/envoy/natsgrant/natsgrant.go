@@ -58,10 +58,10 @@ func listenerGrant(machineID string, storeWords []string) Permissions {
 		jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
 		jsAPI + "CONSUMER.CREATE." + bus.Stream + ".*." + native.SessionListPrefix + ">",
 		jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".*",
-	}, KVRead(native.PresenceBucket), []string{jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket})
+	}, KVRead(native.PresenceBucket), []string{jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket}, TransferReads())
 	return Permissions{
 		Publish:       publish,
-		Subscribe:     append([]string{inboxes}, accountReplies(machineID, storeWords)...),
+		Subscribe:     append([]string{inboxes, bus.TransferReplyPrefix + ">"}, accountReplies(machineID, storeWords)...),
 		PublishDeny:   laneDenies(),
 		SubscribeDeny: []string{ciLane},
 	}
@@ -102,15 +102,16 @@ func checkWaitCalls() []string {
 //
 // It then holds the calls of its own buckets (bus.ListenerBuckets), the merge-state bucket's purge,
 // which retires a record's earlier generations without leaving a tombstone in that unexpiring bucket
-// (internal/mergestate), the reads of the CI copies, and the reads of the sessions' presence, of which it
-// writes none.
+// (internal/mergestate), the reads of the CI copies, and the reads of the sessions' presence and of the
+// records of session moves (TransferReads), of which it writes none.
 //
 // It has a direct get of no store that it writes. The server answers a direct get with the stored message
 // itself, on whatever reply subject the asker names, so a login with both rights could put a message of its
 // own on a subject that it may not publish. The listener reads those stores from their leader
 // (bus.WithStreamMessageReads), whose answer is JSON.
 //
-// It subscribes every reply inbox, and the listener's own reply prefix of each store account
+// It subscribes every reply inbox, the addresses of the server's answers about the records of moves
+// (bus.TransferReplyPrefix), and the listener's own reply prefix of each store account
 // (ListenerAccountReplyPrefix), whose words are storeWords: natslayout.StoreAccountWords, which this package
 // cannot call, since natslayout imports it. It names each word and never the prefix above them, because the
 // role service's replies to a listener lie below that prefix too (native.RoleServiceReplyPrefix), and a
@@ -218,6 +219,13 @@ func PrivateProjectsWrite() []string {
 func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchPullRequestDurable}
 }
+
+// TransferReads are the two reads of the records of session moves (native.TransfersBucket), each
+// answered by the stream's leader: its info, whose subjects are the keys, and its stored-message get.
+// A direct get is no part of them: a replica answers one, and its answer to a missing key can be
+// older than a record that the leader holds. A listener asks on addresses under
+// bus.TransferReplyPrefix, since Host hears the ordinary inbox.
+func TransferReads() []string { return KVRead(native.TransfersBucket) }
 
 func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
@@ -380,6 +388,11 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // open one with as many, in a family that contracts.SubjectProjectFamilies does not name. The publish
 // route refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
 //
+// It holds the listener's side of the endpoints for the Dispatch of its machine id
+// (native.DispatchEndpoints): their requests in the endpoints' queue group alone
+// (bus.DispatchEndpointsQueue), since a plain subscription would take a second copy of each, and the
+// answers, but no request, which Dispatch alone makes.
+//
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
 // in Dispatch cannot speak to the role service as a listener.
 func DispatchListener(machineID string, storeWords []string) Permissions {
@@ -389,6 +402,9 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
 		grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
 	}
+	served := dispatchEndpointsServed(machineID)
+	grant.Publish = append(grant.Publish, served.Publish...)
+	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
 	grant.PublishDeny = append(grant.PublishDeny, dispatchLaneButSessionCopies()...)
 	return built(grant)
 }
@@ -399,6 +415,14 @@ func dispatchEndpointSubjects(machineID string) []string {
 		subjects = append(subjects, native.DispatchEndpointPrefix(endpoint)+bus.ListenerSpelling(machineID))
 	}
 	return subjects
+}
+
+func dispatchEndpointsServed(machineID string) Permissions {
+	served := Permissions{Publish: []string{DispatchEndpointsReplyPrefix(machineID) + ".>"}}
+	for _, subject := range dispatchEndpointSubjects(machineID) {
+		served.Subscribe = append(served.Subscribe, subject+" "+bus.DispatchEndpointsQueue)
+	}
+	return served
 }
 
 func liveView(sessionID, replies string) Permissions {

@@ -1,8 +1,6 @@
 # nats-visible-origin-of-an-event-dropped: a copy loses the one header that shows it to be an event of GitHub, Slack, a team or a meeting.
 # package: ./internal/bus/
 # must fail: TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge
-# package: ./cmd/listener/
-# must fail: TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor
 --- a/packages/envoy/internal/bus/origin_fit.go
 +++ b/packages/envoy/internal/bus/origin_fit.go
 @@ -73,9 +73,6 @@

@@ -109,7 +109,7 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 		"_INBOX_envoy" + anotherSession + ".catchup.>", "_INBOX_envoy" + anotherContext + ".catchup.>",
 		"_INBOX_envoy" + anotherSession + ".roles.>", "_INBOX_envoy" + anotherContext + ".roles.>",
 		"envoy.live" + anotherSession, "envoy.live" + anotherContext, "envoy.catchup.v1.heartbeat" + own,
-		"agentstream.ses_a.frames", "agentstream.ses_b.control",
+		"agentstream.ses_a.frames", "agentstream.ses_b.control", "agentstream.ses_b.frames",
 		"envoy.acp.ses_b.open", "envoy.acp.ses_b.down.*", "envoy.acp.ses_a.up.*",
 	}
 	for _, row := range []struct {

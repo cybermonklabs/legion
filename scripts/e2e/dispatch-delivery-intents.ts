@@ -11,14 +11,15 @@
 //     DELIVERY_INTENTS_E2E_PYTHON=<python3> DELIVERY_INTENTS_E2E_NATS_SEED_FILE=<nkey seed file> \
 //     DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> \
 //     DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> \
-//     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> \
+//     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> DELIVERY_INTENTS_E2E_SESSION_BIN=<fixturesessions> \
+//     DELIVERY_INTENTS_E2E_SESSION_LOG=<file> DELIVERY_INTENTS_E2E_SESSION_PID_FILE=<file> \
 //     [DELIVERY_INTENTS_E2E_MODE=cases|timing] [DELIVERY_INTENTS_E2E_TIMING_BOUNDS=1] \
 //     [DELIVERY_INTENTS_E2E_CASE=<case>] [DELIVERY_INTENTS_E2E_DECLARED_CASES=<cases>] \
 //     bun scripts/e2e/dispatch-delivery-intents.ts <dispatch-url> <nats-url>
 //
 // The script holds every other process - NATS, the broker that answers its auth callout, the
 // listener, the OIDC issuer, the two sessions' presence - except Envoy's role service, which the
-// cases about a role stop and start again here. It hands this driver the environment
+// cases about a role stop and start again here, and the third session of a native case. It hands this driver the environment
 // Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV, which is the whole of
 // that process's environment. Dispatch is the driver's because every case kills it at a moment
 // only the driver knows: right after a write's answer, or once the server has logged that it holds
@@ -78,6 +79,9 @@ const roleServiceBin = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN ?? "";
 const roleServiceLogFile = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG ?? "";
 const roleServicePidFile = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE ?? "";
 const roleServiceTokenFile = process.env.DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE ?? "";
+const sessionBin = process.env.DELIVERY_INTENTS_E2E_SESSION_BIN ?? "";
+const sessionLogFile = process.env.DELIVERY_INTENTS_E2E_SESSION_LOG ?? "";
+const sessionPidFile = process.env.DELIVERY_INTENTS_E2E_SESSION_PID_FILE ?? "";
 const mode = process.env.DELIVERY_INTENTS_E2E_MODE ?? "cases";
 const judgeTiming = process.env.DELIVERY_INTENTS_E2E_TIMING_BOUNDS === "1";
 const onlyCase = process.env.DELIVERY_INTENTS_E2E_CASE ?? "";
@@ -99,10 +103,13 @@ if (
   !roleServiceBin ||
   !roleServiceLogFile ||
   !roleServicePidFile ||
-  !roleServiceTokenFile
+  !roleServiceTokenFile ||
+  !sessionBin ||
+  !sessionLogFile ||
+  !sessionPidFile
 ) {
   process.stderr.write(
-    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> DELIVERY_INTENTS_E2E_PYTHON=<python3> DELIVERY_INTENTS_E2E_NATS_SEED_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url>\n"
+    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_HELPER=<delivery-intents-db.py> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> DELIVERY_INTENTS_E2E_PYTHON=<python3> DELIVERY_INTENTS_E2E_NATS_SEED_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=<host:port> DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=<binary> DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=<file> DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=<file> DELIVERY_INTENTS_E2E_SESSION_BIN=<fixturesessions> DELIVERY_INTENTS_E2E_SESSION_LOG=<file> DELIVERY_INTENTS_E2E_SESSION_PID_FILE=<file> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url>\n"
   );
   process.exit(2);
 }
@@ -134,6 +141,7 @@ const stopWaitMs = 60_000;
  *  is that and the margin a loaded machine needs. */
 const requestTimeoutMs = 30_000;
 const roleServiceWaitMs = 30_000;
+const sessionWaitMs = 30_000;
 const silenceMs = 10_000;
 const mailboxReadMs = 200;
 
@@ -169,6 +177,12 @@ const sessionB = "dintents-b";
 const role = "dintents-role";
 const unheldRole = "dintents-unheld";
 const controllerRole = "legion-din-controller";
+const runningSession = "dintents-running";
+const stoppedSession = "dintents-stopped";
+const memberSession = "dintents-member";
+const asideSession = "dintents-aside";
+const asideRole = "dintents-aside-role";
+const privateProject = "DPV";
 /** What tells this run's writes from any other's in a stored message. */
 const run = Math.random().toString(36).slice(2, 8);
 
@@ -189,10 +203,7 @@ function setupFailed(step: string, error: unknown): never {
 // a copy in the mailbox of a role that it holds. `message` is the message's own name there, so one
 // stored message that is read twice counts once, and two stored copies of one write count twice.
 type Mail = { message: string; seq: number; text: string };
-const copies = new Map<string, Mail[]>([
-  [sessionA, []],
-  [sessionB, []],
-]);
+const copies = new Map<string, Mail[]>();
 const nats = await connect({
   authenticator: nkeyAuthenticator(readFileSync(natsSeedFile)),
   name: "dispatch-delivery-intents",
@@ -201,20 +212,23 @@ const nats = await connect({
 
 const logStream = "ENVOY_NOTIFICATIONS";
 
-async function readLog(session: string): Promise<void> {
+async function readLog(session: string, topics: string[] = []): Promise<void> {
+  const received: Mail[] = [];
+  copies.set(session, received);
   const reader = await jetstream(nats).consumers.get(logStream, {
     deliver_policy: DeliverPolicy.New,
     filter_subjects: [
       `notifications.agent.${session}`,
       `notifications.agent.*.${session}`,
       `${DISPATCH_AGENT_PREFIX}*.${session}`,
+      ...topics,
     ],
   });
   const mail = await reader.consume();
   void (async () => {
     for await (const message of mail) {
       const { seq } = message;
-      copies.get(session)?.push({ message: `log/${seq}`, seq, text: message.string() });
+      received.push({ message: `log/${seq}`, seq, text: message.string() });
     }
   })();
 }
@@ -238,9 +252,8 @@ function countOf(session: string, marker: string): number {
   return messagesOf(session, marker).length;
 }
 
-function countsLine(marker: string): string {
-  const of = (session: string) => `${session} received ${countOf(session, marker)}`;
-  return `stored copies: ${of(sessionA)}, ${of(sessionB)}`;
+function countsLine(marker: string, sessions = [sessionA, sessionB]): string {
+  return `stored copies: ${sessions.map((session) => `${session} received ${countOf(session, marker)}`).join(", ")}`;
 }
 
 /** Why `session` does not have the writes marked `markers` once each and stored in that order, or
@@ -288,10 +301,9 @@ async function settledCopies(
 
 /** Why the copies of `marker` are not the ones `want` names, or undefined when they are. */
 function copiesDiffer(marker: string, want: Record<string, number>): string | undefined {
-  const read: Record<string, number> = {
-    [sessionA]: countOf(sessionA, marker),
-    [sessionB]: countOf(sessionB, marker),
-  };
+  const read = Object.fromEntries(
+    Object.keys(want).map((session) => [session, countOf(session, marker)])
+  );
   const same = Object.entries(want).every(([session, count]) => read[session] === count);
   const shown = (counts: Record<string, number>) =>
     Object.entries(counts)
@@ -355,6 +367,27 @@ async function copiesStoredSince(from: Mark): Promise<Stored[]> {
     }
   }
   return stored;
+}
+
+async function storedNative(
+  from: Mark,
+  markers: string[],
+  want: Record<string, number>
+): Promise<string | undefined> {
+  for (const marker of markers) await settledCopies(marker, want, 0);
+  await Bun.sleep(repeatWaitMs);
+  const stored = await copiesStoredSince(from);
+  const faults = markers.flatMap((marker) => {
+    const subjects = stored
+      .filter(({ text }) => text.includes(marker))
+      .map(({ subject }) => subject);
+    note(
+      `${marker}: on ${subjects.join(", ") || "no subject of a session"}; ${countsLine(marker, Object.keys(want))}`
+    );
+    const fault = copiesDiffer(marker, want);
+    return fault === undefined ? [] : [`${marker}: ${fault}`];
+  });
+  return faults.length === 0 ? undefined : faults.join("; ");
 }
 
 async function onceEachFault(
@@ -556,6 +589,65 @@ void (async () => {
   }
 })();
 
+// --- the third session of a case ----------------------------------------------------------------
+
+type Standing = { topics?: string[]; projects?: string[]; capabilities?: string[] };
+let caseSession: Bun.Subprocess | undefined;
+
+async function startSession(session: string, standing: Standing = {}): Promise<void> {
+  const { capabilities = [], projects = [], topics = [] } = standing;
+  const started = Bun.spawn(
+    [
+      sessionBin,
+      "-url",
+      natsUrl,
+      ...(projects.length > 0 ? ["-projects", projects.join(",")] : []),
+      ...(capabilities.length > 0 ? ["-capabilities", capabilities.join(",")] : []),
+      "-session",
+      topics.length > 0 ? `${session}=${topics.join(",")}` : session,
+    ],
+    {
+      env: { FIXTURESESSIONS_NKEY_SEED_FILE: natsSeedFile },
+      stderr: openSync(sessionLogFile, "a"),
+      stdin: "ignore",
+      stdout: "pipe",
+    }
+  );
+  caseSession = started;
+  recordPid(sessionPidFile, started);
+  const stands = await Promise.race([
+    started.stdout
+      .getReader()
+      .read()
+      .then(({ done }) => !done),
+    Bun.sleep(sessionWaitMs).then(() => false),
+  ]);
+  if (!stands) throw new Error(`${session} does not stand; see ${sessionLogFile}`);
+}
+
+async function stopSession(): Promise<void> {
+  if (caseSession === undefined) return;
+  const stopping = caseSession;
+  caseSession = undefined;
+  stopping.kill("SIGTERM");
+  await stopping.exited;
+  rmSync(sessionPidFile, { force: true });
+}
+
+async function beside(
+  session: string,
+  standing: Standing,
+  body: () => Promise<string | undefined>
+): Promise<string | undefined> {
+  await readLog(session, standing.topics);
+  await startSession(session, standing);
+  try {
+    return await body();
+  } finally {
+    await stopSession();
+  }
+}
+
 // --- the Dispatch process -----------------------------------------------------------------------
 
 const dispatchEnv = JSON.parse(readFileSync(dispatchEnvFile, "utf8")) as Record<string, string>;
@@ -592,7 +684,9 @@ function spawnDispatch(extra: Record<string, string>): Bun.Subprocess {
   const log = openSync(dispatchLogFile, "a");
   const env = {
     ...dispatchEnv,
-    ...(mode === "timing" ? {} : { DISPATCH_ROLE_DELIVERY: "service" }),
+    ...(mode === "timing"
+      ? {}
+      : { DISPATCH_PRIVATE_SWITCH: privateProject, DISPATCH_ROLE_DELIVERY: "service" }),
     ...extra,
   };
   const started = Bun.spawn(
@@ -907,10 +1001,10 @@ function markerFor(name: string): string {
 
 /** The person's comment on the run's issue mentioning `target` (`session:<id>` or `role:<name>`),
  *  marked `marker`. */
-function comment(key: string, target: string, marker: string): Promise<unknown> {
+function comment(key: string, target: string, marker: string, ...more: string[]): Promise<unknown> {
   return asPerson("POST", `/api/v1/issues/${encodeURIComponent(key)}/comments`, {
-    body: `${marker} - the delivery intents proof mentions ${target}.`,
-    mentions: [{ target }],
+    body: `${marker} - the delivery intents proof mentions ${[target, ...more].join(" and ")}.`,
+    mentions: [target, ...more].map((named) => ({ target: named })),
   });
 }
 
@@ -923,20 +1017,20 @@ function agentMessage(session: string, marker: string): Promise<unknown> {
   });
 }
 
-function roleMessage(marker: string): Promise<unknown> {
+function roleMessage(marker: string, to = role, delivery = "aside"): Promise<unknown> {
   return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`, {
-    body: `${marker} - a direct message to role:${role}.`,
-    delivery: "aside",
-    target: `role:${role}`,
+    body: `${marker} - a direct message to role:${to}.`,
+    delivery,
+    target: `role:${to}`,
   });
 }
 
+async function newIssue(title: string, project = "DIN"): Promise<string> {
+  return String(((await asPerson("POST", "/api/v2/issues", { project, title })) as Json).key);
+}
+
 async function issueRoutedTo(routed: string): Promise<string> {
-  const created = (await asPerson("POST", "/api/v2/issues", {
-    project: "DIN",
-    title: `An issue routed to ${routed}`,
-  })) as Json;
-  const key = String(created.key);
+  const key = await newIssue(`An issue routed to ${routed}`);
   await asPerson("PATCH", `/api/v2/issues/${encodeURIComponent(key)}`, { route: `role:${routed}` });
   await awaitSql(
     `select not exists (select 1 from event_delivery where issue_key = '${key}' and published_at is null)`,
@@ -960,23 +1054,30 @@ function broadcast(marker: string): Promise<unknown> {
   });
 }
 
-/** The state the first delivery attempt of a message's answer carries. */
-function deliveryState(answer: unknown): string {
+function firstAttempt(answer: unknown): Json {
   const deliveries = ((answer as Json | undefined)?.deliveries ?? []) as Json[];
-  return String(deliveries[0]?.state ?? "(no attempt)");
+  return deliveries[0] ?? { state: "(no attempt)" };
 }
 
-/** The state of the message's first attempt once the relay has settled it: the one its create
- *  answered, or, after an answer of pending, the one the message reads. */
-async function settledState(created: unknown): Promise<string> {
-  let state = deliveryState(created);
+function deliveryState(answer: unknown): string {
+  return String(firstAttempt(answer).state);
+}
+
+/** The message's first attempt once the relay has settled it: the one its create answered, or,
+ *  after an answer of pending, the one the message reads. */
+async function settledAttempt(created: unknown): Promise<Json> {
+  let attempt = firstAttempt(created);
   const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;
   const deadline = Date.now() + copyWaitMs;
-  while (state === "pending" && Date.now() < deadline) {
+  while (attempt.state === "pending" && Date.now() < deadline) {
     await Bun.sleep(200);
-    state = deliveryState(((await asPerson("GET", path)) as Json).message);
+    attempt = firstAttempt(((await asPerson("GET", path)) as Json).message);
   }
-  return state;
+  return attempt;
+}
+
+async function settledState(created: unknown): Promise<string> {
+  return String((await settledAttempt(created)).state);
 }
 
 // --- the cases -----------------------------------------------------------------------------------
@@ -1705,6 +1806,74 @@ await runCase("controller-feed", async () => {
   return (await onceEachFault([marker], 1, from)) ?? (await roleServiceFault(from));
 });
 
+await runCase("native-running", async () => {
+  await awaitPublisher(true);
+  const followed = await newIssue("An issue that a session follows");
+  const topics = [`notifications.dispatch.issue.DIN.${followed}.>`];
+  return beside(runningSession, { topics }, async () => {
+    const from = await lastStored();
+    const message = markerFor("native-running-message");
+    const mention = markerFor("native-running-mention");
+    const event = markerFor("native-running-event");
+    const state = await settledState(await agentMessage(runningSession, message));
+    if (state !== "sent") return `expected the message to settle sent, read ${state}`;
+    await comment(issueKey, `session:${runningSession}`, mention);
+    await issueEvent(followed, event);
+    return storedNative(from, [message, mention, event], { [runningSession]: 1, [sessionB]: 0 });
+  });
+});
+
+await runCase("native-stopped", async () => {
+  await awaitPublisher(true);
+  return beside(stoppedSession, {}, async () => {
+    await stopSession();
+    const from = await lastStored();
+    const marker = markerFor("native-stopped");
+    const state = await settledState(await agentMessage(stoppedSession, marker));
+    note(`the message to the stopped session settled ${state}`);
+    if (state !== "queued") return `expected the message to settle queued, read ${state}`;
+    await startSession(stoppedSession);
+    return storedNative(from, [marker], { [stoppedSession]: 1, [sessionB]: 0 });
+  });
+});
+
+await runCase("native-private", async () => {
+  await awaitPublisher(true);
+  await asPerson("POST", "/api/v2/projects", { key: privateProject, name: "Private intents" });
+  const key = await newIssue("An issue of a private project", privateProject);
+  await asPerson("PUT", `/api/v2/projects/${privateProject}/access`, { visibility: "private" });
+  return beside(memberSession, { projects: ["DIN", privateProject] }, async () => {
+    const from = await lastStored();
+    const marker = markerFor("native-private");
+    await comment(key, `session:${memberSession}`, marker, `session:${sessionB}`);
+    return storedNative(from, [marker], { [memberSession]: 1, [sessionB]: 0 });
+  });
+});
+
+await runCase("native-role", async () => {
+  await awaitPublisher(true);
+  return beside(asideSession, { capabilities: ["aside"] }, async () => {
+    await startRoleService();
+    await claimRole(asideSession, asideRole);
+    const from = await lastStored();
+    const taken = markerFor("native-role-taken");
+    const refused = markerFor("native-role-refused");
+    const sent = await settledState(await roleMessage(taken, asideRole));
+    if (sent !== "sent") return `expected the aside to settle sent, read ${sent}`;
+    const { error, state } = await settledAttempt(await roleMessage(refused, asideRole, "steer"));
+    note(`the steer, which the holder does not take, settled ${state}: ${error}`);
+    const names = [asideSession, "does not advertise steer"];
+    if (state !== "failed" || !names.every((name) => String(error).includes(name))) {
+      return `expected the steer to fail with ${names.join(" and ")}`;
+    }
+    return (
+      (await storedNative(from, [taken], { [asideSession]: 1, [sessionB]: 0 })) ??
+      (await onceEachFault([refused], 0, from)) ??
+      (await roleServiceFault(from))
+    );
+  });
+});
+
 const failed = results.filter((result) => !result.ok).map((result) => result.name);
 if (onlyCase !== "" && results.length === 0) {
   failed.push(onlyCase);
@@ -1721,5 +1890,6 @@ console.log(
 );
 await killDispatch();
 await stopRoleService();
+await stopSession();
 await nats.close();
 process.exit(failed.length === 0 ? 0 : 1);

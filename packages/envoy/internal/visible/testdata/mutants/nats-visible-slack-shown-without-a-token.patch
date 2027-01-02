@@ -2,8 +2,6 @@
 # package: ./internal/visible/
 # must fail: TestJudge/channel-list-unread-no-token
 # must fail: TestJudge/channel-list-absent-no-token
-# package: ./cmd/listener/
-# must fail: TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes/unread_list
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -220,6 +220,9 @@

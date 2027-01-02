@@ -36,7 +36,8 @@ rows=(
   authorization-login-level-6-judge.golden
   authorization-login-level-7.golden
   authorization-login-level-8.golden
-  authorization-login-level-8-judge.golden
+  authorization-login-level-9.golden
+  authorization-login-level-9-judge.golden
   authorization-login-level-none.golden
   authorization-login-level-none-judge.golden
   authorization-login-level-none-queued.golden

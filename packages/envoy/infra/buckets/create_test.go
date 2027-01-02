@@ -530,7 +530,7 @@ func runCreateWithRefusedInbox(t *testing.T, env func(string) (string, bool), ar
 
 func gkeUsers(t *testing.T, public, watcher string, without ...string) string {
 	t.Helper()
-	grant := core.ListenerHostPermissions("gke")
+	grant := core.WebhookListenerPermissions("gke")
 	for _, text := range without {
 		before := len(grant.Publish.Allow)
 		grant.Publish.Allow = slices.DeleteFunc(slices.Clone(grant.Publish.Allow), func(subject string) bool { return strings.Contains(subject, text) })
@@ -708,7 +708,7 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	_, watcher := testnats.User(t)
-	grant := core.ListenerHostPermissions("gke")
+	grant := core.WebhookListenerPermissions("gke")
 	inboxes := core.Rules{Allow: []string{natsgo.InboxPrefix + ">"}}
 	everything := core.Rules{Allow: []string{">"}}
 	config, err := core.Authorization{Users: []core.User{

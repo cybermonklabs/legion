@@ -10,7 +10,8 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: OMP_BIN=/path/to/omp DISPATCH_URL=http://127.0.0.1:8773 \
   DISPATCH_TOKEN=token ISSUE_KEY=CORE-1 \
-  ENVOY_URL=http://127.0.0.1:9020 ENVOY_NATS_URL=nats://envoy-nats:4222 \
+  ENVOY_URL=http://127.0.0.1:9020 ENVOY_NATIVE_NATS_URL=nats://127.0.0.1:4222 \
+  AGENT_SECRETS_URL=http://127.0.0.1:9050 \
   omp-roundtrip.sh E4|E5
 
 E4 asks "Ship it?", answers it as X-Dispatch-User: sjawhar, and requires the
@@ -18,6 +19,9 @@ answer steer in the OMP transcript within five seconds.
 E5 sets ISSUE_KEY's route to role:acceptance-r, claims that role from OMP,
 posts a human message, and requires that delivery in the transcript within
 five seconds.
+
+The OMP session receives through NATS with its own token of the broker at
+AGENT_SECRETS_URL, so this machine must be signed in there.
 
 This is a real-stack acceptance check, not the fake-Envoy browser harness:
 every service it can write to is explicit for the invocation.
@@ -33,7 +37,7 @@ require() {
   fi
 }
 
-for variable in OMP_BIN DISPATCH_URL DISPATCH_TOKEN ISSUE_KEY ENVOY_URL ENVOY_NATS_URL; do
+for variable in OMP_BIN DISPATCH_URL DISPATCH_TOKEN ISSUE_KEY ENVOY_URL ENVOY_NATIVE_NATS_URL AGENT_SECRETS_URL; do
   require "$variable"
 done
 
@@ -67,7 +71,7 @@ readonly tmux_session="dispatch-i1-${mode,,}-$$"
 readonly tmux_socket="$work_dir/tmux.sock"
 tmux() { command tmux -S "$tmux_socket" "$@"; }
 
-export DISPATCH_URL DISPATCH_TOKEN ENVOY_URL ENVOY_NATS_URL
+export DISPATCH_URL DISPATCH_TOKEN ENVOY_URL ENVOY_NATIVE_NATS_URL AGENT_SECRETS_URL NATS_AUTH=broker
 
 cleanup() {
   if tmux has-session -t "$tmux_session" 2>/dev/null; then

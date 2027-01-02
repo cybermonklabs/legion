@@ -83,11 +83,11 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			grant           natsgrant.Permissions
 			deny, subscribe []string
 		}{
-			"Listener":            {natsgrant.Listener(id, storeWords), listenerDeny, ci},
-			"Host":                {natsgrant.Host(id), append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake", "private.*.notifications.legion.wake"), ci},
-			"WebhookListener":     {natsgrant.WebhookListener(id, storeWords), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
-			"Dispatch":            {natsgrant.Dispatch(id, storeWords), []string{"notifications.envoy.resume.>"}, nil},
-			"DispatchListener":    {natsgrant.DispatchListener(id, storeWords), dispatchListenerDeny, ci},
+			"Listener":         {natsgrant.Listener(id, storeWords), listenerDeny, ci},
+			"Host":             {natsgrant.Host(id), append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake", "private.*.notifications.legion.wake"), ci},
+			"WebhookListener":  {natsgrant.WebhookListener(id, storeWords), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
+			"Dispatch":         {natsgrant.Dispatch(id, storeWords), []string{"notifications.envoy.resume.>"}, nil},
+			"DispatchListener": {natsgrant.DispatchListener(id, storeWords), dispatchListenerDeny, ci},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
 			require.Equal(t, row.subscribe, row.grant.SubscribeDeny, "%s(%q) subscribe deny", name, id)

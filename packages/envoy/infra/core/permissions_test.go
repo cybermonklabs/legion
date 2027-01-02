@@ -173,7 +173,6 @@ func TestTheListenersSetsReadTheSessionsListsAndNoSessionsMail(t *testing.T) {
 		for _, call := range []string{
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a",
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a.notifications.agent.ses_a",
-			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.s-ses_a",
 			"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.s-ses_a",
 			"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.s-ses_a",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.s-ses_a.1.2.3.4.5",

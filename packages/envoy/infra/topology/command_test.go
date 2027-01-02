@@ -965,11 +965,11 @@ func (f requestFunc) RequestWithContext(ctx context.Context, subject string, dat
 func TestTopologyApplyListsAStreamWhoseCreateWasAnsweredPeerOffline(t *testing.T) {
 	var listener topology.Store
 	for _, store := range topology.Declared() {
-		if store.Name() == "KV_"+topology.ListenerStateBucket {
+		if store.Name() == "KV_"+topology.PrivateProjectsBucket {
 			listener = store
 		}
 	}
-	require.NotNil(t, listener.Bucket, "the table declares the listener's bucket")
+	require.NotNil(t, listener.Bucket, "the table declares the bucket of private projects")
 	create := "$JS.API.STREAM.CREATE." + listener.Name()
 	const peerOffline = `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, peer offline"}}`
 	start := time.Date(2026, time.December, 27, 5, 0, 0, 0, time.UTC)

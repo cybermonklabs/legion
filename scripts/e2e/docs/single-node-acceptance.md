@@ -2,6 +2,7 @@
 
 One Legion deployment on this box, of its own for each run, drives one real issue end to end:
 a real daemon on the tmux runtime, a scratch Dispatch, the Envoy listener and NATS of [`packages/envoy/deploy/compose/single-node.compose.yml`](../../../packages/envoy/deploy/compose/single-node.compose.yml), real Oh My Pi agents, and the real GitHub test repository.
+That compose file gives an agent no sign-in to NATS, so on this tree's listener the agents get no Envoy mail.
 The same driver gives a slice's acceptance check both halves:
 a run on a build of `main` shows the failure the slice fixes, and a run on the slice's heads shows it gone.
 

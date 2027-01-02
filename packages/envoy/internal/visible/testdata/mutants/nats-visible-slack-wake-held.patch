@@ -3,8 +3,6 @@
 # must fail: TestAWakeForSlackWaitsForNoList/list-unread
 # must fail: TestAWakeForSlackWaitsForNoList/list-partial
 # must fail: TestAWakeForSlackWaitsForNoList/list-absent
-# package: ./cmd/listener/
-# must fail: TestAFollowedWakeForSlackNeedsNoPrivateList/absent_bucket
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -229,7 +229,7 @@

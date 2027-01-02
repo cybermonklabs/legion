@@ -21,7 +21,7 @@ body: |-
   1. Move the delivery probe and its alert rule, and then the listener, to this release. The listener refuses the registrations of an earlier probe.
   2. Take the `session-move` and `edge-listener` entries out of `BROKER_NATS_SERVICES`, and `BROKER_ENVOY_URL`, `BROKER_ENVOY_ACCOUNT_TOKEN_FILE`, `BROKER_PROJECT_REPOSITORIES_URL` and `BROKER_PROJECT_REPOSITORIES_TOKEN_FILE` out of the broker's settings.
   3. Move the auth service and the broker. An older listener cannot run beside them.
-  4. When the new listener is healthy, run `envoy-infra buckets retire`, which deletes the stores and the consumers that only the old way used.
+  4. When the new listener is healthy, take the alarms on the missing old stores away, and then run `envoy-infra buckets retire --apply`. It deletes the stores and the consumers that only the old way used. Without `--apply` it only says what it would delete.
 
   After step 3, an older listener cannot come back. After step 4, neither can an older Dispatch that reads those stores.
 time: 2027-01-02T07:00:00Z
