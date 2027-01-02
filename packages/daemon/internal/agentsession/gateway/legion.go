@@ -110,6 +110,12 @@ func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params 
 			return nil, err
 		}
 		return c.setWorkspace(ctx, actor, p)
+	case legionacp.MethodProvenance:
+		var p legionacp.ProvenanceParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return c.provenance(ctx, actor, p)
 	}
 	return nil, methodNotFound(method)
 }

@@ -162,6 +162,11 @@ func (l *outsideBubbleLog) InputAgent(_ context.Context, sid uuid.UUID) (spec se
 	return
 }
 
+func (l *outsideBubbleLog) ToolCallStart(_ context.Context, sid uuid.UUID, callID string) (start sessionlog.ToolCallStart, err error) {
+	l.call(func() { start, err = l.inner.ToolCallStart(l.ctx, sid, callID) })
+	return
+}
+
 func errorData(t *testing.T, err error) (int, legionacp.ErrorData) {
 	t.Helper()
 	var re *acp.RequestError

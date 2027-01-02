@@ -7,6 +7,7 @@ go_library(
         "append.go",
         "log.go",
         "pg.go",
+        "provenance.go",
         "quarantine.go",
         "read.go",
         "registry.go",

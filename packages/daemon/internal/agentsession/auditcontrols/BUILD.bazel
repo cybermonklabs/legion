@@ -452,4 +452,64 @@ audit_control(
     test = "e2e_turns",
 )
 
+[
+    audit_control(
+        "control_audit_" + patch.replace("-", "_"),
+        library,
+        "gateway",
+        case,
+        message,
+    )
+    for patch, library, case, message in [
+        (
+            "provenance-root-is-session",
+            _HARNESS + "gateway",
+            "TestProvenanceOfACommittedCall",
+            "provenance of a committed call named {",
+        ),
+        (
+            "provenance-tool-from-start",
+            _HARNESS + "sessionlog",
+            "TestProvenanceOfACommittedCall",
+            "provenance of a committed call named tool",
+        ),
+        (
+            "provenance-ignores-epoch",
+            _HARNESS + "sessionlog",
+            "TestProvenanceStaleEpoch",
+            "a call started under an earlier lease answered",
+        ),
+        (
+            "provenance-ignores-session-state",
+            _HARNESS + "sessionlog",
+            "TestProvenanceEndedSession",
+            "a call of a session that ended under its live lease answered",
+        ),
+        (
+            "provenance-any-call-kind",
+            _HARNESS + "sessionlog",
+            "TestProvenanceUnknownCall",
+            "a call with no committed tool_started in the session answered",
+        ),
+        (
+            "provenance-open-without-start",
+            _HARNESS + "sessionlog",
+            "TestProvenanceUnknownCall",
+            "a call with no committed tool_started in the session answered",
+        ),
+        (
+            "provenance-ignores-result",
+            _HARNESS + "sessionlog",
+            "TestProvenanceFinishedCall",
+            "a call whose tool_result committed answered",
+        ),
+        (
+            "provenance-needs-message",
+            _HARNESS + "gateway",
+            "TestProvenanceNeedsRead",
+            "a caller without Read got provenance",
+        ),
+    ]
+]
+
 audit_inventory()

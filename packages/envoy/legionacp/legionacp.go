@@ -128,7 +128,7 @@ func Extensions() ExtensionSet {
 		NewSession:    []string{KeyAgent, KeyAgentDefinition, KeyWorkspace, KeyTools, KeyDeliveryID},
 		LoadSession:   []string{KeyAfterSeq},
 		Update:        []string{KeySeq, KeyDelta, KeyTurn, KeyStep, KeyDeliveryID, KeySource, KeyCheckpoint},
-		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodClose, MethodWorkspace, MethodSteering},
+		Methods:       []string{MethodSubmit, MethodState, MethodCompact, MethodHistory, MethodClose, MethodWorkspace, MethodSteering, MethodProvenance},
 		Notifications: []string{MethodTurnEnded},
 	}
 }
