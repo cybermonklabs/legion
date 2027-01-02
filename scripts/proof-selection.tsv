@@ -21,6 +21,8 @@ TestComposedHandoverKeepsTheOriginalWorkAndFencesTheFormerHolderLive	bazel	//pac
 TestComposedOutsideGrantDeliversVerifiedClose	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedOutsideScopedWakeReachesWorkerReceipt	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedOutsideTaskClaimLive	bazel	//packages/daemon/internal/daemon:composed_outside_claim_test
+TestComposedReviewReadinessMergeLive	bazel	//packages/daemon/internal/daemon:composed_review_readiness_merge_test
+TestComposedReviewReadinessWaitLive	bazel	//packages/daemon/internal/daemon:composed_review_readiness_wait_test
 TestComposedUnplannedTakeoverLive	bazel	//packages/daemon/internal/daemon:composed_takeover_live_holder_test
 TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestComposedWorkflowReturnLifecycleLive/acceptance-returns-tester	bazel	//packages/daemon/internal/daemon:composed_return_acceptance_returns_tester_test
