@@ -1,8 +1,10 @@
 import type { MarkdownNode, NodeSchema } from "@milkdown/transformer";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import type { defaultHandlers } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
+import { strictHtmlFlowSyntax } from "./html-blocks.js";
 
 type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
 type ListHandler = typeof defaultHandlers.list;
@@ -26,51 +28,84 @@ function openOnMarkerLine(item: MarkdownNode | undefined): void {
   if (opening?.type === "list") openOnMarkerLine(opening.children?.at(0));
 }
 
-function interruptsParagraph(block: MarkdownNode | undefined, onceOpened = false): boolean {
+function interruptsParagraph(block: MarkdownNode | undefined): boolean {
   const first = block?.children?.at(0);
   if (block?.type === "blockquote" || block?.type === "footnoteDefinition") {
-    return interruptsParagraph(first, onceOpened);
+    return interruptsParagraph(first);
   }
   if (block?.type !== "list") return true;
   if (block.ordered && (block.start ?? 1) !== 1) return false;
-  const opens = onceOpened && hidesBlockBelowMarker(first);
-  const [opening, next] = first?.children?.slice(opens ? 1 : 0) ?? [];
+  const [opening, next] = first?.children ?? [];
   if (opening === undefined) return false;
-  if (!isEmptyParagraph(opening)) return interruptsParagraph(opening, onceOpened);
+  if (!isEmptyParagraph(opening)) return interruptsParagraph(opening);
   return next !== undefined && (isTask(first) || next.type === "paragraph");
 }
 
-function openBelowWords(block: MarkdownNode | undefined): void {
-  const first = block?.children?.at(0);
-  if (block?.type === "blockquote" || block?.type === "footnoteDefinition") openBelowWords(first);
-  if (block?.type !== "list") return;
-  if (hidesBlockBelowMarker(first)) first.children?.shift();
-  openBelowWords(first?.children?.at(0));
+function withFirstLineOpened(block: MarkdownNode): MarkdownNode {
+  if (!["blockquote", "footnoteDefinition", "list", "listItem"].includes(block.type)) return block;
+  const hides = block.type === "listItem" && hidesBlockBelowMarker(block);
+  const [first, ...rest] = block.children?.slice(hides ? 1 : 0) ?? [];
+  return first === undefined ? block : { ...block, children: [withFirstLineOpened(first), ...rest] };
 }
 
-function isComment(block: MarkdownNode, container: MarkdownNode | undefined): boolean {
-  if (isTask(container) && container?.children?.at(0) === block) return false;
-  const [only, ...rest] = block.type === "paragraph" ? (block.children ?? []) : [];
-  if (only?.type !== "html" || rest.length > 0) return false;
-  return /^<!--.*-->[^\n]*$/s.test(String(only.value));
+function isTypedBlockOrFootnote(block: MarkdownNode | undefined): block is MarkdownNode {
+  return block?.type === "containerDirective" || block?.type === "footnoteDefinition";
 }
 
-function isWords(block: MarkdownNode | undefined, container: MarkdownNode | undefined): boolean {
-  return block?.type === "paragraph" && !isEmptyParagraph(block) && !isComment(block, container);
+function htmlIn(block: MarkdownNode): string | undefined {
+  const inlines = block.type === "paragraph" ? (block.children ?? []) : [];
+  if (inlines.at(0)?.type !== "html") return undefined;
+  return inlines
+    .map(({ type, value }) => (type === "break" ? "\\\n" : String(value ?? "w")))
+    .join("");
+}
+
+function kindsRead(markdown: string): string[] {
+  const { children } = fromMarkdown(markdown, { extensions: [strictHtmlFlowSyntax] });
+  return children.map(({ type }) => type);
+}
+
+function leftOpen(
+  block: MarkdownNode | undefined,
+  container: MarkdownNode | undefined
+): "words" | "table" | "html" | "nothing" {
+  if (block?.type === "table") return "table";
+  if (block?.type !== "paragraph" || isEmptyParagraph(block)) return "nothing";
+  const html = htmlIn(block);
+  const opensTask = isTask(container) && container?.children?.at(0) === block;
+  if (html === undefined || opensTask) return "words";
+  const read = kindsRead(`${html}\n***`);
+  if (read.at(-1) === "html") return "html";
+  return read.at(-2) === "html" ? "nothing" : "words";
+}
+
+function holdsLineBreak({ type, value, children }: MarkdownNode): boolean {
+  if (type === "break" || String(value ?? "").includes("\n")) return true;
+  return children?.some(holdsLineBreak) === true;
+}
+
+function opensWithWords(block: MarkdownNode): boolean {
+  if (block.type === "table") return true;
+  if (block.type === "heading") return Number(block.depth) < 3 && holdsLineBreak(block);
+  const html = htmlIn(block);
+  return block.type === "paragraph" && !(html && kindsRead(`w\n${html}`).length > 1);
 }
 
 function writeWithoutBlankLines(container: MarkdownNode): void {
-  let above: MarkdownNode | undefined;
-  for (const block of container.children ?? []) {
+  const blocks = container.children ?? [];
+  for (const [index, block] of blocks.entries()) {
     if (block.type === "containerDirective" && isEmptyParagraph(block.children?.at(0))) {
       block.children?.shift();
     }
-    if (block.type === "containerDirective" || block.type === "footnoteDefinition") {
+    if (isTypedBlockOrFootnote(block)) {
       block.spread = false;
       writeWithoutBlankLines(block);
     }
-    if (isWords(above, container) && interruptsParagraph(block, true)) openBelowWords(block);
-    above = block;
+    const opened = withFirstLineOpened(block);
+    const above = index > 0 ? blocks[index - 1] : undefined;
+    if (leftOpen(above, container) === "words" && interruptsParagraph(opened)) {
+      blocks[index] = opened;
+    }
   }
 }
 
@@ -78,10 +113,7 @@ function writesBlankLine(container: MarkdownNode): boolean {
   const [only, ...rest] = container.children ?? [];
   if (rest.length > 0) return true;
   if (isEmptyParagraph(only)) return container.type === "containerDirective";
-  return (
-    (only?.type === "containerDirective" || only?.type === "footnoteDefinition") &&
-    writesBlankLine(only)
-  );
+  return isTypedBlockOrFootnote(only) && writesBlankLine(only);
 }
 
 function writeBlankLineInTypedBlock(item: MarkdownNode): void {
@@ -157,21 +189,25 @@ const writeList: ListHandler = (list, parent, state, info) => {
 export const listHandlers = { list: writeList };
 
 const nonInterruptingBlockJoin: Join = (left, right, parent) => {
-  if (!("spread" in parent) || !isWords(left as MarkdownNode, parent as MarkdownNode)) return;
+  if (!("spread" in parent)) return;
+  if (leftOpen(left as MarkdownNode, parent as MarkdownNode) !== "words") return;
   if (!interruptsParagraph(right as MarkdownNode)) return 1;
 };
 
-function endsInWords(block: MarkdownNode | undefined, container?: MarkdownNode): boolean {
-  const holds = ["blockquote", "list", "listItem", "footnoteDefinition"];
-  if (!holds.includes(block?.type ?? "")) return isWords(block, container);
-  return endsInWords(block?.children?.at(-1), block);
-}
-
-function runsOnFrom(left: MarkdownNode, right: MarkdownNode): boolean {
-  if (left.type === "blockquote" && right.type === "blockquote") return true;
-  if (right.type === "paragraph") return left.type === "table" || endsInWords(left);
-  if (right.type !== "table" || left.type === "paragraph") return false;
-  return left.type === "table" || endsInWords(left);
+function runsOnFrom(above: MarkdownNode, below: MarkdownNode, container: MarkdownNode): boolean {
+  if (above.type === "blockquote" && below.type === "blockquote") return true;
+  const open = leftOpen(above, container);
+  if (open === "html") return true;
+  if (open === "table") return opensWithWords(below);
+  if (open === "words") return false;
+  let last: MarkdownNode | undefined = above;
+  let around = container;
+  while (last && ["blockquote", "list", "listItem", "footnoteDefinition"].includes(last.type)) {
+    around = last;
+    last = last.children?.at(-1);
+  }
+  const inside = leftOpen(last, around);
+  return inside === "table" ? below.type === "table" : inside === "words" && opensWithWords(below);
 }
 
 function keepsBlankLineBelow(
@@ -197,12 +233,13 @@ const tightBlocksJoin: Join = (left, right, parent, state) => {
   const above = left as MarkdownNode;
   const below = right as MarkdownNode;
   const container = parent as MarkdownNode;
-  const inItem = container.type === "listItem" || container.type === "list";
-  if (!inItem && above.type === "list") {
+  if (isTypedBlockOrFootnote(container) && above.type === "list") {
     if (keepsBlankLineBelow(above, below, container, state.stack)) return 1;
   }
-  if (isComment(above, container) || isComment(below, container)) return 0;
-  if (!inItem && runsOnFrom(above, below)) return 1;
+  if (runsOnFrom(above, below, container)) return 1;
+  const ended = above.type === "paragraph" && leftOpen(above, container) === "nothing";
+  if (ended && !isEmptyParagraph(above)) return 0;
+  if (below.type === "paragraph" && !opensWithWords(below)) return 0;
 };
 
 const blankBeforeClosingFenceJoin: Join = (_left, right, parent) =>

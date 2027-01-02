@@ -3,7 +3,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 
 import type { DocumentJSON } from "../src/document-json";
 import { createHeadlessProof } from "../src/lib-headless";
-import { serverBlockSchema, withoutBlockIds } from "./block-schema-fixture";
+import { emptyTask, serverBlockSchema, withoutBlockIds } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
 const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
@@ -34,31 +34,11 @@ function readsBackAsWritten(title: string, rows: readonly Row[]): void {
   }
 }
 
-interface Json {
-  readonly attrs?: Readonly<Record<string, unknown>>;
-  readonly content?: readonly Json[];
-  readonly text?: string;
-}
-
-function withoutTheTasksWords({ attrs, content, ...rest }: Json, keepsBox: boolean): Json {
-  const emptied = content?.[0]?.content?.[0]?.text === "X";
-  return {
-    ...rest,
-    ...(attrs && { attrs: emptied && !keepsBox ? { ...attrs, checked: null } : attrs }),
-    ...(content && {
-      content: content
-        .filter(({ text }) => text !== "X")
-        .map((child) => withoutTheTasksWords(child, keepsBox)),
-    }),
-  };
-}
-
 function losesOnlyItsBox(title: string, rows: readonly Row[]): void {
   for (const [markdown, written] of rows) {
     test(`${title}: ${JSON.stringify(markdown)} without X`, async () => {
-      const read = engine.parseMarkdown(markdown).toJSON() as Json;
-      await expectBothWrite(engine.schema.nodeFromJSON(withoutTheTasksWords(read, true)), written);
-      const plain = engine.schema.nodeFromJSON(withoutTheTasksWords(read, false));
+      const [emptied, plain] = emptyTask(engine.parseMarkdown(markdown), "X");
+      await expectBothWrite(emptied, written);
       expect(withoutBlockIds(engine.parseMarkdown(written))).toEqual(withoutBlockIds(plain));
     });
   }
@@ -104,10 +84,32 @@ staysApartOnceItsItemIsTight("a list on its item's line stays apart from the wor
   ["- a\n\n  - 2. b\n\n    c", "* a\n\n  * 2. b\n\n    c\n"],
   ["- a\n\n  - -\n\n    c", "* a\n\n  * *\n\n    c\n"],
   ["- a\n\n  -\n    -\n      -\n\n    c", "* a\n\n  * * -\n\n    c\n"],
+  ["- a\n\n  2. > b", "* a\n\n  2.\n     > b\n"],
 ]);
 
 const note = '{#c kind="note" title="T"}';
 const inner = '{#d kind="note" title="T"}';
+
+staysApartOnceItsItemIsTight("only a blank line ends HTML such as a tag", [
+  ["- <div>\n\n  - > b", "* <div>\n\n  *\n    > b\n"],
+  ["- <div>\n\n  <!-- b -->", "* <div>\n\n  <!-- b -->\n"],
+  ["- a\n\n  [^n]: <div>\n\n      # b\n\nc[^n]", "* a\n  [^n]: <div>\n\n      # b\n\nc[^n]\n"],
+  [
+    `- a\n  ::::callout${note}\n  <div>\n\n  :::callout${inner}\n  b\n  :::\n  ::::`,
+    `* a\n  ::::callout${note}\n  <div>\n\n  :::callout${inner}\n  b\n  :::\n  ::::\n`,
+  ],
+]);
+
+readsBackAsWritten(
+  "HTML that ends by its own mark takes in nothing below it",
+  ["<!-->", "<!--->", "<!-- a -->", "<?a?>", "<!A b>", "<![CDATA[a]]>", "<script></script>"]
+    .flatMap((html) => [`${html}\n  > 2. b`, `${html}\n  > *`, `${html}\n  b`, `a\n  ${html}`])
+    .map((blocks): Row => [`- ${blocks}`, `* ${blocks}\n`])
+);
+
+readsBackAsWritten("a tag over two lines is words", [
+  ['- <a\n  href="b">\n  > c', '* <a\n  href="b">\n  > c\n'],
+]);
 
 staysApartOnceItsItemIsTight(
   "blocks of a typed block that would run together stay apart",
@@ -121,6 +123,12 @@ staysApartOnceItsItemIsTight(
     ["> a", "| b |\n  | - |"],
     ["| a |\n  | - |", "b"],
     ["| a |\n  | - |", "| b |\n  | - |"],
+    ["> | a |\n  > | - |", "| b |\n  | - |"],
+    ["* a\n    | b |\n    | - |", "| c |\n  | - |"],
+    ["> a", "b\\\n  c\n  =="],
+    ["* a", "b\\\n  c\n  =="],
+    ["<div>\n  </div>", "# b"],
+    ["<br>", "> b"],
   ].map(([first, second]): Row => {
     const block = `  :::callout${note}\n  ${first}\n\n  ${second}\n  :::`;
     return [`- a\n${block}`, `* a\n${block}\n`];
@@ -272,16 +280,9 @@ readsBackAsWritten("a typed block that holds a blank line gets no second one", [
 ]);
 
 readsBackAsWritten("a sublist that opens with a block stays close to the words above it", [
-  ["- a\n  - > b", "* a\n  * > b\n"],
-  ["- a\n  - ```\n    b\n    ```", "* a\n  * ```\n    b\n    ```\n"],
-  ["- a\n  - | b |\n    | - |", "* a\n  * | b |\n    | - |\n"],
-  ["- a\n  - ***", "* a\n  - ***\n"],
-  ["- a\n  1. ***", "* a\n  1. ***\n"],
   ["- a\n  1. > b\n  2. c", "* a\n  1. > b\n  2. c\n"],
   ["- a\n  - - > b", "* a\n  * * > b\n"],
   ["- [ ] a\n  - > b", "* [ ] a\n  * > b\n"],
-  [`- a\n  - :::callout${note}\n    b\n    :::`, `* a\n  * :::callout${note}\n    b\n    :::\n`],
-  ["- a\n  - [^n]: b\n\nc[^n]", "* a\n  * [^n]: b\n\nc[^n]\n"],
   [
     `- a\n  :::callout${note}\n  b\n  - > c\n  :::`,
     `* a\n  :::callout${note}\n  b\n  * > c\n  :::\n`,

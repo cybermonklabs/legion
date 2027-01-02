@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
-import { Transform } from "@milkdown/kit/prose/transform";
 
 import type { DocumentJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
-import { serverBlockSchema, withoutBlockIds } from "./block-schema-fixture";
+import { emptyTask, serverBlockSchema, withoutBlockIds } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
 type Json = { readonly attrs?: Readonly<Record<string, unknown>>; readonly content?: Json[] };
@@ -44,16 +43,6 @@ function itemTree(node: ProseMirrorNode): Item[] {
     });
   });
   return items;
-}
-
-function emptyTask(doc: ProseMirrorNode, words: string): readonly [ProseMirrorNode, Item[]] {
-  let at = -1;
-  doc.descendants((node, pos) => {
-    if (node.isText && node.text === words) at = pos;
-  });
-  const item = doc.resolve(at).before(-1);
-  const emptied = new Transform(doc).delete(at, at + words.length).doc;
-  return [emptied, itemTree(new Transform(emptied).setNodeAttribute(item, "checked", null).doc)];
 }
 
 interface Shape {
@@ -218,8 +207,8 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   test(`what an empty sub-item holds reopens under it: ${JSON.stringify(markdown)}${deleted}`, async () => {
     const engine = await createHeadlessProof();
     const read = tightRead(engine, markdown);
-    const [doc, items] =
-      emptied === undefined ? ([read, itemTree(read)] as const) : emptyTask(read, emptied);
+    const [doc, plain] = emptied === undefined ? [read, read] : emptyTask(read, emptied);
+    const items = itemTree(plain);
     const saved = engine.serializeMarkdown(doc);
     if (written !== undefined) expect(saved).toBe(written);
     expect(itemTree(engine.parseMarkdown(saved))).toEqual(items);
@@ -431,8 +420,8 @@ for (const [description, markdown, emptied] of emptyFirstParagraphRows) {
   test(`a heading after an empty first paragraph stays in its item: ${description}`, async () => {
     const engine = await createHeadlessProof();
     const read = tightRead(engine, markdown);
-    const [doc, items] =
-      emptied === undefined ? ([read, undefined] as const) : emptyTask(read, emptied);
+    const [doc, plain] = emptied === undefined ? [read, read] : emptyTask(read, emptied);
+    const items = emptied === undefined ? undefined : itemTree(plain);
     await expectWritersKeep(engine, doc, items);
   });
 }
