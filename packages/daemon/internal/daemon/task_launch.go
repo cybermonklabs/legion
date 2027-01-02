@@ -1279,12 +1279,8 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 		}
 	}
 	recordedTypes, requiredType := []string{worker.SessionRun.RoleType}, roleType
-	switch {
-	case !ok || claim.IsBuiltin(role):
-	case worker.SessionRun.RoleType == "" && len(retained) != 0:
+	if ok && worker.SessionRun.RoleType == "" && len(retained) != 0 && !claim.IsBuiltin(role) {
 		recordedTypes, requiredType = retained, string(resolved.def.Type)
-	case worker.SessionRun.RoleType != "" && requiredType == "":
-		requiredType = string(resolved.def.Type)
 	}
 	for _, recordedType := range recordedTypes {
 		if requiredType != "" && recordedType != requiredType && !(claim.IsBuiltin(role) && recordedType == "") {

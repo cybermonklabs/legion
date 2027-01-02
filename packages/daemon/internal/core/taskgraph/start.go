@@ -510,7 +510,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 		}
 		replace = f.Fit.Mismatch
 	}
-	restart := free && !f.Outside && replace == "" && unbound && (f.NeedsNewProcess || w.StalePlugin && !f.RunsByCommand)
+	restart := free && !f.Outside && replace == "" && unbound && (f.NeedsNewProcess || w.StalePlugin)
 	attach := free && replace == "" && !restart && w.Session != ""
 	if f.Outside && !attach && (l.Generation != 0 || runs) {
 		return waits
