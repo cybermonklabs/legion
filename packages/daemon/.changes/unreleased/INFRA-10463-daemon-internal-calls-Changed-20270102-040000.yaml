@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon and the worker's launcher make nine of their calls to Dispatch under `/api/internal`: the workflow of an issue, the take of a task, the confirmation of a launch, the send and the read of a run's report, the declaration of a wait, the role holders, a role's failure, and the description of these calls.
+  They need a Dispatch that has #21097.
+  At a Dispatch that has #19994 and not #21097, the daemon keeps each of its own writes and sends it again until Dispatch serves it, and an agent that declares a wait gets an error.
+  At a Dispatch from before #19994 it can drop a write, so update Dispatch first.
+  The daemon starts no new work at a Dispatch that does not serve an issue's workflow, where it decided from its own copy of the issues before.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10463

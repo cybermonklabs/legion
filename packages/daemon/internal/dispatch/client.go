@@ -377,7 +377,7 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 	if gates == nil {
 		gates = []DesignGateDocument{}
 	}
-	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/design-gates", designGatesWrite{
+	return c.request(ctx, http.MethodPatch, "/api/v2/issues/"+url.PathEscape(key), designGatesWrite{
 		Gates: gates,
 		Open:  open,
 		Actor: c.actor(key),
@@ -388,42 +388,33 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 	if holders == nil {
 		holders = []RoleHolder{}
 	}
-	return c.request(ctx, http.MethodPut, "/api/v2/issues/"+url.PathEscape(key)+"/role-holder-session-set", roleHoldersWrite{
+	return c.request(ctx, http.MethodPut, internalIssuePath(key)+"/role-holders", roleHoldersWrite{
 		Holders: holders,
 		Actor:   c.actor(key),
 	}, nil)
 }
 
 // IssueStepEnds reads the workflow records that can prove an already delivered step end.
-func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]StepEnd, error) {
+func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]report.StepRecord, error) {
 	var response struct {
-		Issue string `json:"issue"`
-		Tasks []struct {
-			Steps []StepEnd `json:"steps"`
-		} `json:"tasks"`
+		Issue string              `json:"issue"`
+		Runs  []report.StepRecord `json:"runs"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/steps", nil, &response); err != nil {
+	if err := c.request(ctx, http.MethodGet, workflowIssuePath(key)+"/runs", nil, &response); err != nil {
 		return nil, err
 	}
 	if response.Issue != key {
 		return nil, fmt.Errorf("read step ends of %s: Dispatch answered for %q", key, response.Issue)
 	}
-	if response.Tasks == nil {
-		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no task list", key)
+	if response.Runs == nil {
+		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no list of runs", key)
 	}
-	var ends []StepEnd
-	for i, task := range response.Tasks {
-		if task.Steps == nil {
-			return nil, fmt.Errorf("read step ends of %s: Dispatch returned no step list for task %d", key, i+1)
-		}
-		for j, step := range task.Steps {
-			if step.ID == "" {
-				return nil, fmt.Errorf("read step ends of %s: Dispatch returned step %d of task %d without an ID", key, j+1, i+1)
-			}
-			ends = append(ends, step)
+	for i, run := range response.Runs {
+		if run.ID == "" {
+			return nil, fmt.Errorf("read step ends of %s: Dispatch returned run %d without an ID", key, i+1)
 		}
 	}
-	return ends, nil
+	return response.Runs, nil
 }
 
 func stepPath(issue, id string) string {
@@ -466,7 +457,7 @@ func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan report.Pl
 }
 
 func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write report.AttestationWrite) error {
-	path := fmt.Sprintf("%s/attestations/%d/%s/%s/%d", workflowIssuePath(issue), key.Generation,
+	path := fmt.Sprintf("%s/attestations/%d/%s/%s/%d", internalIssuePath(issue), key.Generation,
 		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
 	return c.request(ctx, http.MethodPut, path, struct {
 		report.AttestationWrite

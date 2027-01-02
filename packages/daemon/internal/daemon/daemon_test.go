@@ -2187,7 +2187,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				}
 				return
 			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/internal/issues/"+key+"/workflow" {
 				w.Header().Set("Content-Type", "application/json")
 				board.answerWorkflow(key, r, w)
 				return
@@ -2198,7 +2198,8 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				return
 			}
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
-				if !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
+				if !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") &&
+					!strings.HasPrefix(r.URL.Path, "/api/internal/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -2420,6 +2421,7 @@ func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		work, ofWork := strings.CutPrefix(r.URL.Path, "/api/internal/issues/")
 		issue, id, step := strings.Cut(key, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
@@ -2433,9 +2435,9 @@ func workflowDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(map[string]any{"grants": []any{}}); err != nil {
 				t.Errorf("write the empty outside-task roster: %v", err)
 			}
-		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/workflow"):
+		case r.Method == http.MethodGet && ofWork && strings.HasSuffix(work, "/workflow"):
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{"issue": strings.TrimSuffix(key, "/workflow"), "open": false}); err != nil {
+			if err := json.NewEncoder(w).Encode(map[string]any{"issue": strings.TrimSuffix(work, "/workflow"), "open": false}); err != nil {
 				t.Errorf("write the inactive workflow snapshot: %v", err)
 			}
 		case r.Method == http.MethodGet && ofIssue && key != "" && !strings.Contains(key, "/"):
@@ -2503,6 +2505,19 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 	return []string{"acme"}, nil
 }
 
+func publishesDesignGates(t *testing.T, r *http.Request) bool {
+	t.Helper()
+	if r.Method != http.MethodPatch || !strings.HasPrefix(r.URL.Path, "/api/v2/issues/") {
+		return false
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read the body of %s %s: %v", r.Method, r.URL.Path, err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return bytes.Contains(body, []byte(`"design_gates"`))
+}
+
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
 	if sharedScratchBroker().servesBrokerDaemon(w, r) {
@@ -2515,17 +2530,16 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/design-gates") {
+	if publishesDesignGates(t, r) {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/role-holder-session-set") {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/internal/issues/") &&
+		strings.HasSuffix(r.URL.Path, "/role-holders") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/internal/issues/") &&
 		strings.HasSuffix(r.URL.Path, "/role-failures") {
 		w.WriteHeader(http.StatusCreated)
 		return true

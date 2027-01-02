@@ -11,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -183,43 +181,6 @@ func (b *liveDispatch) showCloseState(key string, req *http.Request, w http.Resp
 	b.mu.Unlock()
 	if err := json.NewEncoder(w).Encode(state); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the close state of %s: %v", key, err)
-	}
-}
-
-// takeRunReport answers PUT /api/v2/issues/{key}/runs/{run}/report, the submit of a worker's
-// handoff report, with an accepted receipt, and keeps it for the read of the same run.
-func (b *liveDispatch) takeRunReport(key, run string, req *http.Request, w http.ResponseWriter) {
-	var submitted report.Submission
-	if err := json.NewDecoder(req.Body).Decode(&submitted); err != nil {
-		b.t.Errorf("decode the run report of %s: %v", key, err)
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	receipt := report.Receipt{ID: uuid.NewString(), Issue: key, Run: run, Launch: submitted.Launch,
-		Session: submitted.Session, Status: report.Accepted, Facts: submitted.Facts}
-	b.mu.Lock()
-	if b.runReports == nil {
-		b.runReports = map[string]report.Receipt{}
-	}
-	b.runReports[key+"/"+run] = receipt
-	b.mu.Unlock()
-	if err := json.NewEncoder(w).Encode(receipt); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the run report receipt of %s: %v", key, err)
-	}
-}
-
-// showRunReport answers GET /api/v2/issues/{key}/runs/{run}/report with the receipt the run's
-// submit left, or Dispatch's refusal when no report was submitted for it.
-func (b *liveDispatch) showRunReport(key, run string, req *http.Request, w http.ResponseWriter) {
-	b.mu.Lock()
-	receipt, submitted := b.runReports[key+"/"+run]
-	b.mu.Unlock()
-	if !submitted {
-		answerRefusal(w, http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no report was submitted for this run")
-		return
-	}
-	if err := json.NewEncoder(w).Encode(receipt); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the run report of %s: %v", key, err)
 	}
 }
 

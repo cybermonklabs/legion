@@ -3056,7 +3056,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		publish, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
 		if err != nil {
 			var response *dispatch.Error
-			if !errors.As(err, &response) || (response.Status != http.StatusNotFound && response.Status != http.StatusGone) {
+			if !dispatch.Missing(err) && (!errors.As(err, &response) || response.Status != http.StatusGone) {
 				return err
 			}
 		}
@@ -4837,8 +4837,6 @@ func firstArchitectAdmissionStopped(ctx context.Context, client any, issue recor
 	}
 	current, err := reader.WorkflowSnapshot(ctx, issue.Key)
 	switch {
-	case dispatch.NoRouteAtV2(err):
-		return false, false, nil
 	case dispatch.Missing(err):
 		return true, true, nil
 	case err != nil:

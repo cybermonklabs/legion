@@ -393,7 +393,7 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 			defer d.mu.Unlock()
 			d.asked[repo]++
 			if !d.route {
-				http.NotFound(w, r)
+				answerNoRoute(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")

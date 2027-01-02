@@ -3240,12 +3240,14 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		status       int
+		code         string
 		retry        bool
 		queueAnother bool
 		want         []string
 	}{
 		{name: "timeout retries", retry: true},
 		{name: "404 retires", status: http.StatusNotFound},
+		{name: "404 without the route retries", status: http.StatusNotFound, code: "NO_ROUTE", retry: true},
 		{name: "410 retires", status: http.StatusGone},
 		{name: "500 retries", status: http.StatusInternalServerError, retry: true},
 		{name: "persistent 500 allows the later notice through", status: http.StatusInternalServerError, retry: true, queueAnother: true, want: []string{following}},
@@ -3264,7 +3266,8 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 				if tc.status == 0 {
 					return nil, context.DeadlineExceeded
 				}
-				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: http.NoBody}, nil
+				body := io.NopCloser(strings.NewReader(fmt.Sprintf(`{"code":%q,"error":"the read of the close"}`, tc.code)))
+				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: body}, nil
 			}))
 
 			now := runner.now()

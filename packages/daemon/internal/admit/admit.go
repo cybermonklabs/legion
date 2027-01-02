@@ -159,7 +159,7 @@ type taskAdmissionRead struct {
 }
 
 func (r taskAdmissionRead) fromOlderWire() bool {
-	return dispatch.NoRouteAtV2(r.err) || r.err == nil && r.positionalPlan
+	return r.err == nil && r.positionalPlan
 }
 
 // ReadTaskAdmission gets Dispatch's answers before the admission transaction takes its lock.
@@ -2781,9 +2781,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					a.answeredReadServed(issue.Key)
 				}
 				switch {
-				case dispatch.NoRouteAtV2(read.err):
-					current.BlockedBy = blockers.LineWaitsOn(rows, candidate)
-					current.Eligible = len(current.BlockedBy) == 0
 				case read.err != nil:
 					current = dispatch.WorkflowAdmission{}
 					if !dispatch.Missing(read.err) {
@@ -3201,9 +3198,8 @@ func (a *Admission) carriedTaskReads(readings map[string]taskAdmissionRead, issu
 // SuppressImplicitChildWaits removes from facts the waits on open children that admission does not judge
 // (record.LineFacts.SuppressImplicitChildWaits), by the last Dispatch read of each live issue that live
 // admission judged with, which a pass that reads no Dispatch carries on: those of every issue it reads through
-// the task workflow, unless that read found Dispatch without the workflow route or a plan whose tasks name no
-// role (taskAdmissionRead.fromOlderWire). The state's projection applies it to the facts it shows
-// (projection.Inputs), whose request holds no read of Dispatch.
+// the task workflow, unless that read found a plan whose tasks name no role (taskAdmissionRead.fromOlderWire). The
+// state's projection applies it to the facts it shows (projection.Inputs), whose request holds no read of Dispatch.
 func (a *Admission) SuppressImplicitChildWaits(ctx context.Context, facts *record.LineFacts, issues []record.Issue) {
 	if judged := a.judgedTaskReads.Load(); judged != nil {
 		ctx = context.WithValue(ctx, taskAdmissionReadKey{}, *judged)
