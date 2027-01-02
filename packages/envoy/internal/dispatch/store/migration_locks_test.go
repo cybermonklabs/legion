@@ -22,32 +22,16 @@ import (
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each migration after the baseline and reads the locks that it
 // holds: at the end of its transaction, or while it waits for a holder where it builds or drops an index concurrently,
 // which no transaction may. None takes ACCESS EXCLUSIVE on a relation of the held list, the tables that long reads hold,
-// but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a holder of each relation whose
+// but those that readLockFormMigrations names. Each of these also runs behind a holder of each relation whose
 // saves or reads it holds up, and has to show one of the lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	formList, err := os.ReadFile("testdata/lock_form_migrations.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lockForms := readBusyTables(string(formList))
-	var refusedAtOnce []string
-	for line := range strings.Lines(string(formList)) {
-		if fields := strings.Fields(line); len(fields) == 2 && fields[1] == "nowait" {
-			refusedAtOnce = append(refusedAtOnce, fields[0])
-		}
-	}
-
+	lockForms, asksAtOnce := readLockFormMigrations(t)
 	allMigrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
-	}
-	for _, name := range lockForms {
-		if !slices.ContainsFunc(allMigrations, func(m pgmigrate.Migration) bool { return m.Name == name }) {
-			t.Errorf("testdata/lock_form_migrations.txt names %s, which is no migration", name)
-		}
 	}
 
 	var pending []pgmigrate.Migration
@@ -326,8 +310,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		dropped := droppedRelations(t, ctx, runnerConn, standing)
-		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
+		_, gone := droppedRelations(t, ctx, runnerConn, standing)
+		for _, relation := range heldRelationLockErrors(locks, existing, gone, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}
@@ -382,7 +366,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 		if !m.NonTransactional {
 			if slices.Contains(lockForms, m.Name) {
-				probe.atOnce = slices.Contains(refusedAtOnce, m.Name)
+				probe.atOnce = slices.Contains(asksAtOnce, m.Name)
 				failures := probe.failures(t, m.SQL, standing)
 				for _, failure := range failures[:min(len(failures), 3)] {
 					t.Errorf("%s %s", m.Name, failure)
@@ -506,3 +490,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 // droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
 var droppedConcurrentIndex = regexp.MustCompile(`(?is)\bdrop\s+index\s+concurrently\s+if\s+exists\s+([\w."]+)`)
+
+func readLockFormMigrations(t *testing.T) (names, atOnce []string) {
+	t.Helper()
+	names, atOnce, faults, err := lockFormMigrations(os.DirFS("testdata"), shippedMigrations(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fault := range faults {
+		t.Error(fault)
+	}
+	return names, atOnce
+}

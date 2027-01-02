@@ -128,7 +128,7 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		brokerURL, accountToken = rig.stub.Server.URL, edgeAccountToken
 	} else {
 		rig.access = projectaccesstest.NewServer(t,
-			map[string]projectaccesstest.Row{relayLiveProject: {Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLivePerson, relayLiveOtherPerson}}},
+			map[string]projectaccesstest.Row{relayLiveProject: {Visibility: "public", Owner: "owner@example.com", Listed: []string{relayLivePerson, relayLiveOtherPerson}}},
 			map[string]string{relayLivePerson: "restricted", relayLiveOtherPerson: "restricted"})
 		rig.projects = projectaccess.New(rig.access.URL, rig.access.Account, nil)
 		if options.accessClock != nil {
@@ -921,7 +921,7 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	rig.register(t, removed, removedToken.token, "epoch-1")
 	rig.register(t, kept, keptToken.token, "epoch-1")
 
-	rig.access.SetRow(relayLiveProject, projectaccesstest.Row{Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLiveOtherPerson}})
+	rig.access.SetRow(relayLiveProject, projectaccesstest.Row{Visibility: "public", Owner: "owner@example.com", Listed: []string{relayLiveOtherPerson}})
 	removedAt := answers.Now()
 	closed := rig.requireClosed(t, removedClient, removedToken.expires.Sub(rig.lifecycle.Now()), relaySocketCloseExpired, relaySocketReasonExpired,
 		relayLivePerson+"'s token, after the person left "+relayLiveProject)
