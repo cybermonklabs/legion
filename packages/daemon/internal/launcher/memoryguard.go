@@ -117,6 +117,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 
 const (
 	shimArgument          = "worker-shim"
+	paneHostArgument      = "pane-host"
 	ompHelperPrefix       = "__omp_worker_"
 	ompEvalKernel         = "__omp_worker_js_eval_process"
 	claudeBridgeArgument  = "claude-bridge"
@@ -455,7 +456,7 @@ func codegraphWarmUp(p *memoryguard.Process) bool {
 }
 
 func codegraphBuild(p *memoryguard.Process) bool {
-	return argument(p, 1) == shimArgument && argument(p, 2) == "host" && argument(p, 3) == shimwire.OpWarmCodegraphPodRun
+	return argument(p, 1) == paneHostArgument && argument(p, 2) == shimwire.OpWarmCodegraphPodRun
 }
 
 func (c *podClassifier) isTestPG(t *memoryguard.Table, pid int) bool {

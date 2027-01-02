@@ -44,7 +44,7 @@ const groupMainFailureFrom = `from merge_bot_build_journal j
 	join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
 	join lateral (
 		select id,payload from merge_bot_build_journal r
-		where (r.repo,r.staging,r.push)=(j.repo,j.staging,j.push) and r.kind='result' and ` + replayableBuildResultSQL + `
+		where (r.repo,r.staging,r.push)=(j.repo,j.staging,j.push) and r.kind='result'
 		order by r.id limit 1
 	) accepted on accepted.id<j.id and accepted.payload->>'Result'='failed'
 	cross join lateral (

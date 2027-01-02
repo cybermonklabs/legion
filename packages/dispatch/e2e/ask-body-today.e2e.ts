@@ -30,6 +30,7 @@ import {
 } from "./dashboard-seed";
 import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
 import { documentEditor, setSheet } from "./editor";
+import { versionPath } from "./file-kinds";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { nextFrames } from "./frames";
@@ -412,7 +413,7 @@ async function expectCardRow(
   for (const part of [head, kind, byline, asker, time, words, column]) {
     await expect(part).toBeVisible();
   }
-  await expect(head.locator("[data-ask-more-menu] [data-copy-ref]")).toHaveCount(1);
+  await expect(head.locator("[data-copy-ref]")).toHaveCount(1);
   await expect(body.locator("[data-ask-card-row], [data-ask-card-asked]")).toHaveCount(0);
   const {
     first,
@@ -1409,7 +1410,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const referenceReads = `${api}/reference-reads`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
-  const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
+  const picture = versionPath({ id: data.pictureId });
+  const pictureRecord = `${issue}/summary`;
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
     `${api}/agents`,
@@ -1426,6 +1428,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
   const issuePage = new Set([
     issueRead,
+    `/api/v2/issues/${data.key}?include=check_in&exclude=artifacts`,
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
@@ -1478,7 +1481,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));
     }
-    if (path === `${specDocument}?include=text&include=blocks` || path === picture) return true;
+    if (
+      path === `${specDocument}?include=text&include=blocks` ||
+      path === picture ||
+      path === pictureRecord
+    ) {
+      return true;
+    }
     // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
     // threads the reader dismissed (`dismissedThreadsQuery`).
     if (sent.pathname === `${api}/me/replies`) {

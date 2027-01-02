@@ -1,5 +1,5 @@
 import type { ApprovalGateLine, ArtifactApproval, InboxThreadType } from "@legion/contracts";
-import { Sign } from "@legion/design/forms";
+import { Sign, type SignProps } from "@legion/design/forms";
 import type { ReactNode } from "react";
 import { badgeMed } from "../../theme/classes";
 import {
@@ -12,6 +12,10 @@ import { gateStepLabel } from "../issue/gated-steps";
 import { inboxFilterType } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
 
+export function threadSign(type: InboxThreadType): SignProps["sign"] {
+  return type === "check-in" ? "comment" : type;
+}
+
 export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
@@ -21,7 +25,7 @@ export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
       role="img"
     >
       <span aria-hidden="true" className="grid">
-        <Sign sign={type} />
+        <Sign sign={threadSign(type)} />
       </span>
     </span>
   );
@@ -39,8 +43,10 @@ export function gateLineState(state: ArtifactApproval["state"]): string {
 
 export function RowApprovalMark({
   gate,
+  tooltip,
 }: {
   gate: readonly ApprovalGateLine[] | undefined;
+  tooltip: boolean;
 }): ReactNode {
   if (gate === undefined) return null;
   const line = gate.find((line) => line.approval?.state !== "approved") ?? gate.at(-1);
@@ -48,11 +54,13 @@ export function RowApprovalMark({
   const state = line.approval?.state ?? "draft";
   const step = gate.length > 1 ? gateStepLabel(line.step) : undefined;
   const words = gateLineWords(line.approval, false);
+  const label = step === undefined ? words : `${step} · ${words}`;
   return (
     <ApprovalText
       data-inbox-approval={gateLineState(state)}
-      label={step === undefined ? words : `${step} · ${words}`}
+      label={label}
       state={state}
+      title={tooltip ? label : undefined}
     />
   );
 }

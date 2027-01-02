@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const planSeed = `update issues set generation = 1 where key in ('LEGION-5', 'LEGION-9', 'LEGION-41');
@@ -425,6 +426,9 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	// The close needs a seed of its own: planSeed pauses the project, and a paused project's bundles retire nothing.
 	t.Run("the boot's retirement", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newRetireFixture(t), retireRows())...)
+	})
+	t.Run("the boot's move of task claims", func(t *testing.T) {
+		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, taskTreeSeed), taskTreeRows())...)
 	})
 	if t.Failed() {
 		return
@@ -931,6 +935,73 @@ func retireRows() []planRow {
 	}
 }
 
+const taskTreeSeed = `update claims set tree = issue where token = 'legion-legion-legion-7-implementer';
+insert into task_issue_custody (issue) values ('LEGION-7');
+insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
+	select issue, 'build', gen_random_uuid(), 1, 'legion-legion-legion-7-implementer', team_run from task_issue_custody;
+analyze claims, issues, task_agent_launches, tree_lifecycles`
+
+func taskTreeRows() []planRow {
+	return []planRow{
+		one("internal/store Store.PutTaskClaimsIntoTheirIssuesTree 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				moved, err := tx.Exec(ctx, taskClaimsJoinTheirIssuesTree, "LEGION")
+				if err == nil && moved.RowsAffected() != 1 {
+					err = fmt.Errorf("the boot moved %d claims, want the task worker's one", moved.RowsAffected())
+				}
+				return err
+			})
+		}),
+	}
+}
+
+func TestTheBootClearsOnlyTheMovedTaskClaimsTreeFlags(t *testing.T) {
+	t.Parallel()
+	ctx, st := t.Context(), migratedStore(t)
+	const root, child = "LEGION-923", "LEGION-924"
+	const moved, kept = "legion-legion-legion-924-implementer", "legion-legion-legion-924-tester"
+	execAll(t, st, `insert into issues (key, project, tree, parent, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-923', 'LEGION', 'LEGION-923', null, 'Root', 'implementing', 1, 'in_progress', 'A', 1),
+		('LEGION-924', 'LEGION', 'LEGION-923', 'LEGION-923', 'Child', 'implementing', 1, 'in_progress', 'B', 1)`)
+	if _, err := st.OpenTreeLifecycle(ctx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		 launch_failures, prompt_failures, prompt_retires, uncertain_streak, tree_left, operator_tree) values
+		('legion-legion-legion-924-implementer', 'legion', 'LEGION-924', 'LEGION-924', 'implementer', 1, '', '', 'queued', 0, 0, 0, 0, true, true),
+		('legion-legion-legion-924-tester', 'legion', 'LEGION-924', 'LEGION-924', 'tester', 1, '', '', 'queued', 0, 0, 0, 0, true, true)`,
+		`insert into task_issue_custody (issue) values ('LEGION-924')`,
+		`insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
+			select issue, 'build', gen_random_uuid(), 1, 'legion-legion-legion-924-implementer', team_run
+			from task_issue_custody where issue = 'LEGION-924'`)
+	if err := st.PutTaskClaimsIntoTheirIssuesTree(ctx, "LEGION"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		token, tree string
+		left        bool
+		operator    bool
+	}{{moved, root, false, false}, {kept, child, true, true}} {
+		var tree string
+		var left, operator bool
+		if err := st.Pool().QueryRow(ctx, `select tree, tree_left, operator_tree from claims where token = $1`, want.token).
+			Scan(&tree, &left, &operator); err != nil {
+			t.Fatal(err)
+		}
+		if tree != want.tree || left != want.left || operator != want.operator {
+			t.Errorf("claim %s has tree %s, tree_left=%t, operator_tree=%t, want %s, %t, %t",
+				want.token, tree, left, operator, want.tree, want.left, want.operator)
+		}
+	}
+	c, found, err := st.ReadClaim(ctx, claim.Token(moved))
+	if err != nil || !found {
+		t.Fatalf("read the moved claim: found %t, %v", found, err)
+	}
+	if err := st.CheckLaunch(ctx, c); err != nil {
+		t.Errorf("launch in the destination workflow tree: %v", err)
+	}
+}
+
 func fixtureRows() []planRow {
 	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	records := func(f *planFixture) *PodRecords { return &PodRecords{store: f.st, project: "legion"} }
@@ -1263,7 +1334,9 @@ func writeRows() []planRow {
 			return unlessCustodyChanged(err)
 		}),
 		one("internal/store Store.EndLostTaskSession 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			return unlessCustodyChanged(f.st.EndLostTaskSession(ctx, noLaunch, at))
+			lost := noLaunch
+			lost.Claim, lost.Session = planToken, "ses-abandoned"
+			return unlessCustodyChanged(f.st.EndLostTaskSession(ctx, lost, at))
 		}),
 		one("internal/store Store.PutClaimStep 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PutClaimStep(ctx, planToken, supervise.StepRecord{At: at, Tool: "bash", CallID: "call-1", StartedAt: at})

@@ -23,10 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			". 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listArtifactReviewsV2,
 		Resource: "reviews", Kind: routing.KindCollection, Key: "{id}",
-		Query:       artifactReviewsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[documentkit.ArtifactReviewRead]{}},
-		IDs:         documentkit.V2DocumentIDs(),
-		Refusals:    core.ListRefusals(core.DocumentMissingRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Query:    artifactReviewsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[documentkit.ArtifactReviewRead]{}},
+		IDs:      documentkit.V2DocumentIDs(),
+		Refusals: core.ListRefusals(core.DocumentMissingRefusal),
 	}
 })

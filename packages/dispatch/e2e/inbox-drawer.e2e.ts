@@ -15,7 +15,7 @@ import {
 import { control, controlRow, listOf, listTrigger, pickFromList, shutMore } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
-import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
+import { attachShot, drawer, peekTrigger, seedAsk, session } from "./inbox-drawer";
 import {
   agentRowId,
   asSession,
@@ -48,6 +48,31 @@ import { pickInboxField } from "./table-controls";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
+
+// SLOW(>=2s): an ask is made, and a page of its issue opens with the drawer's script refused.
+test("a drawer whose script does not come says so above the page, Dismiss takes the message away, and Peek shows it again", async ({
+  page,
+}) => {
+  const { issueKey } = await seedAsk("Which drawer comes?");
+  await page.addInitScript(() => {
+    const now = Date.now();
+    window.sessionStorage.setItem("dispatch.chunk-reloads", JSON.stringify([now, now, now]));
+  });
+  await page.route(/\/assets\/inbox-surface-[\w-]+\.js$/u, (route) => route.abort());
+  await page.goto(`/issues/${issueKey}`);
+  const peek = peekTrigger(page);
+  const message = page
+    .getByRole("alert")
+    .filter({ hasText: "Something went wrong in the Inbox drawer." });
+
+  await peek.click();
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await expect(peek).toBeFocused();
+  await message.getByRole("button", { name: "Dismiss" }).click();
+  await expect(message).toHaveCount(0);
+  await peek.click();
+  await expect(message).toBeInViewport({ ratio: 1 });
+});
 
 test("a half-typed message in a live conversation survives opening the drawer, answering an ask in it and closing it", async ({
   browser,
@@ -675,19 +700,19 @@ test("at 1440 px the drawer's card of an open question that waits on another per
       ).toHaveCount(0);
       const more = card(who).locator("[data-ask-more]");
       await more.click();
-      await expect(card(who).getByRole("menuitem").first(), `${who}: More is open`).toBeVisible();
+      await expect(page.getByRole("menuitem").first(), `${who}: More is open`).toBeVisible();
       await expect(
-        card(who).getByRole("menuitem", { name: /Snooze/ }),
+        page.getByRole("menuitem", { name: /Snooze/ }),
         `${who}: no Snooze in More`
       ).toHaveCount(0);
-      const assign = card(who).getByRole("menuitem", {
+      const assign = page.getByRole("menuitem", {
         exact: true,
         name: `Assign ${seeded[who].key} to me`,
       });
       if (who === "theirs") {
         await expect(assign, "another person's question offers no Assign to me").toHaveCount(0);
         await page.keyboard.press("Escape");
-        await expect(card(who).getByRole("menuitem")).toHaveCount(0);
+        await expect(page.getByRole("menuitem")).toHaveCount(0);
       } else {
         await assign.click();
         await expect.poll(async () => (await getIssue(seeded.nobody.key)).assignee).toBe("alice");

@@ -80,7 +80,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 	tokenFile := flags.String("token-file", "", "without --roles-dir: the launcher token file of the one role")
 	sandbox := flags.String("sandbox", "", "the issue Sandbox name")
 	roles := flags.StringArray("role", nil, "a role this launcher serves; repeated with --roles-dir for an issue pod's roles")
-	rolesDir := flags.String("roles-dir", "", "a pod's container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it")
+	rolesDir := flags.String("roles-dir", "", "a pod's container-level per-slot root: each slot's launcher token, gh bundle and private and state directories under <dir>/<slot>, a slot being named for the agent that runs in it; its broker keys are in <dir>/.broker-keys/<slot>, the controller's in <dir>/controller/agent-secrets")
 	podUID := flags.String("pod-uid", os.Getenv("POD_UID"), "the current Kubernetes pod UID (POD_UID by default)")
 	privateDir := flags.String("private-dir", "", "without --roles-dir: a memory-backed directory for each generation's credentials; with --reap-orphans, a temporary directory that ends with the launcher when unset")
 	stopGrace := flags.Duration("stop-grace", 0, "container shutdown grace (30s when unset)")

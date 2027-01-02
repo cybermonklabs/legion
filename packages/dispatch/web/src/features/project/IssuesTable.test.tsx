@@ -40,7 +40,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
-import { plainWrite } from "../writes/write-store";
+import { plainWrite } from "../writes/write-kind";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import { issueTableLayout } from "./issues-table-columns";
@@ -231,7 +231,34 @@ function table(
 async function groupRowsBy(user: UserEvent, option: string) {
   const menu = screen.getByRole("button", { name: "View" });
   if (menu.getAttribute("aria-expanded") === "false") await user.click(menu);
-  await user.click(screen.getByRole("radio", { name: option }));
+  const row = within(screen.getByRole("dialog", { name: "View" })).getByRole("button", {
+    name: "Group by",
+  });
+  if (row.getAttribute("aria-expanded") !== "true") await user.click(row);
+  await user.click(
+    within(screen.getByRole("listbox", { name: "Group by options" })).getByRole("option", {
+      name: option,
+    })
+  );
+}
+
+async function filterPanel(user: UserEvent): Promise<HTMLElement> {
+  const trigger = within(listBar()).getByRole("button", { name: /^Filter( · \d+)?$/ });
+  if (trigger.getAttribute("aria-expanded") !== "true") await user.click(trigger);
+  return screen.getByRole("dialog", { name: "Filter" });
+}
+
+async function setFlag(user: UserEvent, label: string, choice: "Any" | "Only"): Promise<void> {
+  await user.click(
+    within(await filterPanel(user)).getByRole("button", {
+      name: `Filter by ${label.toLowerCase()}`,
+    })
+  );
+  await user.click(
+    within(screen.getByRole("listbox", { name: `${label} options` })).getByRole("option", {
+      name: choice,
+    })
+  );
 }
 
 function queuedIssues(count: number): IssueSummary[] {
@@ -295,7 +322,8 @@ test("nothing the List offers names an epic, and an issue labelled epic is a row
   expect(strip).toStartWith("2 in Legion's queue0 running");
   expect(strip).not.toMatch(/epic/i);
   await user.click(screen.getByRole("button", { name: "View" }));
-  expect(screen.getByRole("radio", { name: "Assignee" })).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Group by" }));
+  expect(screen.getByRole("option", { name: "Assignee" })).toBeDefined();
   expect(offered().filter((name) => /epic/i.test(name))).toEqual([]);
   await user.click(screen.getByRole("button", { name: "Columns" }));
   expect(screen.getByRole("checkbox", { name: "Assignee" })).toBeDefined();
@@ -305,6 +333,7 @@ test("nothing the List offers names an epic, and an issue labelled epic is a row
 test.each(["group=epic", "sort=epic", "f.epic=CORE-1%20%C2%B7%20Platform"])(
   "the List opened at %s beside a status filter keeps that filter and draws each issue it lets through",
   async (part) => {
+    const user = userEvent.setup();
     table(
       [
         issue("CORE-1", { labels: ["epic"], status: "testing", title: "Platform" }),
@@ -317,7 +346,9 @@ test.each(["group=epic", "sort=epic", "f.epic=CORE-1%20%C2%B7%20Platform"])(
     await screen.findByRole("row", { name: "CORE-1 Platform" });
     expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-2", "CORE-3"]);
     expect(headings()).toEqual([]);
-    expect(screen.getByRole("button", { name: "Remove Status: Testing filter" })).toBeDefined();
+    expect(
+      within(await filterPanel(user)).getByRole("button", { name: "Remove Status: Testing filter" })
+    ).toBeDefined();
   }
 );
 
@@ -477,6 +508,39 @@ test("a failed project listing can be retried without navigating away", async ()
   expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
 });
 
+test.each(["first read", "refresh"])(
+  "a project listing whose %s Dispatch refuses says so and offers no Retry",
+  async (read) => {
+    const { client, listing } = table([issue("CORE-1")]);
+    await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+    listing.mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
+    await act(async () => {
+      if (read === "refresh") await client.invalidateQueries({ queryKey: ["issues"] });
+      else await client.resetQueries({ queryKey: ["issues"] }).catch(() => undefined);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load issues.");
+    expect(screen.queryByRole("button", { name: "Retry loading issues" })).toBeNull();
+  }
+);
+
+test("a listing refused in the background while the focus stands on its Retry leaves the focus in the table", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  restores.push(stopFocusFixup);
+  const { client, listing } = table([issue("CORE-1")], "", { inMain: true });
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  const readAgain = () => act(() => client.invalidateQueries({ queryKey: ["issues"] }));
+  listing.mockRejectedValueOnce(new ApiError(503, { code: "TEST", error: "no" }));
+  await readAgain();
+  const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+  act(() => retry.focus());
+  listing.mockRejectedValueOnce(new ApiError(403, { code: "TEST", error: "no" }));
+  await readAgain();
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not load issues.");
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
+});
+
 test("Title and Columns popovers allow internal Tab, dismiss on an outside press and on Escape", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1")]);
@@ -536,7 +600,9 @@ test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", 
   await user.click(screen.getByRole("button", { name: "Filter" }));
   for (const name of ["Needs you", "Unread", "Unclaimed"]) {
     await waitFor(() =>
-      expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("false")
+      expect(
+        screen.getByRole("button", { name: `Filter by ${name.toLowerCase()}` }).textContent
+      ).toBe(`${name}Any`)
     );
   }
 });
@@ -1263,14 +1329,16 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   };
   table([issue("CORE-1", { claim: held }), issue("CORE-2")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  await user.click(screen.getByRole("button", { name: "Filter" }));
-  await user.click(screen.getByRole("button", { name: "Unclaimed" }));
+  await setFlag(user, "Unclaimed", "Only");
   await waitFor(() =>
     expect(screen.getByTestId("route-search").textContent).toContain("unclaimed=1")
   );
   await waitFor(() => expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull());
   expect(screen.getByRole("row", { name: "CORE-2 Work CORE-2" })).toBeDefined();
-  expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Filter by unclaimed" }).textContent).toBe(
+    "UnclaimedOnly"
+  );
+  expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
 });
 
 test("an open Unclaimed filter follows claim and registry heartbeats in either order", async () => {
@@ -2633,7 +2701,7 @@ test("a stateKey puts the table's own view under its prefix, and none keeps the 
   expect(screen.getByTestId("route-search").textContent).not.toContain("advances.");
 });
 
-test("the narrowing chip shows the picked issues alone, and its remove gives the table back", async () => {
+test("the narrowing row shows the picked issues alone, and its remove gives the table back", async () => {
   const user = userEvent.setup();
   table(
     [issue("CORE-1"), issue("CORE-2"), issue("CORE-3")],
@@ -2641,32 +2709,37 @@ test("the narrowing chip shows the picked issues alone, and its remove gives the
   );
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
-  const chip = screen.getByRole("button", { name: "Remove Showing: Finished last week filter" });
-  expect(chip.textContent).toContain("Finished last week");
-  expect(chip.textContent).toContain("2 of 2 issues");
-  await user.click(chip);
+  const row = within(await filterPanel(user)).getByRole("button", {
+    name: "Remove Showing: Finished last week filter",
+  });
+  expect(row.textContent).toContain("Finished last week");
+  expect(row.textContent).toContain("2 of 2 issues");
+  await user.click(row);
   await waitFor(() => expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
   expect(screen.getByTestId("route-search").textContent).not.toContain("only=");
   expect(screen.queryByRole("button", { name: /^Remove Showing: / })).toBeNull();
 });
 
-test("the narrowing chip counts the picked issues only once the table has loaded them", async () => {
+test("the narrowing row counts the picked issues only once the table has loaded them", async () => {
+  const user = userEvent.setup();
   const picked = "?only=CORE-1,CORE-3&onlyLabel=Finished+last+week&nofilter=1";
-  const count = () => {
-    const chip = screen.getByRole("button", { name: "Remove Showing: Finished last week filter" });
-    expect(chip.textContent).toContain("Showing: Finished last week");
-    return chip.textContent?.match(/\d+ of \d+ issues?/)?.[0];
+  const count = async () => {
+    const row = within(await filterPanel(user)).getByRole("button", {
+      name: "Remove Showing: Finished last week filter",
+    });
+    expect(row.textContent).toContain("ShowingFinished last week");
+    return row.textContent?.match(/\d+ of \d+ issues?/)?.[0];
   };
   const open = Promise.withResolvers<IssueSummary[]>();
   const full = Promise.withResolvers<IssueSummary[]>();
   const { view } = table([], picked, { full: full.promise, open: open.promise });
   expect(await screen.findByRole("status", { name: "Loading issues" })).toBeDefined();
-  expect(count()).toBeUndefined();
+  expect(await count()).toBeUndefined();
   open.resolve([issue("CORE-1"), issue("CORE-2")]);
   await screen.findByText("Loading closed issues…");
-  expect(count()).toBeUndefined();
+  expect(await count()).toBeUndefined();
   full.resolve([issue("CORE-1"), issue("CORE-2"), issue("CORE-3", { status: "done" })]);
-  await waitFor(() => expect(count()).toBe("2 of 2 issues"));
+  await waitFor(async () => expect(await count()).toBe("2 of 2 issues"));
   view.unmount();
 
   const failing = Promise.withResolvers<IssueSummary[]>();
@@ -2676,10 +2749,10 @@ test("the narrowing chip counts the picked issues only once the table has loaded
   });
   failing.reject(new Error("the listing is down"));
   expect(await screen.findByRole("button", { name: "Retry loading issues" })).toBeDefined();
-  expect(count()).toBeUndefined();
+  expect(await count()).toBeUndefined();
 });
 
-test("a column filter is a chip of the row, counted by the trigger, while its column is hidden", async () => {
+test("a column filter is a row of the Filter panel, counted by the trigger, while its column is hidden", async () => {
   const user = userEvent.setup();
   table(
     [
@@ -2691,9 +2764,12 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   );
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
-  const chip = () => screen.getByRole("button", { name: "Remove Label: frontend filter" });
-  expect(screen.getAllByRole("button", { name: /^Remove .* filter$/ }).length).toBe(1);
-  expect(chip()).toBeDefined();
+  const chip = async () =>
+    within(await filterPanel(user)).getByRole("button", { name: "Remove Label: frontend filter" });
+  expect(
+    within(await filterPanel(user)).getAllByRole("button", { name: /^Remove .* filter$/ }).length
+  ).toBe(1);
+  expect(await chip()).toBeDefined();
   expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
 
   await user.click(screen.getByRole("button", { name: "Columns" }));
@@ -2702,17 +2778,19 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   await waitFor(() => expect(screen.queryByRole("button", { name: /^Filter Labels/ })).toBeNull());
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
   expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
-  await user.click(chip());
+  await user.click(await chip());
   await waitFor(() => expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
   expect(screen.getByTestId("route-search").textContent).not.toContain("label=");
   expect(screen.getByRole("button", { name: "Filter" })).toBeDefined();
 });
 
-test("the open statuses draw no chip, and taking a Status chip off goes back to them", async () => {
+test("the open statuses draw no row, and taking the Status row off goes back to them", async () => {
   const user = userEvent.setup();
   const { listing } = table([issue("CORE-1"), issue("CORE-2", { status: "done" })], "?status=done");
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
-  const chip = screen.getByRole("button", { name: "Remove Status: Done filter" });
+  const chip = within(await filterPanel(user)).getByRole("button", {
+    name: "Remove Status: Done filter",
+  });
   const reads = listing.mock.calls.length;
   await user.click(chip);
   await waitFor(() =>

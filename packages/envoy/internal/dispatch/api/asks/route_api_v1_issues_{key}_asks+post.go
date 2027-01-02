@@ -35,6 +35,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/asks"),
 	WriteClass: routing.ScopeProject,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: displaymodel.AskMentionResponse{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: askroutes.CreatedAsk{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 })

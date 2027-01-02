@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `merge-bot-check build-shadow` and `merge-bot-check writer` read the merge-bot session's record
+  through `/api/v2`. Before, they used two addresses of `/api/v1`, which Dispatch stops serving. They
+  need a Dispatch that answers `GET /api/v2/artifacts/{id}?version=`, as production has since
+  2027-01-01.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-7486

@@ -75,6 +75,11 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 - `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
 
+- `moves` is accepted by `module_merge` alone.
+  It names folders that move with the merge, each old path with its new one: `{"packages/envoy/internal/testwait": "internal/testwait"}`.
+  After the merge the carry moves them as a `file_rename` moves its sources, so each import and each path in `non_go_targets` follows, on `main` and on each branch that it carries.
+  `writes` names both paths of each folder.
+
 ### Patches after a kind transform
 
 To recover, resolve any other conflicted paths, and reconcile the choices and the clean hunks of the companion's conflict (and the real path's conflict, if it was not settled) into the real file.
@@ -254,6 +259,9 @@ Use `--no-commit` to leave a clean merge for you to commit: staged under git, or
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
 | 2 | Conflicts left for you: exactly the paths git's merge leaves conflicted, and a companion beside each unresolved patch conflict | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's; at a repaired patch path, stage 3 and the target side hold the target with the patch's change, and at a companion they hold the patch postimage, so reconcile a companion into its real path and remove it ("Patches after a kind transform", above). |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
+
+`legion-carry: left out, since your branch changed no file that they write ...: <ids>` names file splits that the carry did not apply: the merge takes the target's files there.
+A split that shares a path with a map the carry applies is applied too.
 
 A file split merged whole that conflicts (`legion-carry: MERGED WHOLE [conflict]: map <id>: <shared path>: ...`) leaves one conflicted file at the shared file's path, as the merge before the move does, and none of the map's entry files.
 Resolve that file whole, and under git `git add` it.

@@ -32,9 +32,6 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, args, stdout, stderr)
 	})
-	// A tmux pane starts its launcher by this name, because the sudo rule of runtime.tmux.pane_user admits
-	// only the command worker-shim.
-	cmd.AddCommand(newWorkerShimHostCommand(stdout, stderr), newLauncherCommand(stdout, stderr))
 	cmd.AddCommand(newWorkerShimLaunchCommand(shimwire.LaunchSlotSubcommand, "the compiled slot trampoline of a reporting generation (the worker shim starts it)", shim.RunLaunchSlot, stderr))
 	cmd.AddCommand(newWorkerShimLaunchCommand(shimwire.LaunchHelperSubcommand, "start one installed helper program in a child user namespace (the installed wrapper runs it)", shim.RunLaunchHelper, stderr))
 	return cmd

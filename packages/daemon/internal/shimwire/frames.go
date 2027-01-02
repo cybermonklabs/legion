@@ -169,6 +169,9 @@ type LauncherHello struct {
 	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
 	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
 	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
+	// EnvoyProgram says that this launcher can run Envoy's own program (envoy-agent) beside an agent: its image has
+	// the program, and the agent cannot reach the launcher's socket. The daemon orders the program only then.
+	EnvoyProgram bool `json:"envoyProgram,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -458,6 +461,7 @@ type LauncherChild struct {
 	PID          int                `json:"pid"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ProcessKey   string             `json:"processKey,omitempty"`
 }
 
 type LauncherExit struct {
@@ -531,6 +535,10 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
+// ProcessKeyFileVariable names the private key with which the agent of a pane signs its requests to the daemon.
+// It is not AGENT_SECRETS_KEY_DIR, because on a box that has a sign-in of its own that one promises an enrolment.
+const ProcessKeyFileVariable = "LEGION_PROCESS_KEY_FILE"
+
 type SessionRefusal string
 
 const (
@@ -548,13 +556,21 @@ func (r SessionRefusal) Error() string {
 	return string(r)
 }
 
+type StartDisposition string
+
+const (
+	StartNotStarted StartDisposition = "not-started"
+	StartMayHaveRun StartDisposition = "may-have-run"
+)
+
 type LauncherStartResult struct {
-	ID                  string         `json:"id"`
-	OK                  bool           `json:"ok"`
-	RunningGeneration   uint64         `json:"runningGeneration,omitempty"`
-	Error               string         `json:"error,omitempty"`
-	Session             SessionRefusal `json:"session,omitempty"`
-	CheckoutUnavailable bool           `json:"checkoutUnavailable,omitempty"`
+	ID                  string           `json:"id"`
+	OK                  bool             `json:"ok"`
+	RunningGeneration   uint64           `json:"runningGeneration,omitempty"`
+	Error               string           `json:"error,omitempty"`
+	Session             SessionRefusal   `json:"session,omitempty"`
+	Disposition         StartDisposition `json:"disposition,omitempty"`
+	CheckoutUnavailable bool             `json:"checkoutUnavailable,omitempty"`
 
 	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
 	// the daemon gives it again.
@@ -1293,6 +1309,9 @@ func (f Hello2) Validate() error {
 func (f LauncherState) Validate() error {
 	if f.Child == nil {
 		return nil
+	}
+	if key := f.Child.ProcessKey; key != "" && !thumbprintShape.MatchString(key) {
+		return fmt.Errorf("%w: launcher_state child processKey is not a base64url SHA-256", ErrMalformedFrame)
 	}
 	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
 }

@@ -5,13 +5,6 @@ import { pressEachControlAtItsOwnPlace, waitOutTheSecondOfANewVersion } from "./
 
 pressEachControlAtItsOwnPlace();
 
-// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { ApiError, api } from "../api/client";
 import type {
   AnswerAskInput,
   Artifact,
@@ -22,7 +15,13 @@ import type {
   Comment,
   CreateCommentInput,
   InboxRow,
-} from "../api/types";
+} from "@legion/contracts";
+// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { ApiError, api } from "../api/client";
 import * as askBody from "../features/ask-body/AskBody";
 import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
@@ -35,6 +34,7 @@ import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
+import { issueSummary, pictureDocument } from "./document-rows";
 import { realClock, tick } from "./fake-clock";
 import { afterFrameAndTasks } from "./frames";
 import { graphNode } from "./graph-fixture";
@@ -738,12 +738,19 @@ function png(name: string): File {
   return new File([new Uint8Array([137, 80, 78, 71])], name, { type: "image/png" });
 }
 
+function answerIssueOfShot() {
+  return spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary([pictureDocument("shot-png")])
+  );
+}
+
 test("AskCard writes a picture pasted into its answer as an inline picture, and waits for it", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const submitted: AnswerAskInput[] = [];
   const answerHeld = Promise.withResolvers<void>();
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const getIssueSummary = answerIssueOfShot();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
     await landed;
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
@@ -799,6 +806,7 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
     realClock();
     view.unmount();
     uploadArtifact.mockRestore();
+    getIssueSummary.mockRestore();
   }
 });
 
@@ -1127,6 +1135,7 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
   const submitted: AnswerAskInput[] = [];
   const replyCalls: CreateCommentInput[] = [];
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const getIssueSummary = answerIssueOfShot();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
     await landed;
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
@@ -1185,6 +1194,7 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    getIssueSummary.mockRestore();
   }
 });
 
@@ -3619,6 +3629,7 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
   const user = userEvent.setup();
   const submitted: AnswerAskInput[] = [];
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const getIssueSummary = answerIssueOfShot();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
     await landed;
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
@@ -3667,5 +3678,6 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    getIssueSummary.mockRestore();
   }
 });

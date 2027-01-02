@@ -43,7 +43,10 @@ type RouteDecl struct {
 	Read routing.Read
 
 	ResultsScope bool
-	Judge        *routing.JudgeAdmission
+
+	FullMembersOnly bool
+	OnRequestPool   bool
+	Judge           *routing.JudgeAdmission
 
 	DeploysScope bool
 
@@ -60,8 +63,6 @@ type RouteDecl struct {
 	DelegationRead bool
 
 	Shape RouteShape
-
-	HandlerKey HandlerKey
 
 	BodyLimit         routing.BodyLimit
 	Resumes           bool

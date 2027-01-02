@@ -142,6 +142,7 @@ type Store interface {
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
 	IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error)
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
+	ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error)
 	ClaimLive(ctx context.Context, token claim.Token) (bool, error)
 	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
@@ -149,6 +150,7 @@ type Store interface {
 	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 	RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error)
+	OpenRetroClaims(ctx context.Context, issue string) ([]claim.Token, error)
 	GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error)
 	GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error)
 	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)
@@ -173,6 +175,7 @@ type Options struct {
 	Tools                                    Tools
 	AgentSecrets                             *AgentSecrets
 	Pod                                      Pod
+	FreePlaces                               int
 	RoleApps                                 appauth.RoleApps
 	RoleConfigFiles                          map[claim.Role][]string
 	ExperimentVariants                       []runtime.Variant

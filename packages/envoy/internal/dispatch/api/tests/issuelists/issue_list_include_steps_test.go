@@ -730,6 +730,9 @@ func TestIssueListIncludeStepsPagesAreThePlainPagesWithEachRowsOwnSteps(t *testi
 			t.Fatalf("decode %s: %v", path, err)
 		}
 		delete(envelope, "items")
+		if string(envelope["next"]) != "null" {
+			envelope["next"] = json.RawMessage(`"an address"`)
+		}
 		return envelope, page.Items
 	}
 	same := func(a, b map[string]json.RawMessage) bool {

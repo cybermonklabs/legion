@@ -231,8 +231,8 @@ func opensDocument(valid pmdoc.ValidDocument, position int) bool {
 }
 
 func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
-	tree, _, _, err := parseWrittenReplacing(live, markdown)
-	return tree, err
+	written, _, _, err := parseWrittenReplacing(live, markdown)
+	return written.tree, err
 }
 
 type uploadParser func(markdown string, live *pmdoc.Node) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error)
@@ -245,16 +245,12 @@ type uploadReading struct {
 }
 
 func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadReading, error) {
-	upload := uploadReading{live: live}
-	stored := &upload.stored
-	var err error
-	if stored.tree, upload.stands, upload.read, err = parseUploadWith(parse, live, markdown); err != nil {
+	written, stands, read, err := parseUploadWith(parse, live, markdown)
+	if err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
-	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
-		return uploadReading{}, &textRefusalError{err}
-	}
-	upload.read = stored.readAs(upload.read)
+	upload := uploadReading{live: live, stored: written, stands: stands}
+	upload.read = upload.stored.readAs(read)
 	return upload, nil
 }
 
@@ -264,39 +260,39 @@ func (r *renderedTree) readAs(written pmdoc.WrittenReadBack) pmdoc.WrittenReadBa
 	return read
 }
 
-func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
+func parseWrittenReplacing(live *pmdoc.Node, markdown string) (renderedTree, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
 	return parseUploadWith(pmdoc.ParseWritten, live, markdown)
 }
 
-func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
+func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (renderedTree, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
 	parsed, stands, read, err := parse(markdown, live)
-	tree, err := writtenInput(markdown, parsed, err)
+	written, err := writtenInput(markdown, parsed, read, err)
 	if err != nil {
-		return nil, nil, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, nil, pmdoc.WrittenReadBack{}, err
 	}
-	return tree, stands, read, nil
+	return written, stands, read, nil
 }
 
-func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
+func writtenInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (written renderedTree, err error) {
 	if err := writtenRefusal(markdown, parseErr); err != nil {
-		return nil, err
-	}
-	return asUploaded(parsed), nil
-}
-
-func checkedInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (checked renderedTree, size rendering, err error) {
-	if err := writtenRefusal(markdown, parseErr); err != nil {
-		return renderedTree{}, rendering{}, err
+		return renderedTree{}, err
 	}
 	if !pmdoc.UploadTakesOut(parsed) {
-		checked.tree, checked.markdown = parsed, read.Markdown
-		size = renderingOf(read.Markdown)
-		size.measured = func() pmdoc.DocumentSize { return pmdoc.MeasureRendering(parsed, read.Markdown, &read) }
-		return checked, size, nil
+		proved := read.Rendering()
+		return renderedTree{tree: parsed, markdown: proved.Markdown, offsets: proved.Offsets, layout: proved.Layout}, nil
 	}
-	checked.tree = asUploaded(parsed)
-	checked.markdown, err = renderTree(checked.tree)
-	return checked, renderingOf(checked.markdown), err
+	written.tree = asUploaded(parsed)
+	written.markdown, written.offsets, written.layout, err = renderTreeWithLayout(written.tree)
+	return written, err
+}
+
+func checkedInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (renderedTree, rendering, error) {
+	checked, err := writtenInput(markdown, parsed, read, parseErr)
+	size := renderingOf(checked.markdown)
+	if reading := checked.layout.Reading(); reading.Known() {
+		size.measured = func() pmdoc.DocumentSize { return reading.Size(checked.markdown) }
+	}
+	return checked, size, err
 }
 
 func writtenRefusal(markdown string, err error) error {
@@ -524,11 +520,6 @@ func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc
 	return markdown, offsets, layout, documentSchemaError(err)
 }
 
-func documentMarkdownValid(tree pmdoc.ValidDocument) (string, error) {
-	markdown, _, err := documentMarkdownValidWithOffsets(tree)
-	return markdown, err
-}
-
 func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, error) {
 	markdown, offsets, err := tree.RenderWithBlockOffsets()
 	countDocumentRender(markdown)
@@ -564,6 +555,14 @@ func newCappedDocumentCopy(maxPending int, options ...crdt.DocOption) *crdt.Doc 
 
 func documentCopyOptions(maxPending int, options ...crdt.DocOption) []crdt.DocOption {
 	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false))
+}
+
+func joinedCopy(doc *crdt.Doc, tooMany func(*crdt.Doc) bool, options ...crdt.DocOption) *crdt.Doc {
+	joined := doc.Clone(options...)
+	if tooMany(joined) {
+		crdt.RunGC(joined)
+	}
+	return joined
 }
 
 var emptyUpdateV1 = crdt.EncodeStateAsUpdateV1(crdt.New(), nil)

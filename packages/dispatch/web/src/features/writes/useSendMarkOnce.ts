@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 
 import type { WriteRequest } from "../../api/client";
 import { useWrites } from "./useWrites";
-import { plainWrite } from "./write-store";
+import { plainWrite } from "./write-kind";
 
 export interface ReadMark<T> {
   readonly key: string;

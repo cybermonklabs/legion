@@ -12,14 +12,15 @@ import {
   type QueryClient,
   type QueryKey,
   QueryObserver,
+  type QueryObserverBaseResult,
   type QueryObserverOptions,
   type QueryObserverResult,
   queryOptions,
 } from "@tanstack/react-query";
 import { useContext } from "react";
-import { ASK_LOOKUP_KEY } from "../../api/ask-refusals";
 import { ApiError, api, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
+import { ASK_LOOKUP_KEY } from "../../api/item-refusals";
 import {
   heldIssueQuery,
   issueCollaboratorsQuery,
@@ -27,6 +28,7 @@ import {
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
@@ -90,6 +92,15 @@ export function standsFailed(state: {
   readonly errorUpdateCount: number;
 }): boolean {
   return state.data === undefined && state.errorUpdateCount > 0;
+}
+
+export function useReadFailure(
+  queryKey: QueryKey,
+  read: Pick<QueryObserverBaseResult, "data" | "error" | "errorUpdateCount" | "isError">
+): { readonly error: Error | null } | undefined {
+  const failed = useFailedRead(queryKey);
+  if (!read.isError && !standsFailed(read)) return undefined;
+  return { error: failed?.error ?? read.error };
 }
 
 export interface ReferenceTarget {
@@ -687,7 +698,10 @@ export function useReferenceTarget(
       title: issueOrDocumentTitle(route, issue, artifact),
       description: text ?? (artifact === undefined ? issue?.status : undefined),
       descriptionTree: text === undefined ? undefined : markdownTree,
-      picture: named === undefined ? undefined : picturePath(named, artifact),
+      picture:
+        named === undefined || artifact?.kind !== "image"
+          ? undefined
+          : picturePath(named, artifact),
     };
   }
   return {
@@ -787,10 +801,15 @@ function picturePath(
   named: ReferencedArtifact,
   artifact: Pick<ReferenceArtifact, "id" | "kind" | "latest_version"> | undefined
 ): string | undefined {
-  const version = named.version ?? artifact?.latest_version;
-  return artifact?.kind !== "image" || !version
-    ? undefined
-    : artifactVersionUrl(artifact.id, version);
+  const version =
+    named.version ?? (artifact?.kind === "image" ? artifact.latest_version : undefined);
+  return artifact === undefined || !version ? undefined : artifactVersionUrl(artifact.id, version);
+}
+
+export function usePicturePath(route: DispatchReferenceRoute): string | undefined {
+  const named = referencedArtifact(route);
+  const { artifact } = useReferenceData(named === undefined ? undefined : route, { text: false });
+  return named === undefined ? undefined : picturePath(named, artifact);
 }
 
 function observePicturePath<TData, TKey extends QueryKey>(

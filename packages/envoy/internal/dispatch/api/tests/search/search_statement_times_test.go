@@ -36,20 +36,22 @@ const (
 	importMoves     = 11 * time.Minute
 )
 
-type statementPartClock struct {
+type runningClock struct {
 	armed atomic.Bool
 	ahead atomic.Int64
 }
 
-func (p *statementPartClock) now() time.Time {
+func (p *runningClock) now() time.Time {
 	return time.Now().Add(time.Duration(p.ahead.Load()))
 }
 
-func (p *statementPartClock) move(by time.Duration) {
+func (p *runningClock) move(by time.Duration) {
 	if p.armed.Load() {
 		p.ahead.Add(int64(by))
 	}
 }
+
+type statementPartClock struct{ runningClock }
 
 func (p *statementPartClock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, searchkit.SearchHeadlineSelectSQLForTest) {
@@ -141,7 +143,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	t.Run("each on its own", func(t *testing.T) {
 		var walks, exacts, candidates int
 		w.served.Hooks.MeaningArmsInline = true
-		w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+		w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 			switch core.MeaningItemSeenKindForTest(&seen) {
 			case searchkit.MeaningWalkItemForTest:
 				walks++
@@ -245,7 +247,7 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 			request, leave := context.WithCancel(t.Context())
 			defer leave()
 			var once sync.Once
-			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 				if core.MeaningItemSeenRoleForTest(&seen) != searchkit.MeaningConn0ForTest {
 					once.Do(func() {
 						ahead.move(held)

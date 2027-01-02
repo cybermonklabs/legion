@@ -137,7 +137,7 @@ import {
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
-import { plainWrite } from "../writes/write-store";
+import { plainWrite } from "../writes/write-kind";
 import { answerAskInput } from "./answer-ask";
 import { askCommentRequest } from "./ask-comment";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -3059,6 +3059,62 @@ async function fieldOptionNames(user: UserEvent, label: string): Promise<string[
   return names;
 }
 
+test("the Type filter counts Check-ins after their rows have been read", async () => {
+  const user = userEvent.setup();
+  const quiet = replyRow("quiet", {
+    check_in: {
+      id: "check-in-1",
+      mark: { kind: "", since: null },
+      next_due_at: null,
+      state: "paused",
+    },
+  });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation(async (query) => {
+    const read = await answerMyInbox(query);
+    if (!query?.check_ins) return read;
+    return {
+      ...read,
+      answer: {
+        ...read.answer,
+        items: [
+          {
+            at: read.asOf,
+            kind: "thread",
+            labels: [],
+            thread: { ...quiet, issue_status: "todo" },
+            type: "thread",
+          },
+        ],
+        total: 1,
+      },
+    };
+  });
+  const { queryClient, unmount } = renderInbox("/");
+  try {
+    await waitFor(() =>
+      expect(queryClient.getQueryState(inboxThreadsQuery().queryKey)?.status).toBe("success")
+    );
+    await openFilterFields(user);
+    await user.click(screen.getByRole("button", { name: "Filter by type" }));
+    const list = await screen.findByRole("listbox", { name: "Type options" });
+    await within(list).findByRole("option", { name: "Threads, 0 rows" });
+    const option = within(list).getByRole("option", { name: /^Check-ins/ });
+    expect(getMyInbox.mock.calls.some(([query]) => query?.check_ins)).toBe(false);
+    expect(option).toHaveAccessibleName("Check-ins");
+    expect(option).toHaveTextContent("Check-ins");
+    expect(option).not.toHaveTextContent("0");
+
+    await user.click(option);
+    await waitFor(() => expect(rowIds()).toEqual(["reply:quiet"]));
+    expect(getMyInbox.mock.calls.some(([query]) => query?.check_ins)).toBe(true);
+    if (screen.queryByRole("listbox", { name: "Type options" })) await user.keyboard("{Escape}");
+    expect(await fieldOptionNames(user, "Type")).toContain("Check-ins, 1 rows");
+  } finally {
+    unmount();
+    getMyInbox.mockRestore();
+  }
+});
+
 const COUNTED = /, \d+ rows?$/;
 
 test("no field draws a count while the thread read is out or refused, the Type list's ask types included, and the read's counts once it answers", async () => {
@@ -3098,6 +3154,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
           "Decision",
           "Approval",
           "Threads",
+          "Check-ins",
         ]);
         for (const label of ["Priority", "Assignee"]) {
           const names = await fieldOptionNames(user, label);
@@ -3127,6 +3184,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
         "Decision, 0 rows",
         "Approval, 0 rows",
         "Threads, 2 rows",
+        "Check-ins",
       ]);
       const priorities = await fieldOptionNames(user, "Priority");
       expect(priorities.length, "Priority's values").toBeGreaterThan(0);
@@ -3220,8 +3278,14 @@ test.each([
       const allCounted = dismissed === "answered" && answers === "answered";
       expect(await fieldOptionNames(user, "Type")).toEqual(
         allCounted
-          ? ["Question, 1 rows", "Decision, 0 rows", "Approval, 0 rows", "Threads, 2 rows"]
-          : ["Question", "Decision", "Approval", "Threads"]
+          ? [
+              "Question, 1 rows",
+              "Decision, 0 rows",
+              "Approval, 0 rows",
+              "Threads, 2 rows",
+              "Check-ins",
+            ]
+          : ["Question", "Decision", "Approval", "Threads", "Check-ins"]
       );
     } finally {
       unmount();
@@ -3536,7 +3600,7 @@ test.each(["held", "refused"] as const)(
       });
       await user.keyboard("{Escape}");
       for (const [label, values] of [
-        ["Type", 4],
+        ["Type", 5],
         ["Priority", 5],
         ["Urgency", 5],
       ] as const) {
@@ -3549,6 +3613,9 @@ test.each(["held", "refused"] as const)(
           },
           `${label}, replies ${how}`
         ).toEqual({ notes: 0, values });
+        if (label === "Type") {
+          expect(within(listbox).getByRole("option", { name: /^Check-ins$/ })).toBeVisible();
+        }
         await user.keyboard("{Escape}");
       }
     } finally {
@@ -6212,6 +6279,78 @@ test.each(lateEndings)(
     }
   }
 );
+
+test("a Labels pick keeps the threads carrying every picked label, counts beside each label, and offers no Mark all read", async () => {
+  const user = userEvent.setup();
+  const labeled = (id: string, labels: readonly string[]): MyReplyRow =>
+    ({ ...replyRow(id), labels: [...labels] }) as MyReplyRow;
+  const threads = [
+    labeled("c1", ["Frontend", "ops"]),
+    labeled("c2", ["frontend"]),
+    labeled("c3", ["Backend"]),
+  ];
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    mockAskReads([]),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: threads,
+      total: threads.length,
+    }),
+    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
+    mockCommentThreadReads([]),
+  ];
+  const bar = () => {
+    const found = document.querySelector<HTMLElement>('[data-control="control-row"]');
+    if (found === null) throw new Error("expected the list's control row");
+    return found;
+  };
+  const markAllOffered = async (): Promise<boolean> => {
+    const more = within(bar()).queryByRole("button", { name: "More" });
+    if (more === null) return false;
+    await user.click(more);
+    const offered = screen.queryByRole("menuitem", { name: "Mark all read" }) !== null;
+    await user.keyboard("{Escape}");
+    return offered;
+  };
+  const labelOptions = async (): Promise<HTMLElement> => {
+    await openFilterFields(user);
+    const trigger = screen.getByRole("button", { name: "Filter by label" });
+    if (trigger.getAttribute("aria-expanded") !== "true") await user.click(trigger);
+    return screen.findByRole("listbox", { name: "Labels options" });
+  };
+  const { unmount } = renderInbox("/?group=none");
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(3));
+    const of = (...threadIds: string[]) =>
+      rowIds().filter((id) => threadIds.some((thread) => id.endsWith(thread)));
+    const frontend = of("c1", "c2");
+    expect(frontend).toHaveLength(2);
+    expect(await markAllOffered()).toBe(true);
+
+    let options = await labelOptions();
+    expect(optionNames(options)).toEqual(["Backend, 1 rows", "Frontend, 2 rows", "ops, 1 rows"]);
+    await user.click(within(options).getByRole("option", { name: /^Frontend/ }));
+    await waitFor(() => expect(rowIds()).toEqual(frontend));
+    expect(filterAddress()).toBe("/?group=none&label=Frontend");
+    options = await labelOptions();
+    expect(optionNames(options)).toEqual(["Backend, 0 rows", "Frontend, 2 rows", "ops, 1 rows"]);
+    await user.click(within(options).getByRole("option", { name: /^ops/ }));
+    await waitFor(() => expect(rowIds()).toEqual(of("c1")));
+    expect(rowIds()).toHaveLength(1);
+    expect(filterAddress()).toBe("/?group=none&label=Frontend&label=ops");
+    expect(screen.getByRole("button", { name: "Filter · 2" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+
+    expect(await markAllOffered()).toBe(false);
+  } finally {
+    unmount();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
 
 test.each([...OWN_SEND_SIZES])(
   "a Reply from its card in the drawer with %s listed, its thread dismissed elsewhere, leaves the focus on the body as its row goes",
@@ -9316,6 +9455,9 @@ test("a question the reader was answering keeps its text in the column, closed, 
     await user.paste(typed);
 
     served = [second];
+    getAsk.mockImplementation(async (id: string) =>
+      id === "ask-a" ? retracted(first) : { ...retracted(second), ask: second }
+    );
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -9344,6 +9486,7 @@ test("a question the reader was answering keeps its text in the column, closed, 
     await user.click(lastDraft);
     await user.paste(lastTyped);
     served = [];
+    getAsk.mockImplementation(async (id: string) => retracted(id === "ask-a" ? first : second));
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-b"], retracted(second));
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -9402,6 +9545,9 @@ test("in the reading column, a question withdrawn under the reader's focus hands
     scrolls.length = 0;
 
     served = [second];
+    getAsk.mockImplementation(async (id: string) =>
+      id === "ask-a" ? retracted(first) : { ...retracted(second), ask: second }
+    );
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -10133,6 +10279,18 @@ test("l reads the column, and Escape returns the focus to the row l was pressed 
     await user.keyboard("{Escape}");
     expect(shortRow("ask-a")).toHaveFocus();
     expect(selectedIds()).toEqual(["ask-b"]);
+
+    await user.keyboard("l");
+    const more = within(screen.getByTestId("inbox-pane")).getByRole("button", {
+      name: /^More for /,
+    });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("menuitem", { name: "Open page" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(more).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(shortRow("ask-a")).toHaveFocus();
 
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
