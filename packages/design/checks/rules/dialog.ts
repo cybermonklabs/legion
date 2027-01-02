@@ -7,15 +7,15 @@ const ROLES: Readonly<Record<string, string>> = {
   menuitem: "Menu",
   menuitemcheckbox: "Menu",
   menuitemradio: "Menu",
-  listbox: "Select, Combobox or Listbox",
-  option: "Select, Combobox or Listbox",
+  listbox: "Select or Listbox",
+  option: "Select or Listbox",
   dialog: "Dialog",
-  alertdialog: "AlertDialog",
+  alertdialog: "Dialog",
   tooltip: "Tooltip",
   tab: "Tabs",
   tablist: "Tabs",
   tabpanel: "Tabs",
-  combobox: "Combobox or ListboxSearch",
+  combobox: "ListboxSearch",
 };
 
 type Finding = { at: ts.Node; text: string };
@@ -45,8 +45,7 @@ function checkCall(node: ts.CallExpression): Finding[] {
   ) {
     const receiver = bare(callee.expression);
     if (ts.isIdentifier(receiver) && receiver.text === "window") {
-      const control = name === "confirm" ? "AlertDialog" : "Dialog";
-      return [{ at: node, text: `window.${name}: use ${control}` }];
+      return [{ at: node, text: `window.${name}: use Dialog` }];
     }
   }
 

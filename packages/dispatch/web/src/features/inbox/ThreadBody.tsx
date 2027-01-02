@@ -31,9 +31,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { askRefusals } from "../../api/ask-refusals";
 import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
 import { api } from "../../api/client";
+import { keepItemRefusals } from "../../api/item-refusals";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { afterComponents } from "../../components/after-components";
@@ -42,6 +42,7 @@ import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -139,7 +140,6 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
-import { UnreadDot } from "./UnreadDot";
 
 const CheckInDivider = lazy(() =>
   import("./check-ins/CheckInDivider").then((module) => ({ default: module.CheckInDivider }))
@@ -1151,7 +1151,7 @@ function AskThreadBody({
   head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const refused = askRefusals(useQueryClient()).has(thread.thread_id);
+  const refused = keepItemRefusals(useQueryClient()).askRefused(thread.thread_id);
   const { open, thread: read } = useInboxAskRead(thread.thread_id, !refused);
   const listed = useContext(ListedReadContext) ?? {
     data: read.data,

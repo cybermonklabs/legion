@@ -1,6 +1,7 @@
 import type { InboxRow } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -38,7 +39,6 @@ import {
   shortRowMark,
   shortRowMarks,
 } from "./ThreadShortRow";
-import { UnreadDot } from "./ThreadTitle";
 import { answerSubject, formRefusalVersionsOf } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, handOnSubject } from "./useAskHandOn";
 import { AskSnoozeContext, snoozeSubject, useAskSnooze } from "./useAskSnooze";
@@ -202,7 +202,7 @@ export function AskShortRow({
           case "end":
             return inIssue ? (
               <>
-                {shortRowMark(row, "approval")}
+                {shortRowMark(row, "approval", withinIssue)}
                 <UrgencyBadge urgency={shortRowMarks(row).urgency} />
               </>
             ) : null;
@@ -226,7 +226,7 @@ export function AskShortRow({
               </>
             );
           default:
-            return shortRowMark(row, part);
+            return shortRowMark(row, part, withinIssue);
         }
       }}
     </ShortRowFrame>

@@ -1,9 +1,9 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { PaletteScope, SearchField, type SearchFieldPlace } from "@legion/design/ui";
+import { SearchField, type SearchFieldPlace } from "@legion/design/ui";
 import type { ChangeEvent, KeyboardEvent, ReactNode, Ref } from "react";
 
 import { CONTROL, type ControlSize } from "./control-names";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
   readonly beside?: boolean;
@@ -68,7 +68,7 @@ export function SearchBox({
     ...drives,
   };
   return (
-    <PaletteScope name={tooltips ? null : "page"}>
+    <PagePalette>
       <SearchField
         {...field}
         {...(inRow ? { hint, inRow: true as const } : { inRow: false as const })}
@@ -77,6 +77,6 @@ export function SearchBox({
         label={label}
         size={size}
       />
-    </PaletteScope>
+    </PagePalette>
   );
 }

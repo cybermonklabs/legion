@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func publishDesignGates(t *testing.T, handler http.Handler, issueKey string, gates []core.IssueDesignGateForTest) issues.IssueDesignGatesForTest {
+func publishDesignGates(t *testing.T, rig *testserver.BrokerTokenRig, issueKey string, gates []core.IssueDesignGateForTest) issues.IssueDesignGatesForTest {
 	t.Helper()
-	response := apitest.PublishDesignGatesResponse(t, handler, issueKey, map[string]any{"gates": gates, "actor": apitest.SessionActor()})
+	response := rig.Serve(rig.DesignGatesRequest(t, issueKey, map[string]any{"gates": gates}))
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", gates, issueKey, response.Code, response.Body.String())
 	}
@@ -29,7 +29,8 @@ func publishDesignGates(t *testing.T, handler http.Handler, issueKey string, gat
 
 func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	rig := testserver.NewBrokerTokenRig(t)
+	handler := rig.Handler
 	apitest.CreateAdviceProject(t, handler, "DGATE")
 	issue := testserver.CreateAdviceIssue(t, handler, "DGATE", "Racing publishes", nil).Key
 	sets := [][]core.IssueDesignGateForTest{
@@ -37,7 +38,7 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 		{{Step: model.GatedStepSpec, ArtifactID: "artifact-b"}},
 	}
 	for round := range 20 {
-		publishDesignGates(t, handler, issue, []core.IssueDesignGateForTest{
+		publishDesignGates(t, rig, issue, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: "artifact-z"},
 			{Step: model.GatedStepSpec, ArtifactID: "artifact-z"},
 		})
@@ -50,7 +51,7 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 			go func() {
 				defer done.Done()
 				start.Wait()
-				response := apitest.PublishDesignGatesResponse(t, handler, issue, map[string]any{"gates": set, "actor": apitest.SessionActor()})
+				response := rig.Serve(rig.DesignGatesRequest(t, issue, map[string]any{"gates": set}))
 				codes[index] = response.Code
 				if response.Code == http.StatusOK {
 					answers[index] = apitest.DecodeBody[issues.IssueDesignGatesForTest](t, response).Gates
@@ -75,7 +76,8 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 
 func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}})
+	handler, database := rig.Handler, rig.Database
 	ctx := context.Background()
 	apitest.CreateAdviceProject(t, handler, "DROW")
 	if _, err := database.Pool.Exec(ctx, `update projects set gated_steps = array['decisions'] where key = 'DROW'`); err != nil {
@@ -83,7 +85,7 @@ func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 	}
 	spec := "# Design\n\nThe design, as approved.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "DROW", "Gated before the release", &spec)
-	publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}})
+	publishDesignGates(t, rig, issue.Key, []core.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}})
 	if _, err := database.Pool.Exec(ctx, `insert into design_gates (issue, step, artifact_id) values ($1, 'decisions', $2)`,
 		issue.Key, issue.PrimaryArtifactID); err != nil {
 		t.Fatalf("store a row of the decisions step as the release before wrote it: %v", err)
@@ -114,7 +116,7 @@ func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 		t.Fatalf("the project list reads DROW's stored [decisions] as %s, want [spec]", steps)
 	}
 
-	published := publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
+	published := publishDesignGates(t, rig, issue.Key, []core.IssueDesignGateForTest{
 		{Step: "decisions", ArtifactID: issue.PrimaryArtifactID},
 		{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 	})
