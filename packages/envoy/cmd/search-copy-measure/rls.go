@@ -94,7 +94,7 @@ type setupCounts struct {
 	made, present int
 }
 
-func installRowSecurity(ctx context.Context, tx pgx.Tx, c config, touched []string) (setupCounts, error) {
+func installRowSecurity(ctx context.Context, tx pgx.Tx, c config) (setupCounts, error) {
 	var counts setupCounts
 	settings := []string{
 		fmt.Sprintf("set local lock_timeout = %d", c.lockTimeout.Milliseconds()),
@@ -111,9 +111,9 @@ func installRowSecurity(ctx context.Context, tx pgx.Tx, c config, touched []stri
 		{"grant role", "grant " + requestRole + " to current_user"},
 		{"grant schema", "grant usage on schema public to " + requestRole},
 	}
-	for _, table := range touched {
-		steps = append(steps, struct{ label, text string }{"grant select " + table, "grant select on table public." + pgx.Identifier{table}.Sanitize() + " to " + requestRole})
-	}
+	steps = append(steps,
+		struct{ label, text string }{"grant select", "grant select on all tables in schema public to " + requestRole},
+		struct{ label, text string }{"grant execute", "grant execute on all functions in schema public to " + requestRole})
 	for _, statement := range rowSecurityStatements {
 		steps = append(steps, struct{ label, text string }{statement.label, statement.text})
 	}

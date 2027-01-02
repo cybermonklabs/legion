@@ -319,7 +319,7 @@ func measureRowSecurity(ctx context.Context, conn *pgx.Conn, c config, readers [
 		}
 		out.note("row_security_rolled_back", map[string]any{"done": true})
 	}()
-	counts, err := installRowSecurity(ctx, tx, c, touchedTables)
+	counts, err := installRowSecurity(ctx, tx, c)
 	out.note("row_security_setup", map[string]any{"made": counts.made, "present_already": counts.present, "statements": len(rowSecurityStatements)})
 	if err != nil {
 		return err
