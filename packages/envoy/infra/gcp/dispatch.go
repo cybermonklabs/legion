@@ -18,12 +18,12 @@ import (
 	"golang.org/x/net/idna"
 
 	"github.com/sjawhar/envoy/dispatchsettings"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )

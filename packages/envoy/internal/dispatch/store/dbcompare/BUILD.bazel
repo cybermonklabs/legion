@@ -4,7 +4,10 @@ go_library(
     name = "dbcompare",
     srcs = ["dbcompare.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/dbcompare",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/pgdsn",
         "@com_github_pmezard_go_difflib//difflib",

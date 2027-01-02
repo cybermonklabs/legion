@@ -40,9 +40,13 @@ go_library(
         "v2/going/**",
     ]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
@@ -78,7 +82,6 @@ go_library(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/dispatch/platform/routing",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",
@@ -158,6 +161,7 @@ go_test(
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -188,7 +192,6 @@ go_test(
         "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
