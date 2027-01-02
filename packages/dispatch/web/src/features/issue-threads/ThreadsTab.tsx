@@ -66,7 +66,7 @@ import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import { conversationItemId, stateForIssue } from "../issue/pins";
-import { ISSUE_PAGE_PLACE } from "../issue-page/first-new-row";
+import { LIST_BOX_PLACE } from "../../hooks/useFirstNewRow";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import type { DwellRef } from "../shell/useDwell";
 import { useIssueReadMark } from "../threads/use-issue-read-mark";
@@ -752,7 +752,7 @@ function ThreadsOfIssue({
     left: list.left,
     marks: SHOW_MORE_MARK,
     onMore: list.more === undefined ? undefined : () => void list.more?.(),
-    place: ISSUE_PAGE_PLACE,
+    place: LIST_BOX_PLACE,
     rows: shown.map(threadsRowId),
     words: SHOW_MORE_WORDS,
   };

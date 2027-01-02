@@ -45,6 +45,7 @@ import { hasItemStrip, hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pa
 import { sqlLiteral } from "./seed";
 import { setExpanded, settledState, settledValue } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { touchDrag } from "./touch";
 import { asUser } from "./users";
 
 interface Size {
@@ -1027,3 +1028,152 @@ for (const size of [WIDE, PHONE]) {
     }
   });
 }
+
+test("Done's last page leaves the list where the reader scrolled it while the page was held, by the wheel beside the reading pane and by touch on a phone, and the focus stays on a row @phone", async ({
+  browser,
+}, testInfo) => {
+  const phone = testInfo.project.use.hasTouch === true;
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Mirror retries" });
+  await seedBulkReplyThreads({
+    count: INBOX_DISMISSED_PAGE + 1,
+    issueKey: issue.key,
+    prefix: "Mirror",
+  });
+  await sql(
+    `UPDATE user_threads SET dismissed_at = now() WHERE issue_key = ${sqlLiteral(issue.key)}`
+  );
+  const { context, page } = phone
+    ? await aliceAt(browser, { height: 664, width: 390 }, { hasTouch: true, isMobile: true })
+    : await aliceAt(browser, WIDE);
+  const held = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  let reads = 0;
+  try {
+    await page.route(
+      (url) =>
+        url.pathname === "/api/v1/me/replies" &&
+        url.searchParams.get("state") === "dismissed" &&
+        url.searchParams.has("cursor"),
+      async (route) => {
+        reads += 1;
+        asked.resolve();
+        await held.promise;
+        await route.continue();
+      }
+    );
+    await page.goto("/?show=done");
+    const rows = inboxList(page).locator("[data-inbox-row]");
+    const more = page.locator('[data-inbox-show-more="done"]');
+    await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE));
+    const place = () => listScrollTop(page);
+    const start = await settledValue("the list's place before the press", place);
+    await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+    await page.keyboard.press("Enter");
+    await asked.promise;
+    await expect(more).toHaveText("Loading…");
+    if (phone) {
+      await touchDrag(page, { x: 195, y: 520 }, { x: 195, y: 180 }, 0);
+    } else {
+      await inboxList(page).hover({ position: { x: 100, y: 100 } });
+      await page.mouse.wheel(0, 530);
+    }
+    await expect.poll(place).toBeGreaterThan(start + 100);
+    const taken = await settledValue("the place the reader took the list to", place);
+    await expect(more).toBeFocused();
+    held.resolve();
+    await expect(more, "the last page takes Show more away").toHaveCount(0);
+    await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE + 1));
+    expect(
+      await settledValue("the list's place after the last page", place),
+      "the last page leaves the list where the reader took it"
+    ).toBe(taken);
+    await expect(
+      page.locator(":focus").locator("xpath=ancestor-or-self::*[@data-inbox-row]"),
+      "the focus stays on a row of the list"
+    ).toHaveCount(1);
+    expect(reads, "one read of the last page").toBe(1);
+  } finally {
+    held.resolve();
+    await context.close();
+  }
+});
+
+test("Done's last page gives the first new row the focus and leaves the list where the reader scrolled it, when the list draws that row below its view beside the reading pane", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Mirror retries" });
+  await seedBulkReplyThreads({
+    count: INBOX_DISMISSED_PAGE + 1,
+    issueKey: issue.key,
+    prefix: "Mirror",
+  });
+  await sql(
+    `UPDATE user_threads SET dismissed_at = now() WHERE issue_key = ${sqlLiteral(issue.key)}`
+  );
+  const { context, page } = await aliceAt(browser, WIDE);
+  const held = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  try {
+    await page.route(
+      (url) =>
+        url.pathname === "/api/v1/me/replies" &&
+        url.searchParams.get("state") === "dismissed" &&
+        url.searchParams.has("cursor"),
+      async (route) => {
+        asked.resolve();
+        await held.promise;
+        await route.continue();
+      }
+    );
+    await page.goto("/?show=done");
+    const rows = inboxList(page).locator("[data-inbox-row]");
+    const more = page.locator('[data-inbox-show-more="done"]');
+    await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE));
+    const place = () => listScrollTop(page);
+    const belowView = (element: Locator) =>
+      element.evaluate((node) => {
+        const list = document.querySelector('[data-testid="inbox-list"]');
+        return list === null
+          ? Number.NaN
+          : node.getBoundingClientRect().top - list.getBoundingClientRect().bottom;
+      });
+    const stride = await rows.evaluateAll(
+      ([first, second]) =>
+        (second?.getBoundingClientRect().top ?? 0) - (first?.getBoundingClientRect().top ?? 0)
+    );
+    expect(stride, "SETUP: the rows stand apart").toBeGreaterThan(0);
+    await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+    await page.keyboard.press("Enter");
+    await asked.promise;
+    await expect(more).toHaveText("Loading…");
+    await inboxList(page).hover({ position: { x: 100, y: 100 } });
+    await page.mouse.wheel(0, (await belowView(more)) - 3 * stride);
+    const taken = await settledValue("the place the reader took the list to", place);
+    const gap = await belowView(more);
+    expect(gap, "SETUP: Show more is below the list's view").toBeGreaterThan(0);
+    expect(gap, "SETUP: Show more is within the rows the list draws").toBeLessThan(6 * stride);
+    await expect(more).toBeFocused();
+    held.resolve();
+    await expect(more, "the last page takes Show more away").toHaveCount(0);
+    await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE + 1));
+    expect(
+      await settledValue("the list's place after the last page", place),
+      "the last page leaves the list where the reader took it"
+    ).toBe(taken);
+    await expect(
+      page.locator(":focus").locator("xpath=ancestor-or-self::*[@data-inbox-row]"),
+      "the first new row has the focus"
+    ).toHaveAttribute("aria-posinset", String(INBOX_DISMISSED_PAGE + 1));
+    expect(
+      await belowView(rows.last()),
+      "SETUP: the list draws the first new row below its view"
+    ).toBeGreaterThan(0);
+  } finally {
+    held.resolve();
+    await context.close();
+  }
+});
