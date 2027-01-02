@@ -826,6 +826,6 @@ func registerTaskAt(ctx context.Context, run Runner, task Workspace, revision st
 }
 
 func importTaskCommits(ctx context.Context, run Runner, clone string) error {
-	_, err := runCheckedOnClone(ctx, run, clone, "git", "import", "--config=git.auto-local-bookmark=false")
+	_, err := runCheckedOnClone(ctx, run, clone, "git", "import", "--config=git.auto-local-bookmark=false", startFetchKeeps)
 	return err
 }

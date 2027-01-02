@@ -1,0 +1,4 @@
+kind: Fixed
+body: >-
+  Opening a task worktree in an issue pod keeps earlier commits visible in Jujutsu when a Git ref disappears.
+time: 2027-01-02T06:08:40Z

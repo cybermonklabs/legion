@@ -262,6 +262,7 @@ go_test(
         "pod_end_reading_test.go",
         "pod_end_test.go",
         "pod_place_test.go",
+        "pod_task_checkout_test.go",
         "pod_wait_test.go",
         "podcontract_test.go",
         "podimage_test.go",
