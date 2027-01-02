@@ -49,14 +49,16 @@
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
-.overview-stuck-rule,
 .overview-stuck-count-line {
   display: grid;
-  gap: 2px;
+  gap: 4px;
   max-width: 72ch;
 }
-.overview-stuck-count-line {
-  gap: 4px;
+.overview-stuck-rule {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  max-width: 72ch;
 }
 .overview-stuck-bound {
   margin-inline-start: 8px;
