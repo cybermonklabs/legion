@@ -136,6 +136,7 @@ type reportBox struct {
 	oldest     *ReportCopy
 	oldestRead bool
 	stuck      stuck
+	replayHeld stuck
 	newestGone bool
 }
 

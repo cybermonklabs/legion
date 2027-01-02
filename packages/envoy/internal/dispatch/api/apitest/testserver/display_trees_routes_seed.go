@@ -421,7 +421,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		map[string]any{"body": "The **checks** at dispatch://" + serving + "/artifact/" + named.Slug + " serve the spec."}, http.StatusCreated)
 
 	sent := apitest.DecodeBody[conversations.BroadcastReadForTest](t, write("the broadcast read, for the message it sent", http.MethodGet,
-		"/api/v1/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
+		"/api/v2/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
 	if len(sent.Recipients) == 0 {
 		t.Fatalf("seed a reply to the broadcast's message: the broadcast reached no session")
 	}
@@ -549,7 +549,7 @@ func (w *DriveWorld) seedFooterBodies(
 		}, http.StatusCreated)
 	write("a message ending with the agent's footer", http.MethodPost, "/api/v1/issues/"+issue+"/messages",
 		map[string]any{"body": "A message the agent signs." + apitest.AgentFooter}, http.StatusCreated)
-	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Report your state, signed." + apitest.AgentFooter, "delivery": "btw", "session_ids": []string{apitest.DriveSession},
 	}, http.StatusCreated)
 	write("a comment naming the spec whole and ending with the agent's footer", http.MethodPost,

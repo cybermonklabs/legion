@@ -1,6 +1,5 @@
+import type { Actor, Ask, AskTurn, Comment } from "@legion/contracts";
 import { ASK_TURNS } from "@legion/contracts/dispatch-api-constants";
-
-import type { Actor, Ask, AskTurn, Comment } from "../../api/types";
 
 export function askTurn(value: string | undefined): AskTurn | undefined {
   return ASK_TURNS.find((known) => known === value);

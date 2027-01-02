@@ -1,5 +1,14 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  Comment,
+  CommentRead,
+  CommentWithTrees,
+  Message,
+  MessageDelivery,
+} from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import type { BroadcastCreated, BroadcastRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -20,16 +29,6 @@ import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, directPostRequest } from "../../api/client";
-import type {
-  Agent,
-  BroadcastCreated,
-  BroadcastRead,
-  Comment,
-  CommentRead,
-  CommentWithTrees,
-  Message,
-  MessageDelivery,
-} from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
@@ -47,8 +46,9 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { resetWriteStorage } from "../writes/write-storage";
-import { plainWrite, writesOf } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT, SAME_ADDRESS_SEND_WORDS } from "../writes/write-words";
 import { ComposeDialog } from "./ComposeDialog";
 

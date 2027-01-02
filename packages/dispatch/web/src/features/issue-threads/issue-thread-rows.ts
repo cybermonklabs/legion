@@ -1,14 +1,15 @@
-import type { AskThreadRow, CommentThreadRow } from "@legion/contracts";
-
 import type {
   AskRead,
   AskThread,
+  AskThreadRow,
+  CommentThreadRow,
   CommentWithTrees,
   DispatchEvent,
   InboxRow,
   MyReplyRow,
   MyReplyThreadRow,
-} from "../../api/types";
+} from "@legion/contracts";
+
 import { compareTimestamps } from "../../lib/timestamps";
 import { isDecisionAsk } from "../inbox/ask-decision";
 import { isViewer } from "../refs/actor";

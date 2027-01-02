@@ -88,6 +88,7 @@ go_test(
     ],  # keep
     embed = [":asks"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/access",

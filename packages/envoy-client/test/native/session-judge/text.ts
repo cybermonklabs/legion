@@ -1,6 +1,6 @@
 import { repeatUntil, saysAgain } from "./confirming";
 import { LONGEST_PART } from "./elsewhere";
-import { type Facts, PUT_OFF_MS, UNANSWERED_MS, UNREAD } from "./facts";
+import { type Facts, PUT_OFF_MS, UNREAD, unansweredMs } from "./facts";
 import { isUnread } from "./mailbox";
 import type { ListsInRow, Row } from "./overtaken";
 import { isPassed } from "./page-place";
@@ -21,7 +21,11 @@ const rowText = (row: Row): unknown => ({
   least: Math.min(row.least, 5),
 });
 
-const inRowText = ({ answers, rests, since = Infinity }: ListsInRow, now: number): unknown => ({
+const inRowText = (
+  { asked, answers, rests, since = Infinity }: ListsInRow,
+  now: number
+): unknown => ({
+  asked: [...asked].sort(),
   answers: Math.min(answers, 3),
   rests: Math.min(rests, 3),
   since: since + LONGEST_PAUSE_MS * 1.25 <= now ? 0 : since,
@@ -229,10 +233,10 @@ export function textOf(
     namedGaps: [...facts.namedGaps].sort(),
     sent: [...facts.sent]
       .filter(
-        ([, sent]) =>
+        ([name, sent]) =>
           sent.causes === facts.causes &&
           sent.progress === facts.progress &&
-          now - sent.at < UNANSWERED_MS
+          now - sent.at < unansweredMs(name)
       )
       .map(([name, sent]) => ({ verb: name.split("/")[0], request: sent.request, at: sent.at })),
     slept: {

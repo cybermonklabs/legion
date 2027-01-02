@@ -61,8 +61,9 @@ func TestSeedWritesTheAskedAnswersAndIdentity(t *testing.T) {
 	if !paused {
 		t.Error("the build of the per-project vector graphs is not paused, so a server would start it during a timed run")
 	}
-	settled, err := meaningwork.Settled(t.Context(), database.Pool,
-		store.MeaningPartitionOwedSQL, store.MeaningPartitionMustGoSQL, store.MeaningPartitionAwaitsGraphSQL)
+	settled, err := meaningwork.Settled(t.Context(), database.Pool, meaningwork.Conditions{
+		PartitionOwed: store.MeaningPartitionOwedSQL, PartitionMustGo: store.MeaningPartitionMustGoSQL, AwaitsGraph: store.MeaningPartitionAwaitsGraphSQL,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

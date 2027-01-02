@@ -396,6 +396,9 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		reads.Project, reads.Parties = graphstore.CommentScope("", "", *owner.SessionID, head)
 	}
 	_, onMessageRoute := core.MessageRouteOf(r)
+	if onMessageRoute {
+		reads.CreatedAt = reads.Started
+	}
 	keepsMessageMark := onMessageRoute && actor.Kind == "user" && owner.SessionID == nil
 	var priorMark *time.Time
 	if keepsMessageMark {
