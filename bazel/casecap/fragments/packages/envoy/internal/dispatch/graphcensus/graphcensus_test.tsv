@@ -37,6 +37,7 @@
 ["TestTheProjectCensusNamesAFileBetweenARefusedPartyMissing"]	300
 ["TestTheProjectCensusNamesALiveNodeWhoseRowIsGone"]	300
 ["TestTheProjectCensusNamesEveryRowWithNoNodeOrProject"]	300
+["TestTheRoleCensusReadsEveryRoleTheLogEverAddressed"]	300
 ["TestTheSessionCensusNamesEverySessionWithNoNode"]	300
 ["TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt"]	300
 ["TestTheStoreCensusReadsOneSnapshot"]	300

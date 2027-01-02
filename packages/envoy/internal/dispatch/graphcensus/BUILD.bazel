@@ -39,12 +39,12 @@ go_test(
     timeout = "moderate",  # keep
     srcs = [
         "address_bound_test.go",
-        "addressing_writes_test.go",
         "census_decisions_test.go",
         "census_document_blocks_test.go",
         "census_hooks_test.go",
         "census_node_side_plan_test.go",
         "census_reasoning_authors_test.go",
+        "census_roles_test.go",
         "census_runs_test.go",
         "census_session_forms_test.go",
         "census_sessions_test.go",
@@ -96,6 +96,7 @@ go_test(
     shards = 8,  # keep
     tools = ["postgresql"],  # keep
     deps = [
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
@@ -105,6 +106,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/prioritystore",
@@ -121,6 +123,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/roleresolution",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

@@ -55,28 +55,40 @@ func writeObjectNodes(t *testing.T, database *store.Store) {
 		union all
 		select $2::text, ref_key, project_key, created_at from artifacts
 		where not exists (select 1 from graph_nodes where kind = $2 and id = ref_key)
-	`, graphstore.KindIssue, graphstore.KindArtifact)
+		union all
+		select $3::text, substring(route from 6), '', min(created_at) from issues
+		where route like 'role:%' and not exists (select 1 from graph_nodes where kind = $3 and id = substring(route from 6))
+		group by route
+	`, graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindRole)
 	if err != nil {
-		t.Fatalf("read the issues and documents with no node: %v", err)
+		t.Fatalf("read the issues, documents and routed roles with no node: %v", err)
 	}
-	nodes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) {
-		var kind, id, project string
-		var at time.Time
-		if err := row.Scan(&kind, &id, &project, &at); err != nil {
-			return graphstore.Node{}, err
+	var nodes []graphstore.Node
+	var tuples []graphstore.Tuple
+	var kind, id, project string
+	var at time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id, &project, &at}, func() error {
+		switch kind {
+		case graphstore.KindIssue:
+			nodes = append(nodes, graphstore.IssueNode(id, project, alice, at))
+		case graphstore.KindArtifact:
+			nodes = append(nodes, graphstore.ArtifactNode(id, project, "", alice, at))
+		case graphstore.KindRole:
+			page := graphstore.RolePageID(id)
+			nodes = append(nodes, graphstore.RoleNode(id, alice, at, graphstore.NoEvent), graphstore.PageNode(page, alice, at, graphstore.NoEvent))
+			tuples = append(tuples, graphstore.Tuple{
+				FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.LinkPartOf,
+				ToKind: graphstore.KindRole, ToID: id, At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
+			})
 		}
-		if kind == graphstore.KindIssue {
-			return graphstore.IssueNode(id, project, alice, at), nil
-		}
-		return graphstore.ArtifactNode(id, project, "", alice, at), nil
-	})
-	if err != nil {
-		t.Fatalf("read the issues and documents with no node: %v", err)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the issues, documents and routed roles with no node: %v", err)
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return graphstore.Write(ctx, tx, nodes, nil)
+		return graphstore.Write(ctx, tx, nodes, tuples)
 	}); err != nil {
-		t.Fatalf("write the nodes of the issues and documents: %v", err)
+		t.Fatalf("write the nodes of the issues, documents and routed roles: %v", err)
 	}
 }
 

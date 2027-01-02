@@ -34,8 +34,9 @@ const reportedDifferences = 20
 // named, and every other row of that node reads nothing.
 //
 // A kind with no projection table takes the set of actors the projected tables name as its rows
-// (people and agents below), which is the side that exists for it; a session takes the sessions
-// the event log names as followers and as reached as well (recordedSessions).
+// (people and agents below), which is the side that exists for it; a role takes the roles the
+// event log ever named as well (addressedRoles), and a session the sessions the event log names
+// as followers and as reached (recordedSessions).
 type projection struct {
 	// name is the kind as the report names it, nodeKind the kind of graph_nodes row it
 	// projects and table the relation its rows come from, for the report.
@@ -60,11 +61,14 @@ type projection struct {
 	// names is a select of one text column, the kind's row side, which the census reads once for
 	// the run (readNames) and which rows and pastBound read as $1, rather than reading it again in
 	// every statement that reads the rows: a row side that reads the event log scans it, and no
-	// index narrows that scan. It reads as $1 and $2 the kinds and ids of storedAuthors
-	// (censusAuthors), which the census reads once for the run as well (readStoredAuthors): its arms
-	// read the store's log, the largest table, and the person and session kinds would otherwise each
-	// read them in their own names. It is empty for a kind whose rows read their own table.
+	// index narrows that scan. Two kinds with one names read it once between them, as a role and
+	// its page do. It is empty for a kind whose rows read their own table.
 	names string
+	// authored says names reads as $1 and $2 the kinds and ids of storedAuthors (censusAuthors),
+	// which the census reads once for the run (readStoredAuthors), as it reads each kind's names
+	// once: its arms read the store's log, the largest table, and the person and session kinds
+	// would otherwise each read them in their own names.
+	authored bool
 	// pastBound counts the addresses this kind's row side names that are past the store's bound
 	// (graphstore.MaxAddressBytes), which the writers left unprojected on purpose: it is a full
 	// `select count(*)`, reads $1 where names is set, and is empty for a kind no address of which
@@ -238,8 +242,8 @@ func (r *StoreReport) Unpopulated() []string {
 // rows of every kind it covers and found no difference in either direction (R19), and where every
 // far end of a kind no table projects resolves. A total over the kinds is no such proof: two
 // empty sides of one kind agree, and one kind's rows say nothing about another's, so a census
-// whose comments carried every row would pass while it proved nothing of the blocks or the
-// sessions. One of the tie kinds is one exception: no row, no node and no
+// whose comments carried every row would pass while it proved nothing of the blocks, the roles or
+// the sessions. One of the tie kinds is one exception: no row, no node and no
 // unmarked row of it is a store nothing of that kind was written to yet, and is no refusal
 // (projection.emptyAgrees). A table of an earlier release whose rows name no node is not that
 // store: its kind checked no row while rows stand, and it refuses. A kind a
@@ -489,21 +493,31 @@ func readStoreOnly(ctx context.Context, tx pgx.Tx) ([]StoreOnlyReport, error) {
 
 func censusOfKinds(ctx context.Context, tx pgx.Tx) ([]KindReport, error) {
 	var kinds []KindReport
-	// The stored authors are read before the first kind whose names read them and kept for every
-	// kind after it.
+	// A kind's names are read before the first kind that binds them and kept for every kind after
+	// it that binds the same ones, as the page kind binds the role kind's. The stored authors are
+	// read before the first kind whose names read them and kept for every kind after it.
+	read := map[string][]string{}
 	var authors *storedWriters
 	for _, held := range projections {
 		var args []any
 		if held.names != "" {
-			if authors == nil {
+			names, done := read[held.names]
+			if !done {
+				var bound []any
+				if held.authored {
+					if authors == nil {
+						var err error
+						if authors, err = readStoredAuthors(ctx, tx); err != nil {
+							return nil, err
+						}
+					}
+					bound = []any{authors.kinds, authors.ids}
+				}
 				var err error
-				if authors, err = readStoredAuthors(ctx, tx); err != nil {
+				if names, err = readNames(ctx, tx, held.name, held.names, bound); err != nil {
 					return nil, err
 				}
-			}
-			names, err := readNames(ctx, tx, held.name, held.names, authors)
-			if err != nil {
-				return nil, err
+				read[held.names] = names
 			}
 			args = []any{names}
 		}

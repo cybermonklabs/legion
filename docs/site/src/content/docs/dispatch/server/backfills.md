@@ -144,6 +144,9 @@ A block can differ in `census --store` until reconciliation drains its document'
 The newest log line `dispatch: block index` counts those documents as `owed_documents` and gives the age of the oldest as `oldest_owed_age_seconds`; a loop that is only slow logs no error.
 Store debt uses `store_owed_at` rather than a null `version`, so a build that knows only `version` cannot consume that debt without writing the store.
 
+The outbox writes a role's node only when it settles an event that names the role or that it routes to the role.
+A role and its page can therefore differ in `census --store`, as `kind=role` and `kind=page`, until the outbox settles that event.
+
 Raise `refs.BlockIndexMarkingRule` when what the block-index tick owes changes (which documents a build marks, which comments its tick writes), so a build with an older rule cannot clear newer work.
 A build of a higher rule starts at its own safe horizon and marks nothing that an older rule left before it, so a change that owes older documents work needs its own pass.
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.

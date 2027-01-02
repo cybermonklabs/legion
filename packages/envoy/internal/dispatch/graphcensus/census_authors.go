@@ -227,7 +227,7 @@ var storedAuthors = `
 	` + answeredHistory
 
 // censusAuthors is storedAuthors as the census binds it into the names of the person and session
-// kinds: the kinds and ids readStoredAuthors read, as $1 and $2 (projection.names), in a FROM item
+// kinds: the kinds and ids readStoredAuthors read, as $1 and $2 (projection.authored), in a FROM item
 // named stored, of (kind, id).
 const censusAuthors = `unnest($1::text[], $2::text[]) stored (kind, id)`
 
@@ -366,12 +366,62 @@ var recordedSessions = `
 	) sessions
 	where id is not null and id <> ''`
 
+// addressedRoles are the roles a row of the store addresses now or an event of the log has ever
+// addressed (R19), each once: the row side of the role kind and of the page kind. The rows are a
+// comment mention's target, a message's target and an issue's route as they stand now. The events
+// are the route every issue event recorded the issue under, the target every message event
+// recorded, the target of each mention a comment's create or edit event named, and each role an
+// answer's text named (an ask.answered event's named_targets). A node is history and never goes,
+// so an issue routed to one role and then re-routed to another still owes the first its node and
+// its page: issues.route names only the second, and the issue's own events name both.
+//
+// The publisher writes a role's node and its page from those same fields of those same events
+// (outbox.addressedRoles), whether or not it routed anything to the role. Every role a row names
+// now was named by the event its write appended, so the two sides agree once the outbox has read
+// the log; a role named by an event the outbox has not read yet is a row with no node until it
+// does.
+//
+// It reads every event of eight types, which no index narrows, so a census reads it once and binds
+// the names into every statement that reads the role and page rows (projection.names).
+const addressedRoles = `
+	select distinct name from (
+		select substring(d.target from 6) as name
+		from comment_deliveries d where d.target like 'role:%'
+		union all
+		select substring(m.target from 6) from messages m where m.target like 'role:%'
+		union all
+		select substring(i.route from 6) from issues i where i.route like 'role:%'
+		union all
+		select substring(addressed.target from 6)
+		from events e
+		cross join lateral (
+			select e.payload->>'route' where e.type in ('issue.created', 'issue.updated', 'issue.closed')
+			union all
+			select e.payload->>'target' where e.type in ('message.created', 'message.answered')
+			union all
+			select mention->>'target'
+			from jsonb_array_elements(case when e.type in ('comment.created', 'comment.edited')
+			                                and jsonb_typeof(e.payload->'mentions') = 'array'
+			                               then e.payload->'mentions' end) mention
+			union all
+			select named.target
+			from jsonb_array_elements_text(case when e.type = 'ask.answered'
+			                                     and jsonb_typeof(e.payload->'named_targets') = 'array'
+			                                    then e.payload->'named_targets' end) named (target)
+		) addressed (target)
+		where e.type in ('issue.created', 'issue.updated', 'issue.closed',
+		                 'message.created', 'message.answered', 'comment.created', 'comment.edited', 'ask.answered')
+		  and addressed.target like 'role:%'
+	) roles
+	where name <> ''`
+
 // readNames reads the row side a kind binds (projection.names) once for a run of the census, in
 // one statement, so the event log is scanned once however many statements then read the kind's
-// rows; kind names the kind in an error, and names binds authors. It runs inside the census's
-// snapshot, so every statement after it reads the names that snapshot holds.
-func readNames(ctx context.Context, tx pgx.Tx, kind, names string, authors *storedWriters) ([]string, error) {
-	rows, err := tx.Query(ctx, names, authors.kinds, authors.ids)
+// rows; kind names the kind in an error, and args are what names binds, the stored authors for a
+// kind whose names read them (projection.authored). It runs inside the census's snapshot, so every
+// statement after it reads the names that snapshot holds.
+func readNames(ctx context.Context, tx pgx.Tx, kind, names string, args []any) ([]string, error) {
+	rows, err := tx.Query(ctx, names, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s row side: %w", kind, err)
 	}

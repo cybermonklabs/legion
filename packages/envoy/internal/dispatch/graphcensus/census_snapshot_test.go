@@ -20,7 +20,10 @@ type agreeingStore struct {
 	mention               string
 }
 
-const agreeingSession = "census-agreeing-session"
+const (
+	agreeingSession = "census-agreeing-session"
+	agreeingRole    = "census-agreeing-role"
+)
 
 var censusWriter = model.Actor{Kind: "system", ID: "dispatch-census-test"}
 
@@ -54,6 +57,9 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	`, agreeingSession); err != nil {
 		t.Fatalf("write the session's comment on the issue: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `update issues set route = 'role:' || $1 where key = 'CORE-1'`, agreeingRole); err != nil {
+		t.Fatalf("route the issue to role %s: %v", agreeingRole, err)
+	}
 	writeBlockNodes(t, database, document)
 	writeCommentNodes(t, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -77,15 +83,22 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	`, document.artifactID, refs.BlockNodeKind).Scan(&mention.At); err != nil {
 		t.Fatalf("name the node of the inner block's reference to CORE-1: %v", err)
 	}
+	page := graphstore.RolePageID(agreeingRole)
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{
 		graphstore.IssueNode("CORE-1", "CORE", censusWriter, now),
 		graphstore.ArtifactNode(document.refKey, "CORE", "", censusWriter, now),
+		graphstore.RoleNode(agreeingRole, censusWriter, now, graphstore.NoEvent),
+		graphstore.PageNode(page, censusWriter, now, graphstore.NoEvent),
 	}, []graphstore.Tuple{
 		mention,
+		{
+			FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.LinkPartOf,
+			ToKind: graphstore.KindRole, ToID: agreeingRole, At: now, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
+		},
 		parent(seeded.outer, "artifact", document.refKey),
 		parent(seeded.inner, refs.BlockNodeKind, seeded.outer),
 	}); err != nil {
-		t.Fatalf("write the issue's and the document's nodes, the reference and the blocks' parents: %v", err)
+		t.Fatalf("write the nodes of the issue, the document, the role and its page, the reference and the blocks' parents: %v", err)
 	}
 	if tag, err := tx.Exec(ctx, `
 		update document_blocks set parent_block_id = 'outer' where artifact_id = $1::uuid and block_id = 'inner'
@@ -108,7 +121,8 @@ func storeCensusOf(t *testing.T, database *store.Store) *StoreReport {
 	return report
 }
 
-var seededKinds = []string{"comment", "block", "block_ref", graphstore.KindPerson, graphstore.KindSession}
+var seededKinds = []string{"comment", "block", "block_ref", graphstore.KindPerson, graphstore.KindSession,
+	graphstore.KindRole, graphstore.KindPage}
 
 func requireTheCensusAgrees(t *testing.T, what string, report *StoreReport) {
 	t.Helper()
