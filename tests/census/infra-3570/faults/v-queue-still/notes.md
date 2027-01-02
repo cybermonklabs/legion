@@ -1,3 +1,2 @@
 main: 1
-2: OPEN: not finished in this run (request budget); planned mutant not run.
-3: OPEN: question: the daemon has no product code that takes a pull request out of the merge queue or puts it back, so "remove and reenter a stale entry" needs new code, not a mutant; the test's GitHub stand-in refuses any request of Legion's, so such new code would fail it.
+3: the daemon has no code that writes the merge queue, so 3.patch adds code in one place (the read of an issue's waits) that takes a stale entry out of the queue and enters it again through the daemon's GitHub client; the test names the stray requests.
