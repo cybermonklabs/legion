@@ -197,10 +197,6 @@ func (s *server) commit(params json.RawMessage) (any, error) {
 		return nil, invalid("frame/commit: no session %q is open", p.SessionID)
 	}
 	sess.mu.Lock()
-	if err := engine.CheckGeneration(sess.generation, p.Generation, false); err != nil {
-		sess.mu.Unlock()
-		return nil, invalid("frame/commit: %v", err)
-	}
 	at := slices.IndexFunc(sess.frames, func(f *frame) bool { return f.id == p.FrameID })
 	if at < 0 {
 		sess.mu.Unlock()
