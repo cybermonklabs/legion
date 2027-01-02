@@ -3,6 +3,8 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { decisionReadPath } from "../../../skills/owner-proxy/scripts/lib/decision-read-answer.ts";
+import * as dispatchAsks from "../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import { readJudgeFacts } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
@@ -26,9 +28,10 @@ const askId = "843b4aec-2804-42a5-9459-c60603000001";
 const artifact = "843b4aec-2804-42a5-9459-c60603000003";
 const slug = "notes-md";
 const at = "2026-04-01T01:00:00Z";
-const askPath = `/api/v1/asks/${askId}`;
+const askPath = `/api/v2/asks/${askId}`;
 const artifactPath = `/api/v1/artifacts/${artifact}`;
-const ask = { id: askId, kind: "question", created_at: at };
+const issueRef = `dispatch://${issue}/ask/${askId}`;
+const ask = { id: askId, kind: "question", created_at: at, ref: issueRef };
 
 const queuedConfig = JSON.stringify({
   owner: { email: "owner@example.org", github: "fixture-owner" },
@@ -98,7 +101,7 @@ const initialReadFixtures: InitialReadFixture[] = [
   { response: "printf '{}\\n'", state: "missing ask" },
   { response: "printf '{'", state: "malformed body", retry: true },
   {
-    response: `printf '%s\\n' '${JSON.stringify({ ask: { ...ask, id: artifact, issue_key: issue } })}'`,
+    response: `printf '%s\\n' '${JSON.stringify({ ...ask, id: artifact, issue_key: issue })}'`,
     state: "different ask",
     reasonText: "other than the requested item",
   },
@@ -205,7 +208,7 @@ test("binds an issue ask to the issue and its project", async () => {
   const ref = `dispatch://${issue}/ask/${askId}`;
   const get = async (path: string) => {
     expect(path).toBe(askPath);
-    return { ask: { ...ask, issue_key: issue } };
+    return { ...ask, issue_key: issue };
   };
   expect(dispatchAskTarget(ref)).toEqual({ issue, project, id: askId });
   expect(await describeDispatchItem(ref, get)).toMatchObject({ issue, project, item: ref });
@@ -221,17 +224,169 @@ test("binds an issue ask to the issue and its project", async () => {
   );
 });
 
+test("a single ask preserves its wire ref and accepts an unnamed recipient", async () => {
+  const body = { ...ask, issue_key: issue };
+  const result = await dispatchAsks.readAsk({ project, issue, id: askId }, async (path) => {
+    expect(path).toBe(`/api/v2/asks/${askId}`);
+    return body;
+  });
+  expect(result.ask.ref).toBe(`dispatch://${issue}/ask/${askId}`);
+  expect(result.envelope).toEqual(body);
+  expect(dispatchAsks.waitingOnPerson(result.ask)).toBeNull();
+  expect(dispatchAsks.waitingOnPerson({ ...body, waiting_on_person: "owner@example.org" })).toBe(
+    "owner@example.org"
+  );
+});
+
+test("a v1 ask wrapper is refused even when its nested ask has the expected ID", () => {
+  expect(() => dispatchAsks.matchingAsk({ ask }, askId, askPath)).toThrow(
+    dispatchAsks.UnreadableDispatchFact
+  );
+});
+
+const secondAsk = {
+  id: artifact,
+  ref: `dispatch://${project}/artifact/${slug}/ask/${artifact}`,
+  waiting_on_person: "owner@example.org",
+};
+
+test("reads the second page and keeps its server ref and recipient", async () => {
+  const list = await dispatchAsks.listOpenAsks(project, {
+    get: async (path) => {
+      const url = new URL(path, "http://dispatch.test");
+      expect(url.pathname).toBe("/api/v2/asks");
+      expect(url.searchParams.get("project")).toBe(project);
+      expect(url.searchParams.get("state")).toBe("open");
+      return url.searchParams.get("offset") === "1"
+        ? { items: [secondAsk], offset: 1, total: 2, limit: 200 }
+        : { items: [ask], offset: 0, limit: 200, next: 1 };
+    },
+  });
+  expect(list.map(({ ref }) => ref)).toEqual([
+    `dispatch://${issue}/ask/${askId}`,
+    `dispatch://${project}/artifact/${slug}/ask/${artifact}`,
+  ]);
+});
+
+test.each([false, true])(
+  "checks the live page boundary when membership changes (persistent: %s)",
+  async (persistent) => {
+    const thirdId = "843b4aec-2804-42a5-9459-c60603000002";
+    const thirdAsk = { id: thirdId, ref: `dispatch://${issue}/ask/${thirdId}` };
+    const offsets: number[] = [];
+    let scans = 0;
+    const result = dispatchAsks.listOpenAsks(project, {
+      get: async (path) => {
+        const offset = Number(new URL(path, "http://dispatch.test").searchParams.get("offset"));
+        offsets.push(offset);
+        if (offset === 0) scans++;
+        const moved = scans === 1 || persistent;
+        const firstPage = moved ? [ask, secondAsk] : [ask, thirdAsk];
+        return {
+          total: 3,
+          offset,
+          limit: 2,
+          items: offset === 0 ? firstPage : offset === 1 ? [thirdAsk, secondAsk] : [secondAsk],
+        };
+      },
+    });
+    if (persistent) {
+      await expect(result).rejects.toThrow(dispatchAsks.UnreadableDispatchFact);
+      expect(offsets).toEqual([0, 1, 0, 1, 0, 1]);
+    } else {
+      expect((await result).map(({ id }) => id)).toEqual([askId, thirdId, artifact]);
+      expect(offsets).toEqual([0, 1, 0, 1]);
+    }
+  }
+);
+
+test.each([
+  { name: "a different as_of", asOf: "2026-04-01T01:00:00.000001Z" },
+  { name: "no as_of", asOf: undefined },
+])("refuses a historical second page with $name", async ({ asOf }) => {
+  const calls: URL[] = [];
+  const result = dispatchAsks.listOpenAsks(project, {
+    at,
+    get: async (path) => {
+      const url = new URL(path, "http://dispatch.test");
+      calls.push(url);
+      return url.searchParams.get("offset") === "1"
+        ? { items: [secondAsk], offset: 1, total: 2, limit: 200, as_of: asOf }
+        : { items: [ask], offset: 0, total: 2, limit: 200, as_of: "2026-04-01T01:00:00.000000Z" };
+    },
+  });
+  await expect(result).rejects.toThrow(dispatchAsks.UnreadableDispatchFact);
+  expect(calls.map((url) => url.searchParams.get("as_of"))).toEqual([at, at]);
+});
+
+test("a rejected past-time request never returns present-day asks or a partial list", async () => {
+  const calls: URL[] = [];
+  const result = dispatchAsks.listOpenAsks(project, {
+    at,
+    get: async (path) => {
+      const url = new URL(path, "http://dispatch.test");
+      calls.push(url);
+      if (!url.searchParams.has("as_of")) return { items: [secondAsk], total: 1 };
+      if (url.searchParams.get("offset") === "1") throw new Error("HTTP 400 QUERY_KEY_UNKNOWN");
+      return { items: [ask], offset: 0, total: 2, limit: 200, as_of: at };
+    },
+  });
+  await expect(result).rejects.toThrow(dispatchAsks.UnreadableDispatchFact);
+  expect(calls.map((url) => url.searchParams.get("as_of"))).toEqual([at, at]);
+});
+
+test("the decision reader refuses the retired direct ask route", () => {
+  expect(() => decisionReadPath(`/api/v1/asks/${askId}`, at)).toThrow("Use a Dispatch");
+  expect(decisionReadPath(askPath, at)).toBe(`${askPath}?as_of=${encodeURIComponent(at)}`);
+});
+
+test("a dated single ask refused by Dispatch is never retried at the present", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-ask-past-"));
+  try {
+    const log = join(directory, "reads");
+    const dated = `${askPath}?as_of=${encodeURIComponent(at)}`;
+    await writeFile(
+      join(directory, "dispatch"),
+      `#!/bin/sh
+printf '%s\\n' "$3" >> '${log}'
+if [ "$3" = '${askPath}' ]; then
+  printf '%s\\n' '${JSON.stringify({ ...ask, issue_key: issue })}'
+  exit 0
+fi
+printf '%s\\n' 'QUERY_KEY_UNKNOWN: this route does not declare as_of'
+${httpError(400)}
+`,
+      { mode: 0o700 }
+    );
+    const result = await runInPrivateJudgeWorker<{ unreadable: boolean }>(
+      `
+import { readAsk, UnreadableDispatchFact } from ${JSON.stringify(join(lib, "dispatch-ask.ts"))};
+try {
+  await readAsk(workerData.target, undefined, undefined, workerData.at);
+  parentPort.postMessage({ unreadable: false });
+} catch (error) {
+  parentPort.postMessage({ unreadable: error instanceof UnreadableDispatchFact });
+}`,
+      privateJudgeEnvironment(directory),
+      { target: { project, issue, id: askId }, at }
+    );
+    expect(result.unreadable).toBe(true);
+    expect((await Bun.file(log).text()).trim().split("\n")).toEqual([dated]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("binds a project-document ask to the artifact ID or slug within its project", async () => {
   const get = async (path: string) => {
     switch (path) {
       case askPath:
         return {
-          ask: {
-            ...ask,
-            issue_key: null,
-            artifact_id: artifact,
-            question: "Publish these notes?",
-          },
+          ...ask,
+          issue_key: null,
+          artifact_id: artifact,
+          question: "Publish these notes?",
+          ref: `dispatch://${project}/artifact/${slug}/ask/${askId}`,
         };
       case artifactPath:
         return {
@@ -336,12 +491,10 @@ test.each([
   const get = async (path: string) => {
     if (path === askPath)
       return {
-        ask: {
-          ...ask,
-          issue_key: issue,
-          question,
-          options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
-        },
+        ...ask,
+        issue_key: issue,
+        question,
+        options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
       };
     if (path === `/api/v1/issues/${issue}`)
       return { key: issue, title: "Build selection", status: "active" };
@@ -368,12 +521,10 @@ test("refuses a dated question whose wording is absent from the historical respo
     expect(path).toBe(askPath);
     cuts.push(cut);
     return {
-      ask: {
-        ...ask,
-        issue_key: issue,
-        state: "answered",
-        ...(cut === undefined ? { question: "Later restored wording" } : {}),
-      },
+      ...ask,
+      issue_key: issue,
+      state: "answered",
+      ...(cut === undefined ? { question: "Later restored wording" } : {}),
     };
   };
   const work = await describeDispatchItem(ref, get);
@@ -419,7 +570,7 @@ test.each([
 ])("issue facts with $name cannot supply a guidance repository", async ({ key }) => {
   const issuePath = `/api/v1/issues/${issue}`;
   const read = async (path: string) => {
-    if (path === askPath) return { ask: { ...ask, issue_key: issue } };
+    if (path === askPath) return { ...ask, issue_key: issue };
     if (path === issuePath)
       return { key, title: "Unbound issue facts", resolved_repo: "unrelated/repo" };
     if (path === `${issuePath}/comments`) return [];
@@ -466,13 +617,11 @@ test.each([
     const get = async (path: string, cut?: string) => {
       if (path === askPath)
         return {
-          ask: {
-            ...ask,
-            issue_key: issue,
-            created_at: created,
-            edited_at: editedAt,
-            asked_of_at: askedOfAt,
-          },
+          ...ask,
+          issue_key: issue,
+          created_at: created,
+          edited_at: editedAt,
+          asked_of_at: askedOfAt,
         };
       if (path === `/api/v1/issues/${issue}`)
         return { key: issue, title: "Build selection", status: "active" };
@@ -544,13 +693,11 @@ test.each([
     const get = async (path: string, cut?: string) => {
       if (path === askPath)
         return {
-          ask: {
-            ...ask,
-            issue_key: issue,
-            created_at: microsecondCreation,
-            edited_at: editedAt,
-            asked_of_at: askedOfAt,
-          },
+          ...ask,
+          issue_key: issue,
+          created_at: microsecondCreation,
+          edited_at: editedAt,
+          asked_of_at: askedOfAt,
         };
       if (path === `/api/v1/issues/${issue}`)
         return { key: issue, title: "Build selection", status: "active" };

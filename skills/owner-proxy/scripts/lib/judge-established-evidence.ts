@@ -1,4 +1,4 @@
-import { type DispatchAskTarget, matchingAsk } from "./dispatch-ask.ts";
+import { askPath, type DispatchAskTarget, matchingAsk } from "./dispatch-ask.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
@@ -19,15 +19,18 @@ export async function readDispatchThread(
   if (cutoff === undefined || arrived === undefined)
     throw new UnreadableJudgeFact(`Cannot establish the thread cutoff for ${work.item}`);
   if (cutoff < arrived) return [];
-  const path = `/api/v1/asks/${work.id}`;
-  const response = await read(path, asOf);
-  const ask = matchingAsk(response, work.id, path);
+  const path = `${askPath(work.id)}?include=thread`;
+  const ask = matchingAsk(await read(path, asOf), work.id, path);
   const opened = timestampMicros(stringField(ask, "created_at"));
-  const replies = field(response, "replies");
-  if (ask.issue_key !== (work.issue ?? null) || opened === undefined || !Array.isArray(replies))
+  const replies = field(field(ask, "thread"), "replies");
+  if (
+    ask.issue_key !== (work.issue ?? null) ||
+    opened === undefined ||
+    (replies !== null && !Array.isArray(replies))
+  )
     throw new UnreadableJudgeFact(`Cannot read the item's own reply thread at ${path}`);
   const evidence: Evidence[] = [];
-  for (const reply of replies) {
+  for (const reply of replies ?? []) {
     const actor = asObject(field(reply, "author"));
     if (
       actor?.kind !== "user" ||

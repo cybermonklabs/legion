@@ -517,21 +517,19 @@ function dispatchRead(path) {
         markdown: provision,
         blocks: [{ id: "restore", type: "paragraph", from: 0, to: Buffer.byteLength(provision) }],
       })};
-    case "/api/v1/asks/${contraryAskId}":
+    case "/api/v2/asks/${contraryAskId}":
       if (!decisionList) break;
       return {
-        ask: {
-          id: "${contraryAskId}",
-          issue_key: "TEST-7",
-          kind: "question",
-          state: "answered",
-          question: "Should we switch the build queue?",
-          answer: ${JSON.stringify(contraryAnswer)},
-        },
-        replies: [],
+        id: "${contraryAskId}",
+        ref: ${JSON.stringify(contraryLink)},
+        issue_key: "TEST-7",
+        kind: "question",
+        state: "answered",
+        question: "Should we switch the build queue?",
+        answer: ${JSON.stringify(contraryAnswer)},
       };
-    case "/api/v1/asks/${askId}": {
-      const snapshot = { ...ask };
+    case "/api/v2/asks/${askId}": {
+      const snapshot = { ...ask, ref: ${JSON.stringify(item)} };
       const wording = ${JSON.stringify(fixture.wording)};
       if (asOf !== null && wording === "omitted") delete snapshot.question;
       if (asOf !== null && wording === "blank") snapshot.question = "  ";
@@ -540,10 +538,11 @@ function dispatchRead(path) {
         snapshot.edited_at = movedAt;
         snapshot.question = ${JSON.stringify(revisedQuestion)};
       }
-      return {
-        ask: snapshot,
-        replies: ${ordinary} && asOf !== arrived ? ${JSON.stringify([ownerReply, requesterReply])} : [],
-      };
+      if (url.searchParams.get("include") === "thread") {
+        const replies = ${ordinary} && asOf !== arrived ? ${JSON.stringify([ownerReply, requesterReply])} : [];
+        return { ...snapshot, thread: { replies } };
+      }
+      return snapshot;
     }
     case "/api/v1/issues/TEST-42": {
       const beforeOpening = asOf !== null && Date.parse(asOf) < Date.parse(arrived);
@@ -650,7 +649,7 @@ async function prompt(request, send) {
     reply = [];
     if (scenario === "ordinary question") {
       const { content } = await tools.get("decision_dispatch_read").execute("own-ask", {
-        path: "/api/v1/asks/${askId}"
+        path: "/api/v2/asks/${askId}"
       });
       if ([${JSON.stringify(sensitive)}, ${JSON.stringify(otherOption)}, ${JSON.stringify(requesterReply.body)}]
         .some(text => content[0].text.includes(text))) {
@@ -665,7 +664,7 @@ async function prompt(request, send) {
       const search = await read("/api/v1/search?q=prior+build+queue");
       const hit = search.results.find(({ id }) => id === "${contraryAskId}");
       if (!hit) throw new Error("The contrary decision is missing from the search");
-      const { ask: prior } = await read("/api/v1/asks/" + hit.id);
+      const prior = await read("/api/v2/asks/" + hit.id);
       if (prior.answer.user !== ${JSON.stringify(contraryAnswer.user)} ||
           prior.answer.text !== ${JSON.stringify(contraryAnswer.text)}) {
         throw new Error("The reader did not receive the owner's contrary answer");
@@ -673,7 +672,7 @@ async function prompt(request, send) {
       if (decisionList === "with-answer") {
         reply = [{
           ...${JSON.stringify(contraryRecord)},
-          link: "dispatch://" + prior.issue_key + "/ask/" + prior.id,
+          link: prior.ref,
           date: prior.answer.at,
           quotes: [prior.answer.text],
         }];
@@ -912,9 +911,9 @@ const preparePacket = ${
         fixture.inMemoryPacketReads
           ? `async (work) => {
   const packetRoot = await mkdtemp(${JSON.stringify(join(directory, "queued-packet-"))});
-  const askPath = "/api/v1/asks/${askId}";
+  const askPath = "/api/v2/asks/${askId}";
   const issuePath = "/api/v1/issues/TEST-42";
-  const ask = ${JSON.stringify({ ask })};
+  const ask = ${JSON.stringify({ ...ask, ref: item })};
   const arrival = ${JSON.stringify(arrived)};
   const cutoff = ${JSON.stringify(cut)};
   const reads = [

@@ -12,7 +12,8 @@ const askId = "843b4aec-2804-42a5-9459-c60603000001";
 const otherAskId = "843b4aec-2804-42a5-9459-c60603000002";
 const specId = "843b4aec-2804-42a5-9459-c60603000003";
 const verificationId = "843b4aec-2804-42a5-9459-c60603000004";
-const askPath = `/api/v1/asks/${askId}`;
+const askPath = `/api/v2/asks/${askId}`;
+const issueAskRef = `dispatch://${issue}/ask/${askId}`;
 const actor = { kind: "session", id: "review-session" };
 const question = "Approve spec.md and verification.md? The author recommends the new queue.";
 const opened = "2026-04-01T01:00:00Z";
@@ -134,7 +135,7 @@ test.each([
     const get = async (path: string, cut?: string) => {
       const url = new URL(path, "http://dispatch.test");
       if (url.pathname === `/api/v2/issues/${issue}/events`) return eventPage(url, log);
-      if (path === askPath) return { ask };
+      if (path === askPath) return { ...ask, ref: issueAskRef };
       if (path === `/api/v1/issues/${issue}`)
         return {
           key: issue,
@@ -152,7 +153,7 @@ test.each([
       }
       throw new Error(`Unexpected read ${path}`);
     };
-    const work = await describeDispatchItem(`dispatch://${issue}/ask/${askId}`, get);
+    const work = await describeDispatchItem(issueAskRef, get);
     const facts = await dispatchFacts(work, "owner", get);
     expect(facts.cannotRead).toBeUndefined();
     expect({ commentsCut, links: facts.evidence.map(({ link }) => link) }).toEqual({
@@ -199,21 +200,19 @@ test("a project document uses its original request from a legacy single-document
       approval: { artifact_id: specId, name: "spec.md", version: 2 },
     },
   };
+  const ref = `dispatch://${project}/artifact/spec-md/ask/${askId}`;
   const get = async (path: string, cut?: string, documentProject = project) => {
     const url = new URL(path, "http://dispatch.test");
     const documentPath = `/api/v1/artifacts/${specId}`;
     if (url.pathname === `/api/v2/artifacts/${specId}/events`) return eventPage(url, [event]);
-    if (path === askPath) {
-      return {
-        ask:
-          cut === opened
-            ? {
-                ...event.payload,
-                approval: { ...event.payload.approval, requested_version: 0, documents: null },
-              }
-            : { ...ask, question: "Approve the current queue policy?", edited_at: edited },
-      };
-    }
+    if (path === askPath)
+      return cut === opened
+        ? {
+            ...event.payload,
+            ref,
+            approval: { ...event.payload.approval, requested_version: 0, documents: null },
+          }
+        : { ...ask, ref, question: "Approve the current queue policy?", edited_at: edited };
     if (path === documentPath)
       return {
         id: specId,
@@ -228,7 +227,6 @@ test("a project document uses its original request from a legacy single-document
       return [];
     throw new Error(`Unexpected read ${path}`);
   };
-  const ref = `dispatch://${project}/artifact/spec-md/ask/${askId}`;
   const work = await describeDispatchItem(ref, get);
   expect(await dispatchFacts(work, "owner", get)).toEqual({
     subject: "Should every document in the approval request be approved? spec.md",
@@ -247,7 +245,7 @@ test("the dated approval argument refuses missing or blank wording", async () =>
     id: askId,
     issue,
     project,
-    item: `dispatch://${issue}/ask/${askId}`,
+    item: issueAskRef,
     kind: "approvals",
     arrived: handedBack,
     revision: { documents: [{ artifact_id: specId, version: 2 }] },
@@ -258,14 +256,13 @@ test("the dated approval argument refuses missing or blank wording", async () =>
     expect(path).toBe(askPath);
     expect(cut).toBe(handedBack);
     return {
-      ask: {
-        id: askId,
-        issue_key: issue,
-        created_at: opened,
-        kind: "approval",
-        approval: { documents: [spec] },
-        ...(datedQuestion === undefined ? {} : { question: datedQuestion }),
-      },
+      id: askId,
+      ref: issueAskRef,
+      issue_key: issue,
+      created_at: opened,
+      kind: "approval",
+      approval: { documents: [spec] },
+      ...(datedQuestion === undefined ? {} : { question: datedQuestion }),
     };
   };
   await expect(dispatchArgument(work, get(question))).resolves.toBe(question);

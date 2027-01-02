@@ -299,16 +299,15 @@ test.each([
             },
             [`/api/v1/artifacts/${artifactId}/versions/1`]: { number: 1 },
           }),
-      [`/api/v1/asks/${askId}`]: {
-        ask: {
-          id: askId,
-          issue_key: fixture.issue,
-          artifact_id: artifactId,
-          kind: "question",
-          created_at: "2026-01-02T00:00:00Z",
-          question: marker,
-          options: [{ label: "One", description: marker }],
-        },
+      [`/api/v2/asks/${askId}`]: {
+        id: askId,
+        ref: `dispatch://${fixture.scope}/ask/${askId}`,
+        issue_key: fixture.issue,
+        artifact_id: artifactId,
+        kind: "question",
+        created_at: "2026-01-02T00:00:00Z",
+        question: marker,
+        options: [{ label: "One", description: marker }],
       },
     };
     try {
@@ -326,7 +325,7 @@ function sealedDispatchAnswer(path) {
   if (url.pathname === "/api/v1/me/answers") return { answers: [] };
   if (url.pathname === "/api/v1/me/reviews") return { reviews: [] };
   if (Object.hasOwn(routes, url.pathname) &&
-      (!url.pathname.startsWith("/api/v1/asks/") || !asOf ||
+      (!url.pathname.startsWith("/api/v2/asks/") || !asOf ||
         asOf === "2026-01-02T00:00:00Z" || asOf === "2026-01-02T00:00:00.000000Z")) {
     const value = routes[url.pathname];
     if (asOf !== "2026-01-01T23:59:59.999999Z") {
@@ -481,6 +480,12 @@ const decisionReadCases = [
     unreadable: true,
   },
   {
+    name: "missing required own ask is final",
+    at: "reader-ask",
+    response: 404,
+    unreadable: true,
+  },
+  {
     name: "missing issue comments list is final",
     at: "comments",
     response: "missing-list",
@@ -572,8 +577,8 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
     const id = "01222222-1111-4222-8333-444444444444";
     const artifact = "deploy-notes";
     const artifactId = "01111111-1111-4222-8333-444444444444";
-    const askPath = `/api/v1/asks/${id}?as_of=${encodeURIComponent(arrived)}`;
-    const ownAskResource = `/api/v1/asks/${id}`;
+    const askPath = `/api/v2/asks/${id}?as_of=${encodeURIComponent(arrived)}`;
+    const ownAskResource = `/api/v2/asks/${id}`;
     const ownAskPath = `${ownAskResource}?as_of=${cut}`;
     const artifactPath = `/api/v1/artifacts/${artifactId}?as_of=${cut}`;
     const commentId = "01222222-1111-4222-8333-999999999999";
@@ -581,7 +586,7 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
     const searchPath = `/api/v1/search?q=prior&as_of=${cut}`;
     const commentPath = `/api/v1/comments/${commentId}?as_of=${cut}`;
     const priorId = "01333333-1111-4222-8333-444444444444";
-    const priorAskPath = `/api/v1/asks/${priorId}?as_of=${cut}`;
+    const priorAskPath = `/api/v2/asks/${priorId}?as_of=${cut}`;
     const commentsResource = "/api/v1/issues/TEST-42/comments";
     const commentThreadPage = fixture.response === "empty-thread-page";
     const commentsQuery = commentThreadPage ? "?order=activity" : "";
@@ -631,8 +636,12 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
               : "TEST-42",
         title: fixture.response === "blank" ? "  " : "Queue selection",
       },
-      [askPath]: { ask: { id, issue_key: null, artifact_id: artifactId } },
-      [ownAskPath]: { ask: { id: priorId, issue_key: "TEST-42" } },
+      [askPath]: { id, ref: work.item, issue_key: null, artifact_id: artifactId },
+      [ownAskPath]: {
+        id: priorId,
+        ref: `dispatch://TEST-42/ask/${priorId}`,
+        issue_key: "TEST-42",
+      },
       [artifactPath]: {
         id: artifactId,
         issue_key: null,
@@ -643,17 +652,18 @@ async function checkTrackedDecisionRead(fixture: (typeof decisionReadCases)[numb
       [searchPath]: { results: [{ kind: "comment", id: commentId, snippet: "Precedent" }] },
       [commentPath]: { comment: { id: commentId, ask_id: null } },
       [priorAskPath]: {
-        ask: {
-          id: fixture.response === "mismatch" ? id : priorId,
-          issue_key: documentAnswer ? null : "TEST-7",
-          artifact_id: documentAnswer ? artifactId : null,
-          question: "Which migration would you compare?",
-          answer: {
-            user: owner.email,
-            at: priorAnswer.date,
-            selected: [],
-            text: fixture.response === "blank-answer" ? " " : priorAnswer.quotes[0],
-          },
+        id: fixture.response === "mismatch" ? id : priorId,
+        ref: documentAnswer
+          ? `dispatch://TEST/artifact/${artifact}/ask/${priorId}`
+          : priorAnswer.link,
+        issue_key: documentAnswer ? null : "TEST-7",
+        artifact_id: documentAnswer ? artifactId : null,
+        question: "Which migration would you compare?",
+        answer: {
+          user: owner.email,
+          at: priorAnswer.date,
+          selected: [],
+          text: fixture.response === "blank-answer" ? " " : priorAnswer.quotes[0],
         },
       },
       [commentsPath]: commentThreadPage ? { threads: [], before: null, remaining: 0 } : {},
@@ -862,6 +872,7 @@ parentPort.postMessage(await read());
       }
       return;
     }
+    expect(firstRead.value).toBeUndefined();
     expect(firstRead.error).toEqual(expect.any(String));
     expect(await receipt.json()).toEqual({
       reason: firstRead.error,
@@ -872,6 +883,8 @@ parentPort.postMessage(await read());
     else if (fixture.at === "model")
       expect(firstRead.error).toContain("Could not complete the decision support reader");
     else expect(firstRead.error).toContain(failedPath.split("?")[0]);
+    if (fixture.at === "reader-ask" && fixture.response === 404)
+      expect(firstRead.error).toContain(`Dispatch answered 404 for ${ownAskPath}`);
     if (
       fixture.response === 503 ||
       fixture.response === 401 ||

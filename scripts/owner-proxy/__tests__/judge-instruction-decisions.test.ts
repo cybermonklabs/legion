@@ -39,19 +39,18 @@ function sourceReader(
     asOf,
     readDispatch: async (path: string, cutoff?: string) => {
       reads.push([path, cutoff]);
-      if (path === `/api/v1/asks/${askId}`) {
+      if (path === `/api/v2/asks/${askId}`) {
         return {
-          ask: {
-            id: askId,
-            issue_key: "BUILD-4",
-            artifact_id: null,
-            state: "answered",
-            asked_of: owner,
-            question: "Which queue can we use?",
-            options: [{ label: "Wait", description: "Run the drill before a switch." }],
-            answer: { user: owner, at: answeredAt, text, selected: ["Wait"], ...overrides.answer },
-            ...overrides.ask,
-          },
+          id: askId,
+          ref: askLink,
+          issue_key: "BUILD-4",
+          artifact_id: null,
+          state: "answered",
+          asked_of: owner,
+          question: "Which queue can we use?",
+          options: [{ label: "Wait", description: "Run the drill before a switch." }],
+          answer: { user: owner, at: answeredAt, text, selected: ["Wait"], ...overrides.answer },
+          ...overrides.ask,
         };
       }
       if (path === `/api/v1/comments/${commentId}`) {
@@ -78,7 +77,7 @@ test("the resolver binds one native owner revision for duplicate citations and i
   const result = await resolveInstructionDecisions(evidence, decisions, read);
   expect(result).toEqual([{ source: askLink, revision: expect.any(String) }]);
   expect(result[0]?.revision).toBeTruthy();
-  expect(reads).toEqual([[`/api/v1/asks/${askId}`, asOf]]);
+  expect(reads).toEqual([[`/api/v2/asks/${askId}`, asOf]]);
   expect(await rereadInstructionDecisions([askLink], read)).toEqual(result);
 
   const edited = sourceReader({ ask: { question: "Which queue can we use in staging?" } });

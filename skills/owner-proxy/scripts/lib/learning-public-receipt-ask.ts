@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { askPath } from "./dispatch-ask.ts";
 import { asObject, isStrings } from "./json.ts";
 import { editLabel, isLearningApprovalQuestion } from "./learning-public-receipt-format.ts";
 
@@ -161,7 +162,7 @@ export async function provePublicLearningChoice(
   owner: string
 ) {
   if (!editLabel.test(label)) return;
-  const ask = asObject(asObject(await read(`/api/v1/asks/${askId}`))?.ask);
+  const ask = asObject(await read(askPath(askId)));
   if (
     !ask ||
     !issueAsk(ask, askId, issue, owner) ||

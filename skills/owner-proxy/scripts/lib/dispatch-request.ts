@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { approvalArrival } from "./approval-arrival.ts";
 import type { Kind } from "./config.ts";
 import {
+  askPath,
   type DispatchAskTarget,
   dispatchAskTarget,
   dispatchGet,
@@ -161,7 +162,7 @@ export async function readDispatchAskAtArrival(
         sameDispatchRevision(work, { ...work, ...questionRevision(ask) });
   if (!matches)
     throw new UnreadableDispatchFact(
-      `The dated Dispatch ask does not bind to the judgement revision at /api/v1/asks/${work.id} as of ${work.arrived}`
+      `The dated Dispatch ask does not bind to the judgement revision at ${askPath(work.id)} as of ${work.arrived}`
     );
   if (!stringField(ask, "question").trim()) {
     const kind = work.kind === "approvals" ? "approval" : "question";

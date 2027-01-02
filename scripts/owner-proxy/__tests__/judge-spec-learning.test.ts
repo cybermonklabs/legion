@@ -155,7 +155,7 @@ function capturedSources(draftSummary = summary) {
     [`/api/v1/artifacts/${artifact}/versions/3?blocks=true`, draftVersion],
   ]);
   const proofReads = new Map<string, unknown>([
-    [`/api/v1/asks/${ask}`, { ask: answer }],
+    [`/api/v2/asks/${ask}`, { ...answer, ref: learningAsk }],
     ["/api/v1/issues/LEARN-1/events?ids=20", [opening]],
     ["/api/v1/issues/LEARN-1/events?after=5&order=asc&limit=100", [selection]],
     [`/api/v1/artifacts/${artifact}/versions/1`, baseVersion],
@@ -238,7 +238,7 @@ test("an unavailable learning receipt fails the guidance read instead of using t
 
 test("a missing learning receipt leaves the last proven learned Spec version in force", async () => {
   const missingAsk = "55555555-5555-4555-8555-555555555555";
-  const receiptPath = `/api/v1/asks/${missingAsk}`;
+  const receiptPath = `/api/v2/asks/${missingAsk}`;
   const { publicReads, proofReads } = capturedSources(summary.replace(ask, missingAsk));
   const readProof = readFrom(proofReads, (path) => (path.endsWith("/text") ? baseAt : guidanceAt));
   const result = await readJudgeSpecGuidance(config, "PROJECT", {
@@ -261,7 +261,7 @@ test("a missing learning receipt leaves the last proven learned Spec version in 
 });
 
 test.each([
-  { route: `/api/v1/asks/${ask}`, status: 410 },
+  { route: `/api/v2/asks/${ask}`, status: 410 },
   { route: "/api/v1/issues/LEARN-1/events", status: 404 },
 ] as const)("learning proof propagates HTTP $status for $route", async ({ route, status }) => {
   const { publicReads, proofReads } = capturedSources();

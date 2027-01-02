@@ -1,5 +1,5 @@
 import type { ProxyConfig } from "./config.ts";
-import { dispatchGet, UnreadableDispatchFact } from "./dispatch-ask.ts";
+import { askIdFromPath, dispatchGet, matchingAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import { asObject, stringField } from "./json.ts";
 import { JudgeReadHttpAnswer, withJudgeRead } from "./judge-read-failures.ts";
 import type { JudgeWork } from "./judge-work.ts";
@@ -14,7 +14,6 @@ import { timestampMicros } from "./timestamp.ts";
 
 const documentRef =
   /^dispatch:\/\/([A-Z][A-Z0-9]*(?:-\d+)?)(?:\/artifact\/([a-zA-Z0-9._-]+)|\/spec)$/;
-const learningAskPath = /^\/api\/v1\/asks\/([0-9a-f-]{36})$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const eventPageSize = 100;
 
@@ -324,11 +323,11 @@ function learningCandidates(versions: unknown, native: number, cut: bigint, ref:
 
 function checkedProofAnswer(path: string, value: unknown) {
   const url = new URL(path, "http://localhost");
-  const expectId = learningAskPath.exec(url.pathname)?.[1];
+  const expectId = askIdFromPath(url.pathname);
+  if (expectId) return matchingAsk(value, expectId, path);
   const expectVersion = /\/versions\/(\d+)$/.exec(url.pathname)?.[1];
   if (
     (url.pathname.endsWith("/events") && !Array.isArray(value)) ||
-    (expectId && stringField(asObject(value)?.ask, "id") !== expectId) ||
     (expectVersion && asObject(value)?.number !== Number(expectVersion))
   )
     throw new UnreadableDispatchFact(`Dispatch returned no matching learning evidence at ${path}`);
@@ -454,7 +453,7 @@ export async function readJudgeSpecGuidance(
                   if (
                     error instanceof JudgeReadHttpAnswer &&
                     error.status === 404 &&
-                    learningAskPath.test(path)
+                    askIdFromPath(path)
                   )
                     return undefined;
                   throw error;

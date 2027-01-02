@@ -649,16 +649,17 @@ function dispatch(cmd) {
       if (!${draft || legacyApproval || blankDrafts})
         throw new Error("The directly approved version must be read by its version");
       return jsonResponse({ version: 3, markdown: ${JSON.stringify(blankDrafts ? blankDraftText : draftMarkdown)} });
-    case ${JSON.stringify(`/api/v1/asks/${linkedAsk}`)}:
-      return jsonResponse({ ask: { id: ${JSON.stringify(linkedAsk)}, issue_key: "PILOT-21",
-        created_at: ${JSON.stringify(caseCutoff)} }, replies: [] });
-    case "/api/v1/asks/44444444-4444-4444-8444-444444444444":
-      return jsonResponse({ ask: {
-        id: "44444444-4444-4444-8444-444444444444", issue_key: "PILOT-2", artifact_id: null,
+    case ${JSON.stringify(`/api/v2/asks/${linkedAsk}?include=thread`)}:
+      return jsonResponse({ id: ${JSON.stringify(linkedAsk)}, ref: ${JSON.stringify(linkedItem)},
+        issue_key: "PILOT-21", created_at: ${JSON.stringify(caseCutoff)}, thread: { replies: [] } });
+    case "/api/v2/asks/44444444-4444-4444-8444-444444444444":
+      return jsonResponse({
+        id: "44444444-4444-4444-8444-444444444444", ref: ${JSON.stringify(priorDecision)},
+        issue_key: "PILOT-2", artifact_id: null,
         question: "Which queue applies?", options: [], state: "answered", asked_of: ${JSON.stringify(owner)},
         answer: { user: ${JSON.stringify(owner)}, at: ${JSON.stringify(approvedAt)}, selected: [], text:
           ${JSON.stringify(decision.quote)} + (${scenario === "new decision"} && moved ? " Keep this as a permanent exception." : "") },
-      } });
+      });
     default:
       throw new Error("Unexpected Dispatch fixture read: " + path);
   }

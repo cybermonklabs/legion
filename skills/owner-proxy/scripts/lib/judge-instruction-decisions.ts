@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { askPath } from "./dispatch-ask.ts";
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { timestampMicros } from "./timestamp.ts";
@@ -210,12 +211,13 @@ async function nativeParts(
 ) {
   const review = reviewRef.exec(source);
   if (review) return reviewParts(review, source, read, cutoff);
-  const [, project, issueNumber, artifact, askPath, kind, id] = sourceRef.exec(source) ?? [];
-  if (!project || !kind || !id || (!issueNumber && !artifact) || (askPath && kind !== "comment"))
+  const [, project, issueNumber, artifact, parentAsk, kind, id] = sourceRef.exec(source) ?? [];
+  if (!project || !kind || !id || (!issueNumber && !artifact) || (parentAsk && kind !== "comment"))
     throw unreadable(source, "unsupported Dispatch reference");
-  const envelope = await read.readDispatch(`/api/v1/${kind}s/${id}`, read.asOf);
-  const row = asObject(field(envelope, kind));
-  if (row?.id !== id || (askPath && row.ask_id !== askPath.slice("/ask/".length)))
+  const path = kind === "ask" ? askPath(id) : `/api/v1/comments/${id}`;
+  const body = await read.readDispatch(path, read.asOf);
+  const row = asObject(kind === "ask" ? body : field(body, "comment"));
+  if (row?.id !== id || (parentAsk && row.ask_id !== parentAsk.slice("/ask/".length)))
     throw unreadable(source, "the response has a different identity");
   await verifyAnchor(
     row,

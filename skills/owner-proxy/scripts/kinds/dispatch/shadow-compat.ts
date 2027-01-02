@@ -1,4 +1,5 @@
 import { effectiveMode, KINDS, type ProxyConfig } from "../../lib/config.ts";
+import { askPath, waitingOnPerson } from "../../lib/dispatch-ask.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
 import { checkWakeDeadline } from "../../lib/wake-deadline.ts";
 import type { WakeRuntime } from "../../lib/wake-state.ts";
@@ -150,7 +151,7 @@ export function shadowFilters(scope: SourceScope, kind: WireKind): string[] {
 }
 
 export function waitingOnOwner(row: Record<string, unknown>, config: ProxyConfig): boolean | null {
-  const owner = text(row.waiting_on_person);
+  const owner = waitingOnPerson(row);
   const turn = row.waiting_on;
   if (!owner || (turn !== "human" && turn !== "agent")) return null;
   return turn === "human" && owner.toLowerCase() === config.owner.email.toLowerCase();
@@ -176,15 +177,13 @@ export async function shadowEventDetail(
   const at = timestamp(row.created_at, "event time");
   const closed = ask.state === "answered" || ask.state === "resolved";
   const cut = closed ? precedingDispatchCut(at) : at;
-  const route = `/api/v1/asks/${id}?${new URLSearchParams({ as_of: cut })}`;
+  const route = `${askPath(id)}?${new URLSearchParams({ as_of: cut })}`;
   const filters = [...shadowFilters(scope, kind), `${closed ? "before" : "at"} event:${event.id}`];
   const unknown = async (reason: string) => {
     await fallback.unknown(route, filters, event.id, reason);
     throw new Error(`Cannot verify Dispatch event ${event.id}: ${reason}`);
   };
-  const historical = object(
-    object(await fallback.request(read, scope.config, route, filters, cut, scope))?.ask
-  );
+  const historical = object(await fallback.request(read, scope.config, route, filters, cut, scope));
   if (
     !historical ||
     historical.id !== id ||
@@ -196,6 +195,7 @@ export async function shadowEventDetail(
   ) {
     return unknown("ask at the cut does not match the event");
   }
+  if (waitingOnPerson(historical) === null) return;
   const eligible = waitingOnOwner(historical, scope.config);
   if (eligible === null) return unknown("owner or turn unavailable at the cut");
   if (!eligible) return;

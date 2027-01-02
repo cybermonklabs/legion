@@ -649,7 +649,7 @@ test("a tracked Dispatch read that fails during resume releases the sealed hold"
   await withSavedJudge(async (fixture) => {
     const started = new Date().toISOString();
     const hold = { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] };
-    const path = `/api/v1/asks/${fixture.job.work.item.split("/").at(-1)}`;
+    const path = `/api/v2/asks/${fixture.job.work.item.split("/").at(-1)}`;
     const log = join(fixture.jobDir, "refresh-read");
     const cutoff = new Date(Date.parse(fixture.job.work.arrived) - 1).toISOString();
     const initialRead = {
@@ -1394,10 +1394,11 @@ test("the late stage retries an act when its cited decision changes", async () =
     const launcher = join(fixture.jobDir, "omp");
     const reads = join(fixture.jobDir, "reads.jsonl");
     const decisionReads = join(fixture.jobDir, "decision-reads");
-    const path = `/api/v1/asks/${queueDecisionId}`;
+    const path = `/api/v2/asks/${queueDecisionId}`;
     const datedPath = `${path}?as_of=${encodeURIComponent(at)}`;
     const ask = {
       id: queueDecisionId,
+      ref: queueDecision.link,
       issue_key: "EXAMPLE-19",
       question: "Which queue applies to this rollout?",
       answer: { user: "owner@example.org", at, text: queueDecision.quote },
@@ -1418,10 +1419,10 @@ test("the late stage retries an act when its cited decision changes", async () =
 [ "$1" = api ] && [ "$2" = --path ] || exit 2
 printf '%s\\n' "$3" >> ${shellWord(decisionReads)} || exit 2
 case "$3" in
-  ${shellWord(datedPath)}) printf '%s\\n' ${shellWord(JSON.stringify({ ask }))} ;;
+  ${shellWord(datedPath)}) printf '%s\\n' ${shellWord(JSON.stringify(ask))} ;;
   ${shellWord(path)})
     grep -qF '"type":"verdict_before"' ${shellWord(fixture.activeLedger)} || exit 2
-    printf '%s\\n' ${shellWord(JSON.stringify({ ask: revisedAsk }))} ;;
+    printf '%s\\n' ${shellWord(JSON.stringify(revisedAsk))} ;;
   *) exit 2 ;;
 esac
 `,
