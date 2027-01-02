@@ -1,0 +1,14 @@
+Fault: the daemon ignores a task's explicit pod placement and starts it in the issue's pod and working copy
+Expect: the pod task started [1-9][0-9]* processes .*want none, since this runtime gives no task a pod of its own
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f3..b987a6acb127 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -252,7 +252,4 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
+ 			spec.TaskWorktree = &worktree
+ 		}
+-		if task.Placement.Workspace == "pod" && task.PodUID == "" {
+-			return runtime.SpawnSpec{}, fmt.Errorf("task workspace pod is unavailable: this runtime gives no task of %s a pod of its own, so the task would share the issue's working copy", c.Issue)
+-		}
+ 		spec.TaskScope = task.Outside
+ 		spec.TaskPodUID = task.PodUID

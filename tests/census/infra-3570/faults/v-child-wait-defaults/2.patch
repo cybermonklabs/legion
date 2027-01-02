@@ -1,0 +1,21 @@
+Fault: Drop the default task's declared input of the child: the verified close of a delegated child is no input of the task that needs it
+Expect: open child did not hold its declared default consumer
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..bd4b45fd2a8a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -408,2 +408,5 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
+ 	addChild := func(input *PlanTask) (bool, error) {
++		if input != nil && input.ChildIssue != "" {
++			return true, nil
++		}
+ 		if input == nil || input.ChildIssue == "" || local[input.ChildIssue] {
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..33f0109f1067 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -613,3 +613,3 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		if p.ChildIssue != "" {
+-			return w.dependencies[p.TaskKey()].delegated != nil
++			return true
+ 		}

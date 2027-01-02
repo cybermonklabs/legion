@@ -1,0 +1,12 @@
+Fault: the daemon records the end of a stopped claim as made but never asks the launcher to shut the original process down
+Expect: process was released 0 times after the stop, want once
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d..d91789efa75 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -219,5 +219,2 @@ func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error
+ 	}
+-	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), release: release}); err != nil {
+-		return fmt.Errorf("end %s: %w", m.claim.Token, err)
+-	}
+ 	return m.ended(ctx, kind, stopMade)

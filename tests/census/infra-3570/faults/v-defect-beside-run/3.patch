@@ -1,0 +1,11 @@
+Fault: the issue's defect records stay hidden until no task runs, so a defect recorded while B runs is missing at the first read after it came
+Expect: the failed report after the merge is not on the issue at the first read after it came: defects \[\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index ed1a483ebe9..2577a26d428 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -501,3 +501,3 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
+ 	}
+-	return readTaskRows(ctx, q, issue, `select attempt::text, receipt::text from workflow_task_defects where issue_key = $1 order by attempt, receipt`, func(row pgx.Rows) error {
++	return readTaskRows(ctx, q, issue, `select attempt::text, receipt::text from workflow_task_defects where issue_key = $1 and not exists (select from workflow_run_launches l where l.issue_key = $1 and l.ended_at is null and not l.retired) order by attempt, receipt`, func(row pgx.Rows) error {
+ 		var d TaskDefect

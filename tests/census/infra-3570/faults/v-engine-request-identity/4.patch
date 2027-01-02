@@ -1,0 +1,11 @@
+Fault: An earlier bound launch can still commit its report after the replacement starts.
+Expect: refuse the old launch's first report: status=200
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..954c297d142 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -350,3 +350,3 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
+ 	blocked, err := run.SupersededOrUnresolved(write.request.Context(), write.tx, startOrdinal)
+-	if blocked {
++	if blocked && run.StartOrdinal == nil {
+ 		return workflowstore.ReportRun{}, core.ErrReportStale

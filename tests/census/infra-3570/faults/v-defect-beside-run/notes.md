@@ -1,0 +1,7 @@
+# v-defect-beside-run: fault controls
+
+- 3: mutant 3.patch; the workflow read hides the issue's defect records while any launch of the issue has no end, which delays each defect until no task runs. `TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered` fails at "the failed report after the merge is not on the issue at the first read after it came" (defects []) while B runs.
+- 1: mutant 1.patch; a running attempt of a current task no longer holds the next change. The new test `TestTheNextChangeStartsNeitherWhileBRunsNorWhileYWaits` (branch infra-3570/tests-12) fails in case `a_defect_is_recorded_while_B_runs_beside_the_retro_of_A` at "the next change started early while B runs". The existing test stays green with it: there Y, W and the review tasks hold the next change anyway.
+- 2: the same approved control as 1 (its detection), so the same patch and assertion. Starting the next change does not end a retro in Dispatch, so no separate product change makes the retro end early.
+- 4: mutant 4.patch; the next change is held only while a current attempt runs a launch outside a declared wait. Both the new test (case `no_agent_takes_a_turn_while_Y_waits_and_W_needs_Y`) and the existing `TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered` fail at "while Y waits and W needs Y … is ready true".
+- 1 and 4 replace the map's `none` control_case rows: no case of that name exists, and the new test stages both early starts.

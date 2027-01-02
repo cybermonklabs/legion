@@ -1,0 +1,19 @@
+Fault: a started agent between turns or in a declared wait with an unfinished task no longer holds the round, losing its pod
+Expect: the walk reads wait [0-9]+, want [0-9]+
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d2..956633eac19e 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -480,10 +480,4 @@ func runsInItsPod(c supervise.Claim) bool {
+ func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
+-	if !runsInItsPod(c) {
+-		return false
+-	}
+-	if runs.ordered(c.Token, c.Generation) {
+-		return runs.unfinishedTask(c, ends)
+-	}
+-	p := c.Pending
+-	return p != nil && p.TaskLaunch != nil && p.Begun() && !ends.ended(*p.TaskLaunch)
++	_, _, _ = c, runs, ends
++	return false
+ }

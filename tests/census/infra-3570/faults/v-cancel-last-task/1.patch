@@ -1,0 +1,11 @@
+Fault: the daemon routes an empty plan that carries cancellations to the positional path instead of the task-plan register, so the earlier daemon refuses the valid cancellation of the last task.
+Expect: register explicit cancellation of the only task: HTTP
+diff --git a/packages/daemon/internal/api/plan.go b/packages/daemon/internal/api/plan.go
+index 5e9aaa1e65e..05b5df00c2d 100644
+--- a/packages/daemon/internal/api/plan.go
++++ b/packages/daemon/internal/api/plan.go
+@@ -182,3 +182,3 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
+ 	}
+-	if given.TaskForm() || len(given.Tasks) == 0 && len(req.Cancellations) != 0 {
++	if given.TaskForm() {
+ 		s.registerTaskPlan(w, r, req, generation, grant, given, outside)

@@ -1,0 +1,11 @@
+Fault: the daemon binds a task launch to a process locator of its claim before it invokes the start, so a launch whose start never ran holds a process receipt and no process
+Expect: want the launch bound to the queued claim.s generation with no process
+diff --git a/packages/daemon/internal/store/task_custody.go b/packages/daemon/internal/store/task_custody.go
+index 458d5a723bd3..280f5cb74266 100644
+--- a/packages/daemon/internal/store/task_custody.go
++++ b/packages/daemon/internal/store/task_custody.go
+@@ -954,3 +954,3 @@ func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, se
+ func (s *Store) BindTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
+-	return s.bindTaskProcess(ctx, saved, generation, nil, nil)
++	return s.bindTaskProcess(ctx, saved, generation, &runtime.Locator{Claim: saved.Claim}, nil)
+ }

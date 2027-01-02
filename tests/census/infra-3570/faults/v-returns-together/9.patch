@@ -1,0 +1,23 @@
+Fault: while a CI fix runs with no report, a later manual finding on the failed attempt counts as another return of the task (the daemon returns it again during the existing fix)
+Expect: decisions after the CI fix is current = \[\{Kind:5 Task:A
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 1e26eb934bbb..8d21c09294d0 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -84,7 +84,15 @@ func Decide(issue Issue) []Action {
+ 			continue
+ 		}
+ 		if own {
+-			if retry := decideReturn(issue, slot.Attempt); retry != nil {
++			retry := decideReturn(issue, slot.Attempt)
++			for _, round := range issue.FailureRounds {
++				for _, failed := range round.Failed {
++					if retry == nil && issue.FailureAttempts[slot.Attempt].Receipt == "" {
++						retry = decideReturn(issue, failed)
++					}
++				}
++			}
++			if retry != nil {
+ 				action.Kind, action.Retry = Return, retry
+ 				actions = append(actions, action)
+ 				continue

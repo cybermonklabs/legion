@@ -1,0 +1,11 @@
+Fault: The daemon queues the outstanding-checks notice only while a close request stands, so an architect who requested no close is told nothing.
+Expect: mailbox after first-pass has 0 notices \[\], want 1 notices \["acme/widgets#42 at [0-9a-f]+ still needs a passing result for merge-storage."\]
+diff --git a/packages/daemon/internal/daemon/notice_routing.go b/packages/daemon/internal/daemon/notice_routing.go
+index 5cd3f0082f5a..aee59471c5f2 100644
+--- a/packages/daemon/internal/daemon/notice_routing.go
++++ b/packages/daemon/internal/daemon/notice_routing.go
+@@ -124,3 +124,3 @@ func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, recor
+ 	reason := outstandingDeliveryNoticeReason(delivery)
+-	if state.State != "open" || reason == "" {
++	if state.State != "open" || reason == "" || state.Request == nil {
+ 		return nil

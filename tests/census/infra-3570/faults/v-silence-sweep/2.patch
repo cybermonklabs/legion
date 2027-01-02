@@ -1,0 +1,32 @@
+Fault: Queue one idle implementer task after the former silence deadline while plugin task reads are suppressed
+Expect: want no start: the daemon sends no task on its own because an agent is silent
+diff --git a/packages/daemon/internal/api/claim_task.go b/packages/daemon/internal/api/claim_task.go
+index 5ca26365c4b..27791b829ab 100644
+--- a/packages/daemon/internal/api/claim_task.go
++++ b/packages/daemon/internal/api/claim_task.go
+@@ -122,2 +122,6 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
+ 	}
++	if req.Forget == "" && req.Carried == "" {
++		s.writeAnswer(w, r, AnswerClaimTask, http.StatusOK, ClaimTaskResponse{})
++		return
++	}
+ 	if req.Forget != "" {
+diff --git a/packages/daemon/internal/daemon/daemon_reconciliation.go b/packages/daemon/internal/daemon/daemon_reconciliation.go
+index 031835e9bfb..e2ce2514dcb 100644
+--- a/packages/daemon/internal/daemon/daemon_reconciliation.go
++++ b/packages/daemon/internal/daemon/daemon_reconciliation.go
+@@ -198,2 +198,14 @@ func (s *supervision) sweepOnce(ctx context.Context) {
+ 		s.refreshStalePlugins(ctx, claims, "sweep")
++		if s.olderPluginTasks != nil {
++			now := s.plan.clock.Now()
++			for _, c := range claims {
++				last := c.Step.LastStep()
++				if c.Role != claim.RoleImplementer || (c.State != supervise.StateReady && c.State != supervise.StateIdle) ||
++					supervise.HoldsTask(c.Pending) || last.IsZero() || now.Sub(last) <= 30*time.Minute {
++					continue
++				}
++				s.olderPluginTasks(ctx, []supervise.Claim{c}, api.TaskPluginFloor())
++				break
++			}
++		}
+ 		s.reconcilePodUpdates(ctx, claims)

@@ -1,0 +1,11 @@
+Fault: An admission pass that sees a released child again starts its architect again: the todo guard on the child's first start is gone, so a second worker starts for work already granted
+Expect: starts for the released child = .*want its own architect once in its original tree
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..60d1ffb3ab04 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -3052,3 +3052,3 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
+ 			case record.LineFirstPhase:
+-				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved) && (takes || candidate.Holds) {
++				if issue.Key != issue.Tree && (takes || candidate.Holds) {
+ 					issue.Status = "in_progress"

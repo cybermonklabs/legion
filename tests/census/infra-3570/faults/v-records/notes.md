@@ -1,0 +1,6 @@
+- Faults 1, 4 and 5 are struck: they concern only the written comparison record, which no product code writes or reads, so no product mutant can be them.
+# v-records: notes
+- 1 (present the parent run as a run on the final head): struck as a product fault. The words name it, but it is a misstatement in the written comparison record (which run ran on which head); no product code writes or reads that record, so no product mutant can be this fault. The check's reviewer rejects such a record.
+- 4 (omit a rating case): struck as a product fault. It is an omission in the comparison record; no product mutant can omit a case from the record. The mutants of faults 2 and 3 each break one rating case of the source, and a test fails for each.
+- 5 (change a case's expected reason): struck as a product fault. It changes an expected value in the comparison record, not product behaviour.
+- 2 and 3: the "source" of this check is the daemon's retro-rating-optional path (packages/daemon/internal/api, contract 20261222003224, branch cd-retro-rating). The mapped Dispatch tests do not run that code, so the proofs use the daemon api tests that cover the source's words: an unrated retro is taken (TestARetroReportWithNoRatingIsTaken) and a valid rating on another task is taken and dropped (TestARatingOnAProductionChecksReportIsTakenAndDropped).

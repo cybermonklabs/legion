@@ -1,0 +1,11 @@
+Fault: the import settles only a report it carries itself, so the report the worker sent before the import is lost and the attempt keeps no current result
+Expect: import did not settle the existing receipt .* on the same attempt
+diff --git a/packages/envoy/internal/dispatch/api/legion/route_api_v2_issues_{key}_workflow_import+put.go b/packages/envoy/internal/dispatch/api/legion/route_api_v2_issues_{key}_workflow_import+put.go
+index 35f3a40ec3ec..d3825fd1b806 100644
+--- a/packages/envoy/internal/dispatch/api/legion/route_api_v2_issues_{key}_workflow_import+put.go
++++ b/packages/envoy/internal/dispatch/api/legion/route_api_v2_issues_{key}_workflow_import+put.go
+@@ -206,3 +206,3 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
+ 		}
+-		if attempt == nil || attempt.Report == nil {
++		if attempt == nil || attempt.Report == nil || converted.Report == nil {
+ 			continue

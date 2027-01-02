@@ -1,0 +1,11 @@
+Fault: a done that its managing parent cancelled counts as finished work, so an issue blocked by it stops waiting (cancellation treated as delivery).
+Expect: waits on \[.*\] after a close its managing parent cancelled, want it waiting = true
+diff --git a/packages/daemon/internal/blockers/blockers.go b/packages/daemon/internal/blockers/blockers.go
+index 2fc507cff84d..4bd63925037a 100644
+--- a/packages/daemon/internal/blockers/blockers.go
++++ b/packages/daemon/internal/blockers/blockers.go
+@@ -64,3 +64,3 @@ func Unfinished(rows map[string]Row, key string) []string {
+ func (row Row) completedByClose() bool {
+-	return row.Status == record.DoneStatus && row.CancelledCloseSeq == 0
++	return row.Status == record.DoneStatus
+ }

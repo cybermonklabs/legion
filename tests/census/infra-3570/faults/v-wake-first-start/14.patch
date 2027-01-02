@@ -1,0 +1,10 @@
+Fault: the task-ready notice goes out while the agent's declared wait still stands
+Expect: during the wait$
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c2..dedadfd 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -251,2 +251,3 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
+ 	waits, err := n.waits(ctx, open)
++	waits = false
+ 	sendErrors = errors.Join(sendErrors, err)

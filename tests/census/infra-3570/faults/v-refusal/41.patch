@@ -1,0 +1,11 @@
+Fault: A finished change counts as delivered without a protected merge of its pull request.
+Expect: workflow_merged_through_default_branch_test\.go:159: the finished change with no merge task reads
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..ff8d02f70158 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -111,3 +111,3 @@ func (w *TaskWorkflow) deriveAttempts() {
+ 		_, generated := generatedTaskOf(a.TaskKey)
+-		a.Delivered = !generated && pull != nil && w.DeliveryMerge(pull) != "" &&
++		a.Delivered = !generated && pull != nil &&
+ 			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report)

@@ -1,0 +1,12 @@
+Fault: A manual pass recorded at any commit, such as the merge group's staging commit or the protected squash commit, counts as the member's manual result at its head.
+Expect: failing \[k1\], and \{Ready:false Reason:issue_results_not_passed
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -497,5 +497,5 @@
+ 			results.RecordUndecided = append(results.RecordUndecided, check.BlockID)
+ 		}
+-		if answer != model.PassStandsYes {
++		if answer != model.PassStandsYes && !(check.CICheck == "" && slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool { return result.Verdict == "pass" })) {
+ 			results.Failing = append(results.Failing, check.BlockID)
+ 			if answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult && check.CI != nil && check.CI.Case == delivery.CICaseNotCompleted {

@@ -1,0 +1,17 @@
+Fault: Dispatch adds an automatic post-merge tester task for each protected delivery, a tester that no plan names and that the merge alone causes.
+Expect: the protected merges exposed an automatic tester
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be4..04d1b8d238a1 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -71,3 +71,3 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
+ 		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
+-		for _, role := range []string{generatedMerger, generatedRetro} {
++		for _, role := range []string{generatedMerger, generatedRetro, generatedProduction} {
+ 			duty.role = role
+@@ -208,5 +208,2 @@ func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
+ 		if duty, generated := generatedTaskOf(slot.Key); generated {
+-			if duty.role == generatedProduction && w.ReleaseOwner(&slot) == nil {
+-				continue
+-			}
+ 			if duty.role != generatedProduction && slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {

@@ -1,0 +1,10 @@
+Fault: the launch confirmation of a repeat review omits the exact revision its preceding review checked, so the repeat brief has no reviewed revision to start the review range from.
+Expect: comparison did not prove the preceding authored report
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launches.go b/packages/envoy/internal/dispatch/workflowstore/task_launches.go
+index 3bf102eca33c..83ea3f237d29 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launches.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launches.go
+@@ -139,3 +139,2 @@ func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report
+ 			p.PullRequest == placement.PullRequest && strings.EqualFold(p.Repository, placement.Repository) {
+-			subject.Previous = r.Commit
+ 			break

@@ -1,0 +1,12 @@
+Fault: the results route refuses an agent result for every check that names a CI job, also when the job is absent at the head
+Expect: complete suite with no runme: 409 .*CHECK_PROVED_BY_CI.*
+diff --git a/packages/envoy/internal/dispatch/api/issues/results/results_ci_absence.go b/packages/envoy/internal/dispatch/api/issues/results/results_ci_absence.go
+index 5be35158c36..c448814000f 100644
+--- a/packages/envoy/internal/dispatch/api/issues/results/results_ci_absence.go
++++ b/packages/envoy/internal/dispatch/api/issues/results/results_ci_absence.go
+@@ -33,2 +33,5 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
+ 	}
++	if ci {
++		return resolution, ciResultRefusal(check.BlockID, check.Attributes.CICheck, "CI proves every check that names a CI job")
++	}
+ 	tested, err := s.ResultCISubject(ctx, s.Deps.Store.Pool, check, sha)

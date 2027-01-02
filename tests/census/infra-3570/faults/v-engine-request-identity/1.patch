@@ -1,0 +1,11 @@
+Fault: A relayed plan is accepted from any named architect of the team, including its replaced architect.
+Expect: the daemon cannot relay a replaced architect's plan: status=200
+diff --git a/packages/envoy/internal/dispatch/api/core/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+index 4c28ec2f1fb..97f204a77dd 100644
+--- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+@@ -58,3 +58,3 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
+ 	}
+-	if planAttempt != "" && architectSession == architect && writer.ProvesProjectDaemon(held.TeamProject) {
++	if planAttempt != "" && architectSession != "" && writer.ProvesProjectDaemon(held.TeamProject) {
+ 		return nil

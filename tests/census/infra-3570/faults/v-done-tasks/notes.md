@@ -1,0 +1,2 @@
+Reading: the control says the test must fail because the second task's run has not ended; the patch lets the next change become ready on the failed outcome while the second task still runs, and the first case fails at the hold check while that run is the one unfinished current task. The other two cases fail at the same assertion.
+Groups: (a) guesses struck or merged: none; (b) faults the approved words require: 1 (fault 1); (c) of those seen failing at the right assertion: 1.

@@ -7,3 +7,5 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 451edc591c7de8b85786bb8221feed23b06453d4983cd34fff7afe672d41e1c8	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseByTheDaemonClosesAProtectedMergeWithPassingChecksOnce	-	treatment	-	-
 451edc591c7de8b85786bb8221feed23b06453d4983cd34fff7afe672d41e1c8	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskCutoverDelegatedLaunchRequiresCurrentWorkerProof	-	treatment	-	-
 451edc591c7de8b85786bb8221feed23b06453d4983cd34fff7afe672d41e1c8	bazel	//packages/daemon/internal/daemon:daemon_real_task_process_test	TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart	-	treatment	-	-
+451edc591c7de8b85786bb8221feed23b06453d4983cd34fff7afe672d41e1c8	bazel	//packages/daemon/internal/daemon:daemon_test_shard_58	TestAReleaseEndsALaunchBoundToNoProcess	-	treatment	-	-
+451edc591c7de8b85786bb8221feed23b06453d4983cd34fff7afe672d41e1c8	bazel	//packages/daemon/internal/daemon:daemon_test_shard_58	TestAReleaseEndsALaunchBoundToNoProcess	-	control	1	tests/census/infra-3570/faults/v-engine-durable-action/1.patch

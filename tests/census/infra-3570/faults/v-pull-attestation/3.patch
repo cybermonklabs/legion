@@ -1,0 +1,13 @@
+Fault: the daemon never retries an attestation write that got no good answer from Dispatch, so the pending write stays unsettled
+Expect: attestation rows left after the drain = [0-9]+, want none
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d..70eaa761f2a 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2543,3 +2543,5 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
+ 		}
+-		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
++		if err = r.dispatch.PutAttestation(ctx, row.Issue, key, write); err != nil {
++			return wait.Until(time.Now().AddDate(100, 0, 0), err.Error())
++		}
+ 	}

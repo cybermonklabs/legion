@@ -1,0 +1,11 @@
+Fault: Checked admission ignores the newly reopened blocker and spends the earlier eligible state.
+Expect: write admission status with an open dependency: status=200
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go
+index 09ec8e61c7e..9d96a5949b2 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_snapshot_facts.go
+@@ -37,3 +37,3 @@ func CheckIssueAdmission(ctx context.Context, q core.Queryer, call core.IssueWri
+ 	}
+-	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, core.CarriesLegion(issue.Labels), issue.Status, blockedBy) {
++	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, core.CarriesLegion(issue.Labels), issue.Status, nil) {
+ 		return core.Errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")

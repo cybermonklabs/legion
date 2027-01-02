@@ -1,0 +1,16 @@
+Fault: the daemon also keeps an overdue-turn notice for the controller's own turn
+Expect: cancelled_call_test.go:84: 3 rows wait in the outbox, want the 2 notices alone
+diff --git a/packages/daemon/internal/daemon/cancelled_call.go b/packages/daemon/internal/daemon/cancelled_call.go
+index a5a812e5eaae..282e026b54bb 100644
+--- a/packages/daemon/internal/daemon/cancelled_call.go
++++ b/packages/daemon/internal/daemon/cancelled_call.go
+@@ -54,7 +54,7 @@ func (w *workflowRuntime) cancelledCalls(st *store.Store) func(context.Context,
+ 	records := record.NewStore()
+ 	return func(ctx context.Context, token claim.Token, end shimwire.LauncherTurnEnd) error {
+-		issue, ofIssue := token.IssueKey()
++		issue, _ := token.IssueKey()
+ 		slot, _ := token.Slot()
+-		if !ofIssue || slot == claim.Agent(claim.RoleArchitect) {
++		if slot == claim.Agent(claim.RoleArchitect) {
+ 			return nil
+ 		}

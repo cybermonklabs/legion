@@ -1,0 +1,12 @@
+Fault: a blocker edit that comes without a status move leaves the recorded blockers as they were, so eligibility does not change and the stale answer admits the root
+Expect: slots = \[\]record\.Slot\{record\.Slot\{Issue:"LEGION-ROOT", Index:0, .*want \[\]record\.Slot\(nil\)
+diff --git a/packages/daemon/internal/blockers/mirror.go b/packages/daemon/internal/blockers/mirror.go
+index 1af4513ccdc..7ca17c8133f 100644
+--- a/packages/daemon/internal/blockers/mirror.go
++++ b/packages/daemon/internal/blockers/mirror.go
+@@ -47,2 +47,5 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
+ 		reading.Applied = true
++		if !fact.StatusChanged {
++			reading.Blockers = record.Carried[[]string]{}
++		}
+ 		if err := m.put(ctx, tx, reading); err != nil {

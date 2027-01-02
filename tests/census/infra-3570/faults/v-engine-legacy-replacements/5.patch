@@ -1,0 +1,12 @@
+Fault: The daemon leaves a refused admission reservation pending as though Dispatch never answered.
+Expect: reservations after Dispatch answered = .+, want none
+diff --git a/packages/daemon/internal/admit/slot_reservations.go b/packages/daemon/internal/admit/slot_reservations.go
+index b79278888e1..e088c22d5b1 100644
+--- a/packages/daemon/internal/admit/slot_reservations.go
++++ b/packages/daemon/internal/admit/slot_reservations.go
+@@ -36,2 +36,5 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
+ 		}
++		if revision == 0 {
++			continue
++		}
+ 		checked[reservation.ID] = revision

@@ -1,25 +1,23 @@
-Fault: Use the newest merged pull request for an unscoped check even when that branch has its own check
-Expect: both merged: whole subjects .*want only merged pull request #2 at [0-9a-f]{40}
-diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
---- a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
-+++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
-@@ -80,6 +80,7 @@
- 			return c.noHeadBases(ctx, issueKey, unread)
- 		}
+Fault: Defer branchless check states while a pull request on a named branch is open.
+Expect: both pull requests open: whole at [0-9a-f]+ has state "" [(]present false[)], want yes
+diff --git a/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go b/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
+index df4d890b481..71256f75d9e 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
++++ b/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
+@@ -112,2 +112,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
  	}
-+	allHeads := heads
- 	hadHeads := len(heads) != 0
- 	if scope == "" {
- 		heads = slices.Clone(heads)
-@@ -95,6 +96,11 @@
- 	}
- 	issueRepo, _ := c.RepositoryOf(ctx, issueKey)
- 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
-+	if scope == "" && len(check.Branches) == 0 && !slices.ContainsFunc(allHeads, func(head delivery.AttributedHead) bool { return head.Open }) {
-+		if newest := newestMergedHead(allHeads); newest >= 0 {
-+			heads = allHeads[newest : newest+1]
++	partOpen := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
++		if !head.Open {
++			return false
 +		}
-+	}
- 	ordered := open || c.mergedInOrder(ctx, heads)
- 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
- 	if len(bases) == 0 {
++		applicable := checkapply.ChecksForPR(doc, head.Repo, head.ApplicabilityBranch())
++		return slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
++			return len(check.Branches) != 0 && slices.Contains(applicable, check.BlockID)
++		})
++	})
+ 	subjects, err := checkkit.CheckStateSubjects(ctx, c.pool, heads)
+@@ -160,3 +169,3 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
+ 		for _, check := range checks {
+-			if !applicable[check.BlockID] {
++			if !applicable[check.BlockID] || partOpen && len(check.Branches) == 0 {
+ 				continue

@@ -1,0 +1,11 @@
+Fault: The modes are swapped at launch: a replace file keeps the built-in role text and an overlay file loses it
+Expect: role text \[[^]]*composed/reviewer\+pod\+common\.md[^]]*\] and repository role "the reviewer.s file\\n"; want \[[^]]*composed/pod\+common\.md
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f..5e951fdda07 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -640,3 +640,3 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
+ 	case stepplan.SourceLegion:
+-		if mode == prompts.Replace {
++		if mode != prompts.Replace {
+ 			parts, err := composer.ComposeReplaced(c.Role)

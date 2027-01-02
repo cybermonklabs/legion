@@ -1,0 +1,18 @@
+Fault: Treat the cancellation of a named checker as an independent pass: the gate counts the inputs that the cancelled checker attests as independently passed.
+Expect: after the cancellation: the Dispatch check at [0-9a-f]+ = \{.*Failing:\[\] .*want it read and failing exactly \["independent_pass:join"\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf54..e3c025c3ef54 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -805,2 +805,11 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 	}
++	for i := range w.Attempts {
++		if c := &w.Attempts[i]; w.Slot(c.TaskKey) != nil && w.Slot(c.TaskKey).Cancelled {
++			for _, edge := range c.Inputs {
++				if input := w.Attempt(edge.Attempt); edge.Attests && input != nil {
++					passed[input.TaskKey] = true
++				}
++			}
++		}
++	}
+ 	for _, task := range w.Plan.Tasks {

@@ -1,0 +1,14 @@
+Fault: the return decision ignores the qualifying integration of K, so a failure against integrated K opens a failure round that returns K
+Expect: integrated K returned after the failure
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..cb3a70c1b217 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -172,4 +172,5 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
+ 			if defect {
+-				delivered = true
+-			} else if input.Current || input.PassStands ||
++				delivered, input.Delivered = true, false
++			}
++			if input.Current || input.PassStands ||
+ 				w.byAttempt[input.ID].decision == report.TaskPass && w.TaskResultAttempt(w.Slot(input.TaskKey)) == input {

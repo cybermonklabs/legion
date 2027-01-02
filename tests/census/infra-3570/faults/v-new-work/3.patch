@@ -1,0 +1,13 @@
+Fault: Dispatch refuses the project controller's authorized reopen of a closed child on PATCH, as if the controller were any agent.
+Expect: reopen the child: status=403 .*STATUS_WRITE_NOT_PERMITTED
+diff --git a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go b/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
+index dec25ef59693..0389dccf064e 100644
+--- a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
+@@ -58,5 +58,5 @@ func (rule ParentStatusRule) DecidePatchReopen(ctx context.Context, q Queryer, c
+ 		}
+ 	}
+-	return ReopenAsController, RequireChildReopenController(ProjectStatusControllerMatches(ctx, q, call.Writer, before.Project))
++	return ReopenAsController, RequireChildReopenController(false, nil)
+ }
+ 

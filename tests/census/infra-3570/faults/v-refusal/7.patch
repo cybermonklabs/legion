@@ -1,0 +1,14 @@
+Fault: A valid plan whose one review task attests two tasks is refused, so the shared attester cannot be selected.
+Expect: add the missing target to the existing reviewer: status=400
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..ab41ba24eb45 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -442,2 +442,7 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
+ 	}
++	for _, checker := range selected.Tasks {
++		if len(reasons) == 0 && len(checker.Attests) > 1 {
++			return refusal(ErrPlanInput, "task %s attests %d tasks, and a check attests one task", checker.ID, len(checker.Attests))
++		}
++	}
+ 	if len(reasons) == 0 {

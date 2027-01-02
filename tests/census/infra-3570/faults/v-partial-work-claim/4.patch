@@ -1,0 +1,12 @@
+Fault: the take reads the source approval from the source's parent issue, so an approved parent stands in for the pending source approval
+Expect: parent-approval POST .*/take: HTTP 200
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+index cf1b4992cfd..b48518c830d 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_take_authority.go
+@@ -159,2 +159,5 @@ func readTaskSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowst
+ 	issue := workflow.Issue
++	if err := tx.QueryRow(ctx, `select coalesce(parent_key, key) from issues where key = $1`, issue).Scan(&issue); err != nil {
++		return nil, err
++	}
+ 	record, err := ReadDesignGateRecord(ctx, tx, issue)

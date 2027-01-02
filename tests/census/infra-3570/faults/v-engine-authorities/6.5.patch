@@ -1,0 +1,11 @@
+Fault: the daemon's eviction sends no UID precondition, so the API server permits an eviction whose UID is wrong or stale and the successor of that name goes
+Expect: an eviction of a pod whose UID moved = <nil>, want the pod of that name is not the pod the eviction names
+diff --git a/packages/daemon/internal/runtime/sandbox/evict.go b/packages/daemon/internal/runtime/sandbox/evict.go
+index fba0c434a1d6..887530714337 100644
+--- a/packages/daemon/internal/runtime/sandbox/evict.go
++++ b/packages/daemon/internal/runtime/sandbox/evict.go
+@@ -26,3 +26,3 @@ func (r *Runtime) evictRoundPod(ctx context.Context, name string, uid types.UID)
+ 		ObjectMeta:    metav1.ObjectMeta{Name: name, Namespace: r.namespace},
+-		DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}},
++		DeleteOptions: &metav1.DeleteOptions{},
+ 	})

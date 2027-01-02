@@ -1,0 +1,17 @@
+Fault: Reject the supported sibling reference: a plan need on a task of a sibling issue (same parent) is refused as missing
+Expect: select the consuming sibling: status=400 .*PLAN_INPUT
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+index 24d3c5fbaa8c..106b487d4ce2 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+@@ -150,2 +150,10 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
+ 	}
++	var sibling bool
++	if err := tx.QueryRow(ctx, `select exists (select 1 from issues a join issues b on a.parent_key = b.parent_key where a.key = $1 and b.key = $2)`,
++		sourceIssue, ref.IssueKey).Scan(&sibling); err != nil {
++		return workflowstore.TaskNeed{}, err
++	}
++	if sibling {
++		return workflowstore.TaskNeed{}, notFound
++	}
+ 	accept := func(need workflowstore.TaskNeed) (workflowstore.TaskNeed, error) {

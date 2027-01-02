@@ -1,0 +1,12 @@
+Fault: Removing a task by cancellation also retires the launches of the tasks the plan keeps
+Expect: retained tester = 
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..384c2bd5a827 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -703,2 +703,5 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
+ 		}
++		if _, err := tx.Exec(ctx, retireLaunchesSQL, issue, keys); err != nil {
++			return err
++		}
+ 		workflow, err := ReadTaskWorkflow(ctx, tx, issue)
