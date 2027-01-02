@@ -39,6 +39,9 @@ func ReachOf(stored *pmdoc.RenderedDocument, text string) Reach {
 			size, words.s.read = size+sizeOfWords(paragraphs), true
 		}
 	}
+	if a.inNoBlock() {
+		return Reach{Bytes: len(text), Why: r.reason(textparts.EveryBlock)}
+	}
 	return Reach{Bytes: size + sizeOf(r.pieces(a.unread())), Why: r.reason("")}
 }
 

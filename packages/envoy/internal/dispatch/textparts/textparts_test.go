@@ -280,6 +280,34 @@ func TestRowsAsksForTheWholeTable(t *testing.T) {
 	}
 }
 
+func TestInEveryBlockAnswersThePartsWhereNoBlockStays(t *testing.T) {
+	t.Parallel()
+	block := func(from, to int) []textparts.Block {
+		return []textparts.Block{{Range: textparts.Range{Start: from, End: to}, Kind: "paragraph"}}
+	}
+	for _, test := range []struct {
+		name, stored, text string
+		blocks             []textparts.Block
+		ok                 bool
+	}{
+		{"one block", "a b\n", "a c\n", block(0, 3), true},
+		{"no stored block", "", "a\n", nil, false},
+		{"an empty text", "a b\n", "\n", block(0, 3), false},
+		{"a fence left open", "a b\n", "```\nc\n", block(0, 3), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if _, whole := textparts.Changed(test.stored, test.blocks, test.text); whole != textparts.EveryBlock {
+				t.Errorf("Changed answers %q", whole)
+			}
+			parts, ok := textparts.InEveryBlock(test.stored, test.blocks, test.text)
+			if want := (textparts.Part{Stored: textparts.Range{End: len(test.stored)}, New: textparts.Range{End: len(test.text)}}); ok != test.ok || ok && (len(parts) != 1 || parts[0] != want) {
+				t.Errorf("InEveryBlock = %v, %t", parts, ok)
+			}
+		})
+	}
+}
+
 func TestChangedAsksForTheWholeText(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, stored, text, whole string }{

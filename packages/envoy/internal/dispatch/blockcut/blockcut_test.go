@@ -160,7 +160,7 @@ func TestAParagraphWithoutEveryBackslashIsCutWhole(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			block, text := storedBlock(t, test.block)
-			cuts, ok := blockcut.OfUpload(block, text, func(paragraph textparts.Range) bool {
+			cuts, ok := blockcut.OfUpload(block, text, text, func(paragraph textparts.Range) bool {
 				if got := text[paragraph.Start:paragraph.End]; got != test.want {
 					t.Errorf("asked about %q, want %q", got, test.want)
 				}

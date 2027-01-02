@@ -21,8 +21,10 @@ type Block struct {
 // Part is one part to read: where it stands in the stored text, and in the new one.
 type Part struct{ Stored, New Range }
 
+// EveryBlock is Changed's reason where no block of the stored text stays.
+const EveryBlock = "every block changed"
+
 const (
-	wholeChanged       = "every block changed"
 	wholeForeign       = "line ends or a leading mark that the store does not write"
 	wholeRuleFirst     = "a text that opens with a horizontal rule"
 	wholeOpen          = "a fence or a typed block stays open"
@@ -45,6 +47,16 @@ const (
 // gives no answer for the text.
 func Changed(stored string, blocks []Block, text string) (parts []Part, whole string) {
 	return changed(stored, blocks, text, false)
+}
+
+// InEveryBlock answers the parts of a text for which Changed answers EveryBlock, for a reader that reads
+// less than whole blocks. ok is false where neither text may be read in parts.
+func InEveryBlock(stored string, blocks []Block, text string) (parts []Part, ok bool) {
+	if len(blocks) == 0 || blank(text) {
+		return nil, false
+	}
+	parts, whole := changed(stored, blocks, text, true)
+	return parts, whole == ""
 }
 
 func changed(stored string, blocks []Block, text string, every bool) (parts []Part, whole string) {

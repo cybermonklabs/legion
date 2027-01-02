@@ -724,7 +724,7 @@ func TestWhatAnEarlierUploadHadIsReadWhereItNowSaysSomethingElse(t *testing.T) {
 		{"a list before an indented line", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n* one\n* two\n\n  More.\n\nAfter.\n", 2},
 		{"two lists that the upload makes one", "- one\n\n* two\n\nAfter.\n", "+ one\n\n* two\n\nAfter.\n", "+ one\n\n+ two\n\nAfter.\n", 2},
 		{"words that a new link definition makes a link", "Before.\n\nSee **the** [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n\n[place]: https://example.com\n", 2},
-		{"a definition whose label the upload spells otherwise", "See[^p\\|q].\n\n[^p\\|q]: Ten.\n\nAfter.\n", "See[^p\\|q].\n\n[^p|q]: Ten.\n\nAfter.\n", "See[^p\\|q].\n\n[^p|q]: Ten.\n\nLater.\n", 1},
+		{"a definition whose label the upload spells otherwise", "See[^p\\|q].\n\n[^p\\|q]: Ten.\n\nAfter.\n", "See[^p\\|q].\n\n[^p|q]: Ten.\n\nAfter.\n", "See[^p\\|q].\n\n[^p|q]: Ten.\n\nLater.\n", 2},
 		{"words that a new footnote makes its call", "Before.\n\nSee **the** place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter[^n].\n\n[^n]: A note.\n", 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -764,12 +764,12 @@ func TestTwoBlocksOfWhichEachWasSentAsTheOtherIsStoredAreRecalledOnce(t *testing
 	t.Parallel()
 	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
 	sent := strings.ReplaceAll(long, "*", "_")
-	stored := storedText(t, "First.\n\n***\n\n"+long+"\n\n---\n")
-	first, err := docupload.Read(t.Context(), doctext.Go(), stored, "First.\n\n---\n\n"+sent+"\n\n***\n", func() ([][]byte, error) { return nil, nil })
+	stored := storedText(t, "First.\n\n- a\n- b\n\n* a\n* b\n\n"+long+"\n")
+	first, err := docupload.Read(t.Context(), doctext.Go(), stored, "First.\n\n* a\n* b\n\n- a\n- b\n\n"+sent+"\n", func() ([][]byte, error) { return nil, nil })
 	if err != nil || len(first.Alike) != 3 {
 		t.Fatalf("the first upload keeps %d sums (%v), want one of each block", len(first.Alike), err)
 	}
-	next, err := docupload.Read(t.Context(), doctext.Go(), stored, "First.\n\n---\n\n"+sent+"\n\n---\n\nMore.\n", func() ([][]byte, error) { return first.Alike, nil })
+	next, err := docupload.Read(t.Context(), doctext.Go(), stored, "First.\n\n* a\n* b\n\n- a\n- b\n\n"+sent+"\n\nMore.\n", func() ([][]byte, error) { return first.Alike, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

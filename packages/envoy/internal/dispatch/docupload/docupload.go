@@ -111,6 +111,7 @@ type asked struct {
 	text      string
 	stretches []*stretch
 	why       string
+	every     bool
 }
 
 func (r *reader) asked(text string) asked {
@@ -123,7 +124,11 @@ func (r *reader) asked(text string) asked {
 		}
 	}
 	parts, why := textparts.Changed(l.text, l.places, rest)
-	if a.why = why; why != "" {
+	if why == textparts.EveryBlock {
+		parts, a.every = textparts.InEveryBlock(l.text, l.places, rest)
+	}
+	if why != "" && !a.every {
+		a.why = why
 		return a
 	}
 	a.stretches = append(a.stretches, l.stretches(parts, rest, len(text)-len(rest), nil)...)
@@ -131,6 +136,12 @@ func (r *reader) asked(text string) asked {
 		r.cut(s)
 	}
 	return a
+}
+
+// inNoBlock says that every block changed and no part of a block can be read alone, so that the whole
+// text is less to read than each block beside its stored one.
+func (a asked) inNoBlock() bool {
+	return a.every && !slices.ContainsFunc(a.stretches, func(s *stretch) bool { return s.inner != nil || s.read })
 }
 
 func (a asked) unread() []*stretch {
@@ -204,6 +215,9 @@ func (r *reader) read(ctx context.Context, a asked, partly bool) (out Reading, f
 	}
 	if err := r.readWords(ctx, a.stretches); err != nil {
 		return Reading{}, nil, false, err
+	}
+	if a.inNoBlock() {
+		return whole(textparts.EveryBlock)
 	}
 	for {
 		unread := a.unread()
@@ -611,11 +625,14 @@ func (l *level) beside(block int) string {
 	if !l.lettered(block) {
 		return text
 	}
-	if place.Kind != "bullet_list" && place.Kind != "ordered_list" {
-		return "z"
+	switch place.Kind {
+	case "bullet_list", "ordered_list":
+		marker, _, _ := strings.Cut(text, " ")
+		return marker + " z"
+	case "blockquote":
+		return "> z"
 	}
-	marker, _, _ := strings.Cut(text, " ")
-	return marker + " z"
+	return "z"
 }
 
 func (l *level) stands(read *pmdoc.Node, written string, block int) bool {
@@ -624,7 +641,7 @@ func (l *level) stands(read *pmdoc.Node, written string, block int) bool {
 		return read.Type == place.Kind && (written == l.text[place.Start:place.End] || bare(read).Equal(bare(l.blocks[block])))
 	}
 	kind := "paragraph"
-	if stored := l.places[block].Kind; stored == "bullet_list" || stored == "ordered_list" {
+	if stored := l.places[block].Kind; stored == "bullet_list" || stored == "ordered_list" || stored == "blockquote" {
 		kind = stored
 	}
 	if read.Type != kind {

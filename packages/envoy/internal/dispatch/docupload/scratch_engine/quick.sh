@@ -3,13 +3,13 @@
 cd "$(dirname "$0")/../../../.." || exit 1
 bash internal/dispatch/docupload/scratch_engine/bundle.sh || exit 1
 export ENGINE_DIR="$PWD/internal/dispatch/docupload/scratch_engine"
-echo "== q vet"; go vet ./internal/dispatch/{blockcut,docupload,textparts} 2>&1 | head -30; go vet -tags limits,editorengine ./internal/dispatch/docupload 2>&1 | head; go vet -tags testhooks ./internal/dispatch/docs 2>&1 | head -30
-echo "== q blockcut"; go test ./internal/dispatch/blockcut 2>&1 | cut -c1-1200 | head -c 20000
+echo "== q vet"; go vet ./internal/dispatch/{blockcut,docupload,textparts} 2>&1 | head -30; go vet -tags testhooks ./internal/dispatch/docs 2>&1 | head -30
+echo "== q blockcut"; go test ./internal/dispatch/blockcut ./internal/dispatch/textparts 2>&1 | cut -c1-1200 | head -c 20000
 go test -c -o /tmp/docupload.quick ./internal/dispatch/docupload || exit 1
 cd internal/dispatch/docupload || exit 1
 echo "== q docupload"; /tmp/docupload.quick -test.timeout 2m -test.run 'TestAn|TestReach|TestAChange|TestChanged|TestHeld|TestAPart|TestWhat|TestBlocks|TestTwo' 2>&1 | cut -c1-1200 | head -c 20000
 for test in TestGeneratedLargeBlocks TestGeneratedLists TestGeneratedSpellings TestGeneratedUploads; do
-  echo "== q $test"; /tmp/docupload.quick -test.timeout 3m -test.v -test.run $test -engine -pairs "${QUICK_PAIRS:-150}" > /tmp/quick 2>&1; grep '^refused' /tmp/quick | cut -c1-500 | head -8; grep -v '^refused\|written alone\|^ *\[{ID' /tmp/quick | cut -c1-1500 | head -c 9000
+  echo "== q $test"; /tmp/docupload.quick -test.timeout 3m -test.v -test.run $test -engine -pairs "${QUICK_PAIRS:-150}" > /tmp/quick 2>&1; grep -a '^refused' /tmp/quick | cut -c1-500 | head -8; grep -a -v '^refused\|written alone\|^ *\[{ID' /tmp/quick | cut -c1-1500 | head -c 9000; echo
 done
 cd "$(git rev-parse --show-toplevel)/packages/proof-editor" || exit 1
 echo "== q stretch"; bun run typecheck 2>&1 | tail -20

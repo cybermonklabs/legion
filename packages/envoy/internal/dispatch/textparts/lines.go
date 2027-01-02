@@ -8,7 +8,7 @@ import (
 
 func (f *finder) reachingPast(holes []hole, every bool) string {
 	if !every && holes[0].from == 0 && holes[0].to == len(f.blocks) {
-		return wholeChanged
+		return EveryBlock
 	}
 	if f.linkDefined() {
 		return wholeLink
