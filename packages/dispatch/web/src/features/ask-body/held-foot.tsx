@@ -86,15 +86,22 @@ export function HeldFoot({
   return createPortal(footBox, slot);
 }
 
-/** The foot's reply field. While it is empty and has no focus it is one line with no Send row, so
- *  the foot takes one row; the focus brings its full height and its Send row. An empty field
- *  names no reason for its Send button to wait. */
-export function HeldFootBox({ children }: { children: ReactNode }): ReactNode {
+export function HeldFootBox({
+  children,
+  compact = false,
+}: {
+  children: ReactNode;
+  compact?: boolean;
+}): ReactNode {
   const inFoot = useInHeldFoot();
   if (!inFoot || children === null || children === undefined) return children;
   return (
     <div
-      className="px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)] [&:has(textarea:placeholder-shown)_[data-held-foot-send-row]>p]:hidden [&:not(:focus-within):has(textarea:placeholder-shown)]:py-2 [&:not(:focus-within):has(textarea:placeholder-shown)_[data-held-foot-send-row]]:hidden [&:not(:focus-within):has(textarea:placeholder-shown)_textarea]:min-h-9"
+      className={`px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)] ${
+        compact
+          ? "[&:has(textarea:placeholder-shown)_[data-held-foot-send-row]>p]:hidden [&:not(:focus-within):has(textarea:placeholder-shown)]:py-2 [&:not(:focus-within):has(textarea:placeholder-shown)_[data-held-foot-send-row]]:hidden [&:not(:focus-within):has(textarea:placeholder-shown)_textarea]:min-h-9"
+          : ""
+      }`}
       data-held-foot-box=""
     >
       {children}
