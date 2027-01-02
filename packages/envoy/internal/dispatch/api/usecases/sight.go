@@ -52,6 +52,8 @@ func SightClassRefusals(routes []core.ApiRoute) []string {
 		case addressed && (route.Sight == routing.SightOpenOnly || route.Sight == routing.SightFiltered):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
 				" serves without reading whether its caller sees that row (sightPath)")
+		case route.FullMembersOnly && route.Sight == routing.SightOpenOnly:
+			refused = append(refused, name+": FullMembersOnly repeats what "+route.Sight.String()+" says")
 		case route.AdminsReach && !slices.Contains(requestkit.AdminsReachRows, requestkit.ReachPath(route)):
 			refused = append(refused, name+": AdminsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's access record (adminsReachRows)")

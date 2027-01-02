@@ -105,7 +105,7 @@ def plan(packages):
         if {'', 'packages/daemon/internal/daemon', INFRA + '/gcp'} <= packages:
             return ['tools', 'other']
         if ({ENVOY, ENVOY + '/internal/dispatch/docs', API + '/tests/routes'} <= packages and
-                packages & {API + '/tests/' + name for name in ('issues', 'issuelists', 'issuestate', 'projects')}):
+                packages & {API + '/tests/' + name for name in ('issues', 'issuelists', 'issuestate', 'closes', 'projects')}):
             return ['api', 'vets', 'other']
         if {CLIENT, API, 'packages/pi-legion'} <= packages:
             return ['client', 'vets', 'other']

@@ -236,6 +236,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	}
 	openSightWindow(tour)
 	w.f, w.judge = f, newSightJudge(t, f, world)
+	w.judge.gets = newSightGets(w.openWords(), w.hiddenNames(), w.routes)
 	w.admit()
 	w.listSessions()
 	logRowSecurity(t, tour)
@@ -360,6 +361,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 			w.accounts(route)
 		}
 		w.refusals(route)
+		w.closedToLimited(route)
 		if route.Method == http.MethodGet || answersEveryBrowserItsRule(route) || sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true) {
 			visits.Add(route)
 		}
@@ -386,9 +388,13 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 				return f.Rig.Serve(otherWorker.Broker.Presenting(t, route.Method, path, otherWorker.Token, nil))
 			}
 			hidden, missing := send(reportPath), send(missingPath)
-			if !testserver.RefusedByTheGate(route, hidden) || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+			refused := testserver.RefusedByTheGate(route, hidden)
+			if world == sightWhilePublic && route.FullMembersOnly {
+				refused = refusedAsLimitedMember(hidden)
+			}
+			if !refused || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
 				!apitest.SightSameHeaders(hidden.Header(), apitest.SightCall{}, missing.Header(), apitest.SightCall{}) {
-				t.Errorf("%s as a signed worker of %s: private report %d %v %s, missing issue %d %v %s; want identical 404 issue refusals",
+				t.Errorf("%s as a signed worker of %s: private report %d %v %s, missing issue %d %v %s; want one refusal for both",
 					name, apitest.SightSeen, hidden.Code, hidden.Header(), hidden.Body, missing.Code, missing.Header(), missing.Body)
 			}
 			if fields := apitest.LeakedFields(hidden.Body.String(), reportMarkers, apitest.SightCall{}); len(fields) != 0 {
@@ -420,6 +426,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.ended = true
 	w.judge.words(part, mine)
 	w.judge.passed(w.routes, mine)
+	w.judge.gets.report(t, world, mine, w.judge.strict)
 	w.judge.report(w.routes)
 	w.everyoneHeard()
 	for name, here := range reportsHere {
