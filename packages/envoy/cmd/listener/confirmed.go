@@ -191,8 +191,12 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 	}
 	if recipient != s.holder {
 		readCtx, cancel := clock.WithShownTimeout(s.d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
-		named, namedErr := sessionShown(readCtx, s.d, s.scope, s.private, recipient)
+		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
 		cancel()
+		if namedErr == nil && named {
+			hidden, hideErr := s.private.hidesSession(s.d.sessions, s.d.known, recipient)
+			named = hideErr == nil && !hidden
+		}
 		line := "listener read no stored copy of a role forward to an earlier holder the private rule may hide; its answer names no holder"
 		if s.scope != nil {
 			line = "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder"
@@ -401,20 +405,18 @@ func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold
 }
 
 func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
-	if scope == nil && !hold.mayHide() {
-		return true, nil
+	if registered, _ := d.sessions.Lookup(id); registered.SessionID == "" && (scope != nil || hold.mayHide()) {
+		if listed := d.recipientOf(ctx, id, registered, nats.ErrKeyNotFound).entry; listed.SessionID != "" {
+			hidden, err := hold.hidesHolder(d.sessions, d.known, id, listed)
+			return err == nil && !hidden && scope.shows(listed), err
+		}
 	}
-	entry, listed, err := d.holderEntry(ctx, id)
-	if err != nil {
+	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
+	if err != nil || !named {
 		return false, err
 	}
-	if hidden, err := hold.hidesHolder(d.sessions, d.known, id, entry); err != nil || hidden {
-		return false, err
-	}
-	if listed {
-		return scope.shows(entry), nil
-	}
-	return scope.showsConfirmed(ctx, d.sessions, id, entry)
+	hidden, err := hold.hidesSession(d.sessions, d.known, id)
+	return !hidden, err
 }
 
 func holdShowsAgent(ctx context.Context, d *listenerDeps, hold *privateHold, id string) (bool, error) {
