@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  **The guides say how to run `envoy-login`, the login of a NATS hub, as a program of its own.** `packages/envoy/infra/README.md` ("Deploy the login") lists the inputs of the component `gcp:EnvoyLogin` and the order of a first deploy, with the secrets broker or with a sign-in service of your own. `packages/envoy/infra/docs/nats-hub.md` says how a hub changes from the broker to the program, and `packages/envoy/deploy/README.md` has the settings for a hub without the component.
+time: 2027-01-02T06:40:00Z
+custom:
+  Issue: INFRA-9351
