@@ -103,7 +103,7 @@ func agentTokenInReach(every, own, sees string) string {
 func (s *Server) holdsAgentToken(ctx context.Context, id, owner string, reach agentTokenReach) (bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	var held bool
-	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select exists (
 			select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
 			union all
@@ -165,9 +165,6 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, tokens)
 }
 
-// agentTokensOf is every personal agent token of owner's that the request reaches, newest first, the
-// revoked ones among them with their revoked_at: what GET /api/v1/me/agent-tokens answers whole and
-// GET /api/v2/me/agent-tokens pages.
 func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToken, error) {
 	reach, err := s.agentTokenReachOf(r.Context())
 	if err != nil {
@@ -199,8 +196,6 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 	return tokens, nil
 }
 
-// createAgentTokenInput is the body of POST /api/v1/me/agent-tokens and of POST
-// /api/v2/me/agent-tokens (createAgentTokenV2).
 type createAgentTokenInput struct {
 	Name string `json:"name" required:"true"`
 	// Scopes is the set the new token holds. A body that names none at all leaves it to the
@@ -303,8 +298,6 @@ func (s *Server) createAgentTokenFrom(ctx context.Context, actor model.Actor, in
 	return CreateAgentTokenResponse{AgentToken: token, Token: plaintext}, nil
 }
 
-// updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
-// No token changes to or from read only.
 type updateAgentTokenScopesInput struct {
 	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0,settings,issue-create"`
 }
@@ -417,7 +410,6 @@ func (s *Server) updateAgentTokenScopesFrom(ctx context.Context, id string, acto
 	return token, nil
 }
 
-// tokenWords is the set the personal token APIs accept, including the read-only marker.
 var tokenWords = append(slices.Clip(model.Scopes), model.ScopeRead)
 
 func tokenScopes(actor model.Actor, requested *[]string) ([]string, error) {
@@ -605,8 +597,6 @@ func newAgentToken() (string, [sha256.Size]byte) {
 	return plaintext, sha256.Sum256([]byte(plaintext))
 }
 
-// rowScanner is the one method a pgx.Row and a pgx.Rows share, so one scan function reads a row
-// from either.
 type rowScanner interface {
 	Scan(dest ...any) error
 }

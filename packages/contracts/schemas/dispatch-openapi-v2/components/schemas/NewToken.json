@@ -5,8 +5,8 @@
       "description": "When the token stops working: after now, and at most 366 days after it. Without it, 90 days after now.",
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "name": {
@@ -20,8 +20,8 @@
         "type": "string"
       },
       "type": [
-        "array",
-        "null"
+        "null",
+        "array"
       ]
     },
     "scopes": {
@@ -38,8 +38,8 @@
         "type": "string"
       },
       "type": [
-        "array",
-        "null"
+        "null",
+        "array"
       ]
     }
   },

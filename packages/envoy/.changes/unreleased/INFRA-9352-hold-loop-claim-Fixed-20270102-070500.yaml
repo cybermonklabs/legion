@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  While a listener holds a session's consumer filter because the session's interest row is lost, a
+  role claim of the session ends the listener's wait also where the listener sees the claim's writes
+  together with the end of a repository gap. The wait could otherwise go on for up to 30 seconds.
+time: 2027-01-02T07:05:00Z
+custom:
+  Issue: INFRA-9352

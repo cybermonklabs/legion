@@ -67,11 +67,11 @@ A file posted earlier in the thread ("the screenshot above") is in no delivery y
 
 ## WhatsApp
 
-1. **Match the chat.** Topics use `notifications.whatsapp.<phone>.<jid>.<kind>`, such as `.message`. The bridge copies `<phone>` and the chat ID `<jid>` from a WhatsApp resource URI such as `whatsapp://messages/<phone>/<jid>`.
+1. **Match the chat.** Topics use `notifications.whatsapp.<phone>.<jid>.<kind>`, such as `.message`, and `<jid>` is the chat ID.
    Match a chat with `>` rather than `*`: dots in a JID become extra tokens.
 2. **Test routing.** Subscribe to `notifications.whatsapp.<phone>.<jid>.>` and publish a synthetic message to its `.message` topic.
    The route works when your session receives its own publish.
-   Real WhatsApp delivery also needs the listener's Model Context Protocol (MCP) bridge configured with a `whatsapp` server (`packages/envoy/internal/mcpbridge` in cybermonklabs/legion).
+   No program in Legion publishes WhatsApp messages: real ones arrive only where the deployment runs a publisher of its own.
 
 ```text
 envoy_subscribe(["notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.>"])

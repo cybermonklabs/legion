@@ -15,8 +15,8 @@
     "last_used_at": {
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "name": {
@@ -32,22 +32,22 @@
         "type": "string"
       },
       "type": [
-        "array",
-        "null"
+        "null",
+        "array"
       ]
     },
     "revoked_at": {
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "revoked_by": {
       "description": "Who revoked the token: its owner, or an administrator.",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "scopes": {
@@ -55,8 +55,8 @@
         "type": "string"
       },
       "type": [
-        "array",
-        "null"
+        "null",
+        "array"
       ]
     },
     "token": {

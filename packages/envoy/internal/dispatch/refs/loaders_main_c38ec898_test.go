@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,6 +29,9 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 			statement := mainC38ec898Statement(frozen, read.who, kind, byRefKey, ids)
 			statement.sql = withMainsScopes(t, statement.sql, kind, read.scopes)
 			statement = withMainsAccess(t, statement, read.who, kind, byRefKey)
+			if kind == graphstore.KindAsk || kind == graphstore.KindComment {
+				statement = withMainsMovedTo(t, statement, read.who, kind)
+			}
 			if kind == "artifact" && byRefKey {
 				issues := withMainsAccess(t, recordedStatement{frozen.Issue, []any{ids, VisibilityArg(read.who)}}, read.who, "issue", false)
 				statement.sql = withMainsRetiredIssues(t, statement.sql, issues.sql)
@@ -45,6 +49,17 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 		registry[kind] = entry
 	}
 	return registry
+}
+
+func withMainsMovedTo(t *testing.T, statement recordedStatement, who model.Actor, kind string) recordedStatement {
+	t.Helper()
+	args := slices.Clone(statement.args)
+	viewer, err := readerArgument(binder(&args), who)
+	if err != nil {
+		t.Fatalf("read the viewer of %q: %v", who.ID, err)
+	}
+	sql := `select mains.*, coalesce(` + ItemMovedToSQL(`'`+kind+`'`, "mains.moved_from_id", "$2", viewer) + `, '') from (` + statement.sql + `) mains (moved_from_id)`
+	return recordedStatement{sql, args}
 }
 
 func withMainsRetiredIssues(t *testing.T, documents, issues string) string {

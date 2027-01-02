@@ -38,6 +38,9 @@ func NewRequest(server *core.Server, r *http.Request, own ...OwnWriter) *routing
 	value.Problem = func(ctx context.Context, operation string, err error) *routing.Problem {
 		return writers.problem(value.Writer(), r.WithContext(core.WithErrorSite(ctx, operation)), err)
 	}
+	if route, mounted := core.MountedRoute(r.Context()); mounted {
+		value.DryRun = route.ServesDryRuns()
+	}
 	decoded, ok := core.DecodedV2(r)
 	if !ok {
 		return value

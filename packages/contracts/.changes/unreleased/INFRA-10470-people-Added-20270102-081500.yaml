@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The OpenAPI document and the generated types hold `GET /api/v2/people`.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-10470

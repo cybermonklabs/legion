@@ -87,8 +87,9 @@ func (s *Service) RoomFigures() RoomFigures {
 			if state.keptAtLocked(now) && s.unusedLocked(state) && s.srv.GetDoc(key.(string)) != nil {
 				figures.KeptRooms++
 			}
-			figures.PendingUpdates += state.pendingUpdates
-			figures.LargestAppendQueue = max(figures.LargestAppendQueue, state.pendingUpdates)
+			pending := int(state.pendingUpdates.Load())
+			figures.PendingUpdates += pending
+			figures.LargestAppendQueue = max(figures.LargestAppendQueue, pending)
 			figures.PendingUpdateBytes += state.queuedBytes
 			figures.DurableAppends += state.durableAppends.Load()
 		}
@@ -104,6 +105,21 @@ func (s *Service) RoomFigures() RoomFigures {
 		figures.Pools = RoomPoolFigures{RoomAppends: poolFigures(roomAppends), Rooms: poolFigures(rooms)}
 	}
 	return figures
+}
+
+func (s *Service) chargedBytes() int64 {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	return s.roomSlots.charged
+}
+
+func (s *Service) largestAppendQueue() int64 {
+	var largest int64
+	s.rooms.Range(func(_, value any) bool {
+		largest = max(largest, value.(*roomState).pendingUpdates.Load())
+		return true
+	})
+	return largest
 }
 
 func poolFigures(stat *pgxpool.Stat) PoolFigures {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -139,13 +140,10 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	return nil
 }
 
-// MaxPersonNameRunes is the most Unicode code points a stored person name keeps.
-const MaxPersonNameRunes = 256
-
 // safePersonName is the name a sign-in stores, which every token reads from the directory. It
 // drops control characters (Cc) and invisible format characters (Cf, which include the bidi
 // controls and the tag characters that can carry hidden text), keeping the zero-width
-// non-joiner and joiner that names and emoji use, and then keeps at most MaxPersonNameRunes
+// non-joiner and joiner that names and emoji use, and then keeps at most model.MaxPersonNameRunes
 // code points.
 func safePersonName(name string) string {
 	name = strings.Map(func(r rune) rune {
@@ -156,7 +154,7 @@ func safePersonName(name string) string {
 	}, name)
 	count := 0
 	for i := range name {
-		if count == MaxPersonNameRunes {
+		if count == model.MaxPersonNameRunes {
 			return name[:i]
 		}
 		count++
@@ -218,6 +216,7 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 		return "", fmt.Errorf("record a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// arch: sends id=dispatch-pg-auth in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="People, browser sessions, agent credentials and project access" direction="two-way"
 	inserted, err := tx.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
 	if err != nil {
 		return "", fmt.Errorf("record a sign-in: %w", err)

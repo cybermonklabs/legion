@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -116,6 +117,47 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 		chosen, err := chooseSource(context.Background(), lost.dir, lacksAll, withLater.load(t), []deployed{ranFiles(t, "production", withLater, row.ran...)})
 		if want := (sourceChoice{commit: row.commit, cut: row.cut, files: row.files, filesOfMain: 4}); err != nil || !reflect.DeepEqual(chosen, want) {
 			t.Errorf("where a database %s, the choice is %+v, %v; want %+v", row.name, chosen, err, want)
+		}
+	}
+	lacksB := lost.commit(withLater.without(b))
+	for _, row := range []struct {
+		name, main string
+		databases  []deployed
+		says       []string
+		not        string
+	}{
+		{"a covered file that main lacks", lacksAll, []deployed{ranFiles(t, "production", withLater, a, c, later)},
+			[]string{"production did not run " + b, "main no longer holds", store.CoveredFilesRemedy("production"), "read the table of each database again"}, wait},
+		{"a covered file that main lacks, and another database one that main holds", lacksB, []deployed{ranFiles(t, "production", withLater, c, later), ranFiles(t, "staging", withLater, b, c, later)},
+			[]string{"production did not run " + b, "staging did not run " + a, store.CoveredFilesRemedy("production"), wait + " on staging that", "read the table of each database again"}, store.CoveredFilesRemedy("staging")},
+	} {
+		var none noCut
+		if _, err := chooseSource(context.Background(), lost.dir, row.main, withLater.load(t), row.databases); !errors.As(err, &none) || !inOrder(err.Error(), row.says...) || strings.Contains(err.Error(), row.not) {
+			t.Errorf("where a database did not run %s, the answer is %v; want %q, and not %q", row.name, err, row.says, row.not)
+		}
+	}
+	const named, squash = "0006_baseline.up.sql", "0004_squash.up.sql"
+	namedLikeOne := third.with(crafted{named: "select 6;\n"})
+	otherName := first.with(crafted{squash: second[baseline]})
+	alike := newScratchRepo(t)
+	alike.commit(second)
+	withoutIt := alike.commit(third)
+	withIt := alike.commit(namedLikeOne)
+	alike.commit(otherName)
+	withC := alike.commit(otherName.with(crafted{c: third[c]}))
+	for _, row := range []struct {
+		name, main string
+		set        crafted
+		ran        []string
+		commit     string
+		cut, files int
+	}{
+		{"an ordinary migration has the name of a baseline", withIt, namedLikeOne, []string{a, b, c, named}, withIt, 6, 4},
+		{"no database ran an ordinary migration with the name of a baseline", withIt, namedLikeOne, []string{a, b, c}, withoutIt, 5, 3},
+		{"a baseline has the name of an ordinary migration", withC, otherName.with(crafted{c: third[c]}), []string{a, b, squash, c}, withC, 5, 3},
+	} {
+		if chosen, err := chooseSource(context.Background(), alike.dir, row.main, row.set.load(t), []deployed{ranFiles(t, "production", row.set, row.ran...)}); err != nil || chosen.commit != row.commit || chosen.cut != row.cut || chosen.files != row.files {
+			t.Errorf("where %s, the choice is %+v, %v; want commit %s, cut %d and %d files", row.name, chosen, err, row.commit, row.cut, row.files)
 		}
 	}
 	for _, row := range []struct {

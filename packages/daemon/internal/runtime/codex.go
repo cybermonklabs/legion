@@ -37,9 +37,10 @@ const (
 	// CodexTagsCommandVariable is the operator's shell command whose output a Codex launch sends as the gateway's
 	// x-litellm-tags request header. The launch runs it once, in its own environment (LEGION_ISSUE, LEGION_ROLE,
 	// LEGION_TREE and OTEL_RESOURCE_ATTRIBUTES among it), before Codex starts, and Codex sends the header with every
-	// Responses request, a fresh launch's and a resume's alike. A command that prints nothing sends no header.
+	// Responses request, a fresh launch's and a resume's alike. A command that prints nothing sends no header. A
+	// launch with no command sends SpendTags of its LEGION_ISSUE, and no header where that is empty.
 	CodexTagsCommandVariable = "LEGION_CODEX_TAGS_COMMAND"
-	// CodexTagsVariable holds that output for Codex's env_http_headers; the launch sets it and nothing else may.
+	// CodexTagsVariable holds the header's value for Codex's env_http_headers; the launch sets it and nothing else may.
 	CodexTagsVariable = "LEGION_CODEX_TAGS"
 	CodexRoleEntry    = "legion/codex-role-server.js"
 )
@@ -262,6 +263,17 @@ if [ -n "${` + CodexTagsCommandVariable + `:-}" ]; then
     *[[:cntrl:]]*) fail 'The gateway tag command ` + CodexTagsCommandVariable + ` printed a control character' ;;
   esac
   [ -z "$tags" ] || export ` + CodexTagsVariable + `="$tags"
+else
+  spend_issue=${LEGION_ISSUE:-}
+  spend_project=${spend_issue%%-*}
+  spend_number=${spend_issue#*-}
+  case "$spend_project" in
+    ''|[!ABCDEFGHIJKLMNOPQRSTUVWXYZ]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) spend_issue= ;;
+  esac
+  case "$spend_number" in
+    ''|*[!0123456789]*) spend_issue= ;;
+  esac
+  [ -z "$spend_issue" ] || export ` + CodexTagsVariable + `="legion-project:$spend_project,legion-issue:$spend_issue"
 fi
 exec "$@"
 `

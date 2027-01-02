@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch steps` reads an issue's step records from `GET /api/v2/issues/{key}/step-tasks` again,
+  in place of `GET /api/v2/issues/{key}/runs`, and prints what it printed before it read the runs.
+  A run that an agent took, and whose session never started, is no longer listed: it stood as
+  `running running`, also after the issue was closed. The number after `attempt` no longer counts it.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-10468

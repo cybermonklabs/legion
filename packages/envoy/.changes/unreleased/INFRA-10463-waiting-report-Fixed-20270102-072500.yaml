@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A worker's report that waits for its pull request is the same report at both of its addresses.
+  Dispatch refused its repeat at the other address with `422 KEY_REUSED`, and the report was lost.
+time: 2027-01-02T07:25:00Z
+custom:
+  Issue: INFRA-10463

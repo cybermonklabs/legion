@@ -1,9 +1,8 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "go_tagged_inner", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "part_of")
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")
 
 harness_test(
     name = "service_deadline_test",
@@ -61,14 +60,15 @@ go_tagged_inner(
 
 # Two concurrent runs, with different fixture caps, of a real Go binary whose TestMain runs its
 # suite twice; the case takes 1.2 s in the second run only.
-sh_test(
+deadline_test(
     name = "case_cap_clock_test",
     size = "small",
-    srcs = ["case-cap-clock.test.sh"],
+    src = "case-cap-clock.test.sh",
     args = [
         "$(rlocationpath :case_cap_clock_test_inner)",
         "$(rlocationpath //bazel/casecap:check)",
     ],
+    command_case = True,
     data = [
         ":case_cap_clock_test_inner",
         "//:bazel_pins",
