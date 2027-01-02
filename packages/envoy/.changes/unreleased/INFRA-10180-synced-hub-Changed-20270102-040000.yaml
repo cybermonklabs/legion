@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  NATS in the one-machine setup (`single-node.compose.yml`) writes each message it stores to disk
+  before it answers the sender, so a stored message survives a loss of power. Before, it wrote to
+  disk every two minutes. The setting, `sync_interval: always`, is in the new file
+  `single-node.nats.conf` beside the Compose file, so keep the two together. The next
+  `docker compose -f single-node.compose.yml up -d --wait` starts NATS anew on the same volume, with
+  its messages. Each of these writes waits for the disk.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10180

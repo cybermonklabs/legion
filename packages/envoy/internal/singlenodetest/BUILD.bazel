@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "singlenodetest_test",
+    size = "small",
+    srcs = ["hub_test.go"],
+    data = ["//packages/envoy:deploy_compose"],  # keep
+    deps = [
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
