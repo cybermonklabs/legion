@@ -7,8 +7,8 @@ func dispatchDeleteMessage() Declaration {
 			{
 				Name:      "list-issue-message",
 				Role:      Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/messages", Document: Public},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"issue"}}},
+				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/messages", Document: Public, QueryKeys: []string{"limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"issue", "limit", "offset"}}},
 				Condition: "when a short ID occurs in a message reference on an issue",
 			},
 			{
