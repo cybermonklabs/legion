@@ -54,6 +54,25 @@ func TestCapabilitiesAreReadOnceEveryFiveSecondsAndOutliveAnOutage(t *testing.T)
 	})
 }
 
+func TestAPanicInTheSharedReadFailsThatReadAlone(t *testing.T) {
+	broken := true
+	noToken := func() (string, error) { return "", errors.New("the token file is empty") }
+	approver := ciphercontrol.NewApprover("http://broker.example", noToken, &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
+		if broken {
+			panic("the transport broke")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"scopes_supported":["dispatch"]}`)), Header: http.Header{}}, nil
+	})})
+	got, err := approver.Capabilities(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "the transport broke") || got != (ciphercontrol.Capabilities{DeviceGrant: true}) {
+		t.Errorf("during the panic: %+v, %v; want the device grant alone and the panic as the read's error", got, err)
+	}
+	broken = false
+	if got, err := approver.Capabilities(t.Context()); err != nil || got != (ciphercontrol.Capabilities{DispatchSignIn: true}) {
+		t.Errorf("after the panic: %+v, %v; want what the broker serves", got, err)
+	}
+}
+
 func TestABrokerNeverReadIsTakenToServeTheDeviceGrantAlone(t *testing.T) {
 	for name, answer := range map[string]http.HandlerFunc{
 		"a refusal":            answering(http.StatusServiceUnavailable, `{"code":"STARTING"}`),
