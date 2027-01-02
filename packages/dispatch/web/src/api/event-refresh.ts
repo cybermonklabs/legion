@@ -1128,6 +1128,7 @@ export const QUESTION_MAP_RULES: Record<
   "message.delivery": "none",
   "message.edited": "none",
   "message.withdrawn": "none",
+  "milestone.recorded": "none",
   "plan.recorded": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
@@ -1498,6 +1499,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         matchesKey: (key) => key[4] !== "every",
         queryKey: doneIssuesKey(event.project || issueProject(event.payload.issue)),
       },
+    ];
+  }
+  if (event.type === "milestone.recorded") {
+    const key = event.payload.issue;
+    return [
+      { exact: true, queryKey: ["issue", key] },
+      { exact: true, queryKey: ["issue", key, "full"] },
     ];
   }
   if (event.type === "priority.updated") {
