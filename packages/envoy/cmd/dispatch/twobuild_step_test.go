@@ -621,7 +621,8 @@ func t6Scenario(t *testing.T, earlier previousBuild) {
 	w.notesRef = "dispatch://" + seedProject + "/artifact/" + migrateRead[string](t, b.database, `select slug from artifacts where id = $1::uuid`, w.notes)
 	w.specKey = migrateRead[string](t, b.database, `select ref_key from artifacts where issue_key = $1`, issue)
 	migrateSQL(t, b.database, `create schema t6`)
-	migrateSQL(t, b.database, `do $$ begin execute 'create view t6.edges_before with (security_invoker = on) as ' || pg_get_viewdef('graph_edges'::regclass); end $$`)
+	before := migrateRead[string](t, b.database, `select pg_get_viewdef('graph_edges'::regclass)`)
+	migrateSQL(t, b.database, `create view t6.edges_before with (security_invoker = on) as `+strings.TrimSuffix(strings.TrimSpace(before), ";"))
 	heard := t6Listen(t, b.database)
 
 	first := t6Must[string](t)(w.askSpec(old))
