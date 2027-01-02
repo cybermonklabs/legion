@@ -13,7 +13,7 @@ func dispatchSteps() Declaration {
 			{
 				Name: "list-step-task", Role: Main, BuiltFrom: "resolve-issue",
 				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/step-tasks", Document: Public, QueryKeys: []string{"limit", "offset"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/issues/{key}/runs", Document: Public, QueryKeys: []string{"limit", "next"}}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/issues/{key}/runs", Document: Public, QueryKeys: []string{"limit", "page_token"}}},
 				Condition: "Once for each page of tasks and their runs.",
 			},
 		},
