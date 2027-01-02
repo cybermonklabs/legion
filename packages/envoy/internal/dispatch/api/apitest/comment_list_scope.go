@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -29,10 +30,15 @@ func KeepUnnamedBatches(inner store.Conn) store.Conn { return unnamedBatches{Con
 func SentArguments(ctx context.Context, traced *pgx.Batch, index int) []any {
 	queued := traced.QueuedQueries[index]
 	sent, ok := ctx.Value(unnamedBatch{}).(*pgx.Batch)
-	if !ok || sent.Len() != traced.Len() || sent.QueuedQueries[index].SQL != queued.SQL {
+	if !ok {
 		return queued.Arguments
 	}
-	return sent.QueuedQueries[index].Arguments
+	for _, one := range sent.QueuedQueries {
+		if one.SQL == queued.SQL {
+			return one.Arguments
+		}
+	}
+	return []any{fmt.Sprintf("none of the %d statements sent, of %d characters in the last, has the text of the one traced", sent.Len(), len(sent.QueuedQueries[sent.Len()-1].SQL))}
 }
 
 type ListReadStatements struct {
