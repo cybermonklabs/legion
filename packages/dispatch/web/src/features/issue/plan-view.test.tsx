@@ -774,3 +774,29 @@ test.each([
     window.history.replaceState(null, "", "/");
   }
 );
+
+test("on the new page, a fragment's address draws its own view at once while the documents' blocks are read, and moves only once they say another document holds the block", async () => {
+  issue = THREE_DOCUMENTS;
+  const held = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/artifacts/:id", async ({ params }) => {
+      await held.promise;
+      return Response.json({ blocks: DOCUMENT_BLOCKS[String(params.id)] ?? [] });
+    })
+  );
+  window.history.replaceState(null, "", "/inbox");
+  openPlan(`/issues/${KEY}/plan#b-r1`, { browser: true, frame: NEW_FRAME });
+  await waitFor(() =>
+    expect(screen.getByRole("tab", { selected: true }).textContent).toStartWith("Plan")
+  );
+  await waitFor(() =>
+    expect(document.querySelector("[data-plan-body]")?.getAttribute("aria-busy")).toBe("true")
+  );
+  expect(screen.queryByText("Loading issue…")).toBeNull();
+  expect(screen.getByTestId("address").textContent).toBe(`/issues/${KEY}/plan#b-r1`);
+  held.resolve();
+  await waitFor(() =>
+    expect(screen.getByTestId("address").textContent).toBe(`/issues/${KEY}/spec#b-r1`)
+  );
+  window.history.replaceState(null, "", "/");
+});

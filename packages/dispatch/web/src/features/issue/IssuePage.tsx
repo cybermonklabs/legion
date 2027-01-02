@@ -614,8 +614,7 @@ function IssueDetail({
     issue.isPending ||
     state.isPending ||
     (queried === undefined && landing?.kind === "pending" && !bodyShown) ||
-    waitsOnThreads ||
-    blockLanding?.kind === "waits"
+    waitsOnThreads
   ) {
     if (Loading === undefined) return framed(<LoadingLine>Loading issue…</LoadingLine>);
     const contents = activeTab === "conversation" && conversationTree !== false;
@@ -641,9 +640,6 @@ function IssueDetail({
   }
   if (queried === undefined && (landing?.kind === "redirect" || landing?.kind === "rewrite")) {
     return framed(<Navigate replace to={landing.to} />);
-  }
-  if (blockLanding?.kind === "goes" && !blockLanding.drawn) {
-    return framed(<Navigate replace to={blockLanding.to} />);
   }
   const queriedGoes =
     queried !== undefined && queriedSettles && !queriedInView
@@ -1049,7 +1045,7 @@ function IssueDetail({
         </KeptPanel>
       </div>
       {queriedGoes === undefined ? null : <Navigate replace to={queriedGoes} />}
-      {blockLanding?.kind === "goes" ? <Navigate replace to={blockLanding.to} /> : null}
+      {blockLanding === undefined ? null : <Navigate replace to={blockLanding} />}
       {foot}
     </>,
     head
