@@ -176,7 +176,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	sets := settings.keySets()
 	keys, shown := make([]loginKeys, len(sets)), make([]string, len(sets))
 	for i, set := range sets {
-		if keys[i], err = set.read(deps.ClickHouseIssuer); err != nil {
+		if keys[i], err = set.read(map[int]string{0: deps.ClickHouseIssuer}[i]); err != nil {
 			return nil, err
 		}
 		shown[i] = keys[i].shown
