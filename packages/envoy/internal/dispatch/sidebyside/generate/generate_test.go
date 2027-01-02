@@ -228,10 +228,6 @@ func TestTheQueryIsVariedKeyByKey(t *testing.T) {
 		"author": at + "author=nobody%40example.com&open=true&project=TOUR"})
 	holdTargets(t, sidebyside.KindPastTime, made(t, of, valid, answered, sidebyside.KindPastTime), map[string]string{
 		"": at + "as_of=2026-12-20T09%3A00%3A00Z&open=true&project=TOUR"})
-	holdTargets(t, sidebyside.KindUnstorable, made(t, of, valid, answered, sidebyside.KindUnstorable), map[string]string{
-		"a NUL character":       at + "open=true&project=TOUR&session=%00",
-		"text that is no UTF-8": at + "open=true&project=TOUR&session=%FF",
-	})
 	malformed := at + "open=true&project=TOUR&zz=%zz"
 	holdTargets(t, sidebyside.KindMalformedQuery, made(t, of, valid, answered, sidebyside.KindMalformedQuery), map[string]string{
 		"as none":                           malformed,
@@ -340,44 +336,58 @@ func holdArrivals(t *testing.T, of string, got, want []string) {
 }
 
 // The values are held as a server decodes them: a target alone does not show that a blank, a plus sign or
-// a NUL character reaches the handler. Many keys that take a time are declared as text, so the run's sample of
-// a key tells them, and session gets its other wrong texts as the kind of a value no column stores.
+// a NUL character reaches the handler. Many keys that take a time or a date are declared as text: the value that
+// the valid request or the run's sample holds tells them, and a text with neither is named.
 func TestAQueryKeyIsSentEachWrongValueOfItsType(t *testing.T) {
 	t.Parallel()
-	integers := []string{"x", "-1", "0", "1.5", "+1", "01", " 1", "1e2", "0x1", "99999999999999999999", "201"}
+	integers := []string{"x", "-1", "0", "1.5", "+1", "01", " 1", "1e2", "0x1", "99999999999999999999", "10000"}
 	times := []string{"x", "2026-12-01", "2026-12-01 00:00:00", "2026-12-01T00:00:00", "2026-12-01T01:00:00+01:00", "2026-02-30T00:00:00Z"}
+	dates := []string{"x", "2026-2-1", "20260201", "2026-02-30", "2026-02-01T00:00:00Z"}
 	texts := []string{"\x00", "\xff", strings.Repeat("x", 70_000)}
 	for name, held := range map[string]struct {
 		key  QueryKey
 		want []string
 	}{
-		"an integer":                   {QueryKey{Name: "limit", Type: "integer"}, integers},
-		"an integer it requires":       {QueryKey{Name: "limit", Type: "integer", Required: true}, integers},
-		"a boolean":                    {QueryKey{Name: "open", Type: "boolean"}, []string{"TRUE", "1", "0", "yes", "x"}},
-		"a time":                       {QueryKey{Name: "since", Type: "time"}, times},
-		"one of a list of words":       {QueryKey{Name: "status", Type: "string", Enum: []string{"open", "closed"}}, []string{"zz-none", "OPEN", "open "}},
-		"a sort":                       {QueryKey{Name: "sort", Type: "sort", Enum: []string{"seq", "at"}}, []string{"zz-none", "SEQ", "seq "}},
-		"text":                         {QueryKey{Name: "author", Type: "string"}, texts},
-		"text whose sample is a time":  {QueryKey{Name: "until", Type: "string"}, slices.Concat(times, texts)},
-		"text whose sample is no time": {QueryKey{Name: "q", Type: "string"}, texts},
+		"an integer":                       {QueryKey{Name: "limit", Type: "integer"}, integers},
+		"an integer it requires":           {QueryKey{Name: "limit", Type: "integer", Required: true}, integers},
+		"a boolean":                        {QueryKey{Name: "open", Type: "boolean"}, []string{"TRUE", "1", "0", "yes", "x"}},
+		"a time":                           {QueryKey{Name: "since", Type: "time"}, times},
+		"one of a list of words":           {QueryKey{Name: "status", Type: "string", Enum: []string{"open", "closed"}}, []string{"zz-none", "OPEN", "open "}},
+		"a sort":                           {QueryKey{Name: "sort", Type: "sort", Enum: []string{"seq", "at"}}, []string{"zz-none", "SEQ", "seq "}},
+		"text":                             {QueryKey{Name: "author", Type: "string"}, texts},
+		"text whose sample is a time":      {QueryKey{Name: "until", Type: "string"}, slices.Concat(times, texts)},
+		"text whose valid value is a date": {QueryKey{Name: "day", Type: "string", Required: true}, slices.Concat(dates, texts)},
+		"text whose sample is no time":     {QueryKey{Name: "q", Type: "string"}, texts},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			of := Declared{Pattern: "/api/v1/threads", Query: []QueryKey{held.key}, Samples: map[string]string{"until": "2026-12-20T09:00:00Z", "q": "release"}}
-			valid := Template{Method: http.MethodGet, Target: "/api/v1/threads?project=TOUR"}
-			holdArrivals(t, name, arrivals(t, of, valid, sidebyside.KindWrongValue, func(r *http.Request) string {
+			valid := Template{Method: http.MethodGet, Target: "/api/v1/threads?day=2026-12-01&project=TOUR"}
+			got := arrivals(t, of, valid, sidebyside.KindWrongValue, func(r *http.Request) string {
 				if r.URL.Query().Get("project") != "TOUR" {
 					t.Errorf("a wrong value leaves the query %q", r.URL.RawQuery)
 				}
+				if r.URL.Query().Has("session") {
+					return ""
+				}
 				return r.URL.Query().Get(held.key.Name)
-			}), held.want)
+			})
+			holdArrivals(t, name, slices.DeleteFunc(got, func(value string) bool { return value == "" }), held.want)
+			_, unmade := Variants(of, valid, sidebyside.Answer{Status: http.StatusOK})
+			if named := slices.ContainsFunc(unmade, func(missing sidebyside.Unmade) bool {
+				return missing.Kind == sidebyside.KindWrongValue && missing.Detail == held.key.Name
+			}); named != (name == "text") {
+				t.Errorf("%s is named as a key that got no wrong time or date: %t", name, named)
+			}
 		})
 	}
 	t.Run("session", func(t *testing.T) {
 		t.Parallel()
-		of := Declared{Pattern: "/api/v1/threads", Session: true}
-		holdArrivals(t, "session", arrivals(t, of, Template{Method: http.MethodGet, Target: "/api/v1/threads"}, sidebyside.KindWrongValue,
-			func(r *http.Request) string { return r.URL.Query().Get("session") }), []string{strings.Repeat("x", 70_000)})
+		for _, declared := range []bool{true, false} {
+			of := Declared{Pattern: "/api/v1/threads", Session: declared}
+			holdArrivals(t, "session", arrivals(t, of, Template{Method: http.MethodGet, Target: "/api/v1/threads"}, sidebyside.KindWrongValue,
+				func(r *http.Request) string { return r.URL.Query().Get("session") }), texts)
+		}
 	})
 }
 
@@ -404,6 +414,10 @@ func TestAPathValueIsSentInEachForm(t *testing.T) {
 				"0a1b2c3d-4e5f-4a6b\xff-8c7d-9e0f1a2b3c4d",
 				held + strings.Repeat("x", 69_964),
 			}}},
+		"a run and a number": {"/api/v2/runs/{run}/launches/{number}", "/api/v2/runs/r-1/launches/12", map[string][]string{
+			"run": {"r-1 ", "r/-1", "r\x00-1", "r\xff-1", "r-1" + strings.Repeat("x", 69_997)},
+			"number": {"+12", "012", "12.5", "0xc", "-12", "0", "99999999999999999999",
+				"12 ", "1/2", "1\x002", "1\xff2", "12" + strings.Repeat("x", 69_998)}}},
 		"a repository and a path": {"/api/v1/repositories/{repo}/files/{path...}", "/api/v1/repositories/wid%2Fgets/files/docs/plan.md", map[string][]string{
 			"repo": {"wid/gets ", "wid//gets", "wid/\x00gets", "wid/\xffgets", "wid/gets" + strings.Repeat("x", 69_992)},
 			"path": {"docs/plan.md ", "docs/pla/n.md", "docs/pla\x00n.md", "docs/pla\xffn.md", "docs/plan.md" + strings.Repeat("x", 69_993)}}},

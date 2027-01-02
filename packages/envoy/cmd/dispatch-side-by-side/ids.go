@@ -14,7 +14,7 @@ import (
 )
 
 func (s *sideServers) rewrite(request sidebyside.Request) sidebyside.Request {
-	request.Target = request.Form.Of(s.rewriteText(request.Target))
+	request.Target, request.Form = request.Form.Of(s.rewriteText(request.Target)), nil
 	header := http.Header{}
 	for name, values := range request.Header {
 		for _, value := range values {

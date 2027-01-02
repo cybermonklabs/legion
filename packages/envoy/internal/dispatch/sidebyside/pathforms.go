@@ -3,6 +3,7 @@ package sidebyside
 import (
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -17,10 +18,24 @@ type PathForm struct {
 // LongText is the length of a generated text that is longer than any route takes.
 const LongText = 70_000
 
+// PathValue is the sort of value that a path holds in a segment. Each has forms of its own beside those of any text.
+type PathValue string
+
+const (
+	PathText   PathValue = "text"
+	PathID     PathValue = "id"
+	PathNumber PathValue = "number"
+)
+
 type pathForm struct {
 	name  string
-	ofID  bool
+	of    PathValue
 	write func(value string) string
+}
+
+func inHexadecimal(value string) string {
+	number, _ := strconv.ParseUint(value, 10, 64)
+	return "0x" + strconv.FormatUint(number, 16)
 }
 
 func within(added string) func(string) string {
@@ -28,24 +43,31 @@ func within(added string) func(string) string {
 }
 
 var pathForms = []pathForm{
-	{"in upper case", true, strings.ToUpper},
-	{"with no dashes", true, func(value string) string { return strings.ReplaceAll(value, "-", "") }},
-	{"in braces", true, func(value string) string { return "{" + value + "}" }},
-	{"after urn:uuid:", true, func(value string) string { return "urn:uuid:" + value }},
-	{"one character short", true, func(value string) string { return value[:len(value)-1] }},
-	{"one character longer", true, func(value string) string { return value + "0" }},
-	{"with a blank after it", false, func(value string) string { return value + " " }},
-	{"with a slash in it", false, within("/")},
-	{"with a NUL character in it", false, within("\x00")},
-	{"with a byte in it that is no UTF-8", false, within("\xff")},
-	{"of 70000 characters", false, func(value string) string { return value + strings.Repeat("x", max(0, LongText-len(value))) }},
+	{"in upper case", PathID, strings.ToUpper},
+	{"with no dashes", PathID, func(value string) string { return strings.ReplaceAll(value, "-", "") }},
+	{"in braces", PathID, func(value string) string { return "{" + value + "}" }},
+	{"after urn:uuid:", PathID, func(value string) string { return "urn:uuid:" + value }},
+	{"one character short", PathID, func(value string) string { return value[:len(value)-1] }},
+	{"one character longer", PathID, func(value string) string { return value + "0" }},
+	{"with a plus before it", PathNumber, func(value string) string { return "+" + value }},
+	{"with a zero before it", PathNumber, func(value string) string { return "0" + value }},
+	{"with a fraction", PathNumber, func(value string) string { return value + ".5" }},
+	{"in hexadecimal", PathNumber, inHexadecimal},
+	{"below zero", PathNumber, func(value string) string { return "-" + value }},
+	{"zero in its place", PathNumber, func(string) string { return "0" }},
+	{"a number past 64 bits in its place", PathNumber, func(string) string { return "99999999999999999999" }},
+	{"with a blank after it", PathText, func(value string) string { return value + " " }},
+	{"with a slash in it", PathText, within("/")},
+	{"with a NUL character in it", PathText, within("\x00")},
+	{"with a byte in it that is no UTF-8", PathText, within("\xff")},
+	{"of 70000 characters", PathText, func(value string) string { return value + strings.Repeat("x", max(0, LongText-len(value))) }},
 }
 
-// PathForms names the forms of a value, and where the value is an id those of an id too.
-func PathForms(id bool) []string {
+// PathForms names the forms of a value of the sort of, those of any text among them.
+func PathForms(of PathValue) []string {
 	var names []string
 	for _, form := range pathForms {
-		if id || !form.ofID {
+		if form.of == PathText || form.of == of {
 			names = append(names, form.name)
 		}
 	}

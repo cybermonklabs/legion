@@ -761,7 +761,7 @@ func TestTheRecorderSendsEachKindOfRequestAReadDeclares(t *testing.T) {
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, matching":        http.StatusNotModified,
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, stale":           http.StatusOK,
 		comments + ": " + string(sidebyside.KindWrongValue) + `: limit "x"`:                  http.StatusBadRequest,
-		comments + ": " + string(sidebyside.KindWrongValue) + `: limit "201"`:                http.StatusBadRequest,
+		comments + ": " + string(sidebyside.KindWrongValue) + `: limit "10000"`:              http.StatusBadRequest,
 		remark + ": " + string(sidebyside.KindPathForm) + ": {id} in upper case":             http.StatusOK,
 		remark + ": " + string(sidebyside.KindPathForm) + ": {id} with no dashes":            http.StatusOK,
 		remark + ": " + string(sidebyside.KindPathForm) + ": {id} with a slash in it":        http.StatusNotFound,

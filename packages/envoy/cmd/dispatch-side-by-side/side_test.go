@@ -192,10 +192,8 @@ func TestARequestThatNamesARowOnlyTheStoreShowedReachesEachSidesOwn(t *testing.T
 // two refusals that repeat what they were sent are no difference.
 func TestEachSideIsSentTheFormsOfItsOwnID(t *testing.T) {
 	t.Parallel()
-	forms := []string{"in upper case", "with no dashes", "in braces", "after urn:uuid:", "one character short", "one character longer",
-		"with a blank after it", "with a slash in it", "with a NUL character in it", "with a byte in it that is no UTF-8", "of 70000 characters"}
 	requests := []sidebyside.Request{files("A-1")}
-	for _, form := range forms {
+	for _, form := range sidebyside.PathForms(sidebyside.PathID) {
 		requests = append(requests, sidebyside.Request{Mount: "GET /refused/{id}", Kind: sidebyside.KindPathForm, Method: http.MethodGet, Target: "/refused/" + recordedCheck + "?whole=true",
 			Form: &sidebyside.PathForm{Segment: 2, Form: form}, Answer: &sidebyside.Answer{Status: http.StatusNotFound},
 			Names: []sidebyside.Name{{Value: recordedCheck, Table: "checks", Row: json.RawMessage(`{"id":"` + recordedCheck + `","issue_key":"A-1"}`)}}})
@@ -224,6 +222,16 @@ func TestEachSideIsSentTheFormsOfItsOwnID(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+func TestARequestRewrittenTwiceHoldsItsPathFormOnce(t *testing.T) {
+	t.Parallel()
+	const own = "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
+	s := &sideServers{ids: map[string]string{recordedCheck: own}}
+	once := s.rewrite(sidebyside.Request{Target: "/checks/" + recordedCheck, Form: &sidebyside.PathForm{Segment: 2, Form: "one character longer"}})
+	if twice := s.rewrite(once); once.Target != "/checks/"+own+"0" || twice.Target != once.Target {
+		t.Errorf("the request goes to %s, and rewritten again to %s; want the side's own id and one character, both times", once.Target, twice.Target)
 	}
 }
 
