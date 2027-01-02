@@ -101,6 +101,7 @@ bun_test_parts(
             "tests/whole-text-input-fixture.ts",
         ] + _MARKDOWN_ONLY_HELPERS,
     ) + [
+        "scripts/build-engine-bundle.ts",
         "src/tests/harness.ts",
         "tests/fixtures/receipt-pairing.json",
         ":sdk_tarballs",
@@ -367,6 +368,14 @@ filegroup(
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [
+        "scripts/build-engine-bundle.ts",
+        "scripts/engine-answers.ts",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/editorengine:__subpackages__"],
 )
 
 exports_files(
