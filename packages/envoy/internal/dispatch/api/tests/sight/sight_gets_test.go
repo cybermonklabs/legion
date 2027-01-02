@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -37,15 +39,21 @@ var sightUnshown = []sightLeftOut{
 }
 
 type sightGets struct {
-	words, hidden []string
-	routes        map[string]core.ApiRouteForTest
-	single        *http.ServeMux
-	own           map[string]bool
-	needed        map[sightLeftOut]bool
-	compared      map[string]map[string]bool
-	telling       map[string]bool
-	lacks         map[string]*sightLack
-	last          *sightWhole
+	full     *sightFull
+	hidden   []string
+	routes   map[string]core.ApiRouteForTest
+	single   *http.ServeMux
+	own      map[string]bool
+	needed   map[sightLeftOut]bool
+	compared map[string]map[string]bool
+	telling  map[string]bool
+	lacks    map[string]*sightLack
+	inside   *sightInside
+}
+
+type sightFull struct {
+	words []string
+	last  *sightWhole
 }
 
 type sightWhole struct {
@@ -71,7 +79,7 @@ func newSightGets(words, hidden []string, routes map[string]core.ApiRouteForTest
 	for _, name := range names {
 		single.Handle(name, http.NotFoundHandler())
 	}
-	return &sightGets{words: words, hidden: hidden, routes: routes, single: single, own: map[string]bool{}, needed: map[sightLeftOut]bool{},
+	return &sightGets{full: &sightFull{words: words}, hidden: hidden, routes: routes, single: single, own: map[string]bool{}, needed: map[sightLeftOut]bool{},
 		compared: map[string]map[string]bool{}, telling: map[string]bool{}, lacks: map[string]*sightLack{}}
 }
 
@@ -181,17 +189,17 @@ func sightHolds(text, word string) bool {
 	return strings.Contains(text, word) && apitest.WithoutEcho(text, word) != text
 }
 
-func (g *sightGets) readWhole(call apitest.SightCall, body string) *sightWhole {
-	if g.last != nil && g.last.body == body && slices.Equal(g.last.sent, call.Sent) {
-		return g.last
+func (f *sightFull) read(call apitest.SightCall, body string) *sightWhole {
+	if f.last != nil && f.last.body == body && slices.Equal(f.last.sent, call.Sent) {
+		return f.last
 	}
 	text := apitest.SightText(body)
-	present := slices.DeleteFunc(slices.Clone(g.words), func(word string) bool { return !sightHolds(text, word) })
-	g.last = &sightWhole{body: body, sent: call.Sent, present: present, within: map[string][]string{}}
+	present := slices.DeleteFunc(slices.Clone(f.words), func(word string) bool { return !sightHolds(text, word) })
+	f.last = &sightWhole{body: body, sent: call.Sent, present: present, within: map[string][]string{}}
 	if len(present) > 0 {
-		g.last.held, g.last.answer = sightHeld(present, call, body), sightDecoded(body)
+		f.last.held, f.last.answer = sightHeld(present, call, body), sightDecoded(body)
 	}
-	return g.last
+	return f.last
 }
 
 func (w *sightWhole) wordsIn(value string) []string {
@@ -204,7 +212,7 @@ func (w *sightWhole) wordsIn(value string) []string {
 }
 
 func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden bool) (held bool, lacks map[string][]string) {
-	whole := g.readWhole(call, body)
+	whole := g.full.read(call, body)
 	if len(whole.present) == 0 {
 		return false, nil
 	}
@@ -237,7 +245,7 @@ func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden
 	walk = func(path string, value any) (tells bool) {
 		switch value := value.(type) {
 		case map[string]any:
-			for name, inner := range value {
+			for name, inner := range g.inside.pastOthers(value) {
 				if walk(path+"{}", name) {
 					row(path+"{}", name)
 					tells = true
@@ -246,7 +254,7 @@ func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden
 			}
 		case []any:
 			for _, inner := range value {
-				if !seesHidden && g.ofHidden(inner) || !walk(path+"[]", inner) {
+				if !seesHidden && g.ofHidden(inner) || g.inside.ofAnother(call.Target, inner) || !walk(path+"[]", inner) {
 					continue
 				}
 				row(path+"[]", inner)
@@ -266,7 +274,7 @@ func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden
 		}
 		return tells
 	}
-	walk("", whole.answer)
+	walk("", g.inside.pastUnseen(whole.answer))
 	return held, lacks
 }
 
@@ -370,11 +378,23 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, ta
 		return reader.agent != nil && (core.CallerKindFactsOwnSessionOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)) || strings.Contains(query, "session"))
 	case response.Code == http.StatusForbidden && code == apicode.OAuthScopeRequired.V1Name():
 		return reader.refusedElsewhere
+	case response.Code == http.StatusForbidden && code == apicode.SessionScope.V1Name():
+		return g.inside.anothers(target)
+	case response.Code == http.StatusConflict && code == apicode.AgentHistoryNoAnswer.V1Name():
+		return reader.limited && g.inside.anothers(target)
 	}
 	return false
 }
 
+func (g *sightGets) unanswered(reader sightCaller, target string, response *httptest.ResponseRecorder) bool {
+	answer, _ := sightDecoded(response.Body.String()).(map[string]any)
+	return reader.limited && g.inside.anothers(target) && answer["supported"] == false
+}
+
 func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
+	if g.inside != nil {
+		return false
+	}
 	for _, one := range sightUnshown {
 		if one.route == route && strings.HasPrefix(field, one.field) && (reader.limited || !one.limitedOnly) {
 			g.needed[one] = true
@@ -382,6 +402,37 @@ func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
 		}
 	}
 	return false
+}
+
+func (g *sightGets) closedPart(route core.ApiRouteForTest, reader sightCaller, field string) bool {
+	part := field[:strings.IndexAny(field+"[", ".[{")]
+	return part != "" && g.inside != nil && reader.limited && slices.ContainsFunc(slices.Collect(maps.Values(g.routes)), func(other core.ApiRouteForTest) bool {
+		return other.Method == http.MethodGet && other.Resource == part && path.Dir(other.Pattern) == path.Dir(route.Pattern) &&
+			core.ApiRoutePolicyForTest(other).FullMembersOnly
+	})
+}
+
+func sightCut(body string) string {
+	var page struct {
+		Results  []json.RawMessage `json:"results"`
+		Items    []json.RawMessage `json:"items"`
+		Total    int               `json:"total"`
+		Limit    int               `json:"limit"`
+		Degraded string            `json:"degraded"`
+	}
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		return fmt.Sprintf("cannot be read: %v", err)
+	}
+	rows := len(page.Results) + len(page.Items)
+	switch {
+	case page.Total > page.Limit:
+		return fmt.Sprintf("is cut: total %d, limit %d", page.Total, page.Limit)
+	case rows != page.Total:
+		return fmt.Sprintf("holds %d rows, not all it counts: total %d, limit %d", rows, page.Total, page.Limit)
+	case page.Degraded != "":
+		return fmt.Sprintf("is degraded, %s: total %d, limit %d", page.Degraded, page.Total, page.Limit)
+	}
+	return ""
 }
 
 func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call apitest.SightCall, member, response *httptest.ResponseRecorder) {
@@ -393,8 +444,21 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 	if !taken(member) || reader.who == sightLimitedUnseeingReader {
 		return
 	}
-	if !reader.seesHidden() && slices.ContainsFunc(g.hidden, func(name string) bool { return strings.Contains(call.Target, name) }) {
+	seesHidden := g.inside == nil && reader.seesHidden()
+	if !seesHidden && slices.ContainsFunc(g.hidden, func(name string) bool { return strings.Contains(call.Target, name) }) {
 		return
+	}
+	if routedrives.SightSearch(route) && taken(response) {
+		byKind := sightSentQuery(call).Get("kind") != ""
+		for _, page := range []struct{ of, body string }{{sightMember, member.Body.String()}, {reader.who, response.Body.String()}} {
+			if cut := sightCut(page.body); cut != "" && !byKind {
+				return
+			} else if cut != "" {
+				key := fmt.Sprintf("%s as %s: no row is compared at %s, since the page of %s %s", name, reader.who, call.Target, page.of, cut)
+				g.lacks[key] = &sightLack{calls: 1, call: call.Target}
+				return
+			}
+		}
 	}
 	whole, got := member.Body.String(), ""
 	if taken(response) {
@@ -403,17 +467,17 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 	if strings.HasSuffix(route.Pattern, "/reference-reads") {
 		whole, got = g.pastClosedReads(reader, whole, got)
 	}
-	held, lacks := g.missing(call, whole, got, reader.seesHidden())
+	held, lacks := g.missing(call, whole, got, seesHidden)
 	g.telling[name] = g.telling[name] || held
 	if g.compared[name] == nil {
 		g.compared[name] = map[string]bool{}
 	}
 	g.compared[name][reader.who] = true
-	if len(lacks) == 0 || !taken(response) && g.mayRefuse(route, reader, call.Target, response) {
+	if len(lacks) == 0 || !taken(response) && g.mayRefuse(route, reader, call.Target, response) || g.unanswered(reader, call.Target, response) {
 		return
 	}
 	maps.DeleteFunc(lacks, func(_ string, fields []string) bool {
-		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field, reader) })
+		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field, reader) && !g.closedPart(route, reader, field) })
 	})
 	if len(lacks) == 0 {
 		return
@@ -429,6 +493,10 @@ func (g *sightGets) report(t *testing.T, world sightWorld, mine map[string]bool,
 	t.Helper()
 	for _, key := range slices.Sorted(maps.Keys(g.lacks)) {
 		one := g.lacks[key]
+		if one.fields == nil {
+			t.Error(key)
+			continue
+		}
 		t.Errorf("%s, lacks what the full member gets of SEEN at %d calls, such as %s: %v", key, one.calls, one.call, one.fields)
 	}
 	for _, name := range slices.Sorted(maps.Keys(mine)) {
@@ -536,6 +604,97 @@ func TestAReaderWhoLacksAVisibleRowFailsTheWalk(t *testing.T) {
 		slices.Sort(lacks)
 		if !slices.Equal(lacks, row.lacks) {
 			t.Errorf("%s: the full member gets %s and the reader %d %s, and the walk misses %q, want %q", row.name, row.whole, row.code, row.got, lacks, row.lacks)
+		}
+	}
+}
+
+// TestASearchIsComparedKindByKindOnWholePages judges made-up answers to the calls that the walk makes of each search. A cut page over
+// every kind shows no row missing, since a row that one reader alone may see moves another to a later page; a whole one does. On the
+// page of one kind a row or a key less fails, and so does a page, the full member's or the reader's, that holds less than it counts or
+// is degraded.
+func TestASearchIsComparedKindByKindOnWholePages(t *testing.T) {
+	t.Parallel()
+	const found, keyed = `{"id":"message-1","snippet":""}`, `{"id":"message-1","snippet":"See HIDDEN-50"}`
+	type asks struct {
+		Q            string `query:"q"`
+		KeywordsOnly bool   `query:"keywords_only"`
+	}
+	reader := sightCaller{who: "limited", login: "limited", limited: true}
+	for _, search := range []struct {
+		pattern, list, broad string
+		query                any
+		modes                []string
+	}{
+		{"/api/v1/search", "results", "?limit=50&q=Hidden", nil, []string{""}},
+		{"/api/v1/search/results", "results", "?limit=50&q=Hidden", asks{}, []string{"", "&keywords_only=true"}},
+		{"/api/v2/search-results", "items", "?q=Hidden", asks{}, []string{"", "&keywords_only=true"}},
+	} {
+		route := core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: search.pattern, Sight: routing.SightFiltered, Query: search.query}}
+		calls := (&routedrives.SightFixture{}).Calls(route, apitest.ProjectFixture{Key: apitest.SightHidden})
+		targets := []string{search.pattern + search.broad}
+		for _, kind := range []string{"issue", "document", "ask", "comment", "message"} {
+			for _, mode := range search.modes {
+				targets = append(targets, search.pattern+"?kind="+kind+"&limit=50&q=Hidden"+mode)
+			}
+		}
+		for _, target := range targets {
+			if !slices.ContainsFunc(calls, func(call apitest.SightCall) bool { return call.Target == target }) {
+				t.Errorf("the walk does not ask %s", target)
+			}
+		}
+		page := func(total int, rows ...string) string {
+			return fmt.Sprintf(`{%q:[%s],"total":%d,"limit":50}`, search.list, strings.Join(rows, ","), total)
+		}
+		degraded := strings.TrimSuffix(page(1, found), "}") + `,"degraded":"embedder_unavailable"}`
+		for _, judged := range []struct {
+			name, member, got string
+			want              []string
+		}{
+			{"the same row", page(1, found), page(1, found), nil},
+			{"a row less", page(1, found), page(0), []string{"as limited", "message-1"}},
+			{"a key less in a row", page(1, keyed), page(1, found), []string{"as limited", "HIDDEN-50"}},
+			{"a page of the full member that is cut", page(51, found), page(1, found), []string{"as limited", "kind=message", "page of member", "total 51", "limit 50"}},
+			{"a page of the reader that is cut", page(1, found), page(51, found), []string{"as limited", "kind=message", "page of limited", "total 51", "limit 50"}},
+			{"a page of the full member with fewer rows than it counts", page(2, found), page(1, found), []string{"as limited", "kind=message", "page of member", "1 rows", "total 2"}},
+			{"a page of the reader with fewer rows than it counts", page(1, found), page(2, found), []string{"as limited", "kind=message", "page of limited", "1 rows", "total 2"}},
+			{"a page of the full member that is degraded", degraded, page(1, found), []string{"as limited", "kind=message", "page of member", "embedder_unavailable", "total 1", "limit 50"}},
+			{"a page of the reader that is degraded", page(1, found), degraded, []string{"as limited", "kind=message", "page of limited", "embedder_unavailable", "total 1", "limit 50"}},
+		} {
+			gets := newSightGets([]string{"message-1", "HIDDEN-50"}, nil, nil)
+			for _, call := range calls {
+				member, got := page(0), page(0)
+				switch sightSentQuery(call).Get("kind") {
+				case "":
+					member = page(51, found)
+				case "message":
+					member, got = judged.member, judged.got
+				}
+				gets.gives(route, reader, call, sightAnswerOf(http.StatusOK, member), sightAnswerOf(http.StatusOK, got))
+			}
+			failed, want := 0, 0
+			if judged.want != nil {
+				want = len(search.modes)
+			}
+			for said, one := range gets.lacks {
+				failed += one.calls
+				if one.fields != nil {
+					said = fmt.Sprint(said, one.fields)
+				}
+				if slices.ContainsFunc(judged.want, func(part string) bool { return !strings.Contains(said, part) }) {
+					t.Errorf("%s, %s: the walk says %q, want each of %q in it", search.pattern, judged.name, said, judged.want)
+				}
+			}
+			if failed != want {
+				t.Errorf("%s, %s: %d calls fail, want %d: %v", search.pattern, judged.name, failed, want, slices.Sorted(maps.Keys(gets.lacks)))
+			}
+		}
+		broad := apitest.SightCall{Target: search.pattern + search.broad, Sent: []string{"Hidden"}}
+		for got, fails := range map[string]bool{page(1, found): false, page(0): true} {
+			gets := newSightGets([]string{"message-1", "HIDDEN-50"}, nil, nil)
+			gets.gives(route, reader, broad, sightAnswerOf(http.StatusOK, page(1, found)), sightAnswerOf(http.StatusOK, got))
+			if failed := len(gets.lacks) != 0; failed != fails {
+				t.Errorf("%s: a whole page over every kind against %s fails %t, want %t: %v", search.pattern, got, failed, fails, slices.Sorted(maps.Keys(gets.lacks)))
+			}
 		}
 	}
 }

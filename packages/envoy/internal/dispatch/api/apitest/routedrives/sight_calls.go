@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -78,6 +80,29 @@ func (f *SightFixture) sightQueryValue(key string, of apitest.ProjectFixture) (s
 		return of.Message, true
 	}
 	return "", false
+}
+
+func SightSearch(route core.ApiRouteForTest) bool {
+	return slices.Contains([]string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"}, route.Pattern)
+}
+
+func (f *SightFixture) kindSearches(route core.ApiRouteForTest, of apitest.ProjectFixture) []apitest.SightCall {
+	if !SightSearch(route) {
+		return nil
+	}
+	modes := []string{""}
+	if slices.Contains(SightQueryKeys(route), "keywords_only") {
+		modes = append(modes, "&keywords_only=true")
+	}
+	words := sightProjectNames[of.Key]
+	var calls []apitest.SightCall
+	for _, kind := range slices.Concat(searchkit.SearchIndexedKinds[:], []string{"message"}) {
+		query := url.Values{"q": {words}, "kind": {kind}, "limit": {strconv.Itoa(searchkit.SearchMaxLimit)}}.Encode()
+		for _, mode := range modes {
+			calls = append(calls, apitest.SightCall{Target: f.Path(route, of, false) + "?" + query + mode, Sent: []string{words}})
+		}
+	}
+	return calls
 }
 
 func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixture) []apitest.SightCall {
@@ -148,6 +173,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		}
 		calls = append(calls, apitest.SightCall{Target: file, Sent: values, File: true})
 	}
+	calls = append(calls, f.kindSearches(route, of)...)
 	return append(calls, f.plantedCalls(route, of, calls)...)
 }
 
@@ -227,7 +253,7 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
 		return []string{window}
 	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"):
-		return []string{url.Values{"q": {sightProjectNames[of.Key]}}.Encode()}
+		return []string{url.Values{"q": {sightProjectNames[of.Key]}, "limit": {strconv.Itoa(searchkit.SearchMaxLimit)}}.Encode()}
 	case strings.HasSuffix(pattern, "/repositories/{owner}/{repo}/snippet"):
 		return []string{url.Values{"blob": {apitest.SightSnippetCommit + "/" + apitest.SightSnippetPath}, "from": {"1"}}.Encode()}
 	case strings.HasSuffix(pattern, "/design-gate-changes"):
