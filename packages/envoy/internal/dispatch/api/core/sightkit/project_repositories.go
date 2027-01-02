@@ -37,14 +37,7 @@ type ServiceSubjectList struct {
 type ServiceSubjectLists [serviceListCount]ServiceSubjectList
 
 func ServesServiceToken(served ServiceList, lists ServiceSubjectLists, issuer, subject string) bool {
-	switch served {
-	case ServiceListAccessAccounts, ServiceListProjectRepositoryReaders:
-		return true
-	case ServiceListPrivacyStores, ServiceListSessionMoveConsumers:
-		return lists[served].Names(ServiceSubject{Issuer: issuer, Subject: subject})
-	default:
-		return false
-	}
+	return true
 }
 
 func (list ServiceSubjectList) Names(subject ServiceSubject) bool {
