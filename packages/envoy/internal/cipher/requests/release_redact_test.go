@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 )
@@ -408,5 +410,69 @@ func TestAStoredJSONValueIsRedactedLeafByLeaf(t *testing.T) {
 	want := []string{"psql", "-U", "app", "[redacted]", "[redacted]"}
 	if got := loggedCommandOf(t, m, grantID); !reflect.DeepEqual(got, want) {
 		t.Errorf("the row's command has argument lengths %v, want %q", argLengths(got), want)
+	}
+}
+
+// TestAGrantLogEventIsReadThroughTheDetector: the grant-log route's events have each credential in
+// their free text replaced with [redacted] (RedactedGrantLogEvent): the request's reason and
+// decision detail, and in the audit detail the reasons, the judge's answers at any depth and a
+// release's call reason and command, which is read as a release reads one. An event with nothing
+// to replace comes back as it was, its detail byte for byte in the order the database wrote it,
+// and Redacted says which it was. A changed detail is encoded again with its keys in sorted order,
+// and a number keeps its digits. Names, ids and decisions are left as stored. (The values are
+// fixtures.)
+func TestAGrantLogEventIsReadThroughTheDetector(t *testing.T) {
+	t.Parallel()
+	quoted := "auth=" + shaped("Xk29", "Lm7Qa4", "Zr81Vw") + ",mode=fast"
+	hidden := "auth=" + credentialform.Mark + ",mode=fast"
+	password := shaped("Zq81", "LmPw", "Hk3q")
+	judged := func(raw string, redacted bool) store.GrantLogEvent {
+		return store.GrantLogEvent{ID: 7, Kind: "request.judged", Actor: "broker", RequestID: "request-1", Raw: json.RawMessage(raw), Redacted: redacted}
+	}
+	used := func(raw string, redacted bool) store.GrantLogEvent {
+		return store.GrantLogEvent{ID: 8, Kind: "grant.used", Actor: "session:enrollment-1", GrantID: "grant-1", Person: "ada", Reason: "publish the docs site", Raw: json.RawMessage(raw), Redacted: redacted}
+	}
+	clean := `{"calls": [{"key": "AUTO_TOKEN", "reason": "the docs site is its own", "verdict": "allow", "raw_answer": "ALLOW"}], "reason": "the request names its own repository", "verdict": "allow", "raw_answer": "ALLOW", "policy_revision": 12}`
+	for _, row := range []struct {
+		name        string
+		event, want store.GrantLogEvent
+	}{
+		{
+			"a judged row whose answers quote a credential",
+			judged(`{"verdict":"deny","reason":"asked for `+quoted+`","raw_answer":"DENY: it quotes `+quoted+`","calls":[{"key":"AUTO_TOKEN","verdict":"deny","raw_answer":"`+quoted+`","error":"read `+quoted+`"}],"policy_revision":123456789012345678901234567890}`, false),
+			judged(`{"calls":[{"error":"read `+hidden+`","key":"AUTO_TOKEN","raw_answer":"`+hidden+`","verdict":"deny"}],"policy_revision":123456789012345678901234567890,"raw_answer":"DENY: it quotes `+hidden+`","reason":"asked for `+hidden+`","verdict":"deny"}`, true),
+		},
+		{"a clean judged row", judged(clean, false), judged(clean, false)},
+		{
+			"a release whose call reason and command hold credentials",
+			used(`{"names": ["AUTO_TOKEN"], "reason": "publish the docs site", "command": ["curl", "-u", "joe:`+password+`", "https://x.test"], "call_reason": "retry with `+quoted+`", "policy_revision": 12}`, false),
+			used(`{"call_reason":"retry with `+hidden+`","command":["curl","-u","[redacted]","https://x.test"],"names":["AUTO_TOKEN"],"policy_revision":12,"reason":"publish the docs site"}`, true),
+		},
+		{
+			"a clean release",
+			used(`{"names": ["AUTO_TOKEN"], "reason": "publish the docs site", "command": ["make", "docs"], "policy_revision": 12}`, false),
+			used(`{"names": ["AUTO_TOKEN"], "reason": "publish the docs site", "command": ["make", "docs"], "policy_revision": 12}`, false),
+		},
+		{
+			"a denial's detail that names a secret whose name holds KEY",
+			store.GrantLogEvent{ID: 10, Kind: "request.created", RequestID: "request-3", Detail: "LISTED_KEY: requester-not-listed; " + unexplainedDenial},
+			store.GrantLogEvent{ID: 10, Kind: "request.created", RequestID: "request-3", Detail: "LISTED_KEY: requester-not-listed; " + unexplainedDenial},
+		},
+		{
+			"a request whose reason and detail quote a credential",
+			store.GrantLogEvent{ID: 9, Kind: "request.created", RequestID: "request-2", Approver: "ada", Reason: "deploy with " + quoted, Detail: "denied: it quotes " + quoted},
+			store.GrantLogEvent{ID: 9, Kind: "request.created", RequestID: "request-2", Approver: "ada", Reason: "deploy with " + hidden, Detail: "denied: it quotes " + hidden, Redacted: true},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got := RedactedGrantLogEvent(row.event)
+			if string(got.Raw) != string(row.want.Raw) {
+				t.Errorf("Raw = %s\nwant %s", got.Raw, row.want.Raw)
+			}
+			if got.Raw, row.want.Raw = nil, nil; !reflect.DeepEqual(got, row.want) {
+				t.Errorf("RedactedGrantLogEvent = %+v, want %+v", got, row.want)
+			}
+		})
 	}
 }

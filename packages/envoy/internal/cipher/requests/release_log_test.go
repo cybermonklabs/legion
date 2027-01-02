@@ -142,7 +142,8 @@ func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 // they are the same or the session sent none, as a client from before the field does; each records
 // the committed policy revision it was released under. The broker holds the call's reason to a
 // request's own rules (record.Sanitize), dropping the runes no reason may carry and cutting it to
-// record.MaxReasonRunes, since nothing refused it before the release.
+// record.MaxReasonRunes, since nothing refused it before the release, and replaces each
+// credential the detector finds in it with [redacted], since nothing checked it for one either.
 func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -164,6 +165,7 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 		{"the grant's own reason", ReleaseCall{Reason: reason, Command: []string{"make"}}, "", []string{"make"}},
 		{"no reason of its own", ReleaseCall{}, "", []string{}},
 		{"a reason no request could sign", ReleaseCall{Reason: "fix\u202eit" + strings.Repeat("é", 500)}, "fixit" + strings.Repeat("é", 395), []string{}},
+		{"a reason that quotes a credential", ReleaseCall{Reason: "retry with auth=" + "Xk29" + "Lm7Qa4" + "Zr81Vw" + ",mode=fast"}, "retry with auth=[redacted],mode=fast", []string{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if _, err := m.Values(t.Context(), grantID, enr, row.call); err != nil {

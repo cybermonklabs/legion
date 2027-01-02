@@ -3767,8 +3767,10 @@ Beside the records, the broker keeps an append-only `audit` table with one row p
 `enrollment.created`, `enrollment.revoked`, `enrollment.expired`, `request.created`,
 `request.granted`, `request.denied`, `request.cancelled`, `request.expired`, `grant.used` (each time
 a session or the airlock's proxy reads a grant, naming the secrets released and the reason the
-grant's request gave, and, for a session's read, the reason its own call gave where that differs
-and the command it said the release starts, with each secret the broker can name replaced by
+grant's request gave, and, for a session's read, the reason its own call gave where that differs,
+with each credential of a form `packages/envoy/internal/credentialform` names or that the
+detector finds replaced by `[redacted]`, and the command it said the release starts, with each
+secret the broker can name replaced by
 `[redacted]`: the values of 8 bytes or more the release handed out, the strings of 8 bytes or more
 of a stored JSON value, every token of a form `packages/envoy/internal/credentialform` names (the
 forms Dispatch's logs mask), every credential gitleaks' default rules and the rules of
@@ -3780,8 +3782,8 @@ a cookie, a password, a proxy, a client certificate, a passphrase or a bearer to
 `--oauth2-bearer`, or a prefix curl reads as one of them, also after a cluster of short options
 that ends in one of their letters), and the last word of an
 argument the client's 256-byte cut may have run through; any other secret a session typed into
-its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log` answers this
-row to the accounts that read the grant log),
+its command, a shorter value among them, is kept as typed in the row, and `GET /v1/grant-log`
+answers it as typed unless the detector finds it when the review reads the row),
 `grant.revoked` (naming, under `withheld`,
 the secrets an operator's revoke withheld from the session, under `withheld_on`, the session's
 other enrollments it wrote them on besides the grant's own, and, on each other grant of the
@@ -3812,7 +3814,8 @@ made for its signed-in person, `operator:<account>` for a person's sign-in or ma
 a session's own, `launcher:<credential id>` for one
 a machine login made under its own credential, a person's revoke from their machine and a
 service's token login included, `judge:<model id>` for one the model judge made, or `broker`. No
-record, event or audit row ever holds a secret value.
+record, event or audit row ever holds a value the broker stores; a reason, an answer or a command
+can still hold a credential that a session, a person or the model wrote into it.
 [Operating the broker](/legion/broker/operate/#the-audit-record) shows how to read them.
 
 The database holds the table to appends (migration `0054_audit_append_only`): it refuses every
@@ -3835,10 +3838,16 @@ order the rows were written, each event naming the session that asked, the perso
 service the broker verified for that session and the one its credential claimed, for a request that
 names a `google-session` secret the service its runtime proved (`google_session_service`), the secrets and
 how each was decided, the approver, who decided, the lifetime, the reason the session signed, and
-the detail of a refusal. A period's end must be at least an hour ago, so that every row of it has
-committed before the review reads it. Each decision and each grant end is also one INFO line in
-the broker's log, `broker: grant log`, so a period can be read from the log pipeline without the
-database.
+the detail of a refusal. It answers the free text of each row with each credential the detector
+finds replaced by `[redacted]`: the reason the session signed, the detail of a refusal, and, in
+the row's own detail, the reasons a session, a person or the judge gave, the judge's raw answers
+and errors, a call's reason and a release's command. Each event's `redacted` is `true` where
+anything in it was replaced and `false` where nothing was. The `audit` rows stay as written, so
+the detector's rules of the day also read rows written before them; a backup of the database and
+the `broker: grant log` lines hold the rows as written. A period's end must be at least an hour
+ago, so that every row of it has committed before the review reads it. Each decision and each
+grant end is also one INFO line in the broker's log, `broker: grant log`, so a period can be read
+from the log pipeline without the database.
 
 Three things the log does not say, which a reviewer has to be told:
 

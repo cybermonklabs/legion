@@ -881,8 +881,11 @@ func routes() []apiRoute {
 		// verified, the secrets asked for and their decisions, the state, the approver and who
 		// decided. ?after resumes after an id and ?limit bounds the page, which is a thousand
 		// rows at most. ?until must be at least an hour before now, so that every row of the
-		// period has committed before the review reads it. It is the one route readsGrantLog
-		// reaches: the review reads the broker's record and changes nothing in it.
+		// period has committed before the review reads it. Each credential in a row's free text
+		// (the reasons, the decision detail, the judge's answers and errors, a release's command)
+		// is answered as [redacted], and each event's redacted says whether anything in it was.
+		// It is the one route readsGrantLog reaches: the review reads the broker's record and
+		// changes nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
 		// Tell the broker every group's members, the whole set at once, as a sync outside the
 		// broker read them from its identity provider: {"as_of": the RFC 3339 time the sync read

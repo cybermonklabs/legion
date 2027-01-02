@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The broker's grant log (GET /v1/grant-log) no longer answers a credential that a session, a
+  person or the judge wrote into a row's free text. Before it answers, it passes the request's
+  reason and decision detail, and in each audit row's detail the reasons, the judge's answers and
+  errors, a call's reason and a release's command, through the credential detector, and replaces
+  each credential it finds with `[redacted]`. Each event has a new field, `redacted`, which is true
+  where anything in it was replaced. The audit rows stay as written, so rows written before a rule
+  the detector has now are read with that rule too. A release also redacts the reason its own call
+  gave (call_reason) before it writes the grant.used row and the release line.
+time: 2027-01-02T06:14:24Z
+custom:
+  Issue: INFRA-7964

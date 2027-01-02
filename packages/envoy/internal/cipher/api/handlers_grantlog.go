@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -52,11 +53,12 @@ type grantLogResponse struct {
 // It logs nothing per row. Nothing per row, because the broker already wrote one
 // store.GrantLogMessage line for each decision as it made it, so a line here would say the same
 // thing a second time, once per row of a whole quarter, and drown the log the review's own
-// pipeline keeps. It answers each row's audit detail as it is stored, and a grant.used row's
-// detail holds what a session said of its release: the command it starts and the reason its
-// call gave. A release redacts each secret it can name in them (requests.loggedCommand); a
-// secret of no such kind that a session typed into its command is answered as typed, to every
-// account this route admits.
+// pipeline keeps. Before it answers, it passes each row's free text through the credential
+// detector (requests.RedactedGrantLogEvent): the request's reason and decision detail, and in
+// the audit detail the reasons a session, a person or the judge gave, the judge's answers and
+// errors, and a release's command. A session can type a credential into any of them, and every
+// account this route admits reads the answer. Each event says in redacted whether anything in it
+// was replaced. The audit rows themselves stay as written.
 func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
 	since, ok := grantLogBound(w, query.Get("since"), "since")
@@ -89,6 +91,9 @@ func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) 
 	if err != nil {
 		writeInternal(w, "read the grant log", err)
 		return
+	}
+	for i := range events {
+		events[i] = requests.RedactedGrantLogEvent(events[i])
 	}
 	resp := grantLogResponse{Events: events, NextAfter: after}
 	if len(events) > 0 {

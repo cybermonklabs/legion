@@ -1,12 +1,15 @@
 package requests
 
 import (
+	"bytes"
 	"encoding/json"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
@@ -125,16 +128,187 @@ func redactArgument(arg string, values []string) string {
 			}
 		}
 	}
-	secrets := credentialform.Spans(arg)
-	for _, span := range spans(arg) {
-		secrets = append(secrets, credentialform.Span{From: span[0], To: span[1]})
-	}
+	secrets := detectedSpans(arg, spans)
 	for from, to := range ends {
 		if to > 0 {
 			secrets = append(secrets, credentialform.Span{From: from, To: to})
 		}
 	}
 	return credentialform.Replace(arg, secrets)
+}
+
+// detectedSpans is each run of text that holds a credential of a known form (credentialform.Spans)
+// or that spans finds: credentials.Spans, or credentials.CutSpans for a text a cut may have ended.
+func detectedSpans(text string, spans func(string) [][]int) []credentialform.Span {
+	found := credentialform.Spans(text)
+	for _, span := range spans(text) {
+		found = append(found, credentialform.Span{From: span[0], To: span[1]})
+	}
+	return found
+}
+
+// redactedText is text with each run that holds a credential replaced by one credentialform.Mark:
+// a credential of a known form, or one the detector finds (detectedSpans with credentials.Spans).
+// It is for free text read whole, such as a reason, which no cut ended, so it has no rule at the
+// cut. The detector reads a text's first credentials.ScanBytes and hides the rest of a longer one.
+func redactedText(text string) string {
+	if text == "" {
+		return text
+	}
+	return credentialform.Replace(text, detectedSpans(text, credentials.Spans))
+}
+
+// grantLogFreeTextKeys are the keys of an audit row's detail object (store.GrantLogEvent.Raw)
+// whose values are free text: a session, a person or a model wrote them, so they can quote a
+// credential. RedactedGrantLogEvent reads each string under such a key, at any depth. Every other
+// key holds a name, an id, a login, a count, a time or a decision, and is left as stored.
+var grantLogFreeTextKeys = []string{
+	// The reason a session signed into its request (grant.used), the reason a request was
+	// cancelled or a grant or an enrollment revoked or expired (request.cancelled, grant.revoked,
+	// enrollment.revoked, enrollment.expired, enrollment.carry_expired), and the judge's reason
+	// for its verdict and for each call (request.judged).
+	"reason",
+	// The reason one call of a session gave where it differs from its grant's (grant.used).
+	"call_reason",
+	// The judge model's answer as it wrote it, for the verdict and for each call
+	// (request.judged).
+	"raw_answer",
+	// An error the judge met, which can quote what it read (request.judged).
+	"error",
+	// The command a release ran with, as the release recorded it (grant.used). A list of strings
+	// under it is read as a release reads a command (redactCommand).
+	"command",
+}
+
+// RedactedGrantLogEvent is event as the grant-log route answers it: each credential in its free
+// text replaced by credentialform.Mark, and Redacted true where anything was replaced. The free
+// text is Reason, Detail, and each string under a key of grantLogFreeTextKeys at any depth of Raw.
+// Raw comes back byte for byte where nothing in it changed, and is encoded again otherwise, with
+// the keys of each object in sorted order. The audit rows stay as written: reading through the
+// detector covers every row, those written before a rule the detector has now among them.
+func RedactedGrantLogEvent(event store.GrantLogEvent) store.GrantLogEvent {
+	reason, detail := redactedText(event.Reason), redactedDetail(event.Detail)
+	raw, rawChanged := redactedRaw(event.Raw)
+	event.Redacted = reason != event.Reason || detail != event.Detail || rawChanged
+	event.Reason, event.Detail, event.Raw = reason, detail, raw
+	return event
+}
+
+// deniedName is a part of a denial's decision detail as the broker writes it, "<NAME>: <reason>"
+// (newRequest.decisionDetail), with the secret's name in the first group and the reason in the
+// second.
+var deniedName = regexp.MustCompile(`^([A-Z][A-Z0-9_]*): (.*)$`)
+
+// redactedDetail is a request's decision detail with each credential in it replaced by
+// credentialform.Mark. The broker writes a denial's detail as "<NAME>: <reason>" parts joined by
+// "; ", and a secret's name such as LISTED_KEY before a colon reads to the detector as a key that
+// a credential is assigned to. So where every part has that shape (or is the fixed text of a deny
+// the policy cannot name), each reason is read without its name. Any other detail, an
+// approver's refusal among them, is read whole, so a credential that runs over a "; " is read
+// whole too.
+func redactedDetail(detail string) string {
+	parts := strings.Split(detail, "; ")
+	for _, part := range parts {
+		if !deniedName.MatchString(part) && part != unexplainedDenial {
+			return redactedText(detail)
+		}
+	}
+	for i, part := range parts {
+		if named := deniedName.FindStringSubmatch(part); named != nil {
+			parts[i] = named[1] + ": " + redactedText(named[2])
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// redactedRaw is raw with each string under a key of grantLogFreeTextKeys redacted, and whether
+// anything changed. A raw that is not JSON, or in which nothing changed, comes back as it was.
+// Numbers keep their digits (json.Decoder.UseNumber).
+func redactedRaw(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return raw, false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var doc any
+	if decoder.Decode(&doc) != nil {
+		return raw, false
+	}
+	doc, changed := redactedNode(doc, false)
+	if !changed {
+		return raw, false
+	}
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		// A decoded document always encodes again. Should it not, the route leaves Raw out
+		// rather than answer it with a credential in it.
+		return nil, true
+	}
+	return encoded, true
+}
+
+// redactedNode is node with each string under a key of grantLogFreeTextKeys redacted, and whether
+// anything changed: every string where free is true, since a key above it named free text. A list
+// of strings under command is read as a command (redactCommand, with no value handed out).
+func redactedNode(node any, free bool) (any, bool) {
+	switch node := node.(type) {
+	case string:
+		if !free {
+			return node, false
+		}
+		redacted := redactedText(node)
+		return redacted, redacted != node
+	case []any:
+		changed := false
+		for i, item := range node {
+			var itemChanged bool
+			node[i], itemChanged = redactedNode(item, free)
+			changed = changed || itemChanged
+		}
+		return node, changed
+	case map[string]any:
+		changed := false
+		for key, value := range node {
+			var valueChanged bool
+			if args, ok := commandArguments(key, value); ok {
+				value, valueChanged = redactedCommand(args)
+			} else {
+				value, valueChanged = redactedNode(value, free || slices.Contains(grantLogFreeTextKeys, key))
+			}
+			node[key] = value
+			changed = changed || valueChanged
+		}
+		return node, changed
+	}
+	return node, false
+}
+
+// commandArguments is the arguments of value where key is command and value is a list of strings.
+func commandArguments(key string, value any) ([]string, bool) {
+	items, ok := value.([]any)
+	if key != "command" || !ok {
+		return nil, false
+	}
+	args := make([]string, 0, len(items))
+	for _, item := range items {
+		arg, ok := item.(string)
+		if !ok {
+			return nil, false
+		}
+		args = append(args, arg)
+	}
+	return args, true
+}
+
+// redactedCommand is args as a release records a command (redactCommand, with no value handed
+// out), as a JSON list, and whether that differs from args.
+func redactedCommand(args []string) (any, bool) {
+	redacted := redactCommand(args, nil, redactArgument)
+	list := make([]any, len(redacted))
+	for i, arg := range redacted {
+		list[i] = arg
+	}
+	return list, !slices.Equal(redacted, args)
 }
 
 // handedOut is every value a session's release handed out or read, for loggedCommand to redact:

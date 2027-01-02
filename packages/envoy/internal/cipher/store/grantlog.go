@@ -47,8 +47,12 @@ type GrantLogSecret struct {
 // own detail object whatever its kind, so an audit kind this type says nothing about is still
 // readable by whoever reads the review.
 //
-// No field here holds a secret value or a token: the audit table holds none, and every string
-// below is a name, a login, an id or a decision.
+// Most strings here are a name, a login, an id or a decision. The free text is not: Reason and
+// Detail, and in Raw the reasons, the judge's answers and errors and a release's command. A
+// session, a person or a model wrote them, and they can quote a credential. The grant-log route
+// passes each one through the credential detector before it answers (requests.RedactedGrantLogEvent
+// names the keys of Raw it reads) and says in Redacted whether it replaced anything. ReadGrantLog
+// returns the rows as stored.
 type GrantLogEvent struct {
 	// ID is the audit row's own id, which is also the paging cursor: GrantLogQuery.After.
 	ID int64 `json:"id,omitzero"`
@@ -109,17 +113,25 @@ type GrantLogEvent struct {
 	// which is a grant that lasts until its session ends.
 	LifetimeSeconds int `json:"lifetime_seconds,omitzero"`
 	// Reason is the reason the session signed into its request object, the sentence a person
-	// reads on the approval page.
+	// reads on the approval page. The grant-log route replaces each credential in it with
+	// [redacted].
 	Reason string `json:"reason,omitzero"`
 	// Detail is the request's decision_detail: why it was denied, or why an approval granted
-	// nothing.
+	// nothing. The grant-log route replaces each credential in it with [redacted].
 	Detail string `json:"detail,omitzero"`
 	// PolicyRevision is this audit event's complete policy revision, an exact decimal string.
 	// It comes from the event, not the request's original decision: a release may use a newer one.
 	PolicyRevision string `json:"policy_revision,omitzero"`
-	// Raw is the audit row's own detail object, verbatim, so a kind this type says nothing about
-	// is still readable.
+	// Raw is the audit row's own detail object, so a kind this type says nothing about is still
+	// readable. The grant-log route answers it as stored where no free-text key in it holds a
+	// credential. Otherwise it answers the object with each credential replaced with [redacted],
+	// encoded again, with the keys of each object in sorted order.
 	Raw json.RawMessage `json:"raw,omitzero"`
+	// Redacted is true where the grant-log route replaced a credential in Reason, in Detail or in
+	// a free-text key of Raw, and false where it found none. The route's response always has it.
+	// LogGrantEvent does not write it: that line is written when the broker decides and passes
+	// through no detector, so false there would claim a check that never ran.
+	Redacted bool `json:"redacted"`
 }
 
 type GrantLogQuery struct {

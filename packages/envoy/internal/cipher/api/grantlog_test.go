@@ -1,8 +1,10 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -606,4 +608,106 @@ func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 	t.Log(fmt.Sprintf("explain (analyze, buffers), FIRST page of the period (%d rows before it, %d inside, %d after):\n%s",
 		2000, inside, 2000, tracer.plans[0]))
 	t.Log(fmt.Sprintf("explain (analyze, buffers), LAST page of the period:\n%s", tracer.plans[len(tracer.plans)-1]))
+}
+
+// TestGrantLogHidesACredentialInAnAuditRowsFreeText: the grant log answers each audit row's free
+// text with each credential replaced by [redacted], and each event says in redacted whether
+// anything in it was. A judged row whose reason and answers quote a token, and a release whose
+// call reason and command hold credentials (a #21764 assignment before a comma, a #21980 cookie
+// after an escaped quote), answer none of them and true. A clean judged row answers its detail as
+// stored, in the order of the database's keys, and false. The audit rows keep what was written.
+// (The credentials are fixtures.)
+func TestGrantLogHidesACredentialInAnAuditRowsFreeText(t *testing.T) {
+	t.Parallel()
+	ts, reviewToken, _ := newGrantLogServer(t)
+	token := "Xk29" + "Lm7Qa4" + "Zr81Vw"
+	quoted, hidden := "auth="+token+",mode=fast", "auth=[redacted],mode=fast"
+	at := time.Now().Add(-10 * 24 * time.Hour).UTC().Truncate(time.Second)
+	cookie := "Zq81" + "LmPw" + "Hk3q"
+	insert := func(kind, detail string) int64 {
+		t.Helper()
+		var id int64
+		if err := ts.Store.Pool.QueryRow(t.Context(),
+			`insert into audit (at, kind, actor, detail) values ($1, $2, 'broker', $3::jsonb) returning id`, at, kind, detail).Scan(&id); err != nil {
+			t.Fatalf("insert a %s row: %v", kind, err)
+		}
+		return id
+	}
+	quotedID := insert("request.judged", `{"verdict":"deny","reason":"it asked for `+quoted+`","raw_answer":"DENY `+quoted+`","calls":[{"key":"AUTO_TOKEN","verdict":"deny","raw_answer":"`+quoted+`"}]}`)
+	cleanID := insert("request.judged", `{"verdict":"allow","reason":"the request names its own repository","raw_answer":"ALLOW","calls":[{"key":"AUTO_TOKEN","verdict":"allow","raw_answer":"ALLOW"}]}`)
+	usedID := insert("grant.used", `{"names":["AUTO_TOKEN"],"reason":"publish the docs site","call_reason":"retry with `+quoted+`","command":["sh","-c","curl -u joe:p\\\"q -b \"a=1; sid=`+cookie+`\" https://x.test"]}`)
+
+	status, body := ts.grantLog(t, reviewToken, grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}.params())
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/grant-log = %d %s, want 200", status, body)
+	}
+	if strings.Contains(string(body), token) || strings.Contains(string(body), cookie) {
+		t.Errorf("the grant log answers a credential: %s", body)
+	}
+	var page struct {
+		Events []map[string]json.RawMessage `json:"events"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("decode the grant log: %v", err)
+	}
+	events := map[int64]map[string]json.RawMessage{}
+	for _, event := range page.Events {
+		var id int64
+		if err := json.Unmarshal(event["id"], &id); err != nil {
+			t.Fatalf("decode an event's id: %v", err)
+		}
+		events[id] = event
+	}
+	for id, want := range map[int64]bool{quotedID: true, cleanID: false, usedID: true} {
+		var redacted *bool
+		if err := json.Unmarshal(events[id]["redacted"], &redacted); err != nil || redacted == nil || *redacted != want {
+			t.Errorf("event %d's redacted = %s, want %t", id, events[id]["redacted"], want)
+		}
+	}
+
+	var judged struct {
+		Reason    string `json:"reason"`
+		RawAnswer string `json:"raw_answer"`
+		Calls     []struct {
+			Key       string `json:"key"`
+			RawAnswer string `json:"raw_answer"`
+		} `json:"calls"`
+	}
+	if err := json.Unmarshal(events[quotedID]["raw"], &judged); err != nil {
+		t.Fatalf("decode the judged row's detail: %v", err)
+	}
+	if judged.Reason != "it asked for "+hidden || judged.RawAnswer != "DENY "+hidden || len(judged.Calls) != 1 || judged.Calls[0].Key != "AUTO_TOKEN" || judged.Calls[0].RawAnswer != hidden {
+		t.Errorf("the judged row's detail = %s, want each %q as %q and the call's key AUTO_TOKEN", events[quotedID]["raw"], quoted, hidden)
+	}
+
+	var used struct {
+		CallReason string   `json:"call_reason"`
+		Command    []string `json:"command"`
+	}
+	if err := json.Unmarshal(events[usedID]["raw"], &used); err != nil {
+		t.Fatalf("decode the release's detail: %v", err)
+	}
+	if used.CallReason != "retry with "+hidden || len(used.Command) != 3 || used.Command[0] != "sh" || !strings.Contains(used.Command[2], "[redacted]") {
+		t.Errorf("the release's detail = %s, want its call reason's credential and its command's cookie as [redacted]", events[usedID]["raw"])
+	}
+
+	var stored string
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select detail::text from audit where id = $1`, cleanID).Scan(&stored); err != nil {
+		t.Fatalf("read the clean row: %v", err)
+	}
+	var want bytes.Buffer
+	if err := json.Compact(&want, []byte(stored)); err != nil {
+		t.Fatalf("compact the clean row: %v", err)
+	}
+	if got := string(events[cleanID]["raw"]); got != want.String() {
+		t.Errorf("the clean row's detail = %s, want it as stored: %s", got, want.String())
+	}
+
+	var kept string
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select detail->>'raw_answer' from audit where id = $1`, quotedID).Scan(&kept); err != nil {
+		t.Fatalf("read the judged row: %v", err)
+	}
+	if kept != "DENY "+quoted {
+		t.Errorf("the audit row's raw_answer = %q, want it as written", kept)
+	}
 }
