@@ -110,11 +110,11 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 
 func splitsCodeFence(nodes []*Node) bool {
 	for index := range len(nodes) - 1 {
-		if !isCodeText(nodes[index]) || !isCodeText(nodes[index+1]) {
+		if nodes[index].Type != "text" || !HasMark(nodes[index], "inlineCode") || nodes[index+1].Type != "text" || !HasMark(nodes[index+1], "inlineCode") {
 			continue
 		}
-		fence, padded := inlineCodeFence(inlineCodeText(nodes, index))
-		ownFence, ownPadded := inlineCodeFence(nodes[index].Text)
+		fence, padded := inlineCodeFence(nodes, index)
+		ownFence, ownPadded := inlineCodeFence(nodes[index:index+1], 0)
 		if fence != ownFence || padded != ownPadded {
 			return true
 		}
