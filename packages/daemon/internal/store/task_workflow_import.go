@@ -1024,6 +1024,17 @@ func (s *Store) readRetainedTaskRuns(ctx context.Context, c supervise.Claim) (re
 	if err != nil {
 		return retained, err
 	}
+	var steps []legacyImportStep
+	if err := json.Unmarshal(stage.Tasks, &steps); err != nil {
+		return retained, fmt.Errorf("decode the staged steps of %s: %w", c.Issue, err)
+	}
+	for _, run := range source.Runs {
+		if slices.ContainsFunc(steps, func(step legacyImportStep) bool {
+			return step.Stopped && step.Generation == run.Generation && step.LegacyTask == run.Task && step.Place == run.Place
+		}) {
+			delete(queued, run.ID(c.Issue))
+		}
+	}
 	original := slices.IndexFunc(source.Claims, func(prior LegacyTaskClaim) bool {
 		return prior.Token == string(c.Token) && prior.Role == string(c.Role) && prior.Session == c.Session &&
 			prior.Generation != 0 && prior.Generation <= c.Generation

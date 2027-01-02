@@ -103,7 +103,7 @@ func checkEarlierReleasesStart(t *testing.T, reopened bool) {
 	if len(sent) != 1 || sent[0].DeliveryID != pending.ID || sent[0].Message == words {
 		t.Fatalf("the process was sent %+v, want one brief of the attempt under the earlier release's message ID", sent)
 	}
-	if told := "Your previous turn on this task was interrupted."; reopened && !strings.Contains(sent[0].Message, told) {
+	if told := "The turn you were in was interrupted."; reopened && !strings.Contains(sent[0].Message, told) {
 		t.Fatalf("the one text does not tell the agent that its turn on the task was cut: %q", sent[0].Message)
 	}
 }

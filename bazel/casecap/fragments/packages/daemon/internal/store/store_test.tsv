@@ -184,6 +184,7 @@
 ["TestAStepOlderThanTheRecordedStepDoesNotMoveItBack"]	300
 ["TestAStepRecordRoundTripsThroughAReopenedStore"]	300
 ["TestAStepWithNoTimeOfItsOwnRecordsItsCallAndLeavesTheLastStep"]	300
+["TestAStoppedStepOfTheEarlierReleaseGetsNoLaunchFromWhatTheRosterRetains"]	300
 ["TestAStoreThatDoesNotPublishQueuesNothing"]	300
 ["TestAStoreTransactionThatTakesTheFactLockCountsAsFacts"]	300
 ["TestAStretchOfRunningReportsKeepsTheMomentItBegan"]	300
