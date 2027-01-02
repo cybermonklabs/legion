@@ -256,6 +256,7 @@ import {
   followNatsCredential,
   keepNatsCredential,
 } from "@legion/envoy-client/nats-credential";
+import { logNatsOutages } from "@legion/envoy-client/nats-outage";
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -2359,18 +2360,20 @@ function installInboundDial(
       follow: async (followMs) => {
         if (broker !== undefined) await followNatsCredential(nats, broker, followMs);
       },
-      keep: () =>
-        broker === undefined
-          ? () => undefined
-          : keepNatsCredential(
-              nats,
-              broker,
-              (text) => {
-                logger.warn(`envoy: ${text}`);
-                notify(vars.activeSessionContext, `envoy: ${text}`, "warning");
-              },
-              (text) => logger.warn(`envoy: ${text}`)
-            ),
+      keep: () => {
+        const log = (text: string): void => logger.warn(`envoy: ${text}`);
+        const stopOutages = logNatsOutages(nats, { session: () => vars.sessionID, log });
+        if (broker === undefined) return stopOutages;
+        const warn = (text: string): void => {
+          log(text);
+          notify(vars.activeSessionContext, `envoy: ${text}`, "warning");
+        };
+        const stopKeeper = keepNatsCredential(nats, broker, warn, log);
+        return () => {
+          stopOutages();
+          stopKeeper();
+        };
+      },
     });
   };
 
