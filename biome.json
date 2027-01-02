@@ -117,7 +117,6 @@
       "!packages/envoy/cmd/cipher-refgen/testdata/refusals.json",
       "!packages/envoy/internal/cipherclient/testdata/gcloud-credential-case-distinct-headers.json",
       "!packages/envoy/internal/dispatch/api/testdata/broker-refusals.json",
-      "!packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json",
       "!packages/envoy/internal/dispatch/api/testdata/search_split/**",
       "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
       "!packages/envoy/infra/aws/testdata/oracle/**",
