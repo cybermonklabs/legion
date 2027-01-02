@@ -31,7 +31,8 @@ var placedByOwner = RowSecurityPlacement{
 }
 
 // RowSecurityStoredKeys is what the registry says of the keys that a row of one table stores, as SQL over row alias t.
-// The migrations are rendered from it (RowSecurityMetadata), and `envoy-dispatch key-fill count` judges the rows by it.
+// `envoy-dispatch key-fill count` judges the rows by it. The generator of the migrations calls its parts, such as
+// RowSecurityKeyCheck, and the tests read it in RowSecurityMetadata.
 type RowSecurityStoredKeys struct {
 	Columns      []RowSecurityColumn
 	Complete     string
@@ -44,9 +45,6 @@ func RowSecurityStoredKeysOf(classes RowSecurityList, table string) (RowSecurity
 	entry, found := classes[table]
 	if !found {
 		return RowSecurityStoredKeys{}, fmt.Errorf("row security: unknown table %q", table)
-	}
-	if table == "issues" {
-		return issueKeys(classes)
 	}
 	if entry.TargetOnly && !entry.sourceRuled() {
 		return RowSecurityStoredKeys{}, fmt.Errorf("row security: %s keeps only its target, and its source is not settled", table)
@@ -84,27 +82,6 @@ func RowSecurityStoredKeysOf(classes RowSecurityList, table string) (RowSecurity
 	return keys, nil
 }
 
-func issueKeys(classes RowSecurityList) (RowSecurityStoredKeys, error) {
-	expected, err := RowSecurityExpectedKeys(classes, "issues")
-	if err != nil {
-		return RowSecurityStoredKeys{}, err
-	}
-	columns := RowSecurityColumns(classes, "issues")
-	if len(columns) != 1 || columns[0].Name != "project_key" || columns[0].Type != "text" {
-		return RowSecurityStoredKeys{}, fmt.Errorf("row security: issues require project_key as their only stored text key")
-	}
-	_, complete, ok := RowSecurityKeyCheck(classes, "issues")
-	if !ok || complete == "" {
-		return RowSecurityStoredKeys{}, fmt.Errorf("row security: issues has no stored-key completeness rule")
-	}
-	return RowSecurityStoredKeys{
-		Columns:      columns,
-		Complete:     complete,
-		ExpectedKeys: expected,
-		Placement:    classes.placementOfRow("issues"),
-	}, nil
-}
-
 func searchRecordKeys(classes RowSecurityList, table string) RowSecurityStoredKeys {
 	keys := RowSecurityStoredKeys{
 		Columns: RowSecurityColumns(classes, table),
@@ -136,7 +113,7 @@ func searchRecordKeys(classes RowSecurityList, table string) RowSecurityStoredKe
 		` when t.caller_kind in ('user', 'token') or (t.caller_kind = 'broker-token' and t.caller_id not like 'service:%' and t.caller_id not like 'ci-results:%')` +
 		` then 'person:' || public.user_threads_login(t.caller_id) else 'deployment' end as key_maker_key,` +
 		` case when t.caller_kind = 'session' then case` +
-		` when t.filter_project_keys is not null and t.filter_projects_truncated is not null and t.maker_key is not null then t.maker_project_key` +
+		` when t.filter_project_keys is not null and t.filter_projects_truncated is not null and t.maker_key is not null and (t.maker_project_key is null or t.maker_project_key = '` + EveryProjectTarget + `') then t.maker_project_key` +
 		` when exists (select from public.agent_sessions s where s.id = t.caller_id)` +
 		` then (select s.project_key from public.agent_sessions s where s.id = t.caller_id)` +
 		` else '` + EveryProjectTarget + `' end end as key_maker_project_key`

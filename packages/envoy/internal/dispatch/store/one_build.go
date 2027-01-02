@@ -58,15 +58,6 @@ func RequireOneBuild(ctx context.Context, q Queryer, build string) error {
 	if build == "" {
 		return errors.New("this program does not know its own commit, so it cannot say whether every server runs the same build")
 	}
-	return requireServers(ctx, q, build, func(server WritingServer) bool { return server.Commit == build })
-}
-
-// RequireSessionRecords refuses with ServersInTheWay unless every server that can write records the use of agent sessions.
-func RequireSessionRecords(ctx context.Context, q Queryer) error {
-	return requireServers(ctx, q, "", func(WritingServer) bool { return true })
-}
-
-func requireServers(ctx context.Context, q Queryer, build string, runsBuild func(WritingServer) bool) error {
 	rows, err := q.Query(ctx, `select p.instance::text, p.commit, `+serverRecordsSessions+`
 		from public.server_processes p order by p.started_at, p.instance`)
 	if err != nil {
@@ -84,7 +75,7 @@ func requireServers(ctx context.Context, q Queryer, build string, runsBuild func
 		switch {
 		case !server.Records:
 			refusal.Silent = append(refusal.Silent, server)
-		case !runsBuild(server):
+		case server.Commit != build:
 			refusal.Others = append(refusal.Others, server)
 		}
 	}

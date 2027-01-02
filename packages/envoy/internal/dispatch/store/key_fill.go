@@ -22,10 +22,14 @@ import (
 // ErrKeyFillsGone is key_fills or key_fill_control not being there to read, which no later try mends.
 var ErrKeyFillsGone = errors.New("the key fill cannot read its progress or its pause")
 
+// keyFill is a step of the fill. Where it runs a statement of its own, the count of the keys has to know which rows that
+// would still change: picks is the beginning of the statement, which names them in picked, or compared says that the count
+// finds each of them by itself, because their keys are not those of KeysOwedSQL or RowSecurityStoredKeys.
 type keyFill struct {
 	table         string
 	over          string
 	picks, picked string
+	compared      bool
 	statement     string
 	progress      string
 	firstUses     string
@@ -84,8 +88,8 @@ func (l RowSecurityList) keyFills() []keyFill {
 		}
 		fill := keyFill{table: name, rowLimit: table.FillRowLimit, unsourced: l.unsourcedRow(name)}
 		if len(table.CustomKeyColumns) != 0 {
-			fill.statement = `with changed as (
-				update public.` + name + ` set maker_key = maker_key
+			fill.compared, fill.statement = true, `with changed as (
+				update public.`+name+` set maker_key = maker_key
 				where ctid >= $1::tid and ctid < $2::tid and (maker_key is null or filter_project_keys is null) returning 1
 			) select count(*), count(*), 0 from changed`
 		}

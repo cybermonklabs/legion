@@ -144,23 +144,57 @@ Run it once every step of the fill has ended, as the tables' owner and with the 
 On the primary, `--duty 0.25` lets it read for a quarter of the time.
 Any login but the owner gets a refusal and no smaller count.
 
-Four numbers of each table have to be 0:
+Six numbers of each table have to be 0:
 
-- The rows that the fill leaves without complete keys, such as an answer of the command bar that waits for good.
+- The rows that the fill leaves without complete keys.
 - The rows into which the fill would write other keys.
-- The rows in another project than that of whoever placed them: the writer's credential, the recipient or an agent. Nothing repairs such a row by itself, since it has its keys, so somebody has to correct it.
+- The rows that their writer does not explain. They stand in another project than that of whoever placed them (the writer's credential, the recipient or an agent), or belong to somebody else, or have a reader who is neither the writer nor the recipient, or claim a source that they have not. Nothing repairs such a row by itself, since it has its keys, so somebody has to correct it.
+- The rows in another project than the row that they were made from, or with another owner or reader: an event, a delivery, an older text or a document's update keeps the keys of its source as a copy. No statement of the server moves a source to another project, so a difference is wrong, also where somebody moved an item by hand.
+- The rows that lack a second project or owner of their source, such as the project of a quoted message. More people can read them than their source.
 - The rows that `envoy-dispatch key-fill begin-again` would repair: [an older server wrote them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) after the fill had ended.
 
-A fifth number does not change how the count ends: the rows that stand in no project and whose writer nobody knows, such as the title of a session without its entry in `events`.
-Expect 0 there, or a few old rows.
-If there are more, something writes rows without naming their writer: find out what, before the first private project.
+Of the rows that do not fit their source the count shows the ids of up to five in each table.
+Look first at why they differ, and correct the source where that is the wrong one.
+To give a copy the keys of its source again, run this as the tables' owner, here for an attempt to deliver a comment:
+
+```sql
+do $$ begin
+  perform set_config('lock_timeout', '2s', true);
+  alter table comment_deliveries disable trigger zz_row_security_stamp;
+  update comment_deliveries set project_key = '!', owner = null, parties = null,
+    copied_project_keys = null, copied_owner_required = null, copied_parties = null
+  where comment_id = '…' and target = '…' and attempt = 1;
+  set constraints all immediate;
+  alter table comment_deliveries enable trigger zz_row_security_stamp;
+  update comment_deliveries set project_key = project_key
+  where comment_id = '…' and target = '…' and attempt = 1;
+end $$;
+```
+
+The trigger keeps the keys that a row has, so the first update takes them away: `!` is the project that nobody reads.
+The second one then has the trigger read the source anew.
+Run the block whole and never its lines one by one.
+It holds a lock on the table until its end, so every other save waits for it and then stores its keys, and nobody else ever writes while the trigger is off.
+A line of its own would switch the trigger off for everybody.
+Correct a few rows at a time, because the saves wait that long.
+The same works in each table that keeps a copy, with the columns of these that it has.
+The project of `events` is called `subject_project`.
+
+Three numbers do not change how the count ends:
+
+- The rows that stand in no project and whose writer nobody knows, such as the title of a session without its entry in `events`.
+  Expect 0 there, or a few old rows.
+  If there are more, something writes rows without naming their writer: find out what, before the first private project.
+- The rows that fewer people can read than their source, because they have a second project too many or lack a reader that the source got later.
+- The rows made from an older version of a file in an agent's conversation.
+  Such a file takes the project of whoever wrote its newest version, and what was made from an older one stays where the file was then.
 
 The last lines say how the count ended, and `N of M tables read` has to name the same number twice:
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | No key is wrong. |
-| 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, or the program does not judge one that has a column for a key yet. The count names it. |
+| 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, it had less than half of the rows that PostgreSQL expects, or the program does not judge one that has a column for a key yet. The count names it. |
 | 4 | Something is in the way that can pass by itself: a server of another build, a migration, a lock, a pause, or a step of the fill that is left. |
 | 5 | No key is wrong now, but a server of this release can store a wrong one right after the count, so it allows nothing. Count again once every server runs a release whose requests carry their viewer (`requestsCarryTheirViewer`). |
 
@@ -169,14 +203,17 @@ A table that the database no longer has is passed over, and a line says so.
 A table whose keys come from one that is gone ends the count with 1, because nobody can judge its rows.
 
 A 0 means that each row was right when the count read it; a row that a server writes meanwhile can escape it.
-An older server that comes up meanwhile ends the count: it waits until that server is gone and counts every table again, three counts in all.
-On a large database one count takes long: an hour to an hour and a half by an estimate from pages that were measured on a primary in December 2026, and four times as long with `--duty 0.25`.
+A server of another build that comes up meanwhile ends the count: it waits until that server is gone and counts every table again, three counts in all.
+On a large database one count takes long: one to two hours by an estimate for 7.4 million events, and four times as long with `--duty 0.25`.
+41 minutes of that are the reading of the largest tables, from pages that were measured on a primary in December 2026.
+Some 20 to 30 more are the questions about `events` and `document_block_texts`, from pages of a small copy of the schema.
 
 The count cannot find:
 
 - A source that is missing from the server's list of sources, because it takes the expected keys from that list. For that, only the server's checks at each read are left, and the pass over every table before the first limited member.
 - A row in its recipient's project although its writer's agent already had one, where the writer named a project that did not exist, or a conversation that it may not see or that Dispatch did not know. `agent_sessions` does not say since when an agent has its project.
 - A use of a session that the server could not record, unless an entry in `events` names its project.
+- A wrong project in the row that the room of a removed document leaves (`doc_room_state`), because the document that says the right one is gone.
 
 ### Backfilling the node and tuple store
 

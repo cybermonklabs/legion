@@ -348,7 +348,7 @@ Where a row of the table lacks one, such as the session that received a message,
 That is false for almost every reader as soon as one project is private, also for that project's members.
 So keep the read from the sources for them, with its tests and its time limits.
 
-**A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
+**A migration drops a table that the key fill walks only while the fill has not begun by the question in [`backfills.md`](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/server/backfills.md), or once the table's own row in `key_fills` has a `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
 Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
 In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.

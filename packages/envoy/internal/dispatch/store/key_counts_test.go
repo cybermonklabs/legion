@@ -269,9 +269,9 @@ func TestTheKeyCountLeavesAMessageWhereItsAgentWroteIt(t *testing.T) {
 	}
 }
 
-// TestTheKeyCountNamesAnAnswerThatWaitsForGood: an agent holds the issue of an answer of the command bar, and no source of
-// the answer names the agent, so the fill leaves the answer without second projects and ends.
-func TestTheKeyCountNamesAnAnswerThatWaitsForGood(t *testing.T) {
+// TestTheKeyCountTakesAClosedAnswerForRight: the fill closes the rows of an answer that nobody can place, so that only a
+// reader of every project sees them, and such a row is finished.
+func TestTheKeyCountTakesAClosedAnswerForRight(t *testing.T) {
 	t.Parallel()
 	const request = "9e000000-0000-4000-8000-000000000001"
 	database := openTestStore(t)
@@ -280,28 +280,32 @@ func TestTheKeyCountNamesAnAnswerThatWaitsForGood(t *testing.T) {
 	plant(t, database, "going_requests", map[string]any{"id": request, "author": map[string]any{"kind": "user", "id": "carol"}, "project": "HOME", "words": "who holds it?"})
 	plant(t, database, "going_request_sources", map[string]any{"request_id": request, "kind": "issue", "item_id": "HOME-1"})
 	plant(t, database, "going_events", map[string]any{"request_id": request, "sequence": 1, "name": "text", "data": map[string]any{"text": "the holder"}})
+	conn := keyCountConn(t, database)
+	wrong := func() map[string]string {
+		t.Helper()
+		found := map[string]string{}
+		for _, table := range KeyCountTables() {
+			count, err := testKeyCounter().Count(t.Context(), conn, table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count.Wrong() {
+				found[table] = count.Found()
+			}
+		}
+		return found
+	}
+	before := wrong()
+	for _, table := range []string{"going_events", "going_request_sources", "going_requests"} {
+		if !strings.Contains(before[table], ", 1 with other keys than the fill would give, ") {
+			t.Errorf("%s before the fill: the count says %q, want the row that the fill has still to close", table, before[table])
+		}
+	}
 	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
-	conn := keyCountConn(t, database)
-	found := map[string]KeyCount{}
-	for _, table := range KeyCountTables() {
-		count, err := testKeyCounter().Count(t.Context(), conn, table)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if count.Wrong() {
-			found[table] = count
-		}
-	}
-	for _, table := range []string{"going_events", "going_request_sources", "going_requests"} {
-		if count := found[table]; count.Unfinished != 1 || count.Differs+count.Elsewhere+count.Unjudged+count.Behind != 0 {
-			t.Errorf("%s: the count is %+v, want one unfinished row and no wrong key", table, count)
-		}
-		delete(found, table)
-	}
-	if len(found) != 0 {
-		t.Errorf("the count also names %v, want no other table", found)
+	if found := wrong(); len(found) != 0 {
+		t.Errorf("once the fill has closed what nobody can place, the count says %v, want nothing wrong", found)
 	}
 }
 

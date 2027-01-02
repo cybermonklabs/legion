@@ -50,6 +50,9 @@ func connectForKeyFill(ctx context.Context, databaseURL, word string, lock time.
 	if err != nil {
 		return nil, fmt.Errorf("read which migrations the database has still to apply: %w", err)
 	}
+	if len(check.Refusals) != 0 {
+		return nil, fmt.Errorf("the migrations that the database records are not those of this build: %w", errors.Join(check.Refusals...))
+	}
 	if len(check.Pending) != 0 {
 		return nil, notYet{fmt.Errorf("the database has still to apply %d migrations of this build, and this command applies none", len(check.Pending))}
 	}
@@ -130,9 +133,12 @@ func (counting keyCounting) run(ctx context.Context, databaseURL string, stdout,
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	for round := 1; ; round++ {
-		counts, err := counting.tables(ctx, conn, log, stdout)
+		counts, gone, err := counting.tables(ctx, conn, log, stdout)
 		if err == nil {
 			err = counting.requireSameServers(ctx, conn)
+		}
+		if err == nil {
+			err = store.RequireKeyTablesGone(ctx, conn, gone)
 		}
 		var uncounted []string
 		if err == nil {
@@ -168,7 +174,7 @@ func (counting keyCounting) requireSameServers(ctx context.Context, conn *pgx.Co
 	if err := counting.awaitReplay(ctx, conn); err != nil {
 		return err
 	}
-	if err := store.RequireSessionRecords(ctx, conn); err != nil {
+	if err := store.RequireOneBuild(ctx, conn, counting.build); err != nil {
 		return err
 	}
 	return requireEndedFill(ctx, conn)
@@ -186,31 +192,32 @@ func (counting keyCounting) awaitNewServers(ctx context.Context, conn *pgx.Conn)
 	}
 }
 
-func (counting keyCounting) tables(ctx context.Context, conn *pgx.Conn, log *slog.Logger, stdout io.Writer) ([]store.KeyCount, error) {
+func (counting keyCounting) tables(ctx context.Context, conn *pgx.Conn, log *slog.Logger, stdout io.Writer) (counts []store.KeyCount, gone []string, err error) {
 	names, counter := store.KeyCountTables(), store.NewKeyCounter(counting.clock, log, counting.duty)
-	counter.Look = func(ctx context.Context) error { return store.RequireSessionRecords(ctx, conn) }
-	counts := make([]store.KeyCount, 0, len(names))
+	counter.Look = func(ctx context.Context) error { return store.RequireOneBuild(ctx, conn, counting.build) }
+	counts = make([]store.KeyCount, 0, len(names))
 	for index, name := range names {
 		count, err := counter.Count(ctx, conn, name)
 		if errors.Is(err, store.ErrKeyTableGone) {
 			fmt.Fprintf(stdout, "key-fill count: table %d of %d, %s: passed over, because the database no longer has it\n", index+1, len(names), name)
+			gone = append(gone, name)
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		fmt.Fprintf(stdout, "key-fill count: table %d of %d, %s: %d rows read, %s, %s, in %s, %d statements cancelled and sent again\n",
 			index+1, len(names), name, count.Rows, expectedRows(count), count.Found(), count.Took.Round(time.Millisecond), count.Repeated)
 		counts = append(counts, count)
 	}
-	return counts, nil
+	return counts, gone, nil
 }
 
 func expectedRows(count store.KeyCount) string {
 	switch {
 	case count.Expected < 0:
 		return "PostgreSQL has no estimate"
-	case count.Unlikely():
+	case count.TooFew():
 		return fmt.Sprintf("WARNING: PostgreSQL expects about %d, so its estimate is old or the count has missed rows", count.Expected)
 	}
 	return fmt.Sprintf("PostgreSQL expects about %d", count.Expected)
@@ -218,7 +225,7 @@ func expectedRows(count store.KeyCount) string {
 
 func reportKeyCounts(counts []store.KeyCount, uncounted []string, lasts bool, stdout io.Writer) int {
 	var rows int64
-	var wrong, behind []string
+	var wrong, behind, few []string
 	for _, count := range counts {
 		rows += count.Rows
 		if count.Unfinished != 0 {
@@ -227,11 +234,30 @@ func reportKeyCounts(counts []store.KeyCount, uncounted []string, lasts bool, st
 		if count.Unjudged != 0 {
 			fmt.Fprintf(stdout, "key-fill count: nobody knows who wrote it, so it stands in no project: %d in table %s\n", count.Unjudged, count.Table)
 		}
+		for _, kind := range []struct {
+			rows int64
+			says string
+		}{
+			{count.Astray, "in another project, or with another owner or reader, than the row that it was made from"},
+			{count.Open, "without a second project or owner of the row that it was made from, so more people read it"},
+			{count.Strict, "with a second project too many, or without a reader of the row that it was made from, so fewer people read it, and that is not wrong"},
+			{count.Follows, "made from an older version of a file in an agent's conversation, and in the project that the file had then, which is right"},
+		} {
+			if kind.rows != 0 {
+				fmt.Fprintf(stdout, "key-fill count: %s: %d in table %s\n", kind.says, kind.rows, count.Table)
+			}
+		}
+		if len(count.Some) != 0 {
+			fmt.Fprintf(stdout, "key-fill count: some of those rows of %s that are wrong: %s\n", count.Table, strings.Join(count.Some, "; "))
+		}
 		if count.Wrong() {
 			wrong = append(wrong, count.Table)
 		}
 		if count.Behind != 0 {
 			behind = append(behind, count.Table)
+		}
+		if count.TooFew() {
+			few = append(few, count.Table)
 		}
 	}
 	fmt.Fprintf(stdout, "key-fill count: %d of %d tables read, %d rows\n", len(counts), len(counts)+len(uncounted), rows)
@@ -244,7 +270,10 @@ func reportKeyCounts(counts []store.KeyCount, uncounted []string, lasts bool, st
 	if len(uncounted) != 0 {
 		fmt.Fprintf(stdout, "key-fill count: the count is not complete: %d tables have key columns, and no part of this program judges them yet: %s\n", len(uncounted), strings.Join(uncounted, ", "))
 	}
-	if len(wrong)+len(uncounted) != 0 {
+	if len(few) != 0 {
+		fmt.Fprintf(stdout, "key-fill count: the count is not complete: it read less than half of the rows that PostgreSQL expects in %s. Either it has missed rows, or the estimate is old: count again once PostgreSQL has analyzed them\n", strings.Join(few, ", "))
+	}
+	if len(wrong)+len(uncounted)+len(few) != 0 {
 		return 1
 	}
 	if !lasts {

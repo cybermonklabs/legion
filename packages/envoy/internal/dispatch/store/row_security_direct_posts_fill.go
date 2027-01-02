@@ -33,7 +33,7 @@ func (l RowSecurityList) directPostStep(table string) (keyFill, bool) {
 	}
 	switch table {
 	case "broadcasts":
-		return keyFill{table: table, over: "comments", progress: directPostBroadcastsStep, statement: `
+		picks := `
 	with owed as materialized (
 		select distinct sent.id
 		from public.comments copied
@@ -41,7 +41,8 @@ func (l RowSecurityList) directPostStep(table string) (keyFill, bool) {
 		where copied.ctid >= $1::tid and copied.ctid < $2::tid and ` + l.finishedDirectPost("copied") + `
 			and (not array_remove(copied.target_project_keys || copied.project_key, null) <@ coalesce(sent.copied_project_keys, '{}')
 				or copied.project_key is null and not coalesce(sent.copied_owner_required, false))
-	), changed as (
+	)`
+		return keyFill{table: table, over: "comments", progress: directPostBroadcastsStep, picks: picks, picked: "owed", statement: picks + `, changed as (
 		update public.broadcasts sent set project_key = sent.project_key
 		from owed
 		where sent.id = owed.id
@@ -50,7 +51,7 @@ func (l RowSecurityList) directPostStep(table string) (keyFill, bool) {
 	select (select count(*) from owed), (select count(*) from changed), 0
 `}, true
 	case "request_keys":
-		return keyFill{table: table, over: "comments", progress: directPostRequestKeysStep, statement: `
+		picks := `
 	with sent as materialized (
 		select distinct sent.id::text as id, sent.target_project_keys, sent.target_owner_required
 		from public.comments copied
@@ -62,7 +63,8 @@ func (l RowSecurityList) directPostStep(table string) (keyFill, bool) {
 		join public.request_keys kept on kept.recovery ->> 'broadcast_id' = sent.id
 		where not sent.target_project_keys <@ coalesce(kept.target_project_keys, '{}')
 			or sent.target_owner_required and not coalesce(kept.target_owner_required, false)
-	), changed as (
+	)`
+		return keyFill{table: table, over: "comments", progress: directPostRequestKeysStep, picks: picks, picked: "owed", statement: picks + `, changed as (
 		update public.request_keys kept set copied_project_keys = null, copied_owner_required = null
 		from owed
 		where kept.ctid = owed.row_place
@@ -75,7 +77,7 @@ func (l RowSecurityList) directPostStep(table string) (keyFill, bool) {
 }
 
 func (l RowSecurityList) directPostsStep() keyFill {
-	return keyFill{table: "events", over: "comments", progress: directPostsStep, render: RowSecurityList.eventsOfDirectPostsSQL, waitsFor: (*Store).directPostsWaitFor}
+	return keyFill{table: "events", over: "comments", progress: directPostsStep, compared: true, render: RowSecurityList.eventsOfDirectPostsSQL, waitsFor: (*Store).directPostsWaitFor}
 }
 
 // eventsOfDirectPostsSQL stamps the events again that a direct post wrote while no rule said who reads them: they are marked
