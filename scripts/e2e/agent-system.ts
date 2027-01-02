@@ -88,14 +88,9 @@ const { values, positionals } = parseArgs({
   },
   allowPositionals: true,
 });
-<<<<<<< 153176dcac8d2b5224c57813e859ad30d2684bcb
-const backend = { omp: "omp", "claude-code": "claude" }[values.program] ?? "";
-if (values.help || !backend || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
-=======
-const backend = { omp: "omp", "claude-code": "claude", codex: "codex" }[values.program];
+const backend = { omp: "omp", "claude-code": "claude", codex: "codex" }[values.program] ?? "";
 const way = mailWays.find((each) => each === values.mail);
 if (values.help || !backend || !way || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
->>>>>>> 6b2d3014eb03
   console.error(usage);
   process.exit(values.help ? 0 : 2);
 }
@@ -191,6 +186,7 @@ async function start() {
     model: values.model,
     daemon: `http://${daemonOwn}:13370`,
     stream: `http://${daemonOwn}:13371`,
+    nats: `nats://${natsName}:${ports.nats}`,
   });
   const settings = {
     processes,
@@ -339,10 +335,13 @@ async function start() {
       codex: values["codex-model"],
       tokenCommand: process.env.MODEL_TOKEN_COMMAND,
     },
-    addresses: { ...doors, daemonOwn, host: doorsHost, nats: `nats://${natsName}:${ports.nats}` },
+    addresses: { ...doors, daemonOwn, host: doorsHost },
     image,
     github,
-    hub: hub && { config: hub.daemonConfig(natsName), audience: hub.audience },
+    hub: hub && {
+      config: { ...hub.daemonConfig(natsName), nats_urls: [doors.nats] },
+      audience: hub.audience,
+    },
   });
   atEnd.unshift(() => cluster.node.end());
   return {

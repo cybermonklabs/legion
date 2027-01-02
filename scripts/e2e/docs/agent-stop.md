@@ -26,13 +26,8 @@
   The script waits until two implementers run that program, and finds the two files by the processes that write them.
   The text starts the writers as `/bin/sh` and `/usr/bin/setsid`, because Oh My Pi runs a plain `sh -c` inside its own process, where no list of processes shows it.
   `agent-stop-texts/work.model.json` has the same work as a list of steps for each agent, for a run with a scripted model.
-<<<<<<< cd4b22c0cb527eac471f7ce90ee517f651bd2295
-  `STAGING_RUN_STOP_COMMAND` moves the issue to Backlog as the person.
-  On a copy of the system, which `STAGING_RUN_TARGET=scratch` names, the script does that itself and needs no such command.
-=======
   `STAGING_RUN_STOP_COMMAND` moves the issue to Backlog as the person, and `STAGING_RUN_BACK_COMMAND` moves it to Todo.
   Each is the absolute path of a program that takes `--issue KEY --expected-sequence N`.
->>>>>>> 541be443ff24
   The evidence is in `DIR/stop`.
 
 - `--case backlog`, `--case one-task` and `--case one-task-control`

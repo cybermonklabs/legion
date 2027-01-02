@@ -100,7 +100,7 @@ is_cancelled() {
 ran() {
   jq -nc --arg agent "$1" --arg place "$2" --slurpfile agents "$3" --slurpfile work "$4" '
     [$work[0].attempts[] | select(.definition.agent == $agent) | .launches[] | .session // empty] as $sessions |
-    [$agents[0][] | select(.agent == $place) | {generation, pids, conversation: $sessions[-1]}]'
+    [$agents[0][] | select(.agent | IN($place, $agent)) | {generation, pids, conversation: $sessions[-1]}]'
 }
 
 # went_on prints what shows that an agent did not go on, from what ran before and after, the time of the
@@ -120,7 +120,8 @@ went_on() {
 # may_not_run prints the agents that may not run after the stop: each one, or, where the agent in the given
 # place goes on, each other implementer.
 may_not_run() {
-  jq -c --arg place "$1" '.[] | select($place == "" or (.role == "implementer" and .agent != $place))'
+  jq -c --arg place "$1" --arg agent "${2:-$1}" '.[] |
+    select($place == "" or (.role == "implementer" and (.agent | IN($place, $agent) | not)))'
 }
 
 # stop_task asks for the cancellation as a person, and keeps the last time at which the task still stood.
@@ -297,21 +298,15 @@ if [ -n "$case" ]; then
   esac
   [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
-<<<<<<< cd4b22c0cb527eac471f7ce90ee517f651bd2295
   can_stop || unknown "STAGING_RUN_STOP_COMMAND names no executable by its absolute path"
+  case $kind in
+    backlog | back-while-down | late-stop)
+      can_move_back || unknown "STAGING_RUN_BACK_COMMAND names no executable by its absolute path"
+      ;;
+  esac
   on_copy || [ -n "${STAGING_RUN_BROKER_URL:-}" ] || unknown "STAGING_RUN_BROKER_URL is needed to read the issue"
   [ -x "${STAGING_RUN_DISPATCH_BIN:-}" ] && [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] ||
     unknown "STAGING_RUN_DISPATCH_BIN and STAGING_RUN_DISPATCH_URL are needed to read the issue"
-=======
-  [[ ${STAGING_RUN_STOP_COMMAND:-} == /* && -x $STAGING_RUN_STOP_COMMAND ]] || unknown "STAGING_RUN_STOP_COMMAND names no executable by its absolute path"
-  case $kind in
-    backlog | back-while-down | late-stop)
-      [[ ${STAGING_RUN_BACK_COMMAND:-} == /* && -x $STAGING_RUN_BACK_COMMAND ]] || unknown "STAGING_RUN_BACK_COMMAND names no executable by its absolute path"
-      ;;
-  esac
-  [ -x "${STAGING_RUN_DISPATCH_BIN:-}" ] && [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] && [ -n "${STAGING_RUN_BROKER_URL:-}" ] ||
-    unknown "STAGING_RUN_DISPATCH_BIN, STAGING_RUN_DISPATCH_URL and STAGING_RUN_BROKER_URL are needed to read the issue"
->>>>>>> 541be443ff24
   namespace=${AGENT_STAGING_NAMESPACE:-}
   context=${AGENT_STAGING_CONTEXT:-}
   [ -n "$namespace" ] || unknown "AGENT_STAGING_NAMESPACE names no namespace"
@@ -444,28 +439,17 @@ writers_found() {
 dispatch_reads() {
   dispatch_as_run api --path "/api/v2/issues/$issue$1" 2>>"$evidence/errors"
 }
-sequence_now() { dispatch_reads '' | jq -er .last_seq; }
 stop_issue() {
-<<<<<<< cd4b22c0cb527eac471f7ce90ee517f651bd2295
-  if [ -z "$case" ]; then
-    dispatch issue-update --issue "$issue" --status backlog
-    return
-  fi
-  stop_as_person "$issue" 2>>"$evidence/errors"
-=======
-  local sequence
-  if [ -z "$case" ]; then
+  if [ -z "$case" ] && ! on_copy; then
     dispatch issue-update --issue "$issue" --status backlog || return 1
   else
-    sequence=$(sequence_now) && "$STAGING_RUN_STOP_COMMAND" --issue "$issue" --expected-sequence "$sequence" || return 1
+    stop_as_person "$issue" 2>>"$evidence/errors" || return 1
   fi
   echo "the person moved $issue to Backlog at $stopped"
 }
 move_back() {
-  local sequence
-  sequence=$(sequence_now) && "$STAGING_RUN_BACK_COMMAND" --issue "$issue" --expected-sequence "$sequence" || return 1
+  back_as_person "$issue" 2>>"$evidence/errors" || return 1
   echo "the person moved $issue back to Todo"
->>>>>>> 541be443ff24
 }
 
 clocks() { stopped=$(there 'date +%s.%N' 2>>"$evidence/errors") && began=$(date +%s.%N); }
@@ -760,7 +744,7 @@ else
   while [ -z "$newer" ] && [ "$SECONDS" -lt "$until" ]; do
     started=$(processes)
     if [ -z "$started" ] && [ -n "$case" ]; then
-      { running=$(staging read "$issue" agents 2>>"$evidence/errors") && started=$(may_not_run "$stays" <<<"$running"); } ||
+      { running=$(staging read "$issue" agents 2>>"$evidence/errors") && started=$(may_not_run "$stays" turn <<<"$running"); } ||
         unknown "nobody can read which agents of $issue run; see $evidence/errors"
     fi
     if [ -n "$started" ]; then

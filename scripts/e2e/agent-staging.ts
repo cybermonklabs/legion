@@ -1259,10 +1259,14 @@ function talksOf(agents: string[], sessions: string[]): string {
   if (sessions.some((session) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(session)))
     throw new Error("a session has an ID that is no name");
   const paths = [
-    ...agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`),
-    ...sessions.map((session) => `-path './place-*/claude/projects/*/${session}.jsonl'`),
-    ...agents.map((key) => `-path './${key}/codex/sessions/*/rollout-*.jsonl'`),
-    ...sessions.map((session) => `-path './place-*/codex/sessions/*/rollout-*-${session}.jsonl'`),
+    ...agents.flatMap((key) => [
+      `-path './${key}/claude/projects/*.jsonl'`,
+      `-path './${key}/codex/sessions/*/rollout-*.jsonl'`,
+    ]),
+    ...sessions.flatMap((session) => [
+      `-path './place-*/claude/projects/*/${session}.jsonl'`,
+      `-path './place-*/codex/sessions/*/rollout-*-${session}.jsonl'`,
+    ]),
   ];
   return `find . \\( ${paths.join(" -o ")} \\) -type f`;
 }
@@ -1643,8 +1647,6 @@ function commandIn(words: unknown): string | undefined {
   const wrapped = words.length === 3 && /(^|\/)(ba|z)?sh$/.test(shell) && /^-l?c$/.test(flag);
   return wrapped ? script : words.join(" ");
 }
-<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
-=======
 function scriptCommandsIn(script: unknown): string | undefined {
   if (typeof script !== "string") return;
   const found = [
@@ -1658,7 +1660,6 @@ function scriptCommandsIn(script: unknown): string | undefined {
   });
   return found.length > 0 ? found.join("\n") : undefined;
 }
->>>>>>> e36598895be5
 function rolloutIn(text: string): Line[] {
   const tools = new Map<string, string>();
   return text.split("\n").flatMap((line, row): Line[] => {
@@ -1690,11 +1691,7 @@ function rolloutIn(text: string): Line[] {
       } catch {
         given = { arguments: item.arguments };
       }
-<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
-    const command = commandIn(given.cmd ?? given.command);
-=======
     const command = commandIn(given.cmd ?? given.command) ?? scriptCommandsIn(given.input);
->>>>>>> e36598895be5
     const said = command === undefined ? given : { ...given, command };
     return [{ at, id, kind: "call", name, text: JSON.stringify(said) }];
   });
@@ -2051,16 +2048,6 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
     case "conversation": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
       const agents = agentsIn(work, role);
-<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
-=======
-      const paths = agents.flatMap((key) => [
-        `-path './${key}/claude/projects/*.jsonl'`,
-        `-path './${key}/codex/sessions/*/rollout-*.jsonl'`,
-      ]);
-      const found = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
-      const ofCodex = ([path]: [string, string]) => path.includes("/codex/sessions/");
-      const files = found.filter((each) => !ofCodex(each));
->>>>>>> e36598895be5
       const { all, runs } = sessionsOf(work, agents);
       const found = await filesOf(pod, talksOf(agents, all));
       const ofCodex = ([path]: [string, string]) => path.includes("/codex/sessions/");
@@ -3449,47 +3436,6 @@ async function selfTest() {
     ["s5"]
   );
 
-<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
-  const namesIn = (work: Workflow, slots: string[], ...claims: Claim[]) => [
-    ...namedBy(slots, work, claims, "X-1").values(),
-  ];
-  const agentOne = { agent_key: "one", session: "s1" };
-  const inPlace1 = claimOf("place-1", "implementer", "s1");
-  same(
-    "the names of the agents in the places of a pod",
-    [
-      namesIn(launched(agentOne), ["place-1"], inPlace1),
-      namesIn(
-        launched({ ...agentOne, ended_at: "x" }, { ...agentOne, session: "s2" }),
-        ["place-1", "place-2"],
-        inPlace1,
-        claimOf("place-2", "implementer", "s2")
-      ),
-      namesIn(launched(agentOne), ["place-1"], claimOf("place-1", "implementer", "s3")),
-      namesIn(launched(agentOne), ["place-1"], claimOf("place-1", "implementer")),
-      namesIn(launched(agentOne), ["one", "architect", "task-1f"]),
-    ],
-    [["one"], ["place-1", "one"], ["place-1"], ["place-1"], ["one", "architect", "task-1f"]]
-  );
-  const volume = mkdtempSync(join(tmpdir(), "agent-staging-"));
-  for (const path of ["place-1/s1", "place-1/s9", "place-2/s2", "one/s0", "two/s1"]) {
-    const [slot, session] = path.split("/");
-    const folder = join(volume, slot, "claude/projects/-work");
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, `${session}.jsonl`), "");
-  }
-  const talks = await run(["sh", "-c", `cd '${volume}' && ${talksOf(["one"], ["s1", "s2"])}`]);
-  same(
-    "the files with the conversation of an agent",
-    talks.trimEnd().split("\n").sort(),
-    ["one/s0", "place-1/s1", "place-2/s2"].map((path) =>
-      `./${path}.jsonl`.replace("/s", "/claude/projects/-work/s")
-    )
-  );
-  rmSync(volume, { recursive: true });
-
-=======
->>>>>>> e36598895be5
   const codexRows = [
     { type: "session_meta", payload: { id: "th" } },
     {
@@ -3550,8 +3496,6 @@ async function selfTest() {
     { at: 9.5, id: "row-9", kind: "answer", name: "", text: "done" },
     { at: 9.5, id: "row-10", kind: "answer", name: "", text: "API Error: 429 quota" },
   ]);
-<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
-=======
   const script = [
     '// @exec: {"yield_time_ms":600000}',
     'let r = await tools.exec_command({"cmd":"dispatch task start \\"X\\"","yield_time_ms":30000});',
@@ -3563,7 +3507,44 @@ async function selfTest() {
     JSON.parse(rolloutIn(JSON.stringify({ type: "response_item", payload: exec }))[0].text).command,
     'dispatch task start "X"\ngit push'
   );
->>>>>>> e36598895be5
+  const namesIn = (work: Workflow, slots: string[], ...claims: Claim[]) => [
+    ...namedBy(slots, work, claims, "X-1").values(),
+  ];
+  const agentOne = { agent_key: "one", session: "s1" };
+  const inPlace1 = claimOf("place-1", "implementer", "s1");
+  same(
+    "the names of the agents in the places of a pod",
+    [
+      namesIn(launched(agentOne), ["place-1"], inPlace1),
+      namesIn(
+        launched({ ...agentOne, ended_at: "x" }, { ...agentOne, session: "s2" }),
+        ["place-1", "place-2"],
+        inPlace1,
+        claimOf("place-2", "implementer", "s2")
+      ),
+      namesIn(launched(agentOne), ["place-1"], claimOf("place-1", "implementer", "s3")),
+      namesIn(launched(agentOne), ["place-1"], claimOf("place-1", "implementer")),
+      namesIn(launched(agentOne), ["one", "architect", "task-1f"]),
+    ],
+    [["one"], ["place-1", "one"], ["place-1"], ["place-1"], ["one", "architect", "task-1f"]]
+  );
+  const volume = mkdtempSync(join(tmpdir(), "agent-staging-"));
+  for (const path of ["place-1/s1", "place-1/s9", "place-2/s2", "one/s0", "two/s1"]) {
+    const [slot, session] = path.split("/");
+    const folder = join(volume, slot, "claude/projects/-work");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${session}.jsonl`), "");
+  }
+  const talks = await run(["sh", "-c", `cd '${volume}' && ${talksOf(["one"], ["s1", "s2"])}`]);
+  same(
+    "the files with the conversation of an agent",
+    talks.trimEnd().split("\n").sort(),
+    ["one/s0", "place-1/s1", "place-2/s2"].map((path) =>
+      `./${path}.jsonl`.replace("/s", "/claude/projects/-work/s")
+    )
+  );
+  rmSync(volume, { recursive: true });
+
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
     { at: 9.5, id: "3", kind: "answer", name: "", text: "I do." },
