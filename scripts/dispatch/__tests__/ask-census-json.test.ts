@@ -60,14 +60,25 @@ const issueTwoAsks: CensusAsk[] = [
   questionAsk("question-before", "2026-10-01T09:30:00.000Z", reader),
 ];
 
-function stubDispatch(): string {
+const listedProjects = () =>
+  Response.json({ items: [{ key: "TEST" }], total: 1, limit: 200, offset: 0 });
+
+function stubDispatch(projectList: () => Response): string {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
-      if (url.pathname === "/api/v1/issues") {
-        return Response.json([{ key: "TEST-1" }, { key: "TEST-2" }]);
+      if (url.pathname === "/api/v2/projects") return projectList();
+      if (url.pathname === "/api/v2/issues") {
+        if (url.searchParams.get("project") !== "TEST") {
+          return Response.json({ items: [], next: null });
+        }
+        return Response.json(
+          url.searchParams.has("page_token")
+            ? { items: [{ key: "TEST-2" }], next: null }
+            : { items: [{ key: "TEST-1" }], next: `${url.pathname}${url.search}&page_token=2` }
+        );
       }
       if (url.pathname === "/api/v1/issues/TEST-1/asks") return Response.json(issueOneAsks);
       if (url.pathname === "/api/v1/issues/TEST-2/asks") return Response.json(issueTwoAsks);
@@ -98,12 +109,15 @@ async function spawnCensus(
   return { stdout, stderr, exitCode };
 }
 
-async function census(flags: readonly string[]): Promise<{
+async function census(
+  flags: readonly string[],
+  projectList: () => Response = listedProjects
+): Promise<{
   stdout: string;
   stderr: string;
   exitCode: number;
 }> {
-  const url = stubDispatch();
+  const url = stubDispatch(projectList);
   const codesPath = join(makeDirectory(), "codes.csv");
   await writeFile(codesPath, CODES_CSV);
   return spawnCensus(
@@ -231,6 +245,22 @@ describe("ask census output", () => {
       printedRow(0, { "to-do": 0, design: 1, "may-I-proceed": 0, operations: 0, uncoded: 1 })
     );
     expect(text.stdout).toContain("Excluded asks from old-plugin sessions: 1");
+  });
+
+  test.each([
+    ["a project that Dispatch does not list", ["--project", "HIDDEN"], listedProjects, "HIDDEN"],
+    [
+      "a list of projects that is refused",
+      [],
+      () => Response.json({ code: "RESTRICTED_MEMBER" }, { status: 403 }),
+      "RESTRICTED_MEMBER",
+    ],
+  ] as const)("prints no census for %s", async (_case, flags, projectList, named) => {
+    const refused = await census([...flags, "--json"], projectList);
+
+    expect(refused.stderr).toContain(named);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout).toBe("");
   });
 
   test("refuses a value for --json, and keeps every other flag's refusal", async () => {

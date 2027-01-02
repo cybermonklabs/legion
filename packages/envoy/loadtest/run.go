@@ -658,7 +658,6 @@ type reqRec struct {
 	at          int64
 	latency     time.Duration
 	connWait    time.Duration
-	whole       *wholeRead
 }
 
 type routeSummary struct {
@@ -675,7 +674,6 @@ type routeSummary struct {
 	EarlyEnds          int                     `json:"early_ends,omitempty"`
 	Refusals           map[string]int          `json:"refusals,omitempty"`
 	Cursor             *cursorSummary          `json:"cursor,omitempty"`
-	Whole              *wholeSummary           `json:"whole,omitempty"`
 	LaterPages         *int                    `json:"later_pages,omitempty"`
 	Values             map[string]routeSummary `json:"values,omitempty"`
 }
@@ -1544,7 +1542,6 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		var wg sync.WaitGroup
 		defer wg.Wait()
 		agentPrefix := "loadgen/1 " + st.cfg.name + " "
-		st.startSlowReaders(ctx, a, p, load, agentPrefix, &wg)
 		picker := st.newRequestPicker(p)
 		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.requestPlan(p), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, _ bool) {
 			load.pace.record(at, time.Now())
@@ -1579,34 +1576,10 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 	return load, closed
 }
 
-func (st *step) startSlowReaders(ctx context.Context, a *api, p *population, load *requestLoad, agentPrefix string, wg *sync.WaitGroup) {
-	from := st.winEnd.Add(-lastSpan)
-	if from.Before(st.winStart) {
-		from = st.winStart
-	}
-	for i := range p.routes.Routes {
-		rt := &p.routes.Routes[i]
-		for n := range rt.Readers {
-			id := st.cfg.requestIdentity(rt, rand.New(rand.NewPCG(st.cfg.rngSeed, uint64(n))))
-			wg.Go(func() {
-				path := rt.render(seedIssue{}, "", nil, st.cfg.eventHead)
-				for more := sleepUntil(ctx, from); more && time.Now().Before(st.winEnd); {
-					seq := st.requestSeq.Add(1)
-					res, _ := rt.send(ctx, a, path, id, agentPrefix+strconv.FormatUint(seq, 10))
-					rec := requestRecord(rt, res, "")
-					rec.seq = seq
-					load.recs.add(rec)
-					more = res.ok() || sleepUntil(ctx, time.Now().Add(time.Second))
-				}
-			})
-		}
-	}
-}
-
 func requestRecord(rt *route, res callResult, cursor string) reqRec {
 	return reqRec{route: rt.Name, value: rt.value, status: res.status, transport: res.err != nil && !res.cut, cut: res.cut, cursor: cursor,
 		tolerated: rt.Conditional && res.err == nil && !res.cut && res.status == http.StatusNotModified,
-		code:      res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait, whole: res.whole}
+		code:      res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
 }
 
 func (st *step) takeRequestSlot() bool {
@@ -1690,12 +1663,7 @@ func (rp *requestPicker) pick(r *rand.Rand, at time.Time) (*route, string, bool)
 }
 
 func (st *step) requestPath(p *population, r *rand.Rand, group int) (*route, string) {
-	var rt *route
-	if p.routes.inTurn {
-		rt = p.routes.nextInTurn().nextRequest()
-	} else {
-		rt = p.routes.pickIn(r.Float64(), group).nextRequest()
-	}
+	rt := p.routes.pickIn(r.Float64(), group).nextRequest()
 	if p.loop != nil {
 		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r, st.cfg.eventHead)
 	}
@@ -2112,12 +2080,6 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 				rs.Cursor = &cursorSummary{}
 			}
 			rs.Cursor.add(r.cursor)
-		}
-		if r.whole != nil {
-			if rs.Whole == nil {
-				rs.Whole = &wholeSummary{}
-			}
-			rs.Whole.add(*r.whole)
 		}
 		out.Routes[r.route] = rs
 	}

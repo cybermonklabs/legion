@@ -64,7 +64,7 @@ let listingReads = 0;
 page.on("pageerror", (error) => pageErrors.push(String(error).slice(0, 300)));
 page.on("load", () => loads++);
 page.on("request", (request) => {
-  if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/issues")
+  if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v2/issues")
     listingReads++;
 });
 const wantQuiet = expect === "records-dark" ? 0 : 1;

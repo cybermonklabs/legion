@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/roundtrip"
 
@@ -50,55 +52,29 @@ const (
 	issueListV2PriorityGateMixName = "routes-INFRA-7548-v2-priority-gate.txt"
 )
 
-var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName, issueListV1TenfoldMixName}
-
-var issueListShares = []float64{29.6, 45.1, 22.2, 1.2, 1.9}
-
-const issueListV1Rate = 4.98
+var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName}
 
 type issueListForm struct {
 	name, template string
-	class          int
 	rate           float64
-	identity       requestReader
-	gzip, trees    bool
 }
 
 var issueListForms = []issueListForm{
-	{"v1-big-poll", "/api/v1/issues?project={il_big_project}&updated_since={il_after_every_update}&limit=50", 0, 0, identityToken, false, false},
-	{"v1-leaf-children", "/api/v1/issues?parent={il_leaf}", 0, 0, identityToken, false, false},
-	{"v1-one-issue-project", "/api/v1/issues?project={il_one_issue_project}", 0, 0, identityToken, false, false},
-	{"v1-big-page-50", "/api/v1/issues?project={il_big_project}&limit=50&offset=1000", 1, 0, identityToken, false, false},
-	{"v1-small-project", "/api/v1/issues?project={il_project_12_to_49}", 1, 0, identityToken, false, false},
-	{"v1-parent-of-20", "/api/v1/issues?parent={il_parent_20}", 1, 0, identityToken, false, false},
-	{"v1-pinned", "/api/v1/issues?pinned=true", 1, 0, identityPerson, true, true},
-	{"v1-open-priority", "/api/v1/issues?advances={il_open_priority}&open=true", 1, 0, identityPerson, true, true},
-	{"v1-big-page-250", "/api/v1/issues?project={il_big_project}&limit=250&offset=2000", 2, 0, identityToken, false, false},
-	{"v1-project-108", "/api/v1/issues?project={il_project_108}", 2, 0, identityToken, false, false},
-	{"v1-big-in-progress", "/api/v1/issues?project={il_big_project}&status=in_progress", 2, 0, identityToken, false, false},
-	{"v1-project-2243", "/api/v1/issues?project={il_project_2243}", 3, 0, identityToken, false, false},
-	{"v1-big-open", "/api/v1/issues?project={il_big_project}&open=true", 3, 0, identityToken, false, false},
-	{"v1-big-project", "/api/v1/issues?project={il_big_project}", 4, 0, identityToken, false, false},
-	{"v1-open", "/api/v1/issues?open=true", 4, 0, identityToken, false, false},
-	{"v1-advances", "/api/v1/issues?advances={il_largest_priority}", -1, 0.5, identityPerson, true, true},
-	{"v1-advances-open", "/api/v1/issues?advances={il_largest_priority}&open=true", -1, 0.5, identityPerson, true, true},
-	{"v2-big-project", "/api/v2/issues?project={il_big_project}&limit=200", -1, 1, identityToken, false, false},
-	{"v2-project-page", "/api/v2/projects/{il_big_project}/issues?limit=50&offset=1000", -1, 1, identityToken, false, false},
-	{"v2-ancestor", "/api/v2/issues?ancestor={il_subtree_869}", -1, 0.5, identityToken, false, false},
-	{"v2-project-ancestor", "/api/v2/projects/{il_subtree_869_project}/issues?ancestor={il_subtree_869}", -1, 0.5, identityToken, false, false},
-	{"v2-changed-after", "/api/v2/issues?changed_after={il_changed_after}", -1, 0.375, identityToken, false, false},
-	{"v2-changed-after-in-progress", "/api/v2/issues?changed_after={il_changed_after}&status=in_progress", -1, 0.125, identityToken, false, false},
-	{"v2-project-changed-after", "/api/v2/projects/{il_big_project}/issues?changed_after={il_changed_after}", -1, 0.375, identityToken, false, false},
-	{"v2-project-changed-after-in-progress", "/api/v2/projects/{il_big_project}/issues?changed_after={il_changed_after}&status=in_progress", -1, 0.125, identityToken, false, false},
-	{"v2-keys", "/api/v2/issues?{il_keys_100}", -1, 0.5, identityToken, false, false},
-	{"v2-project-keys", "/api/v2/projects/{il_big_project}/issues?{il_keys_100}", -1, 0.5, identityToken, false, false},
+	{"v2-big-project", "/api/v2/issues?project={il_big_project}&limit=200", 1},
+	{"v2-project-page", "/api/v2/projects/{il_big_project}/issues?limit=50&offset=1000", 1},
+	{"v2-ancestor", "/api/v2/issues?ancestor={il_subtree_869}", 0.5},
+	{"v2-project-ancestor", "/api/v2/projects/{il_subtree_869_project}/issues?ancestor={il_subtree_869}", 0.5},
+	{"v2-changed-after", "/api/v2/issues?changed_after={il_changed_after}", 0.375},
+	{"v2-changed-after-in-progress", "/api/v2/issues?changed_after={il_changed_after}&status=in_progress", 0.125},
+	{"v2-project-changed-after", "/api/v2/projects/{il_big_project}/issues?changed_after={il_changed_after}", 0.375},
+	{"v2-project-changed-after-in-progress", "/api/v2/projects/{il_big_project}/issues?changed_after={il_changed_after}&status=in_progress", 0.125},
+	{"v2-keys", "/api/v2/issues?{il_keys_100}", 0.5},
+	{"v2-project-keys", "/api/v2/projects/{il_big_project}/issues?{il_keys_100}", 0.5},
 }
 
 func issueListRouteOf(template string) (route, filter string) {
 	path, query, _ := strings.Cut(template, "?")
 	switch {
-	case path == "/api/v1/issues":
-		route = issueListV1Route
 	case path == "/api/v2/issues":
 		route = issueListV2Route
 	case strings.HasPrefix(path, "/api/v2/projects/") && strings.HasSuffix(path, "/issues") && strings.Count(path, "/") == 5:
@@ -115,25 +91,18 @@ func issueListRouteOf(template string) (route, filter string) {
 	return route, filter
 }
 
-var issueListFixedPeople = map[string]string{"v1-pinned": issuelistseed.Login(0)}
-
 func testIssueListCorpus() issuelistseed.Corpus {
 	c := issuelistseed.Corpus{
 		Profile: "production", Projects: []issuelistseed.ProjectSize{{Key: "P01", Issues: 7558}, {Key: "P24", Issues: 1, Open: 1}, {Key: "P25"}},
-		LargestProject: "P01", ProjectOf2243: "P04", ProjectOf108: "P07", ProjectOf12To49: "P08", OneIssueProject: "P23",
-		Subtree869: "P02-17", LargestSubtree: "P01-2", ParentOf20: "P03-5", Leaf: "P01-7000",
-		Priorities:       []issuelistseed.PriorityList{{ID: "priority-01", Issues: 3865, Open: 1086}},
-		OpenListPriority: "priority-04", ChangedAfter: 47000,
-		AfterEveryUpdate: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC),
-		UpdatedWindow:    issuelistseed.Window{From: time.Date(2026, 10, 25, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC)},
-		ClosedWindow:     issuelistseed.Window{From: time.Date(2026, 10, 27, 6, 0, 0, 0, time.UTC), To: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)},
-		PinnedBy:         "person-0", Pinned: 40,
+		LargestProject: "P01", Subtree869: "P02-17", LargestSubtree: "P01-2", ParentOf20: "P03-5", Leaf: "P01-7000",
+		Priorities:    []issuelistseed.PriorityList{{ID: "priority-01", Issues: 3865, Open: 1086}},
+		ChangedAfter:  47000,
+		UpdatedWindow: issuelistseed.Window{From: time.Date(2026, 10, 25, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC)},
+		ClosedWindow:  issuelistseed.Window{From: time.Date(2026, 10, 27, 6, 0, 0, 0, time.UTC), To: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)},
+		PinnedBy:      "person-0", Pinned: 40,
 	}
 	for n := range 100 {
 		c.Keys = append(c.Keys, "P01-"+strconv.Itoa(n*75+1))
-	}
-	for place := 2; place <= issueListPriorities; place++ {
-		c.Priorities = append(c.Priorities, issuelistseed.PriorityList{ID: fmt.Sprintf("priority-%02d", place), Issues: 3000 - 200*place})
 	}
 	return c
 }
@@ -191,32 +160,19 @@ func checkIssueListMix(t *testing.T, name string) routeMix {
 	return mix
 }
 
-// TestTheIssueListMixNamesEveryFormAtItsRate holds routes-INFRA-7548.txt to the plan's table "The
-// forms of the load" and its rates: each form is a line, at its rate, with its identity (the
-// pinned listing read as the corpus's pinner, person:person-0), encoding, trees header and
-// User-Agent tag (its name), and the mix holds nothing the table does not name;
-// the /api/v1 forms of the size classes add up to 4.98 a second in production's shares, the
-// priority page's two forms to 1, each /api/v2 route's plain line to 1, and each new filter to 1,
-// half on each /api/v2 route, a quarter of changed_after with status=in_progress, 10.98 in all;
-// and every issue-list mix's checks hold it (checkIssueListMix). Every other committed mix but
-// the issue list's (issueListMixNames) holds no form and no placeholder of the issue list's, as it
-// parsed before the forms existed.
+// TestTheIssueListMixNamesEveryFormAtItsRate holds routes-INFRA-7548.txt to its forms and their
+// rates (issueListForms): each form is a line, at its rate, read with a person's own token in
+// identity encoding with no trees header and under its name's User-Agent tag, and the mix holds
+// nothing else; each /api/v2 route's plain line is 1 a second, and each new filter 1, half on each
+// /api/v2 route, a quarter of changed_after with status=in_progress, 5 in all; and every issue-list
+// mix's checks hold it (checkIssueListMix). Every other committed mix but the issue list's
+// (issueListMixNames) holds no form and no placeholder of the issue list's.
 func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 	mix := checkIssueListMix(t, issueListMixName)
-	perClass := make([]int, len(issueListShares))
-	for _, f := range issueListForms {
-		if f.class >= 0 {
-			perClass[f.class]++
-		}
-	}
 	want := map[string]issueListForm{}
 	for _, f := range issueListForms {
-		if f.class >= 0 {
-			f.rate = issueListV1Rate * issueListShares[f.class] / 100 / float64(perClass[f.class])
-		}
 		want[f.name] = f
 	}
-	classRates := make([]float64, len(issueListShares))
 	rates := map[string]float64{}
 	total := 0.0
 	for _, rt := range mix.Routes {
@@ -226,28 +182,23 @@ func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 			continue
 		}
 		delete(want, rt.Caller)
-		if rt.Template != f.template || rt.Identity != f.identity || rt.person != issueListFixedPeople[f.name] || math.Abs(rt.Weight-f.rate) > 1e-9 {
-			t.Errorf("%s is %s as %s (the fixed person %q) at %g a second, want %s as %s (%q) at %g",
-				f.name, rt.Template, rt.Identity, rt.person, rt.Weight, f.template, f.identity, issueListFixedPeople[f.name], f.rate)
+		if rt.Template != f.template || rt.Identity != identityToken || rt.person != "" || math.Abs(rt.Weight-f.rate) > 1e-9 {
+			t.Errorf("%s is %s as %s (the fixed person %q) at %g a second, want %s as %s (none) at %g",
+				f.name, rt.Template, rt.Identity, rt.person, rt.Weight, f.template, identityToken, f.rate)
 		}
-		if rt.form == nil || rt.form.gzip != f.gzip || rt.form.trees != f.trees || rt.form.userAgent != issueListUserAgent+f.name {
-			t.Errorf("%s's form is %+v, want gzip %t, trees %t and the User-Agent %s%s", f.name, rt.form, f.gzip, f.trees, issueListUserAgent, f.name)
+		if rt.form == nil || rt.form.gzip || rt.form.trees || rt.form.userAgent != issueListUserAgent+f.name {
+			t.Errorf("%s's form is %+v, want identity encoding, no trees and the User-Agent %s%s", f.name, rt.form, issueListUserAgent, f.name)
 		}
 		route, filter := issueListRouteOf(rt.Template)
 		switch {
 		case route == "":
 			t.Errorf("%s reads %s, no issue-list route", f.name, rt.Template)
-		case f.class >= 0:
-			classRates[f.class] += rt.Weight
-			rates["the size classes' forms"] += rt.Weight
 		case filter != "":
 			rates[filter] += rt.Weight
 			rates[filter+" on "+route] += rt.Weight
 			if strings.Contains(rt.Template, "status=in_progress") {
 				rates[filter+" with status=in_progress"] += rt.Weight
 			}
-		case route == issueListV1Route:
-			rates["the priority page's forms"] += rt.Weight
 		default:
 			rates[route] += rt.Weight
 		}
@@ -256,14 +207,7 @@ func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 	for name := range want {
 		t.Errorf("the mix holds no line of the form %s", name)
 	}
-	for class, share := range issueListShares {
-		if got := classRates[class]; math.Abs(got-issueListV1Rate*share/100) > 1e-9 {
-			t.Errorf("size class %d is driven at %g a second, want %g%% of %g", class, got, share, issueListV1Rate)
-		}
-	}
 	for what, rate := range map[string]float64{
-		"the size classes' forms":                   issueListV1Rate,
-		"the priority page's forms":                 1,
 		issueListV2Route:                            1,
 		issueListProjectRoute:                       1,
 		"ancestor":                                  1,
@@ -281,8 +225,8 @@ func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 			t.Errorf("%s are driven at %g a second, want %g", what, got, rate)
 		}
 	}
-	if math.Abs(total-10.98) > 1e-9 {
-		t.Errorf("the mix adds up to %g a second, want 10.98, the --requests of its step", total)
+	if math.Abs(total-5) > 1e-9 {
+		t.Errorf("the mix adds up to %g a second, want 5, the --requests of its step", total)
 	}
 
 	others, err := filepath.Glob("routes-*.txt")
@@ -434,6 +378,36 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 	for name := range want {
 		t.Errorf("the mix holds no line of the form %s", name)
 	}
+}
+
+func declaredListKeys(t *testing.T, version int, path string) []string {
+	t.Helper()
+	files, err := dispatchapi.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(files, func(file dispatchapi.OpenAPIFile) bool { return file.Version == version })
+	if at < 0 {
+		t.Fatalf("no OpenAPI document of /api/v%d", version)
+	}
+	var document struct {
+		Paths map[string]map[string]struct {
+			Parameters []struct{ Name, In string } `json:"parameters"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(files[at].Bytes, &document); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, parameter := range document.Paths[path]["get"].Parameters {
+		if parameter.In == "query" && parameter.Name != "session" {
+			keys = append(keys, parameter.Name)
+		}
+	}
+	if len(keys) == 0 {
+		t.Fatalf("GET %s declares no query key", path)
+	}
+	return keys
 }
 
 // TestTheV2TenfoldMixSendsEachFilterTheListsTake holds routes-INFRA-7548-v2-tenfold.txt to the
@@ -1464,15 +1438,15 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 // line whose person is not the one who pins the corpus's issues, or is drawn, naming both.
 func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 	for name, line := range map[string]string{
-		"an unknown encoding":      "1 v1-x token GET /api/v1/issues br",
-		"trees before an encoding": "1 v1-x token GET /api/v1/issues trees identity",
-		"a word other than trees":  "1 v1-x token GET /api/v1/issues gzip tree",
-		"a word past trees":        "1 v1-x token GET /api/v1/issues gzip trees again",
-		"an unknown placeholder":   "1 v1-x token GET /api/v1/issues?project={il_huge_project} identity",
-		"person: with no login":    "1 v1-x person: GET /api/v1/issues?pinned=true gzip trees",
-		"a malformed login":        "1 v1-x person:Person-0 GET /api/v1/issues?pinned=true gzip trees",
-		"a login with no number":   "1 v1-x person:person- GET /api/v1/issues?pinned=true gzip trees",
-		"a token of a fixed login": "1 v1-x token:person-0 GET /api/v1/issues identity",
+		"an unknown encoding":      "1 v2-x token GET /api/v2/issues br",
+		"trees before an encoding": "1 v2-x token GET /api/v2/issues trees identity",
+		"a word other than trees":  "1 v2-x token GET /api/v2/issues gzip tree",
+		"a word past trees":        "1 v2-x token GET /api/v2/issues gzip trees again",
+		"an unknown placeholder":   "1 v2-x token GET /api/v2/issues?project={il_huge_project} identity",
+		"person: with no login":    "1 v2-x person: GET /api/v2/issues?pinned=true gzip trees",
+		"a malformed login":        "1 v2-x person:Person-0 GET /api/v2/issues?pinned=true gzip trees",
+		"a login with no number":   "1 v2-x person:person- GET /api/v2/issues?pinned=true gzip trees",
+		"a token of a fixed login": "1 v2-x token:person-0 GET /api/v2/issues identity",
 		"a cycle without offset":   "1 v2-x token GET /api/v2/issues?priority=0 identity cycle-priority",
 		"a cycle with own":         "1 v2-x token GET /api/v2/issues?advances={il_largest_priority}&own=true&offset={il_page_offset} identity cycle-advances",
 	} {
@@ -1484,22 +1458,22 @@ func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 			}
 		})
 	}
-	mix := mustMix(t, "1 v1-x token GET /api/v1/issues?project={il_project_2243} identity\n")
+	mix := mustMix(t, "1 v2-x token GET /api/v2/issues?ancestor={il_subtree_869} identity\n")
 	corpus := testIssueListCorpus()
-	corpus.ProjectOf2243 = ""
-	if err := bindIssueList(corpus, "corpus.json", mix); err == nil || !strings.Contains(err.Error(), "{il_project_2243}") {
-		t.Fatalf("a corpus with no project of 2,243 issues was bound with %v, want a refusal naming {il_project_2243}", err)
+	corpus.Subtree869 = ""
+	if err := bindIssueList(corpus, "corpus.json", mix); err == nil || !strings.Contains(err.Error(), "{il_subtree_869}") {
+		t.Fatalf("a corpus with no subtree of 869 issues was bound with %v, want a refusal naming {il_subtree_869}", err)
 	}
 	for line, reader := range map[string]string{
-		"1 v1-pinned person:person-3 GET /api/v1/issues?pinned=true gzip trees\n": "person-3",
-		"1 v1-pinned person GET /api/v1/issues?pinned=true gzip trees\n":          "a person drawn for each request",
+		"1 v2-pinned person:person-3 GET /api/v2/issues?pinned=true gzip trees\n": "person-3",
+		"1 v2-pinned person GET /api/v2/issues?pinned=true gzip trees\n":          "a person drawn for each request",
 	} {
 		err := bindIssueList(testIssueListCorpus(), "corpus.json", mustMix(t, line))
 		if err == nil || !strings.Contains(err.Error(), "the pins of "+reader) || !strings.Contains(err.Error(), `"person-0" (pinned_by)`) {
 			t.Errorf("%q over a corpus person-0 pins was bound with %v, want a refusal naming %s and person-0", line, err, reader)
 		}
 	}
-	if err := bindIssueList(testIssueListCorpus(), "corpus.json", mustMix(t, "1 v1-pinned person:person-0 GET /api/v1/issues?pinned=true gzip trees\n")); err != nil {
+	if err := bindIssueList(testIssueListCorpus(), "corpus.json", mustMix(t, "1 v2-pinned person:person-0 GET /api/v2/issues?pinned=true gzip trees\n")); err != nil {
 		t.Fatalf("the pinned line read as the corpus's pinner was refused: %v", err)
 	}
 }
@@ -1599,10 +1573,11 @@ func TestTheRouteMixReadsEachRowsGroupAndRefusesAMalformedMarker(t *testing.T) {
 // load client's own render over the corpus file the seed writes: a line for each form of
 // routes-INFRA-7548.txt in the mix's order, at its rate; its path as route.render writes it after
 // bindIssueList, with no placeholder left (the corpus's values, the 100 keys, the changed_after
-// line's seed cursor, the subtree's project); its identity, with the one person of a
-// person:<login> line; its encoding and trees; and the priority page's two forms marked. A corpus
-// that names no cursor, or whose subtree's root holds no '-' and so names no project, is refused,
-// as `loadgen run` refuses it.
+// line's seed cursor, the subtree's project); its identity; and its encoding and trees. So it
+// prints a line of a gzip form with trees, with the one person of a person:<login> identity, and
+// a line whose corpus values are a priority and a time, escaped for a query. A corpus that names no
+// cursor, or whose subtree's root holds no '-' and so names no project, is refused, as `loadgen
+// run` refuses it.
 func TestTheIssueListFormsCommandRendersEachFormAsTheLoadClientSendsIt(t *testing.T) {
 	corpusFile := func(c issuelistseed.Corpus) string {
 		t.Helper()
@@ -1623,17 +1598,8 @@ func TestTheIssueListFormsCommandRendersEachFormAsTheLoadClientSendsIt(t *testin
 	}
 	for i, got := range forms {
 		f, rt := issueListForms[i], mix.Routes[i]
-		ident := string(f.identity)
-		if person := issueListFixedPeople[f.name]; person != "" {
-			ident += ":" + person
-		}
-		encoding := encodingIdentity
-		if f.gzip {
-			encoding = encodingGzip
-		}
-		priorityPage := f.name == "v1-advances" || f.name == "v1-advances-open"
-		if got.Form != f.name || got.Rate != rt.Weight || got.Identity != ident || got.Encoding != encoding || got.Trees != f.trees || got.PriorityPage != priorityPage {
-			t.Errorf("line %d printed %+v, want the form %s at %g a second as %s in %s, trees %t, priority page %t", i, got, f.name, rt.Weight, ident, encoding, f.trees, priorityPage)
+		if got.Form != f.name || got.Rate != rt.Weight || got.Identity != string(identityToken) || got.Encoding != encodingIdentity || got.Trees {
+			t.Errorf("line %d printed %+v, want the form %s at %g a second as %s in %s with no trees", i, got, f.name, rt.Weight, identityToken, encodingIdentity)
 		}
 		if base, _, _ := strings.Cut(f.template, "{"); strings.ContainsAny(got.Path, "{}") || !strings.HasPrefix(got.Path, base) {
 			t.Errorf("%s printed the path %q, want %s's with every placeholder filled", f.name, got.Path, f.template)
@@ -1644,8 +1610,7 @@ func TestTheIssueListFormsCommandRendersEachFormAsTheLoadClientSendsIt(t *testin
 		paths[f.Form] = f.Path
 	}
 	for form, want := range map[string]string{
-		"v1-big-poll":         "/api/v1/issues?project=P01&updated_since=2026-11-12T09%3A30%3A00Z&limit=50",
-		"v1-advances":         "/api/v1/issues?advances=priority-01",
+		"v2-big-project":      "/api/v2/issues?project=P01&limit=200",
 		"v2-project-ancestor": "/api/v2/projects/P02/issues?ancestor=P02-17",
 		"v2-changed-after":    "/api/v2/issues?changed_after=47000",
 	} {
@@ -1655,6 +1620,18 @@ func TestTheIssueListFormsCommandRendersEachFormAsTheLoadClientSendsIt(t *testin
 	}
 	if got := strings.Count(paths["v2-keys"], "key="); got != 100 {
 		t.Errorf("v2-keys printed %d key= pairs, want the corpus's 100", got)
+	}
+	mixFile := filepath.Join(t.TempDir(), "mix.txt")
+	if err := os.WriteFile(mixFile, []byte("1 v2-pinned person:person-0 GET /api/v2/issues?pinned=true gzip trees\n"+
+		"2 v2-updated person GET /api/v2/issues?advances={il_largest_priority}&updated_from={il_updated_from} gzip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := []issueListFormLine{
+		{Form: "v2-pinned", Rate: 1, Path: "/api/v2/issues?pinned=true", Identity: "person:person-0", Encoding: encodingGzip, Trees: true},
+		{Form: "v2-updated", Rate: 2, Path: "/api/v2/issues?advances=priority-01&updated_from=2026-10-25T04%3A00%3A00Z", Identity: "person", Encoding: encodingGzip},
+	}
+	if got, err := issueListFormLines(mixFile, corpusFile(testIssueListCorpus())); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("a mix of gzip forms printed %+v (%v), want %+v", got, err, want)
 	}
 	noCursor, noProject := testIssueListCorpus(), testIssueListCorpus()
 	noCursor.ChangedAfter, noProject.Subtree869 = 0, "P0217"
@@ -1693,7 +1670,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 			r.Header.Get("X-Dispatch-User"), r.Header.Get("Authorization")}
 		mu.Unlock()
 		switch r.URL.Path {
-		case "/api/v1/issues":
+		case "/api/v2/issues":
 			if r.Header.Get("Accept-Encoding") == encodingGzip {
 				w.Header().Set("Content-Encoding", encodingGzip)
 				_, _ = w.Write(zipped.Bytes())
@@ -1718,12 +1695,12 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 	_ = listener.Close()
 
 	mix := mustMix(t, strings.Join([]string{
-		"1 v1-scripts token GET /api/v1/issues?project=P01 identity",
-		"1 v1-web person:person-4 GET /api/v1/issues?pinned=true gzip trees",
-		"1 v1-cut token GET /cut identity",
-		"1 v1-busy token GET /busy identity",
-		"1 v1-gone token GET /gone identity",
-		"1 pod agent GET /api/v1/issues?project=P02",
+		"1 v2-scripts token GET /api/v2/issues?project=P01 identity",
+		"1 v2-web person:person-4 GET /api/v2/issues?pinned=true gzip trees",
+		"1 v2-cut token GET /cut identity",
+		"1 v2-busy token GET /busy identity",
+		"1 v2-gone token GET /gone identity",
+		"1 pod agent GET /api/v2/issues?project=P02",
 	}, "\n"))
 	a, gone := newAPI(srv.URL, "token", 4), newAPI("http://"+closed, "token", 1)
 	cfg := runConfig{tokens: personTokens{}}
@@ -1737,7 +1714,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 	for i := range mix.Routes {
 		rt := &mix.Routes[i]
 		client := a
-		if rt.Caller == "v1-gone" {
+		if rt.Caller == "v2-gone" {
 			client = gone
 		}
 		res, cursor := rt.send(ctx, client, rt.render(seedIssue{}, "", nil, ""), cfg.requestIdentity(rt, rng), "")
@@ -1752,10 +1729,10 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		path string
 		want sent
 	}{
-		{"/api/v1/issues?project=P01", sent{encoding: "", trees: "", agent: issueListUserAgent + "v1-scripts"}},
-		{"/api/v1/issues?pinned=true", sent{encoding: encodingGzip, trees: "1", agent: issueListUserAgent + "v1-web", user: "person-4"}},
-		{"/cut?", sent{encoding: "", trees: "", agent: issueListUserAgent + "v1-cut"}},
-		{"/api/v1/issues?project=P02", sent{encoding: encodingGzip, trees: "", agent: "Go-http-client/1.1", bearer: "Bearer token"}},
+		{"/api/v2/issues?project=P01", sent{encoding: "", trees: "", agent: issueListUserAgent + "v2-scripts"}},
+		{"/api/v2/issues?pinned=true", sent{encoding: encodingGzip, trees: "1", agent: issueListUserAgent + "v2-web", user: "person-4"}},
+		{"/cut?", sent{encoding: "", trees: "", agent: issueListUserAgent + "v2-cut"}},
+		{"/api/v2/issues?project=P02", sent{encoding: encodingGzip, trees: "", agent: "Go-http-client/1.1", bearer: "Bearer token"}},
 	} {
 		seen := got[c.path]
 		if c.want.user == "" && c.want.bearer == "" {
@@ -1774,19 +1751,19 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 			t.Fatalf("a request of person:person-4 was sent as %+v, want person-4 in the identity header every time", id)
 		}
 	}
-	if res := results["v1-scripts"]; res.err != nil || res.status != http.StatusOK || res.bytes != int64(len(listing)) || res.body != nil || res.cut {
+	if res := results["v2-scripts"]; res.err != nil || res.status != http.StatusOK || res.bytes != int64(len(listing)) || res.body != nil || res.cut {
 		t.Errorf("the identity form read %d of %d bytes (status %d, %d kept, cut %t, %v), want every byte read and none kept", res.bytes, len(listing), res.status, len(res.body), res.cut, res.err)
 	}
-	if res := results["v1-web"]; res.err != nil || res.bytes != int64(zipped.Len()) || res.body != nil {
+	if res := results["v2-web"]; res.err != nil || res.bytes != int64(zipped.Len()) || res.body != nil {
 		t.Errorf("the gzip form read %d of the %d gzipped bytes (%d kept, %v), want every byte as it came, none kept", res.bytes, zipped.Len(), len(res.body), res.err)
 	}
-	if res := results["v1-cut"]; !res.cut || res.err == nil || res.status != http.StatusOK || res.bytes == 0 || res.bytes >= int64(len(listing)) {
+	if res := results["v2-cut"]; !res.cut || res.err == nil || res.status != http.StatusOK || res.bytes == 0 || res.bytes >= int64(len(listing)) {
 		t.Errorf("a body cut after %d bytes read as cut %t, status %d, %d bytes, %v; want an early end after its status", len(listing)/2, res.cut, res.status, res.bytes, res.err)
 	}
-	if res := results["v1-busy"]; res.cut || res.status != http.StatusServiceUnavailable || res.code != "OVERLOADED" {
+	if res := results["v2-busy"]; res.cut || res.status != http.StatusServiceUnavailable || res.code != "OVERLOADED" {
 		t.Errorf("a 503 read as status %d, code %q, cut %t; want its status and its code", res.status, res.code, res.cut)
 	}
-	if res := results["v1-gone"]; res.cut || res.err == nil || res.status != 0 {
+	if res := results["v2-gone"]; res.cut || res.err == nil || res.status != 0 {
 		t.Errorf("a refused dial read as status %d, cut %t, %v; want a transport error", res.status, res.cut, res.err)
 	}
 	if res := results["pod"]; res.err != nil || !bytes.Equal(res.body, listing) || res.bytes != 0 || res.cut {
@@ -1799,11 +1776,11 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		earlyEnds, transport, failures int
 		status                         string
 	}{
-		{"v1-scripts", 0, 0, 0, "200"},
-		{"v1-web", 0, 0, 0, "200"},
-		{"v1-cut", 1, 0, 1, "200"},
-		{"v1-busy", 0, 0, 1, "503"},
-		{"v1-gone", 0, 1, 1, "0"},
+		{"v2-scripts", 0, 0, 0, "200"},
+		{"v2-web", 0, 0, 0, "200"},
+		{"v2-cut", 1, 0, 1, "200"},
+		{"v2-busy", 0, 0, 1, "503"},
+		{"v2-gone", 0, 1, 1, "0"},
 	} {
 		name := ""
 		for _, rt := range mix.Routes {
@@ -2063,9 +2040,8 @@ func startIssueListDispatch(t *testing.T, databaseURL string, env ...string) str
 // as the command does: production's 25 projects at their counts, 5,012 of 17,502 issues open, the
 // largest project of 7,558 issues, 869 issues below the subtree's root (the root not counted), the
 // deepest issue 6 levels below its root, and the four largest priorities' lists and open counts;
-// the corpus file reads back with the values the mix's placeholders take. Through the /api/v1 list
-// of the largest project, which a Dispatch built from this tree answers as the mix's line asks it,
-// an issue takes 1,100 to 1,350 bytes, production's 1,250 or so. It is a scale test, which the Job's
+// the corpus file reads back with the values the mix's placeholders take. An issue of the largest
+// project takes production's bytes (holdBigProjectBytes). It is a scale test, which the Job's
 // scale-tests mode runs and CI skips (requireScaleTests); TestTheIssueListSeedReadsBackItsCorpus
 // holds the command's own counts and corpus file, and the bytes an issue, on Tenth's corpus.
 func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
@@ -2119,18 +2095,18 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	if err := bindIssueList(read, out, mix); err != nil {
 		t.Fatal(err)
 	}
-	holdV1BigProjectBytes(t, db, read, out, corpus, 7558)
+	holdBigProjectBytes(t, db, read, out, corpus, 7558)
 }
 
-func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Corpus, out string, corpus issuelistseed.Corpus, issues int) {
+func holdBigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Corpus, out string, corpus issuelistseed.Corpus, issues int) {
 	t.Helper()
 	mix, err := loadRouteMix(issueListMixName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(mix.Routes, func(rt route) bool { return rt.Caller == "v1-big-project" })
+	i := slices.IndexFunc(mix.Routes, func(rt route) bool { return rt.Caller == "v2-big-project" })
 	if i < 0 {
-		t.Fatal("the mix holds no form v1-big-project")
+		t.Fatal("the mix holds no form v2-big-project")
 	}
 	mix.Routes = mix.Routes[i : i+1]
 	if err := bindIssueList(read, out, mix); err != nil {
@@ -2138,16 +2114,31 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 	}
 	rt := &mix.Routes[0]
 	rt.form.keep = true
-	base := startIssueListDispatch(t, db.Pool.Config().ConnString())
-	res := rt.call(context.Background(), newAPI(base, issueListAgentToken, 4), rt.render(seedIssue{}, "", nil, ""), who{person: corpus.PinnedBy}, "")
-	var items []json.RawMessage
-	if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &items) != nil || len(items) != issues {
-		t.Fatalf("GET %s answered %d with %d issues (%v), want 200 and the %d issues", rt.render(seedIssue{}, "", nil, ""), res.status, len(items), res.err, issues)
+	client := newAPI(startIssueListDispatch(t, db.Pool.Config().ConnString()), issueListAgentToken, 4)
+	size := 0
+	for listed := 0; listed < issues; {
+		path := rt.render(seedIssue{}, "", nil, "") + "&offset=" + strconv.Itoa(listed)
+		res := rt.call(context.Background(), client, path, who{person: corpus.PinnedBy}, "")
+		var page struct {
+			Items []map[string]json.RawMessage `json:"items"`
+			Total int                          `json:"total"`
+		}
+		if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || len(page.Items) == 0 || page.Total != issues {
+			t.Fatalf("GET %s answered %d with %d issues of %d (%v), want 200 and a page of the %d issues", path, res.status, len(page.Items), page.Total, res.err, issues)
+		}
+		for _, item := range page.Items {
+			for name, value := range item {
+				if !slices.Contains([]string{"last_event_id", "eligible", "unmet_blockers"}, name) {
+					size += len(`"":,`) + len(name) + len(value)
+				}
+			}
+		}
+		listed += len(page.Items)
 	}
-	if perIssue := res.bytes / int64(len(items)); perIssue < 1100 || perIssue > 1350 {
-		t.Errorf("the /api/v1 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, res.bytes)
+	if perIssue := size / issues; perIssue < 1100 || perIssue > 1350 {
+		t.Errorf("the /api/v2 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, size)
 	}
-	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
+	t.Logf("the /api/v2 list of %s: %d bytes, %d an issue", corpus.LargestProject, size, size/issues)
 }
 
 // TestTheIssueListSeedsPlanIsRefusedWithNoDatabase holds `loadgen seed-issue-lists -plan-only`, by
@@ -2239,8 +2230,11 @@ func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
 // back as the command does: each project's issues and open issues, every issue, the events and
 // the priorities' lists equal the corpus's, and the corpus file it writes reads back with the
 // corpus's values and changed_after cursor. The mix of c-v2-tenfold starts on it, so the harness can
-// be tried at a tenth, where no board is written. The /api/v1 list of its largest project answers
-// that project's issues at production's bytes an issue (holdV1BigProjectBytes).
+// be tried at a tenth, where no board is written. An issue of its largest project takes
+// production's bytes: 1,100 to 1,350, where production's takes 1,250 or so, over every page of the
+// mix's v2-big-project form, which a Dispatch built from this tree answers; last_event_id, eligible
+// and unmet_blockers are not counted, since production's figure is of a list without them
+// (holdBigProjectBytes).
 func TestTheIssueListSeedReadsBackItsCorpus(t *testing.T) {
 	db := storetest.Open(t)
 	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
@@ -2277,7 +2271,7 @@ func TestTheIssueListSeedReadsBackItsCorpus(t *testing.T) {
 	if largest < 0 {
 		t.Fatalf("the projects read back as %+v, which name no %s", counts.Projects, corpus.LargestProject)
 	}
-	holdV1BigProjectBytes(t, db, read, out, corpus, counts.Projects[largest].Issues)
+	holdBigProjectBytes(t, db, read, out, corpus, counts.Projects[largest].Issues)
 }
 
 // TestTheRestrictedReaderSeesItsOneProjectAlone writes the restricted reader (writeRestrictedReader)

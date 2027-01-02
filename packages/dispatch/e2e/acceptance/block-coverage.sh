@@ -51,8 +51,13 @@ fi
 while read -r project; do
   get "/api/v1/projects/$(q "$project")/artifacts" "$work/body"
   documents_of "$work/body"
-  get "/api/v1/issues?project=$(q "$project")" "$work/body"
-  jq -r '.[].key' "$work/body" >"$work/issues"
+  page="/api/v2/issues?project=$(q "$project")&sort=created&limit=250"
+  : >"$work/issues"
+  while [[ -n "$page" ]]; do
+    get "$page" "$work/body"
+    jq -r '.items[].key' "$work/body" >>"$work/issues"
+    page="$(jq -r '.next // empty' "$work/body")"
+  done
   while read -r issue; do
     get "/api/v1/issues/$(q "$issue")/artifacts" "$work/body"
     documents_of "$work/body"

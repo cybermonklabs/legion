@@ -32,16 +32,16 @@ esac
 readonly before_deploy
 
 readonly forms=(page open whole)
-declare -rA title=([page]='the page of 50' [open]='the open list' [whole]='the whole list')
+declare -rA title=([page]='the page of 50' [open]='the first 250 open issues' [whole]='the first 250 issues')
 readonly max_time_s=60 fleet_wait_s=10800
-readonly agent_prefix=priority-list-production probe_route=/api/v1/issues
+readonly agent_prefix=priority-list-production probe_route=/api/v2/issues
 
 work_dir
 trap 'rm -rf "$work"' EXIT
 
 probe_first_answer() {
   local issues
-  issues="$(jq 'if type == "array" then length else (.issues | length) end' "$work/body" 2>/dev/null)" ||
+  issues="$(jq '.items | length' "$work/body" 2>/dev/null)" ||
     issues=0
   if [[ ! "$issues" =~ ^[0-9]+$ ]] || ((issues == 0)); then
     printf '%s: the first answer of GET %s holds no issue, so its time shows nothing\n' \
@@ -66,9 +66,9 @@ else
 
   quoted="$(q "$priority")"
   declare -rA probe_path=(
-    [page]="/api/v1/issues?advances=$quoted&limit=50"
-    [open]="/api/v1/issues?advances=$quoted&open=true"
-    [whole]="/api/v1/issues?advances=$quoted"
+    [page]="/api/v2/issues?advances=$quoted&limit=50"
+    [open]="/api/v2/issues?advances=$quoted&open=true&limit=250"
+    [whole]="/api/v2/issues?advances=$quoted&limit=250"
   )
   send_probe
 fi

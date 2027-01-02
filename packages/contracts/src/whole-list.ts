@@ -53,3 +53,55 @@ export async function everyRow<Row>(
   }
   throw new WholeListUnread(keptChanging);
 }
+
+type ReadProjects = (address: string) => Promise<ListPage<{ readonly key: string }>>;
+
+export async function projectKeys(read: ReadProjects): Promise<string[]> {
+  const projects = await everyRow(
+    ({ limit, offset }) => read(`/api/v2/projects?limit=${limit}&offset=${offset}`),
+    ({ key }) => key,
+    "The projects kept changing while they were read. Read them again."
+  );
+  return projects.map(({ key }) => key);
+}
+
+/**
+ * @internal A list of issues answers 200 with no rows for a project that the reader cannot see, so
+ * a program that is told its projects asks for them here first.
+ */
+export async function requireProjects(
+  read: ReadProjects,
+  projects: readonly string[]
+): Promise<void> {
+  const listed = new Set(await projectKeys(read));
+  const missing = projects.filter((project) => !listed.has(project));
+  if (missing.length > 0) {
+    throw new Error(`Dispatch lists no project ${missing.join(", ")} for this reader.`);
+  }
+}
+
+interface LinkedPage<Row> {
+  readonly items: readonly Row[] | null;
+  readonly next: string | null;
+}
+
+export async function rowsOfEveryPage<Row>(
+  first: string,
+  readPage: (address: string) => Promise<LinkedPage<Row>>
+): Promise<Row[]> {
+  const rows: Row[] = [];
+  let address: string | null = first;
+  while (address !== null) {
+    const page: Partial<LinkedPage<Row>> | null = await readPage(address);
+    const { items, next } = page ?? {};
+    if (
+      (items !== null && !Array.isArray(items)) ||
+      (next !== null && !(typeof next === "string" && next.startsWith("/")))
+    ) {
+      throw new WholeListUnread(`GET ${address} answered something other than a page of a list.`);
+    }
+    rows.push(...(items ?? []));
+    address = next;
+  }
+  return rows;
+}

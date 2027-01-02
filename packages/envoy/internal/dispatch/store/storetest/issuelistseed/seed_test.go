@@ -201,9 +201,9 @@ func checkCorpusReads(t *testing.T, database *store.Store, corpus Corpus, projec
 		select 1000 * count(*) filter (where e.id <= $2) / count(*) from events e join issues i on i.key = e.issue_key
 		where i.project_key = any($1::text[])`, projects, corpus.ChangedAfter)
 	within(t, "the share of the issues' events up to changed_after", upTo, 895, 905)
-	if later := number(t, database, "the issues updated after the corpus's moment", `
-		select count(*) from issues where project_key = any($1::text[]) and updated_at >= $2`, projects, corpus.AfterEveryUpdate); later != 0 {
-		t.Errorf("%d issues were updated at or after %s", later, corpus.AfterEveryUpdate)
+	if later := number(t, database, "the issues updated after the updated window", `
+		select count(*) from issues where project_key = any($1::text[]) and updated_at >= $2`, projects, corpus.UpdatedWindow.To); later != 0 {
+		t.Errorf("%d issues were updated at or after %s", later, corpus.UpdatedWindow.To)
 	}
 	if pinned := number(t, database, "person-0's pins", `
 		select count(*) from user_issue_state s join issues i on i.key = s.issue_key
@@ -252,14 +252,6 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 	}
 	if corpus.LargestProject != "P01" || byKey["P01"].Issues != 7558 {
 		t.Errorf("the largest project is %s with %d issues, want P01 with 7,558", corpus.LargestProject, byKey[corpus.LargestProject].Issues)
-	}
-	for _, named := range []struct {
-		key  string
-		want int
-	}{{corpus.ProjectOf2243, 2243}, {corpus.ProjectOf108, 108}, {corpus.ProjectOf12To49, 49}, {corpus.OneIssueProject, 1}} {
-		if byKey[named.key].Issues != named.want {
-			t.Errorf("the corpus names %q as its project of %d issues; it holds %d", named.key, named.want, byKey[named.key].Issues)
-		}
 	}
 	if open != 5012 || corpus.Open != 5012 || corpus.Issues != 17502 {
 		t.Errorf("the corpus holds %d open issues (it says %d of %d), want 5,012 of 17,502", open, corpus.Open, corpus.Issues)
@@ -324,9 +316,6 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 	}
 	if advancing := read[""].Issues; advancing != 11106 {
 		t.Errorf("%d issues advance a priority, want 11,106", advancing)
-	}
-	if open := read[corpus.OpenListPriority].Open; corpus.OpenListPriority != "priority-04" || open < 80 || open > 800 {
-		t.Errorf("the open list the corpus names is %s's of %d issues, want priority-04's, of 80 to 800 (100 KB to 1 MB at 1,250 bytes an issue)", corpus.OpenListPriority, open)
 	}
 
 	shares := `select 1000 * count(*) filter (where %s) / count(*) from issues i where i.project_key = any($1::text[])`

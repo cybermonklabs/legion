@@ -127,8 +127,10 @@ func TestAPrivateProjectsDaemonReadsItsProjectAndItsEventsForAPersonWhoDoesNotSe
 		}
 		for _, path := range []string{"/api/v1/projects", "/api/v2/projects"} {
 			answer := read(path)
-			if told := strings.Contains(answer.Body.String(), repository); answer.Code != http.StatusOK || told != reader.sees {
-				t.Errorf("%s reads %s: %d, told of %s %t, want %t: %.400s", reader.name, path, answer.Code, repository, told, reader.sees, answer.Body)
+			for _, of := range []string{repository, `"key":"` + project + `"`} {
+				if told := strings.Contains(answer.Body.String(), of); answer.Code != http.StatusOK || told != reader.sees {
+					t.Errorf("%s reads %s: %d, told of %s %t, want %t: %.400s", reader.name, path, answer.Code, of, told, reader.sees, answer.Body)
+				}
 			}
 		}
 		for event, of := range map[int64]string{ofIssue: issue, ofProject: repository} {

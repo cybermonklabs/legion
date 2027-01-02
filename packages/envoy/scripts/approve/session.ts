@@ -116,15 +116,15 @@ async function setup(): Promise<void> {
   const issueBody = read.body as Record<string, unknown>;
   const artifact = issueBody["primary_artifact_id"];
   if (typeof artifact !== "string") fail(`the issue read: ${JSON.stringify(read)}`);
-  const summary = await described(await box("GET", `/api/v1/issues/${key}/summary`));
-  const documents = ((summary.body as Record<string, unknown>)["documents"] ?? []) as Record<
+  const listed = await described(await box("GET", `/api/v2/issues/${key}/artifacts?slug=spec`));
+  const documents = ((listed.body as Record<string, unknown>)["items"] ?? []) as Record<
     string,
     unknown
   >[];
   const version = Number(
     documents.find((document) => document["id"] === artifact)?.["latest_version"] ?? 0
   );
-  if (!(version > 0)) fail(`the spec's version: ${JSON.stringify(summary)}`);
+  if (!(version > 0)) fail(`the spec's version: ${JSON.stringify(listed)}`);
   writeFileSync(setting("APPROVE_CHECK_STATE"), JSON.stringify({ issue: key, artifact, version }));
   say({ step: "setup", issue: key, artifact, version });
 }

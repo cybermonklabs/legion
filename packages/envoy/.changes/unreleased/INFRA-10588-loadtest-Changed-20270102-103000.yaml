@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's load test (`packages/envoy/loadtest`) reads issue lists only from `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`. The default mix and `routes-conditional.txt` read a project's issues in pages of 200 rows, and read the second page half as often as the first, since half of the seed's projects have one. Their sums are 123.7 and 128.7.
+  A route mix has no line that reads a whole list (`whole`) and no slow readers (`readers=<n>`). `loadgen accesslog` has no `-v1-forms`, and `job/issue-list-run.sh` has no mode `v1-tenfold`.
+  The issue list's report of `loadgen accesslog` no longer counts the streams held at one time or names the shared pool's size, since no `/api/v2` list streams its answer. A `499` no longer fails a form. `-expect-head` needs `-visibility`.
+time: 2027-01-02T10:30:00.000000000Z
+custom:
+  Issue: INFRA-10588

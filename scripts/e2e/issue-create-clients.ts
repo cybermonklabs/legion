@@ -253,13 +253,13 @@ async function storedToken(
   return ok;
 }
 async function listIssues() {
-  const answer = await person("GET", "/api/v1/issues?project=CLNT&limit=200");
-  const list = z.object({ issues: z.array(issueSchema), total: z.number() }).parse(answer.data);
+  const answer = await person("GET", "/api/v2/issues?project=CLNT&limit=200");
+  const list = z.object({ items: z.array(issueSchema), total: z.number() }).parse(answer.data);
   need(
-    answer.status === 200 && list.total === list.issues.length,
+    answer.status === 200 && list.total === list.items.length,
     "read-whole-issue-list-after-operation"
   );
-  return list.issues.slice().sort((a, b) => a.key.localeCompare(b.key));
+  return list.items.slice().sort((a, b) => a.key.localeCompare(b.key));
 }
 async function counts() {
   const answer = await request("/__clients/counts", "GET", {});
