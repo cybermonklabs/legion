@@ -31,6 +31,7 @@ import (
 
 const (
 	modeOption  = "mode"
+	modelOption = "model"
 	modeAllowed = "bypassPermissions"
 )
 
@@ -75,6 +76,9 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
+	mode     string
+	model    string
+	roleText string
 	jobs     []agentrun.Job
 	unread   []agentrun.Job
 	missed   int
@@ -102,7 +106,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err := file.Close(); err != nil {
 		return nil, fmt.Errorf("close the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, children: make(map[acp.SessionId]bool), disk: rows.Disk{Sync: rows.Sync}}, nil
+	return &Claude{settings: settings, children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
@@ -189,7 +193,8 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*ac
 	if err = errors.Join(err, file.Close()); err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	options := c.meta(string(text))
+	roleText := string(text)
+	options := c.meta(roleText)
 	meta, err := acp.NewMeta(options)
 	if err != nil {
 		return nil, err
@@ -222,6 +227,9 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*ac
 		c.spent = max(c.spent, spent)
 		c.mu.Unlock()
 	}
+	c.mu.Lock()
+	c.roleText = roleText
+	c.mu.Unlock()
 	return session, nil
 }
 
@@ -262,9 +270,44 @@ func (c *Claude) meta(roleText string) map[string]any {
 	}
 }
 
+// Fork gives a copy without any tool, on the same model route. Claude Code runs the hooks of its settings also in
+// such a copy, so they are off too.
+func (c *Claude) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
+	c.mu.Lock()
+	model, roleText := c.model, c.roleText
+	c.mu.Unlock()
+	quiet, err := claudelaunch.WithoutHooks(c.route.Inline)
+	if err != nil {
+		return nil, acp.UnstableForkSessionResponse{}, err
+	}
+	options := map[string]any{
+		"tools":             []string{},
+		"strictMcpConfig":   true,
+		"permissionPrompts": "none",
+		"settings":          quiet,
+	}
+	if c.route.QuietFile != "" {
+		options["settings"] = c.route.QuietFile
+	}
+	if model != "" {
+		options["model"] = model
+	}
+	meta, err := acp.NewMeta(map[string]any{
+		"systemPrompt": map[string]any{"append": roleText},
+		"claudeCode":   map[string]any{"options": options},
+	})
+	if err != nil {
+		return nil, acp.UnstableForkSessionResponse{}, err
+	}
+	return session.Fork(ctx, acp.UnstableForkSessionRequest{Cwd: c.settings.Directory, McpServers: []acp.McpServer{}, Meta: meta})
+}
+
 // Ask sets the permission mode that Claude Code has already.
 func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.Session) error {
-	err := session.SetOption(ctx, modeOption, modeAllowed)
+	c.mu.Lock()
+	mode := c.mode
+	c.mu.Unlock()
+	err := session.SetOption(ctx, modeOption, mode)
 	if isGone(err) {
 		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
 	}
@@ -279,6 +322,9 @@ func (c *Claude) Asks() bool { return true }
 
 // Keeps is false: Claude Code forgets what a stop left unread.
 func (c *Claude) Keeps() bool { return false }
+
+// PlanSetting names the permission mode, which has the plan mode as one of its values.
+func (c *Claude) PlanSetting() acp.SessionConfigId { return modeOption }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.

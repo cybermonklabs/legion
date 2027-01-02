@@ -400,6 +400,10 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		return runtime.Locator{}, fmt.Errorf("resume: %w", err)
 	}
 	if prev != nil && prev.Tmux != nil && spec.AgentProgram != "" && r.knewNoConversation(*prev) {
+		if runtime.Of(spec.Backend) == runtime.BackendOmp {
+			return runtime.Locator{}, fmt.Errorf("resume %s: Oh My Pi does not have its conversation %s, and Legion opens no other one in its place; `legion claims retry --claim %s --fresh-session` starts a new one",
+				spec.Claim, cmp.Or(spec.ResumeSession, spec.ResumeSessionID, spec.ResumeSessionFile), spec.Claim)
+		}
 		return runtime.Locator{}, runtime.ErrSessionFileMissing
 	}
 	takenOver := prev != nil && r.foreign(*prev)
@@ -519,7 +523,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
 	var identity *paneIdentity
-	if r.paneBroker != nil && backend == runtime.BackendOmp {
+	if r.paneBroker != nil && backend == runtime.BackendOmp && spec.AgentProgram == "" {
 		made, err := newPaneIdentity(spec, resumedByID)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -575,8 +579,9 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 	var backendPairs []string
 	if spec.AgentProgram == "" {
 		inner, backendPairs, err = launcher.Launch(spec, host, promptFile)
-	} else if claude, ok := launcher.(claudeLauncher); ok {
-		*start, err = claude.agentRun(spec, host, promptFile, workDir, r.providerEnvDir)
+	} else if runner, ok := launcher.(agentRunner); ok {
+		*start, err = runner.agentRun(spec, host, paneRun{promptFile: promptFile, workDir: workDir, providerEnvDir: r.providerEnvDir,
+			stateHome: r.paneEnvironment()["XDG_STATE_HOME"], sessionDatabase: r.sessionInDatabase(backend)})
 	} else {
 		err = fmt.Errorf("spawn %s: its launcher runs no agent program on %s", spec.Claim, backend)
 	}
