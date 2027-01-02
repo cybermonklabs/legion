@@ -909,11 +909,16 @@ func (r *rig) taking(process string) <-chan Start {
 
 func (r *rig) takingWith(take Takeover) <-chan Start {
 	r.t.Helper()
+	return r.takingBy(Config{Slice: r.slice, RetryEvery: 20 * time.Millisecond}, take)
+}
+
+func (r *rig) takingBy(cfg Config, take Takeover) <-chan Start {
+	r.t.Helper()
 	taken, done := make(chan Start, 1), make(chan struct{})
 	ctx, cancel := context.WithCancel(r.ctx)
 	go func() {
 		defer close(done)
-		start, err := Take(ctx, Config{Slice: r.slice, RetryEvery: 20 * time.Millisecond}, take)
+		start, err := Take(ctx, cfg, take)
 		if err == nil {
 			taken <- start
 		} else if ctx.Err() == nil {
