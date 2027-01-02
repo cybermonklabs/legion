@@ -4207,26 +4207,75 @@ for (const [state, facts] of Object.entries(DECISION_STATES)) {
   }
 }
 
-const FOUND_LINES = [EARLIER_WORDS, "The run that found it: https://ci.example.test/runs/7"];
 const FLIP_PICTURE =
   "![Flip rate](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==)";
+const FOUND_IN_RUN = "The run that found it: https://ci.example.test/runs/7";
+const GUIDE_LINK = "[the guide](https://example.test/guide)";
 
-test("a decision whose record holds the words of its document's question without the picture shows the document's question", async () => {
-  const { runtime, view } = renderPane({
-    ask: decisionAsk({ options: SHIP_OR_HOLD, question: FOUND_LINES.join(" ") }),
-    createEditor: shipBlockSaying([...FOUND_LINES, FLIP_PICTURE].join("\n")),
-    seed: (client) => seedDocument(client, document()),
-  });
-  try {
-    await drawnAt(runtime, "ship_it");
-    const block = hostedBlock("ship_it");
-    await waitFor(() => expect(block.querySelector("[data-dispatch-ask-question]")).not.toBeNull());
-    expect(block.querySelector('[data-ask-wording="record"]')).toBeNull();
-    expect(shownCopies(screen.getByTestId("inbox-pane"), EARLIER_WORDS)).toBe(1);
-  } finally {
-    view.unmount();
+const QUESTION_SHAPES: readonly {
+  case: string;
+  document: string;
+  record: (verb: string) => string;
+}[] = [
+  {
+    case: "a picture stands between two words",
+    document: `Can we ship${FLIP_PICTURE}today?`,
+    record: (verb) => `Can we ${verb}${FLIP_PICTURE}today?`,
+  },
+  {
+    case: "only the record holds a picture between two words",
+    document: "Can we shiptoday?",
+    record: (verb) => `Can we ${verb}${FLIP_PICTURE}today?`,
+  },
+  {
+    case: "a picture has a space on each side",
+    document: `Can we ship ${FLIP_PICTURE} today?`,
+    record: (verb) => `Can we ${verb} ${FLIP_PICTURE} today?`,
+  },
+  {
+    case: "only the document holds a picture, on its own line",
+    document: `Can we ship today?\n${FOUND_IN_RUN}\n${FLIP_PICTURE}`,
+    record: (verb) => `Can we ${verb} today? ${FOUND_IN_RUN}`,
+  },
+  {
+    case: "a hard line break parts two words",
+    document: "Can we ship\\\ntoday?",
+    record: (verb) => `Can we ${verb}\\\ntoday?`,
+  },
+  {
+    case: "inline code and a link stand beside a picture",
+    document: `Can we ship \`v2\` per ${GUIDE_LINK}${FLIP_PICTURE}today?`,
+    record: (verb) => `Can we ${verb} \`v2\` per ${GUIDE_LINK}${FLIP_PICTURE}today?`,
+  },
+];
+
+for (const words of QUESTION_SHAPES) {
+  for (const differs of [false, true]) {
+    test(`where ${words.case}, a decision whose record holds ${differs ? "one other word than" : "the words of"} its document shows the question of its ${differs ? "record" : "document"}`, async () => {
+      const { runtime, view } = renderPane({
+        ask: decisionAsk({
+          options: SHIP_OR_HOLD,
+          question: words.record(differs ? "launch" : "ship"),
+        }),
+        createEditor: shipBlockSaying(words.document),
+        seed: (client) => seedDocument(client, document()),
+      });
+      try {
+        await drawnAt(runtime, "ship_it");
+        const block = hostedBlock("ship_it");
+        await waitFor(() =>
+          expect(block.querySelector("[data-dispatch-ask-question]")).not.toBeNull()
+        );
+        const recordCopy = () =>
+          block.querySelector('[data-ask-wording="record"]')?.textContent ?? "";
+        await waitFor(() => expect(recordCopy().includes("launch")).toBe(differs));
+        expect(recordCopy() === "").toBe(!differs);
+      } finally {
+        view.unmount();
+      }
+    });
   }
-});
+}
 
 for (const state of ["open", "asked back", "in a closed issue"]) {
   test(`Quote reply of a decision ${state} takes the earlier wording that Rewritten shows`, async () => {

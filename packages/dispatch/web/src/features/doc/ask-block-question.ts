@@ -1,6 +1,11 @@
 import { useLayoutEffect, useMemo, useState } from "react";
 
-import type { AskBlockFacts, AskBlockHost, AskBlockQuestion } from "./typed-block-drawing";
+import {
+  type AskBlockFacts,
+  type AskBlockHost,
+  type AskBlockQuestion,
+  questionText,
+} from "./typed-block-drawing";
 
 export function useAskBlockQuestion(
   host: AskBlockHost | undefined,
@@ -16,9 +21,7 @@ export function useAskBlockQuestion(
     if (node === undefined || blockId === undefined || options === undefined) return undefined;
     const paragraphs = node.children.filter((child) => child.type.name === "paragraph");
     const document = node.type.schema.topNodeType.create(null, paragraphs);
-    const text = document.textBetween(0, document.content.size, " ", (leaf) =>
-      leaf.type.name === "hardbreak" ? "\n" : ""
-    );
+    const text = questionText(document);
     return { blockId, document, multiple: multiple === true, options, text, witness };
   }, [blockId, multiple, node, options, witness]);
   const header = host?.header;

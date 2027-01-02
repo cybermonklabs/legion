@@ -13,6 +13,9 @@ export const CARD_PARTS = {
   state: "[data-inbox-approval-state], [data-ask-state]",
 } as const;
 
+export const QUESTION_WORDS =
+  '[data-ask-question], [data-proof-block-type="ask"] [data-proof-block-content]';
+
 export type Drawn = Record<
   string,
   { readonly at: number[]; readonly boxes: { x: number; y: number }[] }

@@ -11,7 +11,11 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { compareTimestamps } from "../../lib/timestamps";
-import type { AskBlockQuestion, EditorQuestion } from "../doc/typed-block-drawing";
+import {
+  type AskBlockQuestion,
+  type EditorQuestion,
+  questionText,
+} from "../doc/typed-block-drawing";
 import { renderWithEngine } from "../refs/markdown-engine";
 import { QuestionScroll } from "./question-scroll";
 
@@ -26,7 +30,7 @@ function comparable(text: string): string {
 }
 
 function questionWords(parsed: ProseMirrorNode): string {
-  return comparable(parsed.textBetween(0, parsed.content.size, " ", " "));
+  return comparable(questionText(parsed));
 }
 
 function drawnQuestion(content: Element): string {

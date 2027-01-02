@@ -37,7 +37,13 @@ import {
   seedProject,
   seedSurface,
 } from "./ask-card";
-import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import {
+  CARD_PARTS,
+  expectOnePlaceEach,
+  QUESTION_WORDS,
+  settledParts,
+  watchParts,
+} from "./card-parts";
 import { indexedBlockAsk } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
@@ -1798,8 +1804,6 @@ test("the question keeps at least half the card's width at each width the two la
   }
 });
 
-const QUESTION_WORDS =
-  '[data-ask-question], [data-proof-block-type="ask"] [data-proof-block-content]';
 const DRAWN_PARTS: Record<Kind, readonly string[]> = {
   approval: [
     "card",

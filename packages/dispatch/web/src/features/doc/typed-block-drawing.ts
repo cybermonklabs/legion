@@ -374,6 +374,12 @@ export interface EditorQuestion {
   readonly witness: DocumentWitness | undefined;
 }
 
+export function questionText(question: ProseMirrorNode): string {
+  return question.textBetween(0, question.content.size, " ", (leaf) =>
+    leaf.type.name === "hardbreak" ? "\n" : ""
+  );
+}
+
 export interface AskBlockQuestion {
   readonly editorQuestion: EditorQuestion;
   readonly slot: HTMLElement | null;
