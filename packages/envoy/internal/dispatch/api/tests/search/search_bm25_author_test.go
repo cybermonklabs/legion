@@ -26,13 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func authorSearch(text, author string) searchkit.SearchParametersForTest {
+func authorSearch(text, author string) searchkit.SearchParameters {
 	parameters := conditionSearch(text)
 	(*searchkit.SearchParametersAuthorForTest(&parameters)) = author
 	return parameters
 }
 
-func authorOnItsPath(parameters searchkit.SearchParametersForTest, path searchkit.SearchBM25PathForTest, author string) searchkit.SearchParametersForTest {
+func authorOnItsPath(parameters searchkit.SearchParameters, path searchkit.SearchBM25PathForTest, author string) searchkit.SearchParameters {
 	if path == searchkit.SearchBM25AuthorForTest {
 		(*searchkit.SearchParametersAuthorForTest(&parameters)) = author
 	}
@@ -48,7 +48,7 @@ func authorIndexMissing(t testing.TB) store.SearchIndexSet {
 	return store.SearchIndexSet(1) << at
 }
 
-func authorReadAt(parameters searchkit.SearchParametersForTest, depths searchkit.SearchBM25DepthsForTest) string {
+func authorReadAt(parameters searchkit.SearchParameters, depths searchkit.SearchBM25DepthsForTest) string {
 	read, _ := searchkit.SearchBM25ReadSQLForTest(searchkit.SearchOneProjectForTest, searchkit.SearchSinceForTest, searchkit.SearchKindsCandidateKindsForTest((*searchkit.SearchParametersKindsForTest(&parameters))), 0, searchkit.SearchBM25AuthorForTest, depths)
 	return read
 }
@@ -134,7 +134,7 @@ func TestAnAuthorsItemsAreReadOnlyWhereTheCountSaysTheyCanAnswer(t *testing.T) {
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, row := range []struct {
 		name    string
-		kinds   searchkit.SearchKindsForTest
+		kinds   searchkit.SearchKinds
 		matched int64
 		want    bool
 	}{
@@ -169,7 +169,7 @@ func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, author := range []string{"", "alice", "bob", "nobody"} {
 		for _, text := range []string{"lantern keeper", "lantern", conditionPhrase, "keeper -lit", "the -ferry", "the"} {
-			for _, kinds := range []searchkit.SearchKindsForTest{0, comments} {
+			for _, kinds := range []searchkit.SearchKinds{0, comments} {
 				for _, cutoff := range []int{contracts.SearchKindDepth, 2} {
 					parameters := authorSearch(text, author)
 					(*searchkit.SearchParametersKindsForTest(&parameters)) = kinds
@@ -185,7 +185,7 @@ func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 	}
 }
 
-func bm25ScoredRows(t *testing.T, ctx context.Context, database *store.Store, read string, path searchkit.SearchBM25PathForTest, parameters searchkit.SearchParametersForTest) []string {
+func bm25ScoredRows(t *testing.T, ctx context.Context, database *store.Store, read string, path searchkit.SearchBM25PathForTest, parameters searchkit.SearchParameters) []string {
 	t.Helper()
 	const columns = "select list, kind, id, written_at\n"
 	if strings.Count(read, columns) != 1 {
@@ -197,7 +197,7 @@ func bm25ScoredRows(t *testing.T, ctx context.Context, database *store.Store, re
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatalf("read %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
@@ -301,12 +301,12 @@ func TestAnAuthorsCountReadsTheAuthorsItemsAndNotEveryHit(t *testing.T) {
 		t.Fatal(err)
 	}
 	apitest.DrainThenAnalyze(t, ctx, database, "vacuum analyze search_items")
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Author: "bob", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Author: "bob", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	if counted := presentCountedRead(t, ctx, database, parameters); (*searchkit.SearchBM25ReadMatchedForTest(&counted)) == nil || *(*searchkit.SearchBM25ReadMatchedForTest(&counted)) != theirs {
 		t.Fatalf("the count of bob's matches is %v, want %d", (*searchkit.SearchBM25ReadMatchedForTest(&counted)), theirs)
 	}
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestAnAuthorsCountInEveryFormAsksForTheAuthorAlone(t *testing.T) {
 	t.Parallel()
 	const asked = "s.author->>'id' = $"
 	cut := time.Now()
-	for set := range searchkit.SearchKindsForTest(len((*searchkit.SearchStatementsByKindsForTest))) {
+	for set := range searchkit.SearchKinds(len((*searchkit.SearchStatementsByKindsForTest))) {
 		for _, projects := range [][]string{nil, {"HARBOUR", "PILOT"}} {
 			for _, until := range []*time.Time{nil, &cut} {
 				parameters := authorSearch("lantern keeper", "bob")
@@ -425,9 +425,9 @@ func TestNoSearchOfACommonWordScansAllOfAnAuthorsItems(t *testing.T) {
 	t.Parallel()
 	database := newCountWorld(t)
 	ctx := context.Background()
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Author: "bob", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Author: "bob", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +508,7 @@ func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
 				return names
 			}
 			before := read()
-			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
+			engine, err := searchkit.ReadSearchEngine(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
 			if err != nil {
 				t.Fatal(err)
 			}

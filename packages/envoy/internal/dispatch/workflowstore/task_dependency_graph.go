@@ -25,13 +25,13 @@ func DependentTaskPlans(ctx context.Context, q store.Queryer, source string) ([]
 }
 
 // DependentTaskPlansOfSources reads selected plans for all sources with one candidate and one plan query.
+// Offset 0 keeps the candidate search of each source a step of its own: in one join with the tuples,
+// Postgres expects few plans behind those of issues, starts there and reads every plan.
 func DependentTaskPlansOfSources(ctx context.Context, q store.Queryer, sources []string) (map[string][]Plan, error) {
 	found := map[string][]Plan{}
 	if len(sources) == 0 {
 		return found, nil
 	}
-	// Offset 0 keeps the search for the plans of each source a step of its own. In one join with the
-	// tuples, Postgres expects few plans behind those of issues, starts there and reads every plan.
 	rows, err := q.Query(ctx, `
 		select distinct source.key collate "C", membership.to_id collate "C"
 		from unnest($1::text[]) source(key)
@@ -113,17 +113,21 @@ func (p *Plan) taskByID(id string) *PlanTask {
 }
 
 func (p *Plan) SeparatelyMerges(task PlanTask) bool {
+	return p.separatelyMerges(task, PlanTask.ProducesWork)
+}
+
+func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool) bool {
 	if task.Merges != nil {
 		return *task.Merges
 	}
-	if task.ChildIssue != "" || !task.ProducesWork() {
+	if task.ChildIssue != "" || !producesWork(task) {
 		return false
 	}
 	return !slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {
-		return other.ChildIssue == "" && other.ProducesWork() && (slices.Contains(taskNeeds(other), task.ID) ||
+		return other.ChildIssue == "" && (slices.Contains(taskNeeds(other), task.ID) ||
 			slices.ContainsFunc(other.QualifiedNeeds, func(need TaskNeed) bool {
 				return need.Issue == p.Issue && need.TaskKey == task.TaskKey()
-			}))
+			})) && (producesWork(other) || other.checksAndMerges())
 	})
 }
 

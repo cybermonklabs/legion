@@ -88,7 +88,7 @@ export function textOf(state: unknown): string {
 
 export class Rig {
   state: Session;
-  now = 0;
+  #now = 0;
   random = () => 0;
   at: number | undefined;
   readonly acts: SessionAct[] = [];
@@ -125,6 +125,15 @@ export class Rig {
     }
     return this;
   }
+  get now(): number {
+    return this.#now;
+  }
+
+  set now(now: number) {
+    if (now < this.#now) throw new Error(`the clock goes back from ${this.#now} to ${now}`);
+    this.#now = now;
+  }
+
   advance(now: number): this {
     this.now = now;
     return this.run();

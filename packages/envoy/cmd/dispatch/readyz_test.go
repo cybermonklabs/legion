@@ -193,6 +193,32 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	}
 }
 
+// A process of each role waits for the copy of the messages: `api` and `rooms` would show a person
+// a database without its old posts, and `worker` would relay an attempt whose post has no comment
+// yet. It joins no registry before the copy's record reads done.
+func TestNoRoleIsReadyBeforeTheMessagesAreCopied(t *testing.T) {
+	t.Parallel()
+	row := releasePassFixtureFor(t, readiness.PassMovedPostsCopy)
+	for _, role := range []string{"api", "rooms", "worker"} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			env := stepEnvironment(t, db)
+			releaseResult(t, env, 0, "", "migrate")
+			migrateSQL(t, db, row.change)
+			env["DISPATCH_ROLES"] = role
+			p := stepProcess(t, db, env)
+			waitReadyz(t, p, row.missing)
+			requireStartingRoutes(t, p)
+			if p.loggedLine(logLine("dispatch: registered this server process")) {
+				t.Errorf("a process of role %s joined the registry before the messages were copied:\n%s", role, p.Output)
+			}
+			releaseResult(t, env, 0, "", "migrate")
+			waitReadyz(t, p)
+		})
+	}
+}
+
 func TestAStepOnServerListsWhatTheReleasePassFilledForAPerson(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -301,14 +327,14 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 	waitReadyz(t, on, missing)
 
 	fillPID := migrateRead[int32](t, db, `select pid from pg_stat_activity where datname = current_database()
-		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, store.BackendPID(holder))
+		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, storetest.ConnOf(holder).PgConn().PID())
 	if err := runner.Cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	releaseProcessExit(t, runner, -1)
 	if !migrateRead[bool](t, db, `select not exists (select from pg_stat_activity where pid = $1
 		and datname = current_database() and $2::integer = any(pg_blocking_pids(pid)))
-		or pg_terminate_backend($1, 5000)`, fillPID, store.BackendPID(holder)) {
+		or pg_terminate_backend($1, 5000)`, fillPID, storetest.ConnOf(holder).PgConn().PID()) {
 		t.Fatal("the stopped migrate process still holds its uncommitted batch")
 	}
 	firstBatch()
@@ -333,7 +359,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 		default:
 		}
 		return migrateRead[bool](t, db, `select exists (select from pg_stat_activity where datname = current_database()
-			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, store.BackendPID(holder))
+			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, storetest.ConnOf(holder).PgConn().PID())
 	})
 	firstBatch()
 	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil || off.listening() {

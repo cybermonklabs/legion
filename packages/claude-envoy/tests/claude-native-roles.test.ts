@@ -1,8 +1,18 @@
-import { beforeEach, expect, test } from "bun:test"
-import { writeFile } from "node:fs/promises"
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
+import { mkdir, writeFile } from "node:fs/promises"
+import { legacyAgentSubject } from "@legion/contracts"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
+import { ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
+import {
+  leftSessionFile,
+  noteClearedSession,
+  noteLeftSession,
+  readLeftSession,
+  sessionHandoffFile,
+} from "../src/session-identity"
+import { agentMailTo } from "./agent-mail"
 import { recordingClient } from "./channel-session-harness"
 import {
   agentMail,
@@ -14,11 +24,12 @@ import {
 } from "./native-session"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { StandInEnvoy } from "./stand-in-envoy"
-import { ELSEWHERE, Machine, SESSION } from "./stopped-session"
+import { claudeProcess, ELSEWHERE, Machine, SESSION } from "./stopped-session"
 import { askAllTheTime, OTHER_PROCESS, ROLE, THIRD, WatchedService } from "./watched-service"
 
 isolatePaneEnvironment()
 beforeEach(() => useRowGuard(30_000))
+afterEach(() => void setSystemTime())
 
 const LATER = "77777777-7777-4777-8777-777777777777"
 const LAST = "88888888-8888-4888-8888-888888888888"
@@ -184,39 +195,42 @@ test("two /clear in a row bring the role and its mail to the last session over o
 test.each([
   { clears: "two", between: [ELSEWHERE] },
   { clears: "three", between: [ELSEWHERE, LATER] },
-])("$clears /clear in a row bring the role from its holder to the last session where none between opened", async (row) => {
-  const run = await startWithRoles()
-  const { envoy, process, service, reach } = run
-  await takeRole(run)
-  const answers = askAllTheTime(service)
-  const old = envoy.library
+])(
+  "$clears /clear in a row bring the role from its holder to the last session where none between opened",
+  async (row) => {
+    const run = await startWithRoles()
+    const { envoy, process, service, reach } = run
+    await takeRole(run)
+    const answers = askAllTheTime(service)
+    const old = envoy.library
 
-  envoy.modes = { kind: "pending" }
-  for (const session of row.between) {
-    const asked = envoy.requests.length
-    await process.change(session, "clear")
-    await reach("the next session to name what it replaces", () => envoy.requests.length > asked)
-  }
-  service.mail("between")
-  envoy.modes = { kind: "known", takes: ["aside", "btw", "steer"] }
-  await process.change(LAST, "clear")
-  await reach("the last session to open", () => envoy.library !== old)
-  await reach("the role to be asked for", () => envoy.library.wanted.length > 0)
-  expect(envoy.library.wanted[0]).toEqual({ role: "reviewer", previous: SESSION })
-  await reach(
-    "the last session to hold the role",
-    () => service.holder === LAST && process.session.role() === "held",
-  )
-  service.mail("after-all")
-  await reach("the role's mail to be handled", () => service.waiting() === 0)
-  await reach("the old session to end", () => old.hasEnded)
+    envoy.modes = { kind: "pending" }
+    for (const session of row.between) {
+      const asked = envoy.requests.length
+      await process.change(session, "clear")
+      await reach("the next session to name what it replaces", () => envoy.requests.length > asked)
+    }
+    service.mail("between")
+    envoy.modes = { kind: "known", takes: ["aside", "btw", "steer"] }
+    await process.change(LAST, "clear")
+    await reach("the last session to open", () => envoy.library !== old)
+    await reach("the role to be asked for", () => envoy.library.wanted.length > 0)
+    expect(envoy.library.wanted[0]).toEqual({ role: "reviewer", previous: SESSION })
+    await reach(
+      "the last session to hold the role",
+      () => service.holder === LAST && process.session.role() === "held",
+    )
+    service.mail("after-all")
+    await reach("the role's mail to be handled", () => service.waiting() === 0)
+    await reach("the old session to end", () => old.hasEnded)
 
-  expect(new Set(answers)).toEqual(new Set(["refused"]))
-  expect(envoy.libraries).toHaveLength(2)
-  const shown = shownIn(run, ["between", "after-all"])
-  for (const session of [SESSION, ...row.between]) expect(await shown(session)).toEqual([0, 0])
-  expect(await shown(LAST)).toEqual([1, 1])
-})
+    expect(new Set(answers)).toEqual(new Set(["refused"]))
+    expect(envoy.libraries).toHaveLength(2)
+    const shown = shownIn(run, ["between", "after-all"])
+    for (const session of [SESSION, ...row.between]) expect(await shown(session)).toEqual([0, 0])
+    expect(await shown(LAST)).toEqual([1, 1])
+  },
+)
 
 test("a /clear whose claim gets no answer ends the old session after five seconds, and the role follows", async () => {
   const run = await startWithRoles()
@@ -295,7 +309,7 @@ test("a lost role that the session claims again names no holder until Envoy has 
 
 test("a role asked for just before a kill, which another session has now, is told in one line", async () => {
   const killed = await startWithRoles()
-  const { envoy, machine, service, reach } = killed
+  const { envoy, machine, service, during, reach } = killed
   service.isSilentTo = (text) => text.startsWith("claim ")
   tool(killed, "envoy_role_set", { role: ROLE }).catch(() => undefined)
   await reach("the claim to go out", () => service.asked.some(({ verb }) => verb === "claim"))
@@ -304,7 +318,8 @@ test("a role asked for just before a kill, which another session has now, is tol
   service.isSilentTo = () => false
 
   const libraries = envoy.libraries.length
-  await startSession({ envoy, machine, client: recordingClient([]) })
+  const next = startSession({ envoy, machine, client: recordingClient([]) })
+  await during("the next session to start", next)
   const told = async (): Promise<readonly string[]> =>
     (await machine.texts()).filter((text) => text.includes("reviewer"))
   await reach("the agent to read of the role", async () => (await told()).length > 0)
@@ -350,4 +365,114 @@ test("a role that Envoy grants after the tool has stopped waiting is told to the
     await reach("the role's mail to show", async () => (await machine.shown(wordsOf(name))) === 1)
   }
   expect(await machine.shown(GRANTED)).toBe(1)
+})
+
+const noteClear = ({ machine }: RoleRun): Promise<void> => {
+  const handoff = sessionHandoffFile(machine.stateDirectory, process.pid)
+  return noteClearedSession(machine.stateDirectory, handoff, ELSEWHERE)
+}
+
+test.each([
+  ["starts in the new session", { startsAs: ELSEWHERE }],
+  ["starts in the old session and then reads the new one", { startsAs: SESSION }],
+  ["belongs to another Claude Code", { startsAs: ELSEWHERE, handoffPid: process.ppid }],
+])(
+  "after a death in the middle of a /clear, a process that %s has the role and names the old session to Envoy",
+  async (_, start) => {
+    useRowGuard(60_000)
+    const run = await startWithRoles()
+    const { envoy, machine, reach, service } = run
+    await takeRole(run)
+    service.isSilentTo = () => true
+    await run.process.kill()
+    service.isSilentTo = () => false
+    await noteClear(run)
+    service.mail("unread")
+    const starting = claudeProcess("a terminal", machine, {
+      ...start,
+      native: envoy.options,
+      client: recordingClient([]),
+      heartbeatMs: 100,
+      reads: ELSEWHERE,
+    })
+    const next = await run.during("the next process to start", starting)
+    await reach(
+      "the new session to have the role",
+      () => service.holder === ELSEWHERE && next.session.role() === "held",
+      1_000,
+    )
+    await reach("the role's mail to be handled", () => service.waiting() === 0)
+    const shown = shownIn(run, ["unread"])
+    expect([await shown(SESSION), await shown(ELSEWHERE)]).toEqual([[0], [1]])
+    expect(envoy.library.options.start.replaced).toEqual([{ session: SESSION }])
+    expect(envoy.requests.at(-1)?.replaces).toEqual([SESSION])
+    await reach("the note to be gone", async () => {
+      return (await readLeftSession(machine.stateDirectory, ELSEWHERE)) === undefined
+    })
+  },
+  60_000,
+)
+
+test("a /resume of a session that an old note names as the next one replaces nobody at Envoy", async () => {
+  const run = await startWithRoles()
+  const { envoy, machine, process, reach, service } = run
+  await noteLeftSession(machine.stateDirectory, ELSEWHERE, SESSION)
+  await run.during("the /resume", process.change(ELSEWHERE, "resume"))
+  const isOpen = () => service.isLive(ELSEWHERE, envoy.library.options.process)
+  await reach("the resumed session to be open", isOpen)
+  expect(envoy.library.options.start.replaced).toEqual([])
+  expect(envoy.requests.at(-1)?.replaces ?? []).toEqual([])
+})
+
+test("a session whose note of the one before cannot be read gets its mail all the same, and keeps the note", async () => {
+  const run = await startWithRoles()
+  const { envoy, machine, reach, service } = run
+  await run.process.kill()
+  const note = leftSessionFile(machine.stateDirectory, ELSEWHERE)
+  await mkdir(note, { recursive: true })
+  const starting = claudeProcess("a terminal", machine, {
+    native: envoy.options,
+    client: recordingClient([]),
+    heartbeatMs: 100,
+    startsAs: ELSEWHERE,
+    reads: ELSEWHERE,
+  })
+  await run.during("the next process to start", starting)
+  const isOpen = () => service.isLive(ELSEWHERE, envoy.library.options.process)
+  await reach("the session to be open at Envoy", isOpen)
+  const word = envoy.library.give("m-own", agentMailTo(legacyAgentSubject(ELSEWHERE), "own"))
+  await reach(
+    "its mail to show",
+    async () => (await machine.shown(wordsOf("own"), ELSEWHERE)) === 1,
+  )
+  expect(await word).toBe("handled")
+  await expect(readLeftSession(machine.stateDirectory, ELSEWHERE)).rejects.toThrow("EISDIR")
+})
+
+test("after a /clear whose process died, the role stays where another terminal has the old session, and the agent hears that once", async () => {
+  const run = await startWithRoles()
+  const { envoy, machine, reach, service } = run
+  await takeRole(run)
+  await noteClear(run)
+  const claims = (): number => service.asked.filter(({ verb }) => verb === "claim").length
+  const claimed = claims()
+  const starting = claudeProcess("a terminal", machine, {
+    native: envoy.options,
+    client: recordingClient([]),
+    heartbeatMs: 25,
+    handoffPid: process.ppid,
+    startsAs: ELSEWHERE,
+    reads: ELSEWHERE,
+  })
+  const next = await run.during("the new process to start", starting)
+  const told = async (): Promise<readonly string[]> =>
+    (await machine.texts(ELSEWHERE)).filter((text) => text.includes("reviewer"))
+  await reach("the new session to ask for the role", () => claims() > claimed)
+  setSystemTime(Date.now() + 2 * ROLE_CLAIM_WAIT_MS)
+  await reach("the agent to hear of it", async () => (await told()).length > 0)
+  const toldAt = run.pastMs()
+  await reach("a further minute to pass", () => run.pastMs() - toldAt >= 60_000, 1_000)
+  expect(await told()).toHaveLength(1)
+  expect(service.holder).toBe(SESSION)
+  expect(next.session.role()).not.toBe("held")
 })

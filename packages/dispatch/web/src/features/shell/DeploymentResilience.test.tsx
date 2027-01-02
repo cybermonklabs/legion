@@ -16,6 +16,7 @@ import { runningPage } from "../../__tests__/running-page";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { KeptPanel } from "../../components/KeptPanel";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -37,7 +38,6 @@ import {
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
-import { KeymapProvider } from "./KeymapProvider";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
 
@@ -757,7 +757,7 @@ const DIALOGS: readonly DialogUnderNotice[] = [
     reads: () => [
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
       spyOn(api, "getInbox").mockResolvedValue(DECLINABLE),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
       mockAskReads(DECLINABLE),
       mockIssueReads(),
     ],

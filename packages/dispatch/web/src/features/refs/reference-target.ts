@@ -5,21 +5,21 @@ import type {
   DisplayTree,
   GraphReferences,
   IssueReferenceSummary,
-  MessageRead,
 } from "@legion/contracts";
 import type { ArchitectureComponentRead } from "@legion/contracts/dispatch-api-v2";
 import {
   type QueryClient,
   type QueryKey,
   QueryObserver,
+  type QueryObserverBaseResult,
   type QueryObserverOptions,
   type QueryObserverResult,
   queryOptions,
 } from "@tanstack/react-query";
 import { useContext } from "react";
-import { ASK_LOOKUP_KEY } from "../../api/ask-refusals";
 import { ApiError, api, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
+import { ASK_LOOKUP_KEY } from "../../api/item-refusals";
 import {
   heldIssueQuery,
   issueCollaboratorsQuery,
@@ -27,6 +27,7 @@ import {
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
@@ -78,7 +79,7 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { WHOLE_TEXT } from "./task-comments";
-import { excerptSource, isSessionMessage, type TextSource, textSourceOf } from "./text-references";
+import { excerptSource, isSessionPost, type TextSource, textSourceOf } from "./text-references";
 import { useTreeRowWords } from "./tree-row-words";
 
 export function useNewIssuePageFreshness(): typeof EVENT_FRESH | undefined {
@@ -90,6 +91,15 @@ export function standsFailed(state: {
   readonly errorUpdateCount: number;
 }): boolean {
   return state.data === undefined && state.errorUpdateCount > 0;
+}
+
+export function useReadFailure(
+  queryKey: QueryKey,
+  read: Pick<QueryObserverBaseResult, "data" | "error" | "errorUpdateCount" | "isError">
+): { readonly error: Error | null } | undefined {
+  const failed = useFailedRead(queryKey);
+  if (!read.isError && !standsFailed(read)) return undefined;
+  return { error: failed?.error ?? read.error };
 }
 
 export interface ReferenceTarget {
@@ -125,13 +135,6 @@ type ShownTarget = Omit<
 
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
 
-export const messageQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({
-    queryKey: ["issue-message", key, id],
-    queryFn: () => api.getMessage(key ?? "", id ?? ""),
-    ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
-  });
-
 export const askQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: [ASK_LOOKUP_KEY, id],
@@ -152,9 +155,6 @@ const askReferenceQuery = (id: string | undefined) =>
 const commentReferenceQuery = (id: string | undefined) =>
   queryOptions({ ...commentQuery(id), ...EVENT_FRESH });
 
-const messageReferenceQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({ ...messageQuery(key, id), ...EVENT_FRESH });
-
 export interface ReferenceData {
   readonly issue: IssueReferenceSummary | undefined;
   readonly artifact: ReferenceArtifact | undefined;
@@ -162,7 +162,7 @@ export interface ReferenceData {
   readonly markdownTree: DisplayTree | undefined;
   readonly ask: AskRead | undefined;
   readonly comment: CommentRead | undefined;
-  readonly message: MessageRead | undefined;
+  readonly message: CommentRead | undefined;
   readonly block: GraphReferences | undefined;
   readonly component: ArchitectureComponentRead | undefined;
   readonly sessionTitle: string | undefined;
@@ -215,7 +215,7 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       return;
     }
     case "message":
-      void queryClient.prefetchQuery(messageReferenceQuery(route.key, route.id));
+      void queryClient.prefetchQuery(commentReferenceQuery(route.id));
       return;
     case "ask":
       void queryClient.prefetchQuery(askReferenceQuery(route.id));
@@ -344,7 +344,7 @@ export function useReferenceData(
       : message !== undefined
         ? {
             slot: "messageQueryResult",
-            options: messageReferenceQuery(message.key, message.id),
+            options: commentReferenceQuery(message.id),
           }
         : documentSummary !== undefined
           ? { slot: "projectDocument", options: documentSummary }
@@ -456,7 +456,7 @@ export function useReferenceData(
       ? undefined
       : goneBlockPost.kind === "comment"
         ? comment?.data?.comment
-        : messageQueryResult?.data?.message;
+        : messageQueryResult?.data?.comment;
   const blockDeletion =
     documentBlockDeletion ??
     (goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post));
@@ -532,7 +532,7 @@ export function useReferenceHeadline(
     markdown,
     TITLE_NAMING,
     false,
-    isSessionMessage(source)
+    isSessionPost(source)
   );
 }
 
@@ -595,12 +595,12 @@ export function useReferenceTarget(
       authoredTree = block === undefined ? undefined : blockTextTree(block.node);
       break;
     case "message":
-      authored = message?.message.body;
-      authoredTree = message?.message.body_tree;
+      authored = message?.comment.body;
+      authoredTree = message?.comment.body_tree;
       break;
   }
   const post =
-    kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
+    kind === "comment" ? comment?.comment : kind === "message" ? message?.comment : undefined;
   const deleted =
     kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
@@ -632,8 +632,8 @@ export function useReferenceTarget(
   if (kind === "message") {
     shown = {
       title: plainHeadlineText(headline),
-      description: message?.message.body,
-      descriptionTree: message?.message.body_tree,
+      description: message?.comment.body,
+      descriptionTree: message?.comment.body_tree,
       picture: undefined,
     };
   } else if (kind === "session") {
@@ -687,7 +687,10 @@ export function useReferenceTarget(
       title: issueOrDocumentTitle(route, issue, artifact),
       description: text ?? (artifact === undefined ? issue?.status : undefined),
       descriptionTree: text === undefined ? undefined : markdownTree,
-      picture: named === undefined ? undefined : picturePath(named, artifact),
+      picture:
+        named === undefined || artifact?.kind !== "image"
+          ? undefined
+          : picturePath(named, artifact),
     };
   }
   return {
@@ -787,10 +790,15 @@ function picturePath(
   named: ReferencedArtifact,
   artifact: Pick<ReferenceArtifact, "id" | "kind" | "latest_version"> | undefined
 ): string | undefined {
-  const version = named.version ?? artifact?.latest_version;
-  return artifact?.kind !== "image" || !version
-    ? undefined
-    : artifactVersionUrl(artifact.id, version);
+  const version =
+    named.version ?? (artifact?.kind === "image" ? artifact.latest_version : undefined);
+  return artifact === undefined || !version ? undefined : artifactVersionUrl(artifact.id, version);
+}
+
+export function usePicturePath(route: DispatchReferenceRoute): string | undefined {
+  const named = referencedArtifact(route);
+  const { artifact } = useReferenceData(named === undefined ? undefined : route, { text: false });
+  return named === undefined ? undefined : picturePath(named, artifact);
 }
 
 function observePicturePath<TData, TKey extends QueryKey>(

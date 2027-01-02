@@ -81,9 +81,9 @@ The template of the newest version belongs to the server, as `Open`'s does (belo
 Each copy looks for the template again, so one that a sweep dropped after this process lost its hold is made again.
 `migrateHeadTemplate` makes it: `Store.Migrate`, so the production baseline supplies the old schema in one step, and the search indexes.
 `server_template_test.go`, a file of the external test package `store_test`, gives the store's tests that function, since they cannot import `storetest`.
-Templates before the baseline and the down-file walk still apply individual migrations.
+A template at an earlier version and the down-file walk apply the baseline and then individual migrations.
 The package's `TestMain` drops the templates of earlier versions by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.
-A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
+A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and one test that needs an empty database.
 The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.
 After a successful rollback it keeps the same copy, so the next migration can detect changes to data that a schema dump cannot see.
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
@@ -127,7 +127,7 @@ A run of one test by name looks for the template even if the test opens no datab
 The listener's `TestMain` requests lazy templates so parts that open no database build no template.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
-Under Bazel's `postgres_dispatch` service (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
+Under Bazel's `postgres_dispatch` and `postgres_large` services (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
 There a run that finds no template of its own digest, closed to connections, fails before its first test, a lazy suite too, and never makes one; `go test -list` skips the check.
 
 A process that finds the template uses it at once.
@@ -195,7 +195,6 @@ The search tests' `TestMain` makes the templates of the hidden rows and of the s
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
 Two `Built` templates that share one `From` copy one template of it, made once.
-A package whose `TestMain` is `storetest.MainEagerBuilt(m, built...)` (or `storetest.RunEagerBuilt` around another harness's Main) makes each `Built` it names in `TestMain`, each `From` first, and writes the same line for each as `MainEager` does.
 
 Each database `storetest` hands out, and each store a test opens with `store.Open` and no option, builds each marked build of a table at or below `store.LargeTableBytes` in the step with no budget.
 Only the server's open, `envoy-dispatch migrate`'s and an operator's command's give the step its budget (`store.WithIndexBuildBudget`), so a test under CI's load never finds a small index owed, and an open that a test adds needs no option.
@@ -204,6 +203,7 @@ The size split applies to every open: a test's tables stay at or below the bound
 `DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1` gives a test a database as a deployment's is while the background job still owes the indexes of the marked builds (`store.Store.OwableIndexes`), so the server's reads of their tables, and the migrations after them, run without those indexes.
 Only a test binary built with `-tags testhooks` honours it, as every Bazel target of the module is; one built without the tag ends at its start when the variable is set.
 Under it each template `storetest` builds drops each of those indexes once it is built: Open's after its search indexes and retirements, the store package's newest (`storetest.ServerTemplate`) after its search indexes, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`.
+Where such an index replaces a retired one (`store.RetiredIndexes`), the retired one is built again first, since a deployment's stands until its replacement is built.
 Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexes from <name>`.
 The name of each such template of Open's and of the store package's newest version ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
 Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it; `storetest.DropOwableIndexes` drops them again after a test applies more migrations.

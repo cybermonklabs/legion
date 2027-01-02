@@ -78,8 +78,6 @@ func NewSearchStepClockForTest(f core.SearchStepClockFieldsForTest) *searchStepC
 
 var NewSearchTraceForTest2 = NewSearchTrace
 
-var ReadSearchQueryForTest = ReadSearchQuery
-
 func ReadyEmbeddingForTest(vector []float32) *QueryEmbedding {
 	return &QueryEmbedding{vector: vector, recorded: true}
 }
@@ -90,15 +88,9 @@ const RelatedCommonFloorForTest = relatedCommonFloor
 
 const SearchWordsParamForTest = searchWordsParam
 
-type RelatedExclusionForTest = RelatedExclusion
-
 var RelatedKeywordStatementForTest = relatedKeywordStatement
 
-const RelatedKeywordsOnlyForTest = RelatedKeywordsOnly
-
 const RelatedMatchBudgetForTest = relatedMatchBudget
-
-const RelatedMeaningAndKeywordsForTest = RelatedMeaningAndKeywords
 
 var RelatedOtherProjectsSQLForTest = relatedOtherProjectsSQL
 
@@ -108,23 +100,13 @@ type RelatedPickFieldsForTest struct {
 	Terms   RelatedTerms
 }
 
-type RelatedPickForTest = RelatedPick
-
 func RelatedPickReadyForTest(v *RelatedPick) chan struct{} { return v.ready }
 
 func RelatedPickTermsForTest(v *RelatedPick) *RelatedTerms { return &v.terms }
 
-const RelatedReasonMeaningTimeoutForTest = RelatedReasonMeaningTimeout
-
-type RelatedRecordForTest = RelatedRecord
-
 const RelatedRecordTimeoutForTest = relatedRecordTimeout
 
-const RelatedSearchFailedMissingForTest = RelatedSearchFailedMissing
-
 func RelatedStageCrossForTest(v *RelatedStage) <-chan []displaymodel.SearchResult { return v.cross }
-
-type RelatedStageForTest = RelatedStage
 
 func RelatedStageReasonForTest(v *RelatedStage) string { return v.reason }
 
@@ -153,14 +135,6 @@ var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Contex
 	return Of(s).searchKeywordLists(ctx, read)
 }
 
-type SearchKeywordListsForTest = SearchKeywordLists
-
-const (
-	SearchKindListsForTest          = SearchKindLists
-	SearchKindListsByOwnRowsForTest = SearchKindListsByOwnRows
-	SearchOneKeywordListForTest     = SearchOneKeywordList
-)
-
 type SearchKeywordListDepthsForTest struct {
 	Rows, Scan, KindRows, KindScan int
 	Again                          bool
@@ -172,27 +146,9 @@ func (d SearchKeywordListDepthsForTest) Depths() SearchKeywordListDepths {
 
 var SearchKeywordListCountedForTest = SearchKeywordListCounted(SearchKeywordListItemText)
 
-var SearchKeywordListLengthStepsForTest = SearchKeywordListLengthSteps
-
 const SearchKeywordListLengthsForTest = searchKeywordListLengths
 
 var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
-
-const SearchKeywordListRowsKeptForTest = SearchKeywordListRowsKept
-
-const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
-
-const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
-
-var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
-
-const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
-
-const SearchStepSecondConnForTest = SearchStepSecondConn
-
-const SearchStepWordsReadForTest = SearchStepWordsRead
-
-var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
 	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true}, false)
@@ -365,7 +321,7 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
-const SearchCommentKindForTest = searchCommentKind
+const SearchCommentKindForTest = SearchCommentKind
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -384,16 +340,6 @@ const SearchEmbedWaitReserveForTest = searchEmbedWaitReserve
 type SearchEngineForTest = searchEngine
 
 var SearchEngineOperatorsForTest = searchEngine.Operators
-
-const SearchFallbackEmbedCancelledForTest = SearchFallbackEmbedCancelled
-
-const SearchFallbackEmbedFailedForTest = SearchFallbackEmbedFailed
-
-const SearchFallbackEmbedTimeoutForTest = SearchFallbackEmbedTimeout
-
-const SearchFallbackMeaningTimeoutForTest = SearchFallbackMeaningTimeout
-
-const SearchFallbackNoEmbedderForTest = SearchFallbackNoEmbedder
 
 var SearchFallbackReasonForTest = searchFallbackReason
 
@@ -415,35 +361,21 @@ var SearchMeaningAskProjectionForTest = searchMeaningAskProjection
 
 var SearchMeaningIssueProjectionForTest = searchMeaningIssueProjection
 
-var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
-
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
-
-const SearchMessageKindForTest = searchMessageKind
 
 const SearchIssueKindForTest = searchIssueKind
 
 const SearchAskKindForTest = searchAskKind
 
-const SearchNoKindForTest = SearchNoKind
-
 const SearchOneProjectForTest = searchOneProject
 
 var SearchOriginLateralForTest = searchOriginLateral
-
-const SearchOutcomeCanceledForTest = SearchOutcomeCanceled
-
-const SearchOutcomeFailedForTest = SearchOutcomeFailed
 
 var SearchOutcomeOfForTest = searchOutcome
 
 var SearchOwnIssueKeysForTest = searchOwnIssueKeys
 
 const SearchOwnKeyLeadForTest = searchOwnKeyLead
-
-const SearchOwnWindowCommentWindowsForTest = SearchOwnWindowCommentWindows
-
-const SearchOwnWindowDocumentWindowsForTest = SearchOwnWindowDocumentWindows
 
 var SearchParamForTest = searchParam
 
@@ -504,8 +436,6 @@ type SearchQuerierForTest = searchQuerier
 func SearchReadingWordsOfForTest(v searchReading) []string { return v.words }
 
 var SearchRowFiltersForTest = searchRowFilters
-
-var SearchRowKindsForTest = SearchRowKinds
 
 const SearchSeveralProjectsForTest = searchSeveralProjects
 
@@ -571,8 +501,6 @@ func SearchStepClockStartedForTest(v *searchStepClock) *time.Time { return &v.st
 
 const SearchStepEmbedForTest = searchStepEmbed
 
-const SearchStepEmbedWaitForTest = SearchStepEmbedWait
-
 const SearchStepIndexesForTest = searchStepIndexes
 
 const SearchStepKeysForTest = searchStepKeys
@@ -586,8 +514,6 @@ const SearchStepNumnodeForTest = searchStepNumnode
 const SearchStepPostMarksForTest = searchStepPostMarks
 
 const SearchStepStatementForTest = searchStepStatement
-
-const SearchTimeoutFallbackBudgetForTest = SearchTimeoutFallbackBudget
 
 const SearchStepDisplayForTest = searchStepDisplay
 
@@ -662,7 +588,6 @@ var WindowItemUUIDForTest = windowItemUUID
 const (
 	DropUnheldTermsForTest             = dropUnheldTerms
 	HedgeCallFailedLineForTest         = hedgeCallFailedLine
-	PriceUnheldTermsForTest            = PriceUnheldTerms
 	RelatedMeaningExcludingSeenForTest = relatedMeaningExcludingSeen
 	RelatedMeaningSeenForTest          = relatedMeaningSeen
 	RelatedWriteSearchBudgetForTest    = relatedWriteSearchBudget
@@ -680,8 +605,6 @@ func ReadRelatedTermCountsForTest(
 	counts, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
 	return counts.Items, counts.Df, err
 }
-
-type RelatedMatchesForTest = RelatedMatches
 
 type SearchEmbedCallForTest = searchEmbedCall
 
@@ -744,6 +667,16 @@ func RelatedMatchesIdsForTest(v *RelatedMatches) *[]string { return &v.ids }
 func RelatedMatchesKindsForTest(v *RelatedMatches) *[]string { return &v.kinds }
 
 func RelatedRecordReasonForTest(v *RelatedRecord) *string { return &v.Reason }
+
+var NearestAsksArgumentsForTest = nearestAsksArguments
+
+var NearestAsksSQLForTest = nearestAsksSQL
+
+const NearestWaitForTest = nearestWait
+
+func ServerNearestTurnForTest(s *core.Server, ctx context.Context) (done func(), err error) {
+	return Of(s).nearestTurn(ctx)
+}
 
 func RelatedStageLegForTest(v *RelatedStage) *CrossProjectLeg { return v.leg }
 
@@ -866,8 +799,6 @@ func MeaningVectorArmKindKindForTest(v *meaningVectorArmKind) string { return v.
 
 func MeaningVectorArmKindNameForTest(v *meaningVectorArmKind) string { return v.name }
 
-var MeaningVectorParamsNextForTest = meaningVectorParams.next
-
 func MeaningVectorResidencyClockForTest(v *MeaningVectorResidency) *clock.Clock { return &v.clock }
 
 func MeaningVectorResidencyPassBudgetForTest(v *MeaningVectorResidency) *int64 { return &v.passBudget }
@@ -972,14 +903,6 @@ func NewMeaningVectorArmKindForTest(f MeaningVectorArmKindFieldsForTest) *meanin
 	return &meaningVectorArmKind{name: f.Name, kind: f.Kind, selection: f.Selection, live: f.Live, readable: f.Readable, filters: f.Filters, projection: f.Projection, exactWhenUnwalkable: f.ExactWhenUnwalkable, exactWhenShort: f.ExactWhenShort, graph: f.Graph}
 }
 
-type MeaningVectorParamsFieldsForTest struct {
-	First int
-}
-
-func NewMeaningVectorParamsForTest(f MeaningVectorParamsFieldsForTest) *meaningVectorParams {
-	return &meaningVectorParams{first: f.First}
-}
-
 func NewRelatedMeaningSlotForTest(f core.RelatedMeaningSlotFieldsForTest) *relatedMeaningSlot {
 	return &relatedMeaningSlot{slots: f.Slots}
 }
@@ -1035,8 +958,6 @@ var CrossProjectDropReasonForTest = crossProjectDropReason
 var ErrMeaningSlotWaitForTest = errMeaningSlotWait
 
 var MeaningArmColumnNamesForTest = meaningArmColumnNames
-
-var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
 
@@ -1128,11 +1049,7 @@ var MeaningVectorIssueArmForTest = meaningVectorIssueArm
 
 const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
 
-var MeaningVectorMessageArmForTest = meaningVectorMessageArm
-
 const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
-
-var MeaningVectorReachedForTest = meaningVectorReached
 
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 
@@ -1236,8 +1153,3 @@ var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
 var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
 
 func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }
-
-// What the tests of search alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-const SearchItemsWorkerRetryForTest = SearchItemsWorkerRetry

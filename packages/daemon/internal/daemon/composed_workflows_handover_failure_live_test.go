@@ -27,7 +27,7 @@ type composedFailureRuntime struct {
 func (r composedFailureRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if task, ok := taskLaunchFrom(ctx); ok && spec.Role == claim.RoleReviewer && task.Definition.ID == "failed-launch" {
 		r.failure.failures.Add(1)
-		return runtime.Locator{}, errors.New("composed handover fixture refused the reviewer process launch")
+		return runtime.Locator{}, runtime.NoProcessStarted(errors.New("composed handover fixture refused the reviewer process launch"))
 	}
 	return r.composedWorkerRuntime.Spawn(ctx, spec)
 }
@@ -35,7 +35,7 @@ func (r composedFailureRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpe
 func (r composedFailureRuntime) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if task, ok := taskLaunchFrom(ctx); ok && spec.Role == claim.RoleReviewer && task.Definition.ID == "failed-launch" {
 		r.failure.failures.Add(1)
-		return runtime.Locator{}, errors.New("composed handover fixture refused the reviewer process launch")
+		return runtime.Locator{}, runtime.NoProcessStarted(errors.New("composed handover fixture refused the reviewer process launch"))
 	}
 	return r.composedWorkerRuntime.Resume(ctx, previous, spec)
 }

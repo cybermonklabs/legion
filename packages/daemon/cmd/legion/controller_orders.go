@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -42,7 +43,8 @@ func controllerOrders(stdout, stderr io.Writer) []*cobra.Command {
 		controllerOrder("pause", "hold new starts and task delivery of the project while running agents continue", &defaultWait, pauseOrder, stdout, stderr),
 		controllerOrder("resume", "end the project's pause and release the held work", &defaultWait, resumeOrder, stdout, stderr),
 		controllerOrder("stop", "stop an agent; its conversation stays", &defaultWait, stopOrder, stdout, stderr),
-		controllerOrder("retry", "start an agent again that is stopped, has failed or waits for its start", &defaultWait, retryOrder, stdout, stderr),
+		controllerOrder("retry", "start an agent again, or the pods of one issue or of all issues that the daemon stopped starting", &defaultWait, retryOrder, stdout, stderr),
+		controllerOrder("delete-pod", "end the pod of an issue so its agents start again in a new pod", &defaultWait, deletePodOrder, stdout, stderr),
 		controllerOrder("replace-pod", "have the pod of an issue replaced, once no agent in it is in a turn or has an unfinished task", &defaultWait, replacePodOrder, stdout, stderr),
 	}
 }
@@ -50,7 +52,7 @@ func controllerOrders(stdout, stderr io.Writer) []*cobra.Command {
 func controllerOrder(use, short string, wait *time.Duration, declare func(c *controllerCall) clicmd.Action, stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{Use: use, Short: short, Args: clicmd.NoArguments}
 	call := &controllerCall{newOperatorCall(cmd, "", stdout, stderr)}
-	call.stateRead = "`legion controller state --json`"
+	call.stateRead, call.words = "`legion controller state --json`", legionclaim.CommandWords
 	call.withWait(wait, "how long to wait for the daemon's answer; the daemon goes on with the order after it")
 	cmd.RunE = clicmd.Runs(declare(call))
 	return cmd
@@ -150,7 +152,69 @@ func stopOrder(c *controllerCall) clicmd.Action {
 }
 
 func retryOrder(c *controllerCall) clicmd.Action {
-	return agentAction(c, "/legion/v1/agents/retry", "asked for a start of the agent")
+	retryAgent := agentAction(c, "/legion/v1/agents/retry", "asked for a start of the agent")
+	c.flags.Lookup("claim").Usage = "the agent's token, from `legion controller state --json`"
+	issue := c.flags.String("issue", "", "the key of an issue whose pod the daemon stopped starting")
+	all := c.flags.Bool("all", false, "each issue of the project whose pod the daemon stopped starting")
+	c.cmd.MarkFlagsOneRequired("claim", "issue", "all")
+	c.cmd.MarkFlagsMutuallyExclusive("claim", "issue", "all")
+	return func(ctx context.Context, args []string) int {
+		if c.flags.Changed("claim") {
+			return retryAgent(ctx, args)
+		}
+		if !*all && *issue == "" {
+			return clicmd.Refuse(c.cmd, "name one agent with --claim, one issue with --issue, or each stopped issue with --all")
+		}
+		if code, ok := c.check(); !ok {
+			return code
+		}
+		return c.give(ctx, "/legion/v1/issues/retry", func(grant string) any {
+			return api.IssueRetryRequest{GrantID: grant, Issue: *issue, All: *all}
+		}, func(w io.Writer, answer []byte) error {
+			var retried api.IssueRetryResponse
+			err := decodeAnswer(answer, &retried)
+			switch {
+			case err != nil:
+			case len(retried.Issues) == 0:
+				_, err = fmt.Fprintln(w, "the daemon had stopped starting no such issue; nothing changed")
+			default:
+				_, err = fmt.Fprintln(w, "the daemon starts the agents of these issues again: "+strings.Join(retried.Issues, ", "))
+			}
+			return err
+		})
+	}
+}
+
+func deletePodOrder(c *controllerCall) clicmd.Action {
+	issue := c.flags.String("issue", "", "the key of the issue (required)")
+	reason := c.flags.String("reason", "", "why the pod ends now; the record of each agent in it says so (required)")
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check("issue", "reason"); !ok {
+			return code
+		}
+		return c.give(ctx, "/legion/v1/issues/pod-delete", func(grant string) any {
+			return api.PodDeleteRequest{GrantID: grant, Issue: *issue, Reason: *reason}
+		}, func(w io.Writer, answer []byte) error {
+			var deleted api.PodDeleteResponse
+			if err := decodeAnswer(answer, &deleted); err != nil {
+				return err
+			}
+			said := *issue + " has no pod to delete."
+			if deleted.Pod != "" {
+				said = "deleted the pod " + deleted.Pod + ". Work that was not pushed and reports that were not sent are lost with its disk, unless the new pod keeps the volume."
+			}
+			if deleted.TriesGoOn {
+				said += " The daemon had stopped starting the pod of " + *issue + ", and tries again."
+			}
+			if deleted.Paused {
+				said += " The project is paused: the agents start after `legion controller resume`."
+			} else {
+				said += " The agents go on with their tasks and conversations in a new pod."
+			}
+			_, err := fmt.Fprintln(w, said)
+			return err
+		})
+	}
 }
 
 func agentAction(c *controllerCall, path, did string) clicmd.Action {

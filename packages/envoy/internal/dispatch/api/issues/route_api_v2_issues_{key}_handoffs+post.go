@@ -47,6 +47,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
 			{Condition: apicode.ValuePastBound, Code: apicode.CapExceededTooLarge},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

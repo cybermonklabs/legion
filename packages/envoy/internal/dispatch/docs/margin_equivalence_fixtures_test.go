@@ -394,7 +394,7 @@ func pickQuotes(tree *pmdoc.Node, count int) ([]pickedQuote, error) {
 			if slices.ContainsFunc(picked, func(q pickedQuote) bool { return q.text == text }) {
 				continue
 			}
-			positions, err := finder.Find(text, nil, nil)
+			positions, err := finder.Find(text, nil)
 			if err != nil {
 				continue
 			}

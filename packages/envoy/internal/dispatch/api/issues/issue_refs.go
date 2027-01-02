@@ -7,9 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"slices"
-	"strings"
 )
 
 func (s *Server) resolveIssue(w http.ResponseWriter, r *http.Request) {
@@ -37,13 +35,4 @@ func (s *Server) IssueRefKeys(ctx context.Context, ref string) ([]string, error)
 	}
 	seen := core.IssueKeySeen(ctx)
 	return slices.DeleteFunc(keys, func(key string) bool { return !seen(key) }), nil
-}
-
-func validateIssueRef(ref string) error {
-	ref = strings.TrimSpace(ref)
-	if text.IsIssueKey(ref) {
-		return nil
-	}
-	_, _, err := issuekit.ExternalRef(ref)
-	return err
 }

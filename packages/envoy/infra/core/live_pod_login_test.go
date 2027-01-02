@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -110,7 +109,7 @@ func startPodHub(t *testing.T) *podHub {
 	require.NoError(t, err)
 	h.keepMarks(t)
 	require.NoError(t, bustest.ProvisionOn(t, h.admins[0].Conn, 3))
-	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bus.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
+	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bustest.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
 	require.NoError(t, err)
 	return h
 }
@@ -284,7 +283,7 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 	return stored
 }
 
-func (h *podHub) request(t *testing.T, session *rigClient, frames <-chan agentstream.Frame) {
+func (h *podHub) request(t *testing.T, session *rigClient, frames <-chan *natsgo.Msg) {
 	t.Helper()
 	answers := make(chan *natsgo.Msg, 64)
 	own, err := session.ChanSubscribe(bus.DeliverSubject(podSession), answers)
@@ -306,7 +305,7 @@ func (h *podHub) request(t *testing.T, session *rigClient, frames <-chan agentst
 			continue
 		}
 		for range h.aims {
-			require.Equal(t, who, string(testwait.Receive(t, "Dispatch to hear "+who, frames)))
+			require.Equal(t, who, string(testwait.Receive(t, "Dispatch to hear "+who, frames).Data))
 		}
 	}
 	require.NoError(t, own.Unsubscribe())
@@ -322,7 +321,7 @@ func (h *podHub) respond(t *testing.T, session *rigClient, message *natsgo.Msg, 
 	answered.Add(1)
 }
 
-func (h *podHub) replay(t *testing.T, session *rigClient, dispatch *agentstream.NATS) {
+func (h *podHub) replay(t *testing.T, session *rigClient, dispatch *rigClient) {
 	t.Helper()
 	const who = "the login's answer to a replay"
 	var answered atomic.Int64
@@ -331,9 +330,12 @@ func (h *podHub) replay(t *testing.T, session *rigClient, dispatch *agentstream.
 	require.NoError(t, err)
 	h.cluster.AwaitInterest(t, control)
 	for range h.aims {
-		frame, err := dispatch.Replay(rigContext(t), podSession)
+		reply, answers := bus.SessionReplySubject(natsgo.NewInbox(), podSession), make(chan *natsgo.Msg, 1)
+		own, err := dispatch.ChanSubscribe(reply, answers)
 		require.NoError(t, err)
-		require.Equal(t, who, string(frame))
+		require.NoError(t, dispatch.PublishRequest(control, reply, []byte(`{"v":1,"type":"replay"}`)))
+		require.Equal(t, who, string(testwait.Receive(t, "the login's answer to Dispatch's replay", answers).Data))
+		require.NoError(t, own.Unsubscribe())
 	}
 }
 
@@ -466,18 +468,16 @@ func TestAPodsLoginOfTheOldPathLandsNothingOnAStoreOrAProtectedFamily(t *testing
 	h.mark(t)
 	dispatch, err := service(t, h.cluster.Servers[2].URL(), natsgrant.KindDispatch, "", "")
 	require.NoError(t, err)
-	reader := agentstream.NewNATS(dispatch.Conn)
-	frames := make(chan agentstream.Frame, 8192)
-	stop, err := reader.Subscribe(podSession, func(frame agentstream.Frame) { frames <- frame })
+	frames := make(chan *natsgo.Msg, 8192)
+	_, err = dispatch.ChanSubscribe(contracts.AgentStreamFramesSubject(podSession), frames)
 	require.NoError(t, err)
-	defer stop()
 	h.cluster.AwaitInterest(t, podFrames)
 	before := h.stored(t)
 
 	session, err := h.callout.sessionClient(t, h.cluster.Servers[1].URL(), podSession)
 	require.NoError(t, err)
 	h.request(t, session, frames)
-	h.replay(t, session, reader)
+	h.replay(t, session, dispatch)
 	h.relay(t, session, listener)
 	for _, subject := range refusedSoFar(t, session, "podlogin.refused.requests") {
 		t.Errorf("the server refused the login a request or an answer on %s", subject)

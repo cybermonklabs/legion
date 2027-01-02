@@ -96,8 +96,8 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	apitest.ProcessAllPending(t, database, embedder)
 	want := []string{keys["MSVA"], keys["MSVB"]}
 	slices.Sort(want)
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "unmatched words", Projects: []string{"MSVA", "MSVB"}, Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0))
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "unmatched words", Projects: []string{"MSVA", "MSVB"}, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
+	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))
 	for name, statement := range map[string]string{"column": searchkit.SearchStatementsMeaningSeveralForTest(present), "joined": searchkit.SearchStatementsMeaningSeveralJoinedForTest(present)} {
 		rows, err := database.Pool.Query(context.Background(), statement,
 			testserver.PresentMeaningArguments(t, context.Background(), database, parameters, apitest.QueryVector(), embedder.Identity())...)

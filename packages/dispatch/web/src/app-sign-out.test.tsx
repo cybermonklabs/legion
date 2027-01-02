@@ -47,7 +47,7 @@ import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-i
 import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
 import { stoppedWriteNote } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
@@ -609,7 +609,7 @@ test("the same person who signs back in after sign-out can keep a new live draft
   let signedIn = true;
   const agentReads = [
     spyOn(api, "listAgents").mockResolvedValue([planner]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   answerAgentStates().mockResolvedValue({ unread_replies: 0 });
@@ -665,7 +665,7 @@ test("a composer's typed text is not shown to another person signed in from anot
   let login = "alice";
   const agentReads = [
     spyOn(api, "listAgents").mockResolvedValue([planner]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   answerAgentStates().mockImplementation(async () => ({ unread_replies: 0 }));

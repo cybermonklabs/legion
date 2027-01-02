@@ -112,12 +112,16 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:aws:Dispatch",
 		"envoy-infra:aws:EventStore",
 		"envoy-infra:aws:NatsService",
+		"envoy-infra:aws:RoleService",
 		"envoy-infra:aws:SecretsBroker",
+		"envoy-infra:aws:WebhookIntake",
 		"envoy-infra:aws:WebhookListener",
 		"envoy-infra:gcp:ClusteredNatsHub",
 		"envoy-infra:gcp:Dispatch",
 		"envoy-infra:gcp:EventStore",
+		"envoy-infra:gcp:Fanout",
 		"envoy-infra:gcp:NatsHub",
+		"envoy-infra:gcp:WebhookIntake",
 		"envoy-infra:host:Listener",
 		"envoy-infra:index:CensusGate",
 	})
@@ -275,7 +279,9 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "loginLevel"} {
 		require.Equal(t, "integer", hub.InputProperties[input].Type, input)
 	}
-	require.Equal(t, "boolean", hub.InputProperties["streamsOperatorMade"].Type)
+	for _, input := range []string{"streamsOperatorMade", "loginJudge"} {
+		require.Equal(t, "boolean", hub.InputProperties[input].Type, input)
+	}
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
 	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
 	staticPublishDeny := hub.InputProperties["staticPublishDeny"]
@@ -384,6 +390,18 @@ func TestSchemaServesTheEventStoreComponent(t *testing.T) {
 	for name, out := range store.Properties {
 		require.Equal(t, strings.HasSuffix(name, "Password"), out.Secret, "only the passwords are secret outputs, not %s", name)
 	}
+}
+
+func TestSchemaServesTheFanoutComponent(t *testing.T) {
+	fanout, ok := servedSchema(t).Resources["envoy-infra:gcp:Fanout"]
+	require.True(t, ok, "the schema lists envoy-infra:gcp:Fanout")
+	require.True(t, fanout.IsComponent)
+	required := []string{"namespace", "name", "image", "natsUrls", "natsAudience"}
+	require.ElementsMatch(t, required, fanout.RequiredInputs)
+	require.ElementsMatch(t, append(required, "kubeconfig", "gkeCluster", "nativeNatsUrls", "instructionsFrom", "quietCopies", "replicas", "cpu", "memory", "metricsNamespaces"),
+		slices.Collect(maps.Keys(fanout.InputProperties)))
+	require.True(t, fanout.InputProperties["kubeconfig"].Secret)
+	require.Equal(t, []string{"serviceAccount"}, slices.Collect(maps.Keys(fanout.Properties)))
 }
 
 func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {

@@ -54,14 +54,18 @@ func newestDocumentVersion(column string) string {
 		where v.artifact_id = a.id and ` + versions.IsDocument("v") + ` order by v.number desc limit 1)`
 }
 
-// ClaimIssueDocuments claims each document that WriteIssueAskStates can change, in the opening of the
-// write (store.ClaimDocument).
-func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKey string) error {
-	documents, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
-	if err != nil {
-		return err
+// ClaimIssueDocuments claims each document that WriteIssueAskStates can change for one of the issues,
+// in the opening of the write (store.ClaimDocument).
+func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKeys ...string) error {
+	claims := make([]store.OwnerDocuments, len(issueKeys))
+	for index, issueKey := range issueKeys {
+		documents, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
+		if err != nil {
+			return err
+		}
+		claims[index] = store.OwnerDocuments{Owner: store.IssueOwner(issueKey), Documents: documents}
 	}
-	return store.ClaimDocument(tx, store.IssueOwner(issueKey), documents...)
+	return store.ClaimDocumentsOf(tx, claims...)
 }
 
 func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
@@ -549,7 +553,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 
 // SettleDocument runs the settlement that the document owes now, one time, before a write takes
 // text out of it. What it still owes afterwards, because of a failure or an edit made meanwhile,
-// waits for the document's timer. Only a failure is an error.
+// waits for the document's timer. A failure is an error, and so is a stop at the time limit.
 func (s *Service) SettleDocument(ctx context.Context, artifactID string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined
@@ -600,7 +604,10 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	generation := state.roomGeneration
 	state.settling++
 	s.unlockState(room, state)
-	outcome := s.settleRoomWithin(ctx, room, generation, false)
+	outcome := s.settleRoomWithin(withSettlementNow(ctx), room, generation, false)
+	if outcome.next == settleStopped {
+		s.followUpSettlement(room, outcome)
+	}
 	state.mu.Lock()
 	state.settling--
 	s.unlockState(room, state)

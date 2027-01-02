@@ -55,7 +55,6 @@ func (s *Server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	page.Person = query.Person
-	generation := s.ListAnswerGeneration()
 	seen := func(tx pgx.Tx) error {
 		_, err := access.SeenIssueV2(r.Context(), tx, r)
 		return err
@@ -75,7 +74,7 @@ func (s *Server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, commentThreadsPageText(page), trees)
-	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, generation, commentThreadsV2Route, key, etag, basis, func() (any, error) {
+	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, commentThreadsV2Route, key, etag, basis, func() (any, error) {
 		var selected threadpage.Selected
 		var comments []model.Comment
 		err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
@@ -113,6 +112,7 @@ func commentThreadsPageText(page threadpage.Page) string {
 }
 
 func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Request) {
+	r = conversationkit.AsMessageRoute(r, true)
 	key := r.PathValue("key")
 	query := core.V2Query[messageThreadsV2Query](r)
 	page, err := query.Page()

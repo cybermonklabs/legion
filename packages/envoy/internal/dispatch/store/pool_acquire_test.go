@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -65,17 +67,23 @@ func TestAWaitForAPooledConnectionIsObservedAtItsLength(t *testing.T) {
 	}
 	takeAndGiveBack(t, health)
 	count, sum := `_count{pool="health"}`, `_sum{pool="health"}`
-	smallest := `_bucket{pool="health",le="0.005"}`
 
-	free := acquireSample(t, registry, smallest)
+	dialed := acquireSample(t, registry, sum)
+	var measured time.Duration
 	for range 50 {
-		takeAndGiveBack(t, health)
+		began := time.Now()
+		conn, err := health.Acquire(context.Background())
+		measured += time.Since(began)
+		if err != nil {
+			t.Fatalf("acquire the free connection: %v", err)
+		}
+		conn.Release()
 	}
 	if got := acquireSample(t, registry, count); got != 51 {
 		t.Fatalf("51 acquires of a free connection added %g observations", got)
 	}
-	if got := acquireSample(t, registry, smallest) - free; got < 25 {
-		t.Errorf("%g of 50 acquires of a free connection were observed at 5 ms or less, want most", got)
+	if observed := acquireSample(t, registry, sum) - dialed; observed <= 0 || observed > measured.Seconds() {
+		t.Errorf("50 acquires of a free connection that took %g s in all were observed at %g s in all, want more than none and no more than they took", measured.Seconds(), observed)
 	}
 
 	holder, err := health.Acquire(context.Background())
@@ -155,6 +163,12 @@ func TestEachPoolsWaitsCarryTheNameOfItsGauges(t *testing.T) {
 	if len(pools) != len(stats) {
 		t.Fatalf("this test acquires from %d pools and Stats names %d", len(pools), len(stats))
 	}
+	named := func() int {
+		return strings.Count(string(registry.Text(PoolAcquireMetric)), PoolAcquireMetric+"_count{")
+	}
+	if labels := named(); labels != len(stats) {
+		t.Errorf("before an acquire from each open pool the waits carry %d pool names, want the %d of Stats", labels, len(stats))
+	}
 	for i, pool := range pools {
 		for range i + 1 {
 			takeAndGiveBack(t, pool)
@@ -180,8 +194,7 @@ func TestEachPoolsWaitsCarryTheNameOfItsGauges(t *testing.T) {
 	if got := acquireSample(t, registry, `_count{pool="registry"}`); got != 1 {
 		t.Errorf("one acquire from the registry's pool added %g observations, want 1", got)
 	}
-	labels := strings.Count(string(registry.Text(PoolAcquireMetric)), PoolAcquireMetric+"_count{")
-	if labels != len(stats)+1 {
+	if labels := named(); labels != len(stats)+1 {
 		t.Errorf("the waits carry %d pool names, want the %d of Stats and registry", labels, len(stats))
 	}
 }

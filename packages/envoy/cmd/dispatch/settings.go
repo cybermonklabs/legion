@@ -134,7 +134,7 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
-	{"DISPATCH_SEARCH_HEDGE_AFTER", "one keyword read follows a meaning statement that runs out of time, and with DISPATCH_MEANING_VECTOR_ARMS=on the keyword read runs beside the meaning arms"},
+	{"DISPATCH_SEARCH_HEDGE_AFTER", "one keyword read follows a meaning statement that runs out of time, and with DISPATCH_MEANING_VECTOR_ARMS=on, once the fill of meaning_vectors is done, the keyword read runs beside the meaning arms"},
 }
 
 const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
@@ -224,7 +224,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_RECONCILE_AT_START",
 	"DISPATCH_TEST_MIGRATE_WAIT_ONCE",
 	"DISPATCH_TEST_VERSION_PASS_INTERVAL",
-	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	"DISPATCH_TEST_TABLE_COPY_INTERVAL",
 	"DISPATCH_TEST_MERGE_BOT_FAST",
 	"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST",
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",

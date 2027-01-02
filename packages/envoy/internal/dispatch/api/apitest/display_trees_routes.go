@@ -150,6 +150,11 @@ const (
 
 var VariantKeys = []string{"include", "order", "thread", "blocks"}
 
+// VariantNeeds holds, for a variant that its route refuses alone, the query it goes with.
+var VariantNeeds = map[string]string{
+	"include=task_identities": "include=blocks&version=1",
+}
+
 var ShapeVariants = map[string][]ReadVariant{
 	"GET /api/v1/issues": {{Name: "limit=50", Query: "limit=50"}},
 }
@@ -226,6 +231,7 @@ const (
 		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
 		"(readableThreadAs, `select id::text from thread where in_reply_to is null`), and a root replies to nothing"
+	noSuggestionInADirectPost = "a post to one session, and an agent's answer to it, may suggest no replacement (direct_posts.go)"
 )
 
 var NoTextAtPath = map[string]map[string]string{
@@ -238,7 +244,6 @@ var NoTextAtPath = map[string]map[string]string{
 	},
 	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
 	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,
@@ -268,9 +273,6 @@ var NoTextAtPath = map[string]map[string]string{
 	},
 	"GET /api/v1/issues/{key}/references":   {"members.[].artifact.approval.reason": noTextOnACitedDocument},
 	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v1/projects/{key}/related": {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
 	RelatedRead: {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
@@ -315,7 +317,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 		return
 	}
 	tree := place.Tree
-	if strings.Contains(read, "/versions/{number}") {
+	if strings.Contains(read, "/versions/{number}") || strings.Contains(read, "&version=") {
 		tree = WithoutBlockIDs(t, tree)
 	}
 	if !bytes.Equal(tree, want) {
@@ -455,9 +457,9 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 			}
 			add(node, "payload.nodes."+strconv.Itoa(index), "text", mode)
 		}
-	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "handoff.recorded",
+	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "comment.delivery", "handoff.recorded",
 		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"priority.updated", "project.created", "project.updated", "pull_request.finalized",
+		"milestone.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
 		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":
@@ -558,8 +560,6 @@ var LoggedEventTexts = []string{
 	"issue.created payload.components.reason",
 	"issue.updated payload.components.reason",
 	"issue.updated payload.reason",
-	"message.answered payload.reply_block.text",
-	"message.answered payload.reply_body",
 }
 
 func ReplyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {

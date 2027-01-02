@@ -72,8 +72,8 @@ func (p TextVersionParts) Whole() string {
 // the items' own tables. Its columns, in this order, are a contract its readers build on
 // (TestTheKeywordRelationAnswersTheContractColumns): kind text, id text, issue_key text,
 // project_key text, event_id bigint, event_seq integer, started_at timestamptz, body text,
-// spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz and
-// match_search tsvector.
+// spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz,
+// match_search tsvector and stored_kind text.
 //
 // search is the version's whole vector, which a reader ranks and rechecks a match on, and
 // match_search the vector the row stores, which the table's GIN index holds, so a reader that
@@ -108,20 +108,28 @@ func (p TextVersionParts) Whole() string {
 // carries the old token, so the relation reads its row as an unmarked one, its stored vector as
 // search.
 //
-// deleted_at is the post's own delete mark as it stands now (comments.deleted_at for a comment,
-// messages.deleted_at for a message), on every version of a deleted post whatever the cut, and
-// null on every version of a post that stands and of an issue or an ask: no read gives a deleted
-// post's words (R3 of dispatch://INFRA-1523), the words it held before its delete included, so a
-// reader leaves out or marks each version that carries it, as the present search stamps a
-// deleted post's hit. It is read by the post's primary key, only for a row the reader takes, and
-// an id that is no uuid, which names no post, answers null rather than failing the cast.
+// A row of kind message is a version a build before this one wrote of a post that was a message
+// and is now the comment with its id, whose later versions are rows of kind comment: the relation
+// answers it as that comment's (kind comment), and reads the rows of both kinds of one id as the
+// versions of one item (TextVersionKinds). stored_kind is the row's own kind, message included, which
+// the table's indexes begin with: a reader that wants some kinds alone tests it, so that the index
+// leaves the versions of the others out.
+//
+// deleted_at is the post's own delete mark as it stands now (comments.deleted_at), on every
+// version of a deleted post whatever the cut, and null on every version of a post that stands and
+// of an issue or an ask: no read gives a deleted post's words (R3 of dispatch://INFRA-1523), the
+// words it held before its delete included, so a reader leaves out or marks each version that
+// carries it, as the present search stamps a deleted post's hit. It is read by the post's primary
+// key, only for a row the reader takes, and an id that is no uuid, which names no post, answers
+// null rather than failing the cast.
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
 // version at any time, and none before its first version started. The row's ended_at is the
-// earliest start of its later versions, so the relation reads this from the row, and looks a later
-// version up only while EndsMissing. An issue version that no later one has replaced is never
-// narrowed, so with the ends its mark is not read. The cut is written into the
+// earliest start of its later versions, a post's of its other kind among them (migration
+// 20270101105524), so the relation reads this from the row, and looks for a later version only while
+// EndsMissing. An issue version that no later one has replaced is never narrowed, so with the ends
+// its mark is not read. The cut is written into the
 // text as a literal, cut to the microsecond in UTC, from the time value alone and never from text
 // a request carried. Its tables are named with their schema, so a common table expression of the
 // statement that joins it cannot stand in for them.
@@ -129,13 +137,14 @@ func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
-	replaced, holds := " and v.spec_version is not null and v.ended_at < 'infinity'", "v.ended_at > "+cut
+	replaced, holds := " and v.spec_version is not null and v.ended_at < 'infinity'", `v.ended_at > `+cut
 	if v.EndsMissing {
 		replaced, holds = "", `not exists (select from public.search_text_versions l
-                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
+                     where l.kind = any(`+TextVersionKinds("v.kind")+`) and l.id = v.id and l.event_seq > v.event_seq
                        and l.started_at <= `+cut+`)`
 	}
-	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
+	return `(select case v.kind when 'message' then 'comment' else v.kind end as kind, v.id, v.issue_key, v.project_key,
+        v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'` + replaced + `
                   and (select s.spec_vector from public.search_text_versions_spec s
@@ -144,16 +153,23 @@ func (v TextVersions) SQL() string {
              then coalesce(` + whole + `, v.search)
              else v.search
         end as search,
-        case v.kind
-          when 'comment' then (select c.deleted_at from public.comments c
-                                where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
-          when 'message' then (select m.deleted_at from public.messages m
-                                where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
+        case when v.kind in ('comment', 'message')
+             then (select c.deleted_at from public.comments c
+                    where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
         end as deleted_at,
-        v.search as match_search
+        v.search as match_search,
+        v.kind as stored_kind
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
     and ` + holds + `)`
+}
+
+// TextVersionKinds is the kinds of the keyword table's rows that are versions of one item, for
+// the SQL expression kind, a row's kind: a comment's rows are of kind comment and of kind message,
+// under which a build before this one wrote the versions of a post that was a message and is now
+// the comment with its id (TextVersions.SQL); any other item's are of its own kind alone.
+func TextVersionKinds(kind string) string {
+	return `case when ` + kind + ` in ('comment', 'message') then '{comment,message}'::text[] else array[` + kind + `] end`
 }
 
 type TextVersionsNotReachedError struct {
@@ -280,13 +296,21 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 
 // WritingClientBackend is the condition, over pg_stat_activity a, of a client backend that may write a
 // row (ClientBackend). Each read that waits for the open transactions of all clients, or counts them,
-// asks for it. It leaves out two sessions of this server, neither of which writes a row of a table:
+// asks for it. It leaves out three sessions of this server and, of any session, each VACUUM and each
+// concurrent index build, none of which commits a row of a table:
 //
 //   - A meaning graph build, whose transaction can stay open for hours and outlives the process that
 //     sent it. Once its connection has the name and the key, it sends the build of one index, the drop
 //     of that index's leftover, reads and settings of its own session, and closes (graphPass.launch).
-//   - A step of the search index compaction, open for up to SearchIndexStepTimeout
-//     (CompactSearchIndex).
+//   - A step of the search index compaction, which works for up to SearchIndexStepTimeout, or up to
+//     its statement_timeout where no process ends it, and then cleans up (CompactSearchIndex).
+//   - The write-out of one search index, with a limit of its own (WriteOutSearchIndexes). It rolls back the
+//     only row that it writes, the index's in pg_class.
+//   - A VACUUM or a concurrent index build, which runs in no transaction block and can run for long: a
+//     VACUUM of a partition of meaning_vectors (hnswfreeze), a build of an owed index. PostgreSQL reads
+//     their progress from the same copy of the sessions as pg_stat_activity, so no session ends one and
+//     begins to write between the two. An index build that is not concurrent counts, since its
+//     transaction can write too, and so does one whose command PostgreSQL hides from the reader.
 //
 // So passing over them misses no event below the keyword table's reach, no event that the recipients'
 // catch-up has to update, and no write that search upkeep has to mark. The keyword fill's load signal
@@ -294,23 +318,29 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 // time refused.
 //
 // A build has IndexBuildApplication, or EarlierGraphBuildApplication where an earlier release sent it,
-// and holds MeaningGraphBuildsKey, and a step has
-// SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: each
-// background index build has it, and the graph pass's coordinator writes rows (markRepeatRange).
+// and holds MeaningGraphBuildsKey. A step has SearchIndexStepApplicationName and holds the lease of the
+// steps, and a write-out has SearchIndexWriteOutApplicationName and holds the lease of the write-outs.
+// The name alone proves nothing: each background index build has the build's name, and the graph pass's
+// coordinator writes rows (markRepeatRange).
 //
 // The case looks in pg_locks only for a session that has one of these names: PostgreSQL reads that whole
 // list again for each session it looks up.
 var WritingClientBackend = ClientBackend + `
-   and case when a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `', '` + SearchIndexStepApplicationName + `')
+   and case when a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `', '` + SearchIndexStepApplicationName + `', '` + SearchIndexWriteOutApplicationName + `')
             then not exists (select from pg_catalog.pg_locks k
                  where k.pid = a.pid and k.locktype = 'advisory' and k.granted
                    and (a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `') and k.objsubid = 1
                         and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
                         and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
                      or a.application_name = '` + SearchIndexStepApplicationName + `'
-                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))
+                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `
+                     or a.application_name = '` + SearchIndexWriteOutApplicationName + `'
+                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexWriteOutLease)) + `))
             else true
-       end`
+       end
+   and not exists (select from pg_catalog.pg_stat_progress_vacuum v where v.pid = a.pid)
+   and not exists (select from pg_catalog.pg_stat_progress_create_index i
+        where i.pid = a.pid and i.command in ('CREATE INDEX CONCURRENTLY', 'REINDEX CONCURRENTLY'))`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and the virtual transaction ids

@@ -24,12 +24,14 @@
 // The journal holds IDs, times, the model, the cost and the error of a turn, the titles of the tool
 // calls that an interrupted turn left without an answer, and the names of the background jobs whose end
 // the conversation does not show yet. Such a title or name can be a whole command line, with all that it
-// holds, as in the conversation's own file. The journal holds no text of a message, a prompt or a task,
-// and no result of a job.
+// holds, as in the conversation's own file. The journal holds the words of a message only from Steer on and only
+// until the conversation shows it, for a program that has it nowhere but in its memory. It holds no other text of
+// a message, no prompt, no task and no result of a job.
 package journal
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -37,6 +39,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -118,9 +121,12 @@ const (
 
 // Turn is the open turn. Conversation and Run are the ones that the agent had when it started.
 // Message is the ID that Envoy gave the message that the turn was started for, and is empty for a
-// turn without one. Stopped says that a person stopped the turn. Overdue is the call for which the
-// launcher cancels the turn, and is nil when it cancels none. Calls are the calls without an answer at that
-// cancel. Busy has the messages that the launcher answered busy for during the turn.
+// turn without one. Stopped says that a person stopped the turn, and Settled that it was there when
+// an earlier turn was stopped. Overdue is the call for which the launcher cancels the turn, and is nil when it cancels
+// none. Calls are the calls without an answer at that cancel. Busy has the messages that the launcher answered busy for
+// during the turn.
+// Unasked says that the program has not asked the model in the turn yet: only a request to the model is work. Asked
+// records the first request. A launcher of an earlier release never sets Unasked, so each of its turns counts as asked.
 type Turn struct {
 	ID           string    `json:"id"`
 	Conversation string    `json:"conversation"`
@@ -129,9 +135,11 @@ type Turn struct {
 	Kind         Kind      `json:"kind"`
 	Message      string    `json:"message,omitempty"`
 	Stopped      bool      `json:"stopped,omitempty"`
+	Settled      bool      `json:"settled,omitempty"`
 	Overdue      *Overdue  `json:"overdue,omitempty"`
 	Calls        []Call    `json:"calls,omitempty"`
 	Busy         []string  `json:"busy,omitempty"`
+	Unasked      bool      `json:"unasked,omitempty"`
 }
 
 // ModelCall is the ID and the name of an Overdue that is a call of the model.
@@ -181,7 +189,8 @@ func Retryable(status int) *bool {
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
 // and is zero when it does not. LastTry says that the failure used up the new tries after a model
 // error, so the launcher does not try again by itself. NextTry and LastTry count only for a turn that
-// ends as failed.
+// ends as failed. Command says that the message of the turn was a command of the program: a failed
+// command is a failed compaction, so work that failed before it keeps its own new try.
 //
 // Launches are those that the agent worked on in the turn: the one that it has, and the ones of the reports that it
 // saved. Silent is the one that the agent left open without a report or a wait, although the launcher had asked
@@ -194,6 +203,7 @@ type Ending struct {
 	Error   TurnError              `json:"error,omitzero"`
 	NextTry time.Time              `json:"next_try,omitzero"`
 	LastTry bool                   `json:"last_try,omitempty"`
+	Command bool                   `json:"command,omitempty"`
 
 	Launches []Launch `json:"launches,omitempty"`
 	Silent   *Launch  `json:"silent,omitempty"`
@@ -252,9 +262,16 @@ func short(title string) string {
 	return title
 }
 
+// Choice is a setting that a client chose. The program forgets it at its end. Request is what the program got.
+// Without a Setting it is the mode of session/set_mode.
+type Choice struct {
+	Setting string          `json:"setting,omitempty"`
+	Request json.RawMessage `json:"request"`
+}
+
 // Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
 // result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
-// characters. HeldWorkspace is no job: its Name is what the agent still has to hear of its new workspace.
+// characters. HeldWorkspace is no job: its Name is what the agent still has to hear, such as of its new workspace.
 type Held struct {
 	ID    string    `json:"id"`
 	Name  string    `json:"name"`
@@ -275,16 +292,33 @@ const (
 	HeldUntold HeldState = "untold"
 	// HeldStopped is a job that a person's stop ended, so that it has no result.
 	HeldStopped HeldState = "stopped"
-	// HeldWorkspace is a workspace that was made anew after the last line of the conversation.
+	// HeldWorkspace is a workspace that was made anew after the last line of the conversation, or what a take-back left
+	// unsaid of a job.
 	HeldWorkspace HeldState = "workspace"
 )
+
+// Told is what a message of the launcher's own said, which the agent does not know any more when the message is taken
+// back. Prompt is the message that it went in with, if any: after a new start the clients know only one of two that went
+// in with the same prompt. The journal keeps the last 100 of them.
+type Told struct {
+	Message string `json:"message"`
+	Prompt  string `json:"prompt,omitempty"`
+	Jobs    []Held `json:"jobs"`
+}
+
+// In is whether it is taken back with these messages.
+func (t Told) In(messages []string) bool {
+	return slices.Contains(messages, t.Message) || slices.Contains(messages, t.Prompt)
+}
+
+const mostTold = 100
 
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
 // agent has another conversation or run now. Number counts the ends of that conversation from 1. Saved
 // has the keys of the reports and waits that no earlier end has. Compaction says that the turn was a
 // compaction, and is false in an end that a launcher saved before the journal kept this. Confirmed
-// says that the daemon has confirmed the end. Overdue is the call for which the launcher cancelled the
-// turn and then starts a new one, so a compaction has none.
+// says that the daemon has confirmed the end. Unasked is the one of the turn when it ended. Overdue is the call for
+// which the launcher cancelled the turn and then starts a new one, so a compaction has none.
 type End struct {
 	Turn         string `json:"turn"`
 	Number       uint64 `json:"number"`
@@ -296,8 +330,13 @@ type End struct {
 
 	Compaction bool     `json:"compaction,omitempty"`
 	Confirmed  bool     `json:"confirmed,omitempty"`
+	Unasked    bool     `json:"unasked,omitempty"`
 	Overdue    *Overdue `json:"overdue,omitempty"`
 }
+
+// Work says whether the end is one of work of the agent: the program asked the model in the turn, or a person stopped
+// the turn, since a stop wins.
+func (e End) Work() bool { return !e.Unasked || e.Reason == launcherwire.EndReasonStopped }
 
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
 // failed since one completed or was stopped. Due is when the next try is due, and is zero when the
@@ -320,7 +359,7 @@ const (
 	MessageOwed MessageState = "owed"
 	// MessageStarted is a message with a proof. It stays so, also after a person stops the turn.
 	MessageStarted MessageState = "started"
-	// MessageStopped is a message that a person's stop holds back until the next turn starts.
+	// MessageStopped is a message that a person's stop holds back until a later turn of the launcher asks the model.
 	MessageStopped MessageState = "stopped"
 )
 
@@ -336,7 +375,7 @@ const (
 // Unread says of a started message that it went into a turn that ran, and that the model answered no request yet
 // that had it. The other fields are only of messages of clients. Alone says that a turn ended without a
 // proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
-// its own the program or the launcher did not survive.
+// its own the program or the launcher did not survive. TakenBack is a started message that TakeBack got.
 type Message struct {
 	State        MessageState
 	Turn         string
@@ -349,6 +388,7 @@ type Message struct {
 	Alone        bool
 	Lost         int
 	Went         time.Time
+	TakenBack    bool
 }
 
 // Journal is the journal of one agent. Its methods are safe for goroutines, and each one checks and
@@ -438,20 +478,36 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in. Another conversation drops what Hold recorded. A message about a cancelled
+// conversation that it started in. Another conversation drops what Hold and Choose recorded. A message about a cancelled
 // call stays as it is, for the time when its conversation is back.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
-			s.Held, s.Halted = nil, false
+			s.Held, s.Told, s.Choices, s.Halted = nil, nil, nil, false
 			for id, m := range s.Messages {
-				m.Inside = m.Inside && m.Cancelled != nil
+				m.Inside, m.Words = m.Inside && m.Cancelled != nil, nil
 				s.Messages[id] = m
 			}
 		}
 		s.Conversation = conversation
 		return nil
 	})
+}
+
+// Choose records a setting that a client chose, in the place of an earlier choice of the same setting.
+func (j *Journal) Choose(choice Choice) error {
+	return j.change(func(s *state, _ time.Time) error {
+		earlier := func(c Choice) bool { return c.Setting == choice.Setting }
+		s.Choices = append(slices.DeleteFunc(s.Choices, earlier), choice)
+		return nil
+	})
+}
+
+// Choices gives what Choose recorded in this conversation, the last one last.
+func (j *Journal) Choices() []Choice {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Choices)
 }
 
 // Hold records these jobs, each in the place of one with the same ID.
@@ -498,6 +554,27 @@ func (j *Journal) Release(ids ...string) error {
 	})
 }
 
+// Tell is Release for the jobs that the agent was told of. Told then gives them until the message is taken back.
+func (j *Journal) Tell(told Told) error {
+	told.Jobs = slices.Clone(told.Jobs)
+	for i := range told.Jobs {
+		told.Jobs[i].Name = short(told.Jobs[i].Name)
+	}
+	return j.change(func(s *state, _ time.Time) error {
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return slices.ContainsFunc(told.Jobs, held.is) })
+		s.Told = append(slices.DeleteFunc(s.Told, func(other Told) bool { return other.Message == told.Message }), told)
+		s.Told = s.Told[max(0, len(s.Told)-mostTold):]
+		return nil
+	})
+}
+
+// Told gives what the messages of the launcher's own said.
+func (j *Journal) Told() []Told {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Told)
+}
+
 // Held gives the jobs that Hold and Runs recorded and Release did not drop, the oldest first.
 func (j *Journal) Held() []Held {
 	j.mu.Lock()
@@ -512,20 +589,23 @@ func (j *Journal) Save() error {
 
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
-// runs go, except the newest end of the present conversation, which the launcher tells to a client that
-// follows it. An open turn stays open: the caller reads it first, and ends it as interrupted.
+// runs go, except the end that LastWork gives, the one that LastTry gives and the newest end of the present
+// conversation, which the launcher tells to a client that follows it. An open turn stays open: the caller reads
+// it first, and ends it as interrupted. What Keep recorded goes, also when the key is the present one: the program
+// that had the messages is gone.
 func (j *Journal) NewRun(run string) error {
 	return j.change(func(s *state, now time.Time) error {
+		for id, m := range s.Messages {
+			m.Kept = false
+			s.Messages[id] = m
+		}
 		if s.Run == run {
 			return nil
 		}
 		s.Run = run
-		newest := s.Ended[s.Conversation.ID]
+		newest := s.newest()
 		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
-			if !end.Confirmed {
-				return false
-			}
-			return end.Conversation != s.Conversation.ID || end.Number != newest
+			return end.Confirmed && !slices.Contains(newest, end.Turn)
 		})
 		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return !m.Own && m.old(now) })
 		return nil
@@ -547,16 +627,18 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 
 // BeginTurn records a new open turn before the launcher starts it, with an ID that no other turn
 // has. message is the ID of the Envoy message that the turn is for, or empty. The message goes in under the
-// ID of the turn. From then on it is owed, until Shown or Read gives its proof, and each message that a stop
-// held back is owed again. actor is who sent the message, and blocks is how many blocks it has. An empty one
-// keeps the actor or the number from before. The good end of the turn proves the message of a client, as Shown
-// does.
+// ID of the turn. From then on it is owed, until Shown or Read gives its proof. actor is who sent the message, and
+// blocks is how many blocks it has. An empty one keeps the actor or the number from before. The good end of the turn
+// proves the message of a client, as Shown does.
+// asked says that the turn asks the model from its start, as each turn does of a program that cannot say when it asks:
+// BeginTurn then does at once what Asked does. Otherwise the turn is Unasked, and each message that a stop holds back
+// stays so, until Asked.
 // A KindPointing turn is from then on the one that an unread message gets, and none of them gets another such turn,
 // unless the program or the launcher dies in this one. A message that had its own already keeps that one. For a
 // message about a cancelled call, its own turn is that turn too.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
-func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client bool) (Turn, error) {
+func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client, asked bool) (Turn, error) {
 	var begun Turn
 	points := kind == KindPointing
 	if points {
@@ -571,10 +653,12 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 		case s.Conversation == Conversation{}:
 			return ErrNoConversation
 		}
-		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
+		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message, Unasked: !asked}
 		s.Open = &begun
+		if asked {
+			s.works(kind)
+		}
 		for id, m := range s.Messages {
-			m.Stopped = false
 			if points && s.unread(m) && m.Pointed == "" {
 				m.Pointed = begun.ID
 			}
@@ -582,7 +666,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 		}
 		if message != "" {
 			m := s.Messages[message]
-			next := entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+			next := entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Words: m.Words, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 			if m.Cancelled != nil {
 				next.Cancelled, next.Inside, next.Pointed = m.Cancelled, true, begun.ID
 			}
@@ -596,10 +680,31 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 	return begun, err
 }
 
+// Asked records that the program asked the model in the open turn. Only a request to the model is work, and from the
+// first one on the turn is no longer Unasked. Each message that an earlier stop holds back is owed again then, unless
+// a person stopped this turn, or the program started it itself, because it can be what is left of the stopped work.
+// EndTurn reads the same fact, also after a restart.
+func (j *Journal) Asked(turn string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if s.Open == nil || s.Open.ID != turn {
+			return ErrNotOpen
+		}
+		if !s.Open.Unasked {
+			return nil
+		}
+		s.Open.Unasked = false
+		if !s.Open.Stopped {
+			s.works(s.Open.Kind)
+		}
+		return nil
+	})
+}
+
 // Steer saves that the client's message of this actor, with this number of blocks, goes into the turn that
 // runs, before the program gets it, and gives the new ID under which it goes in. A message that a stop holds
-// stays held until a turn completes.
-func (j *Journal) Steer(message, actor string, blocks int) (string, error) {
+// stays held until a turn completes. words is the message itself, for a program that has it only in its memory until
+// the conversation shows it, and empty for each other one. Words gives it back.
+func (j *Journal) Steer(message, actor string, blocks int, words json.RawMessage) (string, error) {
 	sent := uuid.NewString()
 	err := j.change(func(s *state, now time.Time) error {
 		m := s.Messages[message]
@@ -609,10 +714,44 @@ func (j *Journal) Steer(message, actor string, blocks int) (string, error) {
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Words: words, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 		return nil
 	})
 	return sent, err
+}
+
+// Words is a message that Steer saved with its words.
+type Words struct {
+	Message string
+	Said    json.RawMessage
+}
+
+// Words gives each message that Steer saved with its words and that has no proof yet, in the order in which they went in.
+// A turn of its own changes nothing here. Forget and another conversation take a message out.
+func (j *Journal) Words() []Words {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var said []Words
+	for id, m := range j.state.Messages {
+		if m.Words != nil && m.Proof == "" {
+			said = append(said, Words{Message: id, Said: slices.Clone(m.Words)})
+		}
+	}
+	slices.SortFunc(said, func(a, b Words) int {
+		return cmp.Or(j.state.Messages[a.Message].Went.Compare(j.state.Messages[b.Message].Went), strings.Compare(a.Message, b.Message))
+	})
+	return said
+}
+
+// Forget records that the launcher does not give this message to the model again by itself.
+func (j *Journal) Forget(message string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if m, known := s.Messages[message]; known {
+			m.Words = nil
+			s.Messages[message] = m
+		}
+		return nil
+	})
 }
 
 // Blocks gives how many blocks the message has that went in under this ID, or 0 when the journal knows none.
@@ -625,6 +764,18 @@ func (j *Journal) Blocks(sent string) int {
 		}
 	}
 	return 0
+}
+
+// Unproven gives the messages that went into this conversation and have no proof.
+func (j *Journal) Unproven(conversation string) (messages []string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for id, m := range j.state.Messages {
+		if m.Proof == "" && len(m.Sent) > 0 && m.Conversation == conversation {
+			messages = append(messages, id)
+		}
+	}
+	return messages
 }
 
 // Into saves that the end of a job of this actor, with this number of blocks, goes into the turn that runs, before the
@@ -679,9 +830,21 @@ func (j *Journal) Unfound() []string {
 	return messages
 }
 
-// Unread gives the messages of which Message says that they are unread. Only Seen and another conversation change
-// that. due says whether a turn is to start by itself that points to them: one of them had no such turn yet, and
-// Halted does not hold it back.
+// Keep records that the program still has a message that went into a turn that is over, and gives it to the model with
+// the next prompt. The conversation does not show the message, and Unread gives it all the same, until the next run.
+func (j *Journal) Keep(message string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if m := s.Messages[message]; m.Inside && m.Proof == "" {
+			m.Kept = true
+			s.Messages[message] = m
+		}
+		return nil
+	})
+}
+
+// Unread gives the messages of which Message says that they are unread, and those that Keep recorded. Only Seen and
+// another conversation change that, and for one that Keep recorded and that has no proof, the next run. due says whether
+// a turn is to start by itself that points to them: one of them had no such turn yet, and Halted does not hold it back.
 func (j *Journal) Unread() (messages []string, due bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -694,9 +857,10 @@ func (j *Journal) Unread() (messages []string, due bool) {
 }
 
 // Halted says whether a turn ended with a person's stop, a full context or a refusal of the model, and since then no turn
-// of a prompt ended in another way, and no turn was cancelled for an overdue call. A compaction and a turn that the
-// program started itself change nothing else: Claude Code can write a note about a dead job in one, and ask the model
-// nothing. No turn for an unread message, or for one about a cancelled call, starts by itself then.
+// of a prompt that asked the model ended in another way, and no turn that asked the model was cancelled for an overdue
+// call. A compaction, a turn that the program started itself and a turn that asked the model nothing, such as a command
+// that the program answers itself, change nothing else: Claude Code can write a note about a dead job in one, and ask the
+// model nothing. No turn for an unread message, for a lost job or for one about a cancelled call starts by itself then.
 func (j *Journal) Halted() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -755,6 +919,45 @@ func (j *Journal) Read(turn, message string) error {
 		s.prove(message, launcherwire.ProofRead, turn, now)
 		return nil
 	})
+}
+
+// TakeBack records that these messages, the last ones of the conversation, are out of it again and never
+// come in again. Each one counts as started, also one that the journal does not know. The launcher then
+// owes nothing for a turn, because the last one went with them, and of the jobs that ended it holds only
+// unsaid and each one whose message stays in the conversation.
+func (j *Journal) TakeBack(messages []string, unsaid ...Held) error {
+	return j.change(func(s *state, now time.Time) error {
+		for _, message := range messages {
+			s.prove(message, launcherwire.ProofTurn, cmp.Or(s.Messages[message].Turn, message), now)
+			m := s.Messages[message]
+			m.TakenBack, m.Inside, m.At = true, false, now
+			s.Messages[message] = m
+		}
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool {
+			m := s.Messages[held.ID]
+			return held.State != HeldRuns && (m.Proof == "" || m.TakenBack)
+		})
+		s.hold(unsaid)
+		s.Told = slices.DeleteFunc(s.Told, func(told Told) bool { return told.In(messages) })
+		s.Owed, s.Retry, s.Taking = nil, Retry{}, nil
+		return nil
+	})
+}
+
+// Take records that the launcher now asks the program to take these messages back, before it knows
+// whether the program does. TakeBack ends that, and so does Take without messages.
+func (j *Journal) Take(messages ...string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Taking = messages
+		return nil
+	})
+}
+
+// Taking gives the messages of the last Take that nothing ended.
+func (j *Journal) Taking() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Taking)
 }
 
 // WaitsSince gives the start of the turn that was open, or that was started for the message, when the
@@ -829,6 +1032,17 @@ func (j *Journal) Stop(turn string) error {
 	})
 }
 
+// Settle records that the open turn was there when an earlier turn was stopped. It holds back no message.
+func (j *Journal) Settle(turn string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if s.Open == nil || s.Open.ID != turn {
+			return ErrNotOpen
+		}
+		s.Open.Settled = true
+		return nil
+	})
+}
+
 // Cancel records that the launcher cancels the open turn for a call that did not end, before it sends
 // the cancel to the program. The first call counts. Nobody stopped the turn, so no message is held back,
 // and a stop that a person saved before or after it counts more.
@@ -853,8 +1067,9 @@ func (o *Overdue) copied() *Overdue {
 	return &call
 }
 
-// EndTurn closes the open turn and adds its end, in one save. A turn with a saved stop ends as
-// stopped, whatever reason the caller gives. A turn that completed or was stopped clears the count
+// EndTurn closes the open turn and adds its end, in one save. A turn with a saved stop ends as stopped, whatever
+// reason the caller gives. So does one that Settle recorded, unless it completed: that was before the stop, so it frees
+// no message that the stop holds. A turn that completed or was stopped clears the count
 // of failed tries, a failed one adds to it, and an interrupted one leaves it.
 //
 // The same save changes what the launcher owes. An interrupted turn is owed, with the calls that had
@@ -862,13 +1077,20 @@ func (o *Overdue) copied() *Overdue {
 // completes or fails, when any turn is stopped or ends with CodeContextOverflow or CodeModelRefused, and
 // with an end that has the key of a report or a wait. A turn that the program started itself settles
 // nothing otherwise: the debt outlasts its end, and when it fails too, only the time of the new try
-// changes. An interrupted turn that was cancelled for an overdue call is not owed: the message that Cancelled
-// then gives takes up its work.
+// changes. While Halted holds, such a turn is never owed, gets no new try and counts as no failed one. An interrupted
+// turn that was cancelled for an overdue call is not owed: the message that Cancelled then gives takes up its work.
 //
 // None of this holds for a compaction, which has no work of the agent in it. It is never owed, and it
 // settles a debt only with the key of a report or a wait, or with one of those two codes. It clears the
 // count when it completed and nothing is owed, and otherwise leaves the count and the time of the new
 // try as they were.
+//
+// Only a request to the model is work. The end of a turn that is still Unasked, and that a person did not stop, lifts
+// no stop: Halted and each message that a stop holds stay as they are, also when the launcher cancelled the turn for an
+// overdue call. When it completed or was interrupted, it settles
+// no debt either, except with the key of a report or a wait, nothing is owed for it, and it counts as no try. So a death
+// in a command that the program answers itself asks for no new try after a stop. When it failed, it is a failed turn
+// like each other one. LastWork passes over such an end.
 //
 // Only an end that failed carries the error, the new try and the last try: EndTurn drops them from
 // each other end, because the line to the daemon refuses them there.
@@ -890,11 +1112,14 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			return ErrNotOpen
 		}
 		open := s.Open
-		if open.Stopped {
+		if open.Stopped || open.Settled && ending.Reason != launcherwire.EndReasonCompleted {
 			ending.Reason = launcherwire.EndReasonStopped
 		}
 		if ending.Reason != launcherwire.EndReasonFailed {
 			ending.Error, ending.NextTry, ending.LastTry = TurnError{}, time.Time{}, false
+		}
+		if s.rests(open.Kind) {
+			ending.NextTry = time.Time{}
 		}
 		var saved []string
 		for _, key := range keys {
@@ -913,7 +1138,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		number := s.Ended[open.Conversation] + 1
 		s.Ended[open.Conversation] = number
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
-			At: now, Saved: saved, Compaction: open.Kind == KindCompact}
+			At: now, Saved: saved, Compaction: open.Kind == KindCompact, Unasked: open.Unasked}
 		if ending.Reason == launcherwire.EndReasonInterrupted && open.Kind != KindCompact {
 			end.Overdue = open.Overdue
 		}
@@ -921,9 +1146,12 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			calls = open.Calls
 		}
 		s.Ends = append(s.Ends, end)
+		work := end.Work()
 		switch {
 		case ending.Reason == launcherwire.EndReasonCompleted:
-			s.drop(false)
+			if !open.Settled && work {
+				s.drop(false)
+			}
 		case ending.Error.Code == CodeContextOverflow, ending.Error.Code == CodeModelRefused:
 			s.drop(true)
 			s.Owed = nil
@@ -933,14 +1161,19 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 				s.Messages[open.Message] = m
 			}
 		}
-		if open.Kind == KindWork || ending.halts() || end.Overdue != nil {
-			s.Halted = ending.halts()
-		}
 		s.ended(*open, ending.Reason, now)
 		if end.Overdue != nil {
 			s.tell(open.Conversation, Cancelled{Message: "cancelled-call/" + turn, Overdue: *end.Overdue, Calls: cut(calls)}, now)
 		}
-		s.owe(open.Kind, end, calls)
+		switch {
+		case work || ending.Reason == launcherwire.EndReasonFailed:
+			s.owe(open.Kind, end, calls)
+		case len(saved) > 0:
+			s.Owed, s.Retry = nil, Retry{}
+		}
+		if open.Kind == KindWork && work || ending.halts() || end.Overdue != nil && work {
+			s.Halted = ending.halts()
+		}
 		s.Open = nil
 		return nil
 	})
@@ -973,10 +1206,26 @@ func (j *Journal) Given(key string) bool {
 	return slices.Contains(j.state.Given, key)
 }
 
+// WorkedSince says whether the agent has worked since the turn whose end has the key of this report or wait: the turn
+// that is open has asked the model, or a later end is one of Work. A compaction is no work. It is false for a key that
+// no end has yet. When the journal has dropped the end with the key, only the open turn can say that it is true.
+func (j *Journal) WorkedSince(key string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !slices.Contains(j.state.Given, key) {
+		return false
+	}
+	if open := j.state.Open; open != nil && !open.Unasked && open.Kind != KindCompact {
+		return true
+	}
+	saved := slices.IndexFunc(j.state.Ends, func(end End) bool { return slices.Contains(end.Saved, key) })
+	return saved >= 0 && slices.ContainsFunc(j.state.Ends[saved+1:], func(end End) bool { return end.Work() && !end.Compaction })
+}
+
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal
 // keeps at most 1,000 confirmed ends. The oldest go first, but not the newest end of the present
-// conversation, which is one of the 1,000. Confirm returns ErrUnknownTurn for a turn that has not
-// ended, and for one whose confirmed end the journal has dropped.
+// conversation and the one that LastWork gives, which are among the 1,000. Confirm returns ErrUnknownTurn for a
+// turn that has not ended, and for one whose confirmed end the journal has dropped.
 func (j *Journal) Confirm(turn string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		i := slices.IndexFunc(s.Ends, func(end End) bool { return end.Turn == turn })
@@ -990,9 +1239,9 @@ func (j *Journal) Confirm(turn string) error {
 				surplus++
 			}
 		}
-		newest := s.Ended[s.Conversation.ID]
+		newest := s.newest()
 		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
-			if !end.Confirmed || surplus <= 0 || (end.Conversation == s.Conversation.ID && end.Number == newest) {
+			if !end.Confirmed || surplus <= 0 || slices.Contains(newest, end.Turn) {
 				return false
 			}
 			surplus--
@@ -1016,6 +1265,27 @@ func (j *Journal) LastEnd() (End, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	end, known := j.state.lastEnd()
+	return copied([]End{end})[0], known
+}
+
+// LastWork gives the newest end of the present conversation that is work of the agent, or false when there is none: the
+// program asked the model in its turn, or a person stopped it. So after a stop and then /context, it is the end of the
+// stopped turn. The journal keeps this end as it keeps the newest one.
+func (j *Journal) LastWork() (End, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	end, known := j.state.lastWork()
+	return copied([]End{end})[0], known
+}
+
+// LastTry gives the newest end of the present conversation that asked the model or failed, or false when there is none:
+// the end that the count of failed tries in Retry belongs to. A turn that asked the model nothing and did not fail, such
+// as /usage between two tries, is not one, and neither is a failed command or compaction, which raises no count. The
+// journal keeps this end as it keeps the newest one.
+func (j *Journal) LastTry() (End, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	end, known := j.state.lastTry()
 	return copied([]End{end})[0], known
 }
 
@@ -1062,7 +1332,7 @@ func (j *Journal) Message(id string) Message {
 	case !known:
 		return Message{}
 	case m.Proof != "":
-		message.State, message.Turn, message.Proof, message.Unread = MessageStarted, m.ProofTurn, m.Proof, m.Inside
+		message.State, message.Turn, message.Proof, message.Unread, message.TakenBack = MessageStarted, m.ProofTurn, m.Proof, m.Inside, m.TakenBack
 		return message
 	case m.into() && m.Went.IsZero():
 		message.State, message.Went = MessageUnknown, m.At

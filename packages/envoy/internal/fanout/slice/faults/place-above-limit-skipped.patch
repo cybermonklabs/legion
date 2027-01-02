@@ -1,15 +1,14 @@
 diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
 --- a/packages/envoy/internal/fanout/slice/takeover.go
 +++ b/packages/envoy/internal/fanout/slice/takeover.go
-@@ -220,7 +220,10 @@
+@@ -258,6 +258,10 @@
  		(start.Seq > log.LossThrough || start.Seq == log.LossThrough && start.Seq == s.Place.LogSeq) {
  		return nil, nil
  	}
--	stands, verdict, err := judge.Limit(ctx, log.LossThrough, log.At)
 +	if s.Place.LogSeq > log.LossThrough {
 +		return nil, nil
 +	}
-+	stands, verdict, err := judge.Limit(ctx, s.Place.LogSeq, time.Unix(0, s.Place.LogAt))
- 	switch {
- 	case err != nil:
- 		return nil, err
++	log.LossThrough, log.At = s.Place.LogSeq, time.Unix(0, s.Place.LogAt)
+ 	stands, sign, err := log.atLimit(ctx, judge)
+ 	s.limit = stands
+ 	return sign, err

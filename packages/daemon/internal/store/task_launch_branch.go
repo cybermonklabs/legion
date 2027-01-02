@@ -32,12 +32,14 @@ func TaskLaunchBranchesIn(ctx context.Context, tx pgx.Tx, issue string) ([]taskb
 // RecordTaskLaunchBranch records the branch that the brief of a launch named. The first record
 // stands, so a brief sent again names the branch the first one named. A launch that is bound
 // already and has no branch belongs to a task that ran before the daemon recorded branches. It
-// keeps none, so later briefs of its task still say so.
+// keeps none, so later briefs of its task still say so. A launch that took its process before its
+// brief (BindTaskProcessBeforeBrief) gets its branch with that brief.
 func (s *Store) RecordTaskLaunchBranch(ctx context.Context, saved SavedTaskLaunch, branch string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update task_agent_launches set branch = $5
 			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid
-			  and branch is null and session = '' and process_generation = 0 and process_locator is null`,
+			  and session = '' and (branch is null and process_generation = 0 and process_locator is null
+			    or branch = '' and prepared_task_brief is null)`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, branch)
 		return err
 	})
