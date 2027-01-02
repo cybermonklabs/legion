@@ -94,6 +94,7 @@ type StartWorker struct {
 	Generation uint64
 	// KeyRegistered says that the broker confirmed the key of the live process.
 	KeyRegistered bool
+	StalePlugin   bool
 }
 
 // DispatchLaunch is the same launch as Dispatch records it.
@@ -250,7 +251,8 @@ const (
 	StartProcess
 	// ReplaceSession ends a session that cannot serve the task, for the step's Reason, and starts another.
 	ReplaceSession
-	// RestartProcess starts the same session again at the commit of the task.
+	// RestartProcess starts the same session again in a new process: at the commit of the task, or on the current
+	// plugin where the live process speaks a contract that the daemon refuses.
 	RestartProcess
 	// AwaitSession leaves a launch whose process has not named its session yet.
 	AwaitSession
@@ -509,7 +511,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 		}
 		replace = f.Fit.Mismatch
 	}
-	restart := free && !f.Outside && replace == "" && unbound && f.NeedsNewProcess
+	restart := free && !f.Outside && replace == "" && unbound && (f.NeedsNewProcess || w.StalePlugin && !f.RunsByCommand)
 	attach := free && replace == "" && !restart && w.Session != ""
 	if f.Outside && !attach && (l.Generation != 0 || runs) {
 		return waits

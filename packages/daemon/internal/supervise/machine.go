@@ -1546,10 +1546,12 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	if err := m.withheld(); err != nil {
 		return err
 	}
-	return m.stopTaskProcess(ctx, generation)
+	return m.stopTaskProcess(ctx, generation, 0)
 }
 
-// StopReadyTaskProcess ends the expected idle process and keeps its session for resume.
+// StopReadyTaskProcess ends the expected idle process and keeps its session for resume. The end of a process on a
+// plugin contract that the daemon refuses records the relaunch onto the current contract, as the stale-plugin lane
+// does, so a new process that registers the refused contract again is charged.
 func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1567,10 +1569,14 @@ func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) erro
 	if c.ProcessEndedAt().IsZero() && (c.State != StateReady && c.State != StateIdle || m.send != nil || m.awaitsResult()) {
 		return errors.New("the task process received work before it could restart")
 	}
-	return m.stopTaskProcess(ctx, expected.Generation)
+	var relaunchFor int
+	if m.staleRefusesClaim() {
+		relaunchFor = m.deps.PluginContract
+	}
+	return m.stopTaskProcess(ctx, expected.Generation, relaunchFor)
 }
 
-func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error {
+func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, relaunchFor int) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
 	}
@@ -1595,6 +1601,9 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 	m.finishTaskProcessEnd()
 	if IsGone(m.claim.State) {
 		return m.persist(ctx)
+	}
+	if relaunchFor != 0 {
+		m.claim.PluginRelaunchFor = relaunchFor
 	}
 	return m.queueEndedTaskProcess(ctx)
 }

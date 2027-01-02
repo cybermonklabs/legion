@@ -219,6 +219,16 @@ func (s *taskStart) holdsQueued() bool {
 		cmp.Or(p.Entry, p.PhaseAssignmentEntry) == cmp.Or(s.queued.Entry, s.queued.PhaseAssignmentEntry)
 }
 
+func (s *taskStart) canReadImportedRoleType() bool {
+	if s.queued.ID == "" || s.queued.Claim != string(s.c.Token) || s.c.Issue != s.issue ||
+		s.launch.Claim != s.c.Token || s.outside || s.otherReservation || s.launch.EndedAt != nil {
+		return false
+	}
+	p := s.c.Pending
+	return p == nil || s.holdsQueued() || p.ID == s.queued.ID && p.TaskLaunch != nil &&
+		*p.TaskLaunch == s.launch.TaskLaunch && p.TaskLaunchProof == s.launch.TaskLaunchProof
+}
+
 func (s *taskStart) readDispatchLaunch() {
 	s.session = s.launch.Session
 	for _, prior := range s.attempt.Launches {
@@ -237,10 +247,12 @@ func (s *taskStart) readDispatchLaunch() {
 // readWorker takes what the claim says now of the worker, its process and the message it holds.
 func (s *taskStart) readWorker() {
 	c, launch, f := s.c, s.launch, &s.facts
+	deps := s.w.outbox.supervisor.deps
 	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: startProcess(c), Session: c.Session,
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
 		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue),
-		Generation: c.Generation, KeyRegistered: s.m.TaskWorkerKey(c) != ""}
+		Generation: c.Generation, KeyRegistered: s.m.TaskWorkerKey(c) != "",
+		StalePlugin: supervise.StaleRefusesCalls(c, deps.PluginContract, deps.PluginRelaunchable, deps.NoPluginInstall)}
 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
 		Session: launch.Session, Generation: launch.ProcessGeneration, Process: launch.ProcessLocator != nil,
 		Prepared:      launch.PreparedPod != nil,
@@ -420,7 +432,13 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 		return err
 	}
 	spec.Way = &s.way
-	mismatch, roleType, err := taskSessionMismatch(ctx, s.w.outbox.supervisor.deps.Specs, s.c, s.role, spec, s.m.LastAnswer().Model)
+	var retained []string
+	if s.c.SessionRun.RoleType == "" && !claim.IsBuiltin(s.role) && s.canReadImportedRoleType() {
+		if retained, err = s.w.importedSessionRoleTypes(ctx, s.issue, s.attempt, s.c); err != nil {
+			return err
+		}
+	}
+	mismatch, roleType, err := taskSessionMismatch(ctx, s.w.outbox.supervisor.deps.Specs, s.c, s.role, spec, s.m.LastAnswer().Model, retained)
 	if err != nil {
 		var unavailable unavailableTaskModelError
 		var undefined undefinedTaskRoleError
@@ -801,8 +819,8 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	return w.giveEntryOfTaskLaunch(ctx, m)
 }
 
-// start starts a process for the task: in the session of the launch, in the kept session at another commit,
-// or in a new one.
+// start starts a process for the task: in the session of the launch, in the kept session at another commit or on
+// the current plugin where its live process speaks a refused contract, or in a new one.
 func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over bool, err error) {
 	w, m := s.w, s.m
 	delivery, bound, err := s.bindText(ctx, step)

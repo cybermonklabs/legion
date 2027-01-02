@@ -605,6 +605,39 @@ func TestAnAgentHearsOfItsNextTaskInItsOpenTurn(t *testing.T) {
 	}
 }
 
+// TestAnAgentThatReadsItsTaskByCommandKeepsItsProcessOnAnOlderPluginContract: the daemon registers the conversation of an
+// agent that reads its task by command and refuses it no call, so a claim that kept an older plugin contract through a
+// start of the daemon gets its next task in the running session, in its turn and at rest, and no new process.
+func TestAnAgentThatReadsItsTaskByCommandKeepsItsProcessOnAnOlderPluginContract(t *testing.T) {
+	t.Parallel()
+	for name, inTurn := range map[string]bool{"in its turn": true, "at rest": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newTurnTaskRig(t, claim.RoleImplementer, true)
+			r.startsTurn("turn-1")
+			turn := "turn-1"
+			if !inTurn {
+				r.firstReported(report.Accepted)
+				r.endsTurn("turn-1")
+				turn = ""
+			}
+			r.restarts()
+			r.rig.sup.deps.PluginContract, r.rig.sup.deps.PluginRelaunchable = r.machine.Claim().PluginContract+1, true
+			r.says(turn)
+			process, calls := r.machine.Claim(), r.processCalls()
+			if inTurn {
+				r.firstReported(report.Accepted)
+			}
+			r.nextBecomesCurrent(nil)
+			r.looks()
+			r.wantNextBound("on an older plugin contract", process)
+			if got := r.processCalls(); !slices.Equal(got, calls) {
+				t.Fatalf("the runtime was asked for %v, want nothing after %v", got, calls)
+			}
+		})
+	}
+}
+
 // TestTheNextTaskOfAnOpenTurnHoldsThePodUntilTheTurnEnds: the agent can begin its next task in the turn in which it hears
 // of it. So a project release sees an unfinished task in that turn, which its bound does not cut, and after the turn it waits
 // for no task that the agent left alone.
