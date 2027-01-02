@@ -21,10 +21,11 @@ type rigStatusReads struct {
 }
 
 func rigTurn(session string, read rigStatusReads) (string, json.RawMessage) {
+	calls := read.calls()
 	if claimHeldIn(read.claim(), supervise.StateWorking, nil) {
 		return "running", json.RawMessage("null")
 	}
-	return "idle", rigActivitySince(read.calls(), session, rigLastMessage(read.transcript()))
+	return "idle", rigActivitySince(calls, session, rigLastMessage(read.transcript()))
 }
 
 func rigLastMessage(transcript []byte) time.Time {
