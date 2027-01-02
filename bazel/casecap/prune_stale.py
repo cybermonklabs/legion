@@ -8,13 +8,15 @@ The Go census (bazel/casecap/census/main.go -declared) parses each tracked *_tes
 tree, whatever its build constraint, and takes a case as the pinned rules_go test main or go test
 does. A deletion that is not committed yet counts, and text in a string or a comment is no case. The
 command reads the table with the inventory's parser, and checks all it will write before it writes
-anything. It refuses, and changes nothing, when it cannot read the declared cases or reads none;
-when the inventory's parser rejects the table; when a path to the table or a fragment passes through
-a symbolic link; when a fragment of a target with a stale row is not exactly the lines of that
-target's rows in the table, as the inventory requires; when removing the rows would leave a
-fragment empty (the target's BUILD file then declares a fragment that must go); and when a file it
-must write is not writable or its new text cannot be written beside it. It replaces the files only
-when every new text is written, the table last; a fragment that already holds only the rows to
+anything. It refuses, and changes nothing, when it cannot read the declared cases or reads none
+(a tracked *_test.go outside a sparse checkout among them); when the inventory's parser rejects the
+table; when a path to the table or a fragment passes through a symbolic link; when a fragment of a
+target with a stale row is not exactly the lines of that target's rows in the table, as the
+inventory requires; when removing the rows would leave a fragment empty (the target's BUILD file
+then declares a fragment that must go); and when a file it must write is not writable or its new
+text cannot be written beside it. It replaces the files only when every new text is written, the
+table last. If a replacement fails, it puts each old text back; an old text that cannot go back
+stays beside its file, and the error names it. A fragment that already holds only the rows to
 keep, as a run that stopped before the table leaves it, counts as the target's rows.
 
 Usage, at the root of the checkout: python3 bazel/casecap/prune_stale.py
@@ -27,6 +29,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -74,13 +77,11 @@ def run_census(root, args, data, cwd=None):
     return census.stdout
 
 
-def census_cases(root, files, *, go_test=True):
-    """The cases that each of files declares, by the Go census's parser: {file: {case}}. With go_test,
-    a case is one that the pinned rules_go test main or go test runs; without it, one that the pinned
-    rules_go test main runs."""
-    mode = "-declared" if go_test else "-declared-rules-go"
+def census_cases(root, files):
+    """The cases that each of files declares, by the Go census's parser: {file: {case}}. A case is one
+    that the pinned rules_go test main or go test runs."""
     try:
-        output = run_census(root, [mode], b"".join(os.fsencode(file) + b"\0" for file in files))
+        output = run_census(root, ["-declared"], b"".join(os.fsencode(file) + b"\0" for file in files))
     except Refused as error:
         raise Refused(f"declared Go cases UNKNOWN: {error}") from error
     lines = output.split(b"\n")
@@ -206,12 +207,26 @@ def discard(names):
             os.unlink(name)
 
 
+def link_beside(path):
+    """A second link to path, under a short new name in its directory: a name made from path's own
+    could pass the length that the file system allows."""
+    for _ in range(100):
+        name = path.parent / f".prune-old-{secrets.token_hex(4)}"
+        try:
+            os.link(path, name)
+        except FileExistsError:
+            continue
+        return name
+    raise FileExistsError(f"no free name beside {path}")
+
+
 def write_all(root, writes):
     """Write every file of writes or none. Each new text goes to a new file beside its path, and each
-    old text keeps a second link beside it. Only when all are written does each new file replace its
-    path, within its own directory, in the order of writes, the table last. If a replacement fails,
-    the old texts go back. If that fails too, the table still holds the stale rows, and the next run
-    finishes the work."""
+    old text keeps a second link beside it, both under short names. Only when all are written does
+    each new file replace its path, within its own directory, in the order of writes, the table
+    last. If a replacement fails, each old text goes back. One that cannot stays beside its file and
+    the error names it; the table then still holds the stale rows, and the next run finishes the
+    work."""
     for path in writes:
         if not os.access(root / path, os.W_OK):
             raise Refused(f"{path}: not writable")
@@ -219,29 +234,37 @@ def write_all(root, writes):
     try:
         for path, data in writes.items():
             target = root / path
-            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.", delete=False) as file:
-                staged.append((file.name, f"{file.name}.old", target))
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".prune-new-", delete=False) as file:
+                staged.append([file.name, None, target])
                 file.write(data)
             shutil.copymode(target, file.name)
-            os.link(target, f"{file.name}.old")
+            staged[-1][1] = link_beside(target)
     except OSError as error:
-        discard(name for new, old, _ in staged for name in (new, old))
+        discard(name for new, old, _ in staged for name in (new, old) if name)
         raise Refused(f"{path}: cannot write it: {error}") from error
     for done, (new, _, target) in enumerate(staged):
         try:
             os.replace(new, target)
         except OSError as error:
-            try:
-                for _, old, changed in staged[:done]:
+            # Each old text goes back on its own: one that cannot must not keep the next from going back.
+            lost = []
+            for _, old, changed in staged[:done]:
+                try:
                     os.replace(old, changed)
-            except OSError as undo:
+                except OSError as undo:
+                    lost.append((changed, old, undo))
+            kept = {old for _, old, _ in lost}
+            discard(name for new, old, _ in staged for name in (new, old) if name not in kept)
+            if lost:
                 raise Unfinished(
-                    f"{target.relative_to(root)}: cannot replace it: {error}; nor could it put the "
-                    f"old text back: {undo}; the table still holds the stale rows, so run {COMMAND} "
-                    "again to finish"
+                    f"{target.relative_to(root)}: cannot replace it: {error}; "
+                    + "; ".join(
+                        f"nor could it put back the old text of {changed.relative_to(root)}, kept as "
+                        f"{old.relative_to(root)}, because {undo}"
+                        for changed, old, undo in lost
+                    )
+                    + f"; the table still holds the stale rows, so run {COMMAND} again to finish"
                 ) from error
-            finally:
-                discard(name for new, old, _ in staged for name in (new, old))
             raise Refused(f"{target.relative_to(root)}: cannot replace it: {error}") from error
     discard(old for _, old, _ in staged)
 

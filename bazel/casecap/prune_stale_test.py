@@ -310,15 +310,19 @@ class PruneStaleTests(unittest.TestCase):
             self.assert_refused(root, snapshot(root), "bazel/casecap/fragments/b/test.tsv: not writable")
             self.assertEqual(sorted(path.name for path in (root / "bazel/casecap/fragments/a").iterdir()),
                              ["test.tsv", "web.tsv"])
-        name = "t" * 246
-        fragment = f"bazel/casecap/fragments/b/{name}.tsv"
         with self.subTest("a fragment whose new text cannot be written beside it"), TemporaryDirectory() as temp:
+            if os.geteuid() == 0:
+                self.skipTest("root writes in a directory that is not writable")
             root = Path(temp)
-            # The name of a new file beside this fragment is longer than a file name may be.
-            fixture(root, rows=ROWS.replace("//b:test", f"//b:{name}"),
-                    fragments={fragment: FRAGMENTS["bazel/casecap/fragments/b/test.tsv"]})
-            self.assert_refused(root, snapshot(root), f"{fragment}: cannot write it")
-            self.assertEqual((root / fragment).read_text(), FRAGMENTS["bazel/casecap/fragments/b/test.tsv"])
+            fixture(root)
+            # The fragment can be written, but no new file can be made beside it.
+            directory = root / "bazel/casecap/fragments/b"
+            directory.chmod(0o555)
+            try:
+                self.assert_refused(root, snapshot(root), "bazel/casecap/fragments/b/test.tsv: cannot write it")
+            finally:
+                directory.chmod(0o755)
+            self.assertEqual(sorted(path.name for path in directory.iterdir()), ["test.tsv"])
             self.assertEqual(sorted(path.name for path in (root / "bazel/casecap/fragments/a").iterdir()),
                              ["test.tsv", "web.tsv"])
 

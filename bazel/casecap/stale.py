@@ -10,7 +10,7 @@ from pathlib import Path
 
 from bazel_patterns import path_of
 from casecap.go_census import go_request
-from casecap.graph import DEFAULT, compact, route, transitive_readers
+from casecap.graph import DEFAULT, case_owners, compact, route, transitive_readers
 from casecap.prune_stale import COMMAND as PRUNE, Refused, census_cases, declared_go_cases, run_census
 
 
@@ -34,42 +34,10 @@ def changed_go_actions(graph, actions, changes):
     return selected
 
 
-def base_go_files(root, base, label, files=()):
-    """The base's test files in the label's package and its own census test files.
-
-    A test can compile test files that another package exports, so its own package can hold none.
-    Those files are read by path: another target's test files can sit beside them. Each is named
-    once, since every shard of a target repeats its files and git takes one command line.
-    """
-    package = label[2:].partition(":")[0]
-    exported = {
-        file for file in files if file.endswith("_test.go") and posixpath.dirname(file) != package
-    }
-    paths = [
-        f":(top,glob){package}/*_test.go" if package else ":(top,glob)*_test.go",
-        *(f":(top,literal){file}" for file in sorted(exported)),
-    ]
-    result = subprocess.run(
-        ["git", "grep", "-l", "-z", "-F", "-e", "func", base, "--", *paths],
-        cwd=root,
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode == 1:
-        return []
-    if result.returncode != 0:
-        raise Refused(
-            f"git grep at the change base exited {result.returncode}: "
-            f"{result.stderr.decode(errors='replace').strip()}"
-        )
-    prefix = f"{base}:".encode()
-    return [os.fsdecode(name.removeprefix(prefix)) for name in result.stdout.split(b"\0") if name]
-
-
 def base_copies(root, base, paths, temp):
     """Write the change base's copy of each of paths under temp; the paths that the base holds."""
     if any("\n" in path for path in paths):
-        raise Refused("a test file name holds a line break")
+        raise Refused("a Go file name holds a line break")
     blobs = subprocess.run(
         ["git", "cat-file", "--batch"],
         input="".join(f"{base}:{path}\n" for path in paths).encode(),
@@ -98,36 +66,57 @@ def base_copies(root, base, paths, temp):
     return present
 
 
-def base_go_names(root, base, wanted, requests):
-    """The cases at the change base of each label of wanted, a map of each label to its census files.
+def held_go_files(graph, labels):
+    """The Go source files that labels hold in graph, directly or through others: those that a
+    custom rig, which builds its binary itself, can compile."""
+    return sorted(
+        path for source in graph.sources(graph.deps(labels))
+        if (path := path_of(source)) and path.endswith(".go")
+    )
 
-    A label with census requests here is read as those requests read it, over the base's copies of
-    their files: the same build configuration, constraints and filters, so a case in another file of
-    the package, or behind a constraint that the target does not build, is no case of it at the
-    base. The check has no build graph of the base, so it reads the files that the target compiles
-    here. A label with no request here, such as the source of a moved row whose target is gone, is
-    read as each test file of its package at the base, taking a case as the pinned rules_go test
-    main does.
+
+def base_go_names(root, base, base_graph, labels):
+    """The cases at the change base of each of labels, as the base's rule graph builds it.
+
+    A target with census requests at the base is read as they read it, over the base's copies of
+    their files: the base's sources, build configuration, constraints and filters. A custom rig, or
+    a target whose request names a file that the base lacks, is read as each case that go test takes
+    in the Go test files that it holds at the base. A label that is no test at the base has no case
+    there.
     """
-    fallback = {
-        label: base_go_files(root, base, label, extra)
-        for label, extra in wanted.items() if label not in requests
-    }
-    censused = [label for label in wanted if label in requests]
-    paths = sorted(set().union(
-        *fallback.values(), *(req["Files"] for label in censused for req in requests[label]),
-    ))
+    if base_graph is None:
+        raise Refused("no rule graph of the change base")
+    tests = set(base_graph.tests())
+    shards = defaultdict(set)
+    for shard, owner in case_owners(base_graph).items():
+        shards[owner].add(shard)
+    plans = {}
+    for label in labels:
+        members = sorted(({label} | shards[label]) & tests)
+        try:
+            plans[label] = members, [
+                go_census_request(base_graph, root, member, exists=lambda file: True) for member in members
+            ]
+        except ValueError as error:
+            raise Refused(f"{label} at the change base: {error}") from error
     names = defaultdict(set)
     with tempfile.TemporaryDirectory() as temp:
-        present = base_copies(root, base, paths, temp)
-        order, lines = [], []
-        for label in censused:
-            unique = dict.fromkeys(
-                compact({**req, "Files": [file for file in req["Files"] if file in present]})
-                for req in requests[label]
-            )
-            order.extend([label] * len(unique))
-            lines.extend(unique)
+        present = base_copies(root, base, sorted({
+            file for members, found in plans.values() if members and all(found)
+            for req in found for file in req["Files"]
+        }), temp)
+        order, lines, rigs = [], [], {}
+        for label, (members, found) in plans.items():
+            if not members:
+                continue
+            if all(found) and all(file in present for req in found for file in req["Files"]):
+                unique = dict.fromkeys(
+                    compact(request) for req in found for request in (req, {**req, "Arch": "arm64"})
+                )
+                order.extend([label] * len(unique))
+                lines.extend(unique)
+            else:
+                rigs[label] = held_go_files(base_graph, members)
         if lines:
             output = run_census(root, [], "".join(line + "\n" for line in lines).encode(), cwd=temp)
             answers = output.decode().split("\n")
@@ -135,16 +124,21 @@ def base_go_names(root, base, wanted, requests):
                 raise Refused("the base census output does not end with a line break")
             for label, answer in zip(order, answers, strict=True):
                 names[label].update(json.loads(answer)["Names"])
-        if fallback:
-            cases = census_cases(
-                root, sorted(str(Path(temp, path)) for path in set().union(*fallback.values())), go_test=False,
-            )
-            for label, label_files in fallback.items():
-                names[label] = set().union(*(cases.get(str(Path(temp, path)), set()) for path in label_files))
+        if rigs:
+            # Each Go file that a rig holds comes, not its test files alone: a type alias of
+            # testing.T, which makes a parameter *T a case, can be in a file that is no test file.
+            present |= base_copies(root, base, sorted(set().union(*rigs.values()) - present), temp)
+            held = sorted({file for files in rigs.values() for file in files if file.endswith("_test.go")} & present)
+            cases = census_cases(root, [str(Path(temp, file)) for file in held]) if held else {}
+            for label, files in rigs.items():
+                names[label] = set().union(*(cases.get(str(Path(temp, file)), set()) for file in files))
     return names
 
 
-def go_census_request(graph, root, label):
+def go_census_request(graph, root, label, *, exists=None):
+    """The census request of label, or None where no census says which cases it runs. exists says
+    whether a file of the request is at hand, by default in root."""
+    exists = exists or (lambda file: (root / file).is_file())
     chain = route(graph, label)
     # Custom shell and model rigs select their native test binary and flags at
     # execution time. Do not mistake a data binary for their complete census.
@@ -164,18 +158,14 @@ def go_census_request(graph, root, label):
     ):
         return None
     req = go_request(graph, label, chain, "amd64")
-    if (
-        not req
-        or not req["Files"]
-        or any(not file or not (root / file).is_file() for file in req["Files"])
-    ):
+    if not req or not req["Files"] or any(not file or not exists(file) for file in req["Files"]):
         # Generated sources and unavailable launch inputs are not static proof.
         return None
     return req
 
 
 def check_go(graph, root, rows, changes, additional, owners, problems, warnings, *,
-             base=None, before=None):
+             base=None, before=None, base_graph=None):
     expected = defaultdict(set)
     for label, runner, case in rows:
         if runner == "go":
@@ -243,8 +233,13 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
                 )
     if base is None:
         return
+    # A row's cap is kept only for a case that ran at the change base. A rig's case that a tracked
+    # test file declares may run, so it is held to the base too.
+    present = dict(by_action)
+    if isinstance(declared, set):
+        present.update({label: expected[label] & declared for label in blind})
     capped = []
-    for label, seen in by_action.items():
+    for label, seen in present.items():
         for name in sorted(expected[label] & seen):
             key = (label, "go", compact([name]))
             row = rows[key]
@@ -256,13 +251,10 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
             capped.append((key, row.cap, source))
     if not capped:
         return
-    wanted = {}
-    for _, _, (source_label, _, _) in capped:
-        wanted.setdefault(
-            source_label, [file for req in requests.get(source_label, ()) for file in req["Files"]],
-        )
     try:
-        base_names, failure = base_go_names(root, base, wanted, requests), ""
+        base_names, failure = base_go_names(
+            root, base, base_graph, sorted({source_label for _, _, (source_label, _, _) in capped}),
+        ), ""
     except Refused as error:
         base_names, failure = {}, f" (the base census failed: {error})"
     for (label, _, case), cap, (source_label, _, source_case) in capped:

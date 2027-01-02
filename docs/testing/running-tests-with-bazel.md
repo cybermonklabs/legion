@@ -194,12 +194,16 @@ Remove stale rows when deleting statically enumerated cases.
 A Go row of a changed test whose case no tracked `*_test.go` declares fails the inventory check, and `python3 bazel/casecap/prune_stale.py` removes each such row and its cap fragment line.
 This holds for a custom rig too, such as a target that builds its binary with `go test -c`: no census says which cases it runs, but a case that no file declares runs in none.
 The Go census (`bazel/casecap/census/main.go -declared`) parses each tracked test file of the working tree for those cases, whatever its build constraint, and takes a case as the pinned rules_go test main or `go test` does: a name in a string or a comment is no case, and neither is a func that returns a value.
-Only `go test` takes a func with an empty result list or a parameter `*T` with no qualifier, under a dot import or a local alias of `testing.T`; some capped targets build their test binary with `go test -c`, so these are cases too.
-The check that a reused name cannot keep a stale row's cap runs the target's own census requests over the change base's copies of the files that the target compiles here, with the same build configuration and filters, so a case in another file of the package, or behind a constraint that the target does not build, does not count.
+Only `go test` takes a func with an empty result list or a parameter `*T` with no qualifier, where `T` is `testing.T`: under a dot import of `testing`, or through a type alias of the package, in any of its files; some capped targets build their test binary with `go test -c`, so these are cases too.
+The check that a reused name cannot keep a stale row's cap reads each target as the change base's rule graph builds it: the base's census requests over the base's copies of their files, with the base's build configuration and filters.
+A renamed source keeps its cases' caps, and a case that only a wider filter of the change runs has no cap to keep.
+A custom rig, or a target whose base request names a file that the base lacks, is read as each case that `go test` takes in the Go test files that it holds in the base graph.
 The command reads the table with the inventory's parser and changes nothing when that parser rejects the table.
 It also changes nothing when a path to the table or a fragment passes through a symbolic link, when a fragment of a target with a stale row is neither exactly the lines of that target's rows in the table nor those lines without the stale rows, when a file it must write is not writable, or when a tracked test file is outside a sparse checkout.
 It changes nothing, too, when removing the rows would leave a fragment empty; then remove the fragment and its cap from the target by hand.
-It writes each new file beside its path before it replaces any, and puts the old files back if a replacement fails; it replaces the table last, so if that also fails, the table keeps the stale rows for the next run to remove.
+It writes each new file beside its path before it replaces any, and puts each old file back if a replacement fails.
+An old file that cannot go back stays beside its path under a name that the error gives.
+It replaces the table last, so after a failed replacement the table keeps the stale rows for the next run to remove.
 Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
 The actual build tags and skip filter still apply.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.

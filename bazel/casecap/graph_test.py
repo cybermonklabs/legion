@@ -395,7 +395,7 @@ class CaseGraphTests(unittest.TestCase):
                     stale.check_go(
                         RuleGraph([test_rule(A)]), root, head,
                         {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
-                        base=base, before=retained,
+                        base=base, before=retained, base_graph=RuleGraph([test_rule(A)]),
                     )
                     self.assertEqual(warnings, [])
                     reused = [problem for problem in problems if "TestReused" in problem]
@@ -455,7 +455,7 @@ class CaseGraphTests(unittest.TestCase):
                     stale.check_go(
                         RuleGraph([test_rule(A)]), root, head,
                         {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
-                        base=base, before=read_rows(table.encode(), "base"),
+                        base=base, before=read_rows(table.encode(), "base"), base_graph=RuleGraph([test_rule(A)]),
                     )
                 return problems, warnings
 
@@ -517,7 +517,7 @@ class CaseGraphTests(unittest.TestCase):
                     stale.check_go(
                         RuleGraph([test_rule(A)]), root, retained,
                         {"b/b_test.go": "M"}, {A}, {}, problems, warnings,
-                        base=base, before=retained,
+                        base=base, before=retained, base_graph=RuleGraph([test_rule(A)]),
                     )
                 self.assertEqual(warnings, [])
                 self.assertEqual(len(problems), want, problems)
@@ -625,6 +625,28 @@ class CaseGraphTests(unittest.TestCase):
                     [f"{rig} go {json.dumps([case])}: no case at the change base for cap 300" for case in want],
                 )
 
+    def test_a_check_without_the_base_graph_keeps_no_cap(self):
+        # Which cases ran at the change base is UNKNOWN without its rule graph: never pass blind.
+        retained = rows(row(case='["TestKept"]', limit=300))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {"a/a_test.go": go_file(["TestKept"])})
+            with_census(root)
+            problems, warnings = [], []
+            with (
+                mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["a/a_test.go"]}),
+                mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * 2),
+            ):
+                stale.check_go(
+                    RuleGraph([test_rule(A)]), root, retained, {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                    base=base, before=retained,
+                )
+        self.assertEqual(warnings, [])
+        self.assertEqual(problems, [
+            f'{A} go ["TestKept"]: no case at the change base for cap 300; use at most {stale.DEFAULT} seconds '
+            "(the base census failed: no rule graph of the change base)",
+        ])
+
     def test_a_target_of_many_shards_reads_its_exported_test_file_once(self):
         exported = "b/" + "exported" * 25 + "_test.go"
         retained = rows(row(case='["TestKept"]', limit=300))
@@ -641,11 +663,13 @@ class CaseGraphTests(unittest.TestCase):
                     stale.subprocess, "check_output",
                     lambda argv, *, input, **kwargs: (json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * len(input.splitlines()),
                 ),
+                # The base graph has the same shards.
+                mock.patch.object(stale, "case_owners", return_value=owners),
             ):
                 stale.check_go(
                     RuleGraph([test_rule(first)]), root, retained,
                     {exported: "M"}, {first}, owners, problems, warnings,
-                    base=base, before=retained,
+                    base=base, before=retained, base_graph=RuleGraph([test_rule(first)]),
                 )
         self.assertEqual((problems, warnings), ([], []))
 
