@@ -2032,6 +2032,7 @@ It is a new-table migration: the release before it neither reads nor writes the 
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
 Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.7.0`.
 Any other database that `legion-envoy-v102.7.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.7.0` serves while a query of step 5 still shows work.
+A database that `legion-envoy-v102.7.0` or a later release serves with no such work takes steps 1, 6 and 7 while the query of step 6 still names an event.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
