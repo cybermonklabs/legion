@@ -3780,7 +3780,7 @@ test("a draft entering a channel that owes a mention is seeded in front of it", 
 
 test.each([
   { afterSend: false, when: "as it opens" },
-  { afterSend: true, when: "after a send" },
+  { afterSend: true, when: "after a send without them" },
 ])(
   "a draft carried off a reply in a thread leaves that reply's names behind, $when",
   async ({ afterSend }) => {
@@ -3804,6 +3804,7 @@ test.each([
       await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
       await user.click(field);
       if (afterSend) {
+        await user.clear(field);
         await user.paste("first");
         await user.click(screen.getByRole("button", { name: "Send" }));
         await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
