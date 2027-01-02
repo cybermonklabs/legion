@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -65,7 +66,7 @@ const (
 	manyStopProcessVariable  = "LEGION_E2E_STOP_PROCESS"
 
 	manyStopWriteOrder = "WRITE "
-	manyStopWriter     = `while :; do date +%s.%N >>"$1"; sleep 0.2; done`
+	manyStopWriter     = `n=0; while [ $n -lt 18000 ]; do date +%s.%N >>"$1"; sleep 0.2; n=$((n+1)); done`
 
 	manyStopCheckAgents = 905
 	manyStopWithin      = 10 * time.Second
@@ -139,6 +140,13 @@ const (
 	manyStopLaunching
 	manyStopConnected
 )
+
+var manyStopStates = map[manyStopKind]supervise.ClaimState{
+	manyStopIdle:      supervise.StateIdle,
+	manyStopWorking:   supervise.StateWorking,
+	manyStopLaunching: supervise.StateLaunching,
+	manyStopConnected: supervise.StateShimConnected,
+}
 
 func manyStopLayout(standins int) [][]manyStopKind {
 	if standins == 0 {
@@ -989,17 +997,19 @@ func manyStopCase(t *testing.T, standins, want int, drop bool) {
 	})
 	s.spawn(stuck)
 
+	asked := map[supervise.ClaimState]int{supervise.StateWorking: 1, supervise.StateIdle: 1}
+	for _, c := range slices.Concat(bulk, stuck) {
+		asked[manyStopStates[c.kind]]++
+	}
 	var census manyStopCount
 	settling := time.Now()
 	for {
 		census = s.census()
-		if (census.live == want && census.connected == want) || time.Since(settling) > time.Minute {
+		if (census.live == want && census.connected == want && maps.Equal(census.byState, asked)) || time.Since(settling) > time.Minute {
 			break
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	time.Sleep(3 * time.Second)
-	census = s.census()
 	t.Logf("before the move, as the daemon reads it: %d live claims, %d with their launcher's connection open",
 		census.live, census.connected)
 	t.Logf("claims by state: %v; by role: %v", census.byState, census.byRole)
@@ -1013,6 +1023,9 @@ func manyStopCase(t *testing.T, standins, want int, drop bool) {
 		t.Fatalf("UNKNOWN: the daemon holds %d live claims and %d open launcher connections of them, not %d, so the stop was not judged",
 			census.live, census.connected, want)
 	}
+	if !maps.Equal(census.byState, asked) {
+		t.Fatalf("UNKNOWN: the daemon's claims by state are %v, not %v, so the stop was not judged", census.byState, asked)
+	}
 	for _, real := range []*manyStopReal{implementer, tester} {
 		before := len(manyStopWrites(real.writes))
 		time.Sleep(time.Second)
@@ -1021,8 +1034,12 @@ func manyStopCase(t *testing.T, standins, want int, drop bool) {
 		}
 	}
 	running := manyStopProcesses(s.mark + "-agent")
-	if len(running) < 4 {
-		t.Fatalf("UNKNOWN: the scan of /proc finds %d processes of the two agents, not their two programs and two writers: %v", len(running), running)
+	for _, real := range []*manyStopReal{implementer, tester} {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(running)), func(command string) bool {
+			return strings.Contains(command, manyStopWriter) && strings.Contains(command, real.writes)
+		}) {
+			t.Fatalf("UNKNOWN: the scan of /proc does not find the writer of %s, so it cannot show that the process ended: %v", filepath.Base(real.writes), running)
+		}
 	}
 	t.Logf("processes of the issue's two agents before the move: %d", len(running))
 	lostBefore := s.lost.Load()
