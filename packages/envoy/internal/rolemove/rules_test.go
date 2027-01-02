@@ -95,6 +95,26 @@ func (s *stage) stays(side rolelease.Side) {
 	}
 }
 
+type mayNotWrite struct{ rolemove.Notes }
+
+func (mayNotWrite) Write(context.Context, rolemove.NoteWrite) rolemove.WriteResult {
+	return rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureNoRight, Cause: "permissions violation"}
+}
+
+func TestALoginThatMayNotWriteTheRecordIsToldWhatIsMissing(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 1)
+		r := s.start(other(from))
+		r.Notes = mayNotWrite{r.Notes}
+		s.ends(r, rolemove.EndBlocked, "may not write the group's record", bus.RoleGroupsBucket, "role-move", "permissions violation")
+		if !r.last.Alarm || s.stopped > 0 {
+			s.fail("from the %s, an alarm %v and %d stops", from, r.last.Alarm, s.stopped)
+		}
+		s.stays(from)
+	}
+}
+
 func TestACopyWithoutAnAnswerWhoseMessageIsReadIsShutOut(t *testing.T) {
 	t.Parallel()
 	for name, inTheStop := range map[string]bool{"before the stop": false, "in the stop": true} {
