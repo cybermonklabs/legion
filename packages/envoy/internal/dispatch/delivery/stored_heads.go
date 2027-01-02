@@ -238,14 +238,14 @@ func (head PullRequestHead) seedsBranch() bool {
 	return head.State == "merged" && head.BaseRef != "" && head.MergeCommitSHA != ""
 }
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored, open bool, err error) {
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		stored = true
-		return row.Scan(&issue)
-	}, `select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
-		return nil, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
+		return row.Scan(&issue, &open)
+	}, `select issue_key, coalesce(state = 'open', false) from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
+		return nil, false, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
 	}
-	return issue, stored, nil
+	return issue, stored, open, nil
 }
 
 func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) { _ = store.RollbackDetached(ctx, tx) }

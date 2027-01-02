@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // readinessReadsOfSeven is how many times the fake GitHub has answered a read of #7.
@@ -426,6 +427,76 @@ func TestAHeadWriteThatOpensAPullRequestTheSweepLeftOwedWakesTheRepair(t *testin
 				t.Fatalf("control: once #7 is open the repair that its wake runs asks for no later run: %v", err)
 			}
 		})
+	}
+}
+
+// TestAReadinessWriteWaitsForAHeadWriteThatOpensItsPullRequest: a head write that records #7 of
+// acme/widgets as open has found that no read owes the repair a read of #7, and has not committed.
+// The sweep then reads #7 as UNKNOWN. The sweep's write of that read waits for the head write's
+// commit, so the repair that the sweep wakes sees the open head and asks to read #7 again.
+//
+// Fails where the sweep's write does not take the pull request's head lock: it commits its UNKNOWN
+// and wakes the repair before the head is open, so the repair finds nothing to read, and the head
+// write's commit wakes nobody.
+func TestAReadinessWriteWaitsForAHeadWriteThatOpensItsPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := r.pool.Exec(ctx, `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("setup: leave #7 with no head: %v, %d rows", err, tag.RowsAffected())
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := RecordObservedTaskPullHead(ctx, tx, nil, PullRequestHead{
+		Repo: "acme/widgets", Number: 7, HeadSHA: "head-7", HeadRef: "branch-7", BaseRef: "main", State: "open",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+	swept := make(chan error, 1)
+	go func() { swept <- r.sweepGitHubReadiness(ctx) }()
+	early := false
+	testwait.Until(t, "the sweep to wait for the head write's lock or end", func() (bool, bool) {
+		select {
+		case err := <-swept:
+			if err != nil {
+				t.Error(err)
+			}
+			early = true
+			return true, true
+		default:
+		}
+		var waiting bool
+		if err := r.pool.QueryRow(ctx, `select exists (select from pg_locks l join pg_database d on d.oid = l.database
+			where l.locktype = 'advisory' and not l.granted and d.datname = current_database())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if early {
+		t.Fatal("the sweep stored its read of #7 while a head write that opens #7 had not committed")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the sweep after the head write's commit", swept); err != nil {
+		t.Fatal(err)
+	}
+	if !readinessRetryOwed(t, r, "acme/widgets", 7) {
+		t.Fatal("control: the sweep's read of UNKNOWN owes the repair no read of #7")
+	}
+	if got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel); len(got) == 0 {
+		t.Fatal("nothing woke the repair after the sweep's read of UNKNOWN and the open head of #7")
+	}
+	if next, err := r.refreshGitHubReadiness(ctx); err != nil || next.IsZero() {
+		t.Fatalf("the repair, once woken, asks for no later read of #7: %v", err)
 	}
 }
 
