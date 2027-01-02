@@ -19,6 +19,7 @@ type coldSubscribers struct{}
 
 func (s coldSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
 
+func (coldSubscribers) Whole() bool                            { return true }
 func (coldSubscribers) Sessions(PullRequest) []string          { return nil }
 func (coldSubscribers) Subscriptions() ([]Subscription, error) { return nil, nil }
 
@@ -27,6 +28,8 @@ func (coldSubscribers) Subscriptions() ([]Subscription, error) { return nil, nil
 type exactSubscribers []Subscription
 
 func (s exactSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
+
+func (exactSubscribers) Whole() bool { return true }
 
 func (s exactSubscribers) Sessions(p PullRequest) []string {
 	var sessions []string

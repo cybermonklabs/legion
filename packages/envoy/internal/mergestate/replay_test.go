@@ -155,6 +155,8 @@ func sessionID(k int) string { return "s" + strconv.Itoa(k) }
 
 func (s replaySubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
 
+func (replaySubscribers) Whole() bool { return true }
+
 func (s replaySubscribers) Sessions(p PullRequest) []string {
 	for name, n := range replayNumbers {
 		if p.Owner == replayOwner && p.Repo == replayRepo && p.Number == n && s.w.subs[name] {
@@ -264,7 +266,7 @@ func (w *world) step(state modelreplay.State) error {
 		}
 		publish := func() error {
 			if rec.Pending != nil {
-				return w.listener.publishOne(context.Background(), rec)
+				return w.listener.publishOne(everyFollower(w.listener), rec)
 			}
 			return w.listener.publishQueued(rec)
 		}

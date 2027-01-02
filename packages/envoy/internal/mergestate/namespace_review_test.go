@@ -42,6 +42,8 @@ type namespaceSubscribers struct {
 
 func (s namespaceSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
 
+func (namespaceSubscribers) Whole() bool { return true }
+
 func (s namespaceSubscribers) Sessions(p PullRequest) []string {
 	if Topic(p) == Topic(s.subject) {
 		session := s.session

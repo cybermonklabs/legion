@@ -47,7 +47,7 @@ func TestRereviewMoveBackMustBecomeReadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.prepareMoves(context.Background(), recs); err != nil {
+	if _, err := l.prepareMoves(context.Background(), everyFollower(l), recs); err != nil {
 		t.Fatal(err)
 	}
 	old, _ := readRecord(t, bucket, a)
@@ -70,7 +70,7 @@ func TestRereviewMoveBackMustBecomeReadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.prepareMoves(context.Background(), recs); err != nil {
+	if _, err := l.prepareMoves(context.Background(), everyFollower(l), recs); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := update(bucket, a, false, func(r *Record) error { r.Owe("main"); return nil }); err != nil {

@@ -50,6 +50,8 @@ func (s canonicalReplaySubscribers) Read(context.Context, ...PullRequest) (Follo
 	return s, nil
 }
 
+func (canonicalReplaySubscribers) Whole() bool { return true }
+
 func (s canonicalReplaySubscribers) Sessions(p PullRequest) []string {
 	if Topic(p) == Topic(s.subject) {
 		return []string{"s1"}

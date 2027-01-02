@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -54,6 +53,16 @@ func (l *mergeStateLists) readsTheLog(t *testing.T) {
 	l.subs.set(l.registry, store.OpenListFollowers(t.Context(), l.client, clock.Real(), slog.Default()), slog.Default())
 }
 
+func (l *mergeStateLists) whole(t *testing.T, pulls ...mergestate.PullRequest) mergestate.Followers {
+	t.Helper()
+	var followers mergestate.Followers
+	testwait.Eventually(t, "the lists of the log to be read", func() bool {
+		followers = followersOf(t, l.subs, pulls...)
+		return followers.Whole()
+	})
+	return followers
+}
+
 func (l *mergeStateLists) cannotReadTheLog(t *testing.T) {
 	t.Helper()
 	ended, end := context.WithCancel(t.Context())
@@ -100,10 +109,10 @@ func TestMergeStateSubscribersAreTheSessionsOfTheBucketAndOfTheLog(t *testing.T)
 	lists.readsTheLog(t)
 
 	want := []string{"ses_bucket", "ses_former_name", "ses_log", "ses_moving"}
-	if got := followersOf(t, lists.subs, followedPull).Sessions(followedPull); !reflect.DeepEqual(got, want) {
+	if got := lists.whole(t, followedPull).Sessions(followedPull); !reflect.DeepEqual(got, want) {
 		t.Errorf("asked for one pull request: its sessions are %v, want %v", got, want)
 	}
-	every := followersOf(t, lists.subs)
+	every := lists.whole(t)
 	if got := every.Sessions(followedPull); !reflect.DeepEqual(got, want) {
 		t.Errorf("asked for every pull request: the sessions of this one are %v, want %v", got, want)
 	}
@@ -121,8 +130,11 @@ func TestMergeStateSubscribersAreTheSessionsOfTheBucketAndOfTheLog(t *testing.T)
 func TestAConflictReachesAFollowerInTheLogThatWasNotReadWhenTheConflictWasPublished(t *testing.T) {
 	t.Parallel()
 	lists := newMergeStateLists(t)
-	lists.followsInTheBucket(t, "ses_bucket", mergestate.Topic(followedPull))
-	lists.followsInTheLog(t, "ses_log", mergestate.Topic(followedPull))
+	pull := mergestate.PullRequest{Owner: "Acme", Repo: "Widgets", Number: "7"}
+	lists.followsInTheBucket(t, "ses_bucket", mergestate.Topic(pull))
+	lists.followsInTheLog(t, "ses_log", mergestate.Topic(pull))
+	lists.followsInTheLog(t, "ses_former_name", "notifications.github.acme.gadgets.pr.7.>")
+	lists.followsInTheLog(t, "ses_other_case", mergestate.Topic(followedPull))
 	lists.cannotReadTheLog(t)
 
 	if err := mergestate.Open(t.Context(), lists.client, 1); err != nil {
@@ -130,22 +142,30 @@ func TestAConflictReachesAFollowerInTheLogThatWasNotReadWhenTheConflictWasPublis
 	}
 	bucket := &mergestate.Bound{Client: lists.client}
 	confirmed := time.Now()
-	record, err := json.Marshal(mergestate.Record{PullRequest: followedPull, Base: "main", OwedSeq: 1,
-		Pending: &mergestate.Event{Head: "head", Base: "main", ConfirmedAt: confirmed.UnixMilli()}})
-	if err != nil {
-		t.Fatal(err)
+	record := mergestate.Record{PullRequest: pull}
+	record.Owe("main")
+	conflict := mergestate.Answer{PullRequest: pull, State: "OPEN", Head: "head", Base: "main", Mergeable: mergestate.Conflicting, Seq: record.OwedSeq}
+	record.Apply(conflict, confirmed.Add(-mergestate.ConfirmWait))
+	if !record.Apply(conflict, confirmed) {
+		t.Fatalf("control: the second answer left %+v, want a confirmed conflict", record)
 	}
-	if _, err := bucket.Create(mergestate.Key(followedPull), record); err != nil {
+	if _, err := bucket.Create(mergestate.Key(pull), mustJSON(t, record)); err != nil {
 		t.Fatal(err)
 	}
 	listener := &mergestate.Listener{Bucket: bucket, Subscribers: lists.subs, Publisher: lists.client}
-	told := func(session string) int {
+	sessions := []string{"ses_bucket", "ses_log", "ses_former_name", "ses_other_case"}
+	told := func() map[string]uint64 {
 		t.Helper()
-		info, err := lists.client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: contracts.LegacyAgentSubject(session)}, nats.Context(testwait.Context(t)))
-		if err != nil {
-			t.Fatal(err)
+		copies := map[string]uint64{}
+		for _, session := range sessions {
+			subject := contracts.LegacyAgentSubject(session)
+			info, err := lists.client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject}, nats.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			copies[session] = info.State.Subjects[subject]
 		}
-		return int(info.State.Subjects[contracts.LegacyAgentSubject(session)])
+		return copies
 	}
 
 	if err := listener.PublishPending(t.Context()); err != nil {
@@ -154,16 +174,23 @@ func TestAConflictReachesAFollowerInTheLogThatWasNotReadWhenTheConflictWasPublis
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	if bucket, log := told("ses_bucket"), told("ses_log"); bucket != 1 || log != 0 {
-		t.Fatalf("with the lists of the log unread, the bucket's session got %d copies and the log's %d, want 1 and 0", bucket, log)
+	want := map[string]uint64{"ses_bucket": 1, "ses_log": 0, "ses_former_name": 0, "ses_other_case": 0}
+	if got := told(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("with the lists of the log unread, the copies are %v, want %v", got, want)
 	}
 	lists.readsTheLog(t)
-	for range 2 {
+	lists.whole(t)
+	want["ses_log"], want["ses_former_name"] = 1, 1
+	testwait.Eventually(t, "a scan that reads the lists to copy the conflict", func() bool {
 		if err := listener.Scan(); err != nil {
 			t.Fatal(err)
 		}
+		return told()["ses_log"] > 0
+	})
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
 	}
-	if bucket, log := told("ses_bucket"), told("ses_log"); bucket != 1 || log != 1 {
-		t.Fatalf("once the lists are read, the bucket's session has %d copies and the log's %d, want 1 of each", bucket, log)
+	if got := told(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("once the lists are read, the copies are %v, want %v", got, want)
 	}
 }

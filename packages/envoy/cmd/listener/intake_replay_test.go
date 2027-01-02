@@ -643,8 +643,15 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	stamp.Advance(time.Minute)
 	replacement := connectWebhookBus(t, url)
 	bucket = &mergestate.Bound{Client: replacement}
+	registry, err := store.Open(ctx, replacement.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(registry.StopWatch)
+	subscribers := &mergeStateSubscribers{}
+	subscribers.set(registry, nil, logger.Slog())
 	merge := newMergeStateReadiness(true)
-	merge.open(ctx, &mergestate.Listener{Bucket: bucket, Subscribers: &mergeStateSubscribers{}}, func(ctx context.Context) error {
+	merge.open(ctx, &mergestate.Listener{Bucket: bucket, Subscribers: subscribers}, func(ctx context.Context) error {
 		return mergestate.Open(ctx, replacement, 1)
 	}, logger.Slog())
 	second := newStartingGate("webhook", logger)

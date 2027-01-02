@@ -62,7 +62,7 @@ func (s *mergeStateSubscribers) Read(ctx context.Context, pulls ...mergestate.Pu
 		lists.logger.Warn("merge state goes by the interest registry alone: the lists in the log cannot be read at the moment",
 			slog.Int("pull_requests", len(pulls)), slog.String("error", err.Error()))
 	}
-	followers := &mergeStateFollowers{subscribers: s, registry: lists.registry, listed: listed, byPull: map[mergestate.PullRequest][]string{}}
+	followers := &mergeStateFollowers{subscribers: s, registry: lists.registry, whole: err == nil, listed: listed, byPull: map[mergestate.PullRequest][]string{}}
 	for _, interest := range listed {
 		for _, topic := range interest.Topics {
 			if p, ok := mergestate.NamesPullRequest(topic); ok {
@@ -95,9 +95,12 @@ func (s *mergeStateSubscribers) inLog(ctx context.Context, log *store.ListFollow
 type mergeStateFollowers struct {
 	subscribers *mergeStateSubscribers
 	registry    *store.Registry
+	whole       bool
 	listed      []store.Interest
 	byPull      map[mergestate.PullRequest][]string
 }
+
+func (f *mergeStateFollowers) Whole() bool { return f.whole }
 
 func (f *mergeStateFollowers) Sessions(p mergestate.PullRequest) []string {
 	var sessions []string
