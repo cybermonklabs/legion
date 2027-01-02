@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, parts, uploads, table, heap, first calls, choose, real edits, real uploads, real edits and uploads, verdict")
+	mode := flag.String("mode", "paragraph", "answers, paragraph, batches, blocks, parts, uploads, table, heap, first calls, choose, real edits, real uploads, real edits and uploads, twin, verdict")
 	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
 	around := flag.Int("document", 1<<20, "document size in bytes")
 	count := flag.Int("n", 200, "changes for each case")
@@ -33,6 +33,7 @@ func main() {
 	warmth := flag.Int("warm", 40, "how many uploads, readings and edits each instance makes before the first call that counts")
 	documents := flag.String("documents", "", "the running numbers of the generated documents to upload, or all")
 	table := flag.String("table", "", "the file of uploads for the mode table")
+	shapes := flag.String("shapes", "", "the changes of the mode twin: bytes of the block/of the paragraph/from the first change to the last/changed/places/growth/1 if the number of blocks changed, with commas between them")
 	flag.IntVar(&near, "near", near, "how many bytes may stand between two changed places that are cut as one piece")
 	flag.Parse()
 	if *mode == "verdict" {
@@ -81,6 +82,13 @@ func main() {
 		warmUp(engine, *instances, *warmth)
 		r := &realRun{engine: engine, start: *start, calls: *calls, compare: *compare, plant: *plant, goEdits: *goEdits}
 		r.run(readHistories(os.Stdin), strings.Contains(*mode, "edits"), strings.Contains(*mode, "uploads"))
+	case "twin":
+		firstCall(engine, *start)
+		warmUp(engine, *instances, *warmth)
+		doc, err := strconv.Atoi(*documents)
+		check(err)
+		r := &realRun{engine: engine, start: *start, calls: *calls, compare: *compare, plant: *plant, goEdits: *goEdits}
+		r.run([]*history{twinHistory(doc, *around, shapesOf(*shapes))}, true, true)
 	case "table":
 		compareTable(engine, *table)
 	case "answers":
