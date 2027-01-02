@@ -702,7 +702,20 @@ function PaletteDialog({
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   const { actions } = openedAt;
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
+  // A conversation the bar hands to the panel takes the focus with it: the bar gives none back to
+  // where the page held it before Ctrl-K, and the panel's box takes it, so the person's next words
+  // go on in the conversation and not into a field of the page.
+  const toSide = useRef(false);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: inputRef,
+    onClose,
+    open: true,
+    restoreFocusTo: () => (toSide.current ? null : undefined),
+  });
+  const closeToSide = () => {
+    toSide.current = true;
+    onClose();
+  };
   const runView = useRunView();
   useEffect(() => {
     void loadRunView().catch(() => undefined);
@@ -795,7 +808,7 @@ function PaletteDialog({
     onPlan: (id) => {
       if (login === undefined) return;
       keepAtSide({ draft: "", earlier: [], id, login, place: scope.place, typed: "" });
-      onClose();
+      closeToSide();
     },
     place: scope.place,
     project: scope.targets.project,
@@ -1054,13 +1067,13 @@ function PaletteDialog({
       place: scope.place,
       words,
     });
-    onClose();
+    closeToSide();
   };
   const keepAtTheSide = () => {
     const given = changeBar.handOff?.();
     if (given === undefined) return false;
     keepAtSide(given);
-    onClose();
+    closeToSide();
     return true;
   };
   const reportOpened = (row: PaletteRow) => {
