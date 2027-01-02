@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -125,7 +124,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(model.Mention{}):        "CommentMention",
 	reflect.TypeOf(model.NodeParent{}):     "GraphNodeParent",
 	reflect.TypeOf(model.SearchArtifact{}): "SearchArtifactRef",
-	reflect.TypeOf(docs.RebuildReport{}):   "ArtifactRebuildReport",
 	reflect.TypeOf(pmdoc.Candidate{}):      "TargetCandidate",
 
 	reflect.TypeOf(cipherwire.PendingResponse{}):   "CredentialPendingResponse",
