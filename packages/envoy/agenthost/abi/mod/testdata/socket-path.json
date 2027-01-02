@@ -1,0 +1,147 @@
+[
+  {
+    "name": "runtime wins",
+    "sessionId": "s1",
+    "env": {
+      "XDG_RUNTIME_DIR": "/run/user/1000",
+      "CLAUDE_CONFIG_DIR": "/cfg",
+      "HOME": "/home/test"
+    },
+    "path": "/run/user/1000/claude-envoy/ce-0851b8c9b74fe2cc.sock",
+    "passedOver": []
+  },
+  {
+    "name": "non-BMP session",
+    "sessionId": "x🚀𝄞",
+    "env": {
+      "XDG_RUNTIME_DIR": "/r"
+    },
+    "path": "/r/claude-envoy/ce-23adf28c004e34b3.sock",
+    "passedOver": []
+  },
+  {
+    "name": "configured directory",
+    "sessionId": "s2",
+    "env": {
+      "XDG_RUNTIME_DIR": "relative",
+      "CLAUDE_CONFIG_DIR": "/cfg///",
+      "HOME": "/home/test"
+    },
+    "path": "/cfg/claude-envoy/ce-0551b410ba4fe785.sock",
+    "passedOver": []
+  },
+  {
+    "name": "home fallback",
+    "sessionId": "s1",
+    "env": {
+      "XDG_RUNTIME_DIR": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "CLAUDE_CONFIG_DIR": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+      "HOME": "/home/test/"
+    },
+    "path": "/home/test/.claude/claude-envoy/ce-0851b8c9b74fe2cc.sock",
+    "passedOver": [
+      "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/claude-envoy/ce-0851b8c9b74fe2cc.sock",
+      "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab/claude-envoy/ce-0851b8c9b74fe2cc.sock"
+    ]
+  },
+  {
+    "name": "runtime root",
+    "sessionId": "s1",
+    "env": {
+      "XDG_RUNTIME_DIR": "/"
+    },
+    "path": "/claude-envoy/ce-0851b8c9b74fe2cc.sock",
+    "passedOver": []
+  },
+  {
+    "name": "exactly 100 bytes",
+    "sessionId": "s1",
+    "env": {
+      "XDG_RUNTIME_DIR": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/claude-envoy/ce-0851b8c9b74fe2cc.sock",
+    "passedOver": []
+  },
+  {
+    "name": "101 bytes",
+    "sessionId": "s1",
+    "env": {
+      "XDG_RUNTIME_DIR": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax"
+    },
+    "refusal": "every private base makes a socket path longer than 100 bytes (/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaax/claude-envoy/ce-0851b8c9b74fe2cc.sock); name a shorter directory only this user can write in XDG_RUNTIME_DIR"
+  },
+  {
+    "name": "100 UTF-8 bytes",
+    "sessionId": "s1",
+    "env": {
+      "XDG_RUNTIME_DIR": "/ééééééééééééééééééééééééééééééa"
+    },
+    "path": "/ééééééééééééééééééééééééééééééa/claude-envoy/ce-0851b8c9b74fe2cc.sock",
+    "passedOver": []
+  },
+  {
+    "name": "102 UTF-8 bytes",
+    "sessionId": "s1",
+    "env": {
+      "XDG_RUNTIME_DIR": "/ééééééééééééééééééééééééééééééaé"
+    },
+    "refusal": "every private base makes a socket path longer than 100 bytes (/ééééééééééééééééééééééééééééééaé/claude-envoy/ce-0851b8c9b74fe2cc.sock); name a shorter directory only this user can write in XDG_RUNTIME_DIR"
+  },
+  {
+    "name": "no private base",
+    "sessionId": "s1",
+    "env": {
+      "TMPDIR": "/tmp",
+      "HOME": "relative"
+    },
+    "refusal": "none of XDG_RUNTIME_DIR, CLAUDE_CONFIG_DIR and HOME names an absolute directory only this user can create in, and a session's socket never goes in a base other users share"
+  },
+  {
+    "name": "invalid path segment 0",
+    "sessionId": "",
+    "env": {
+      "XDG_RUNTIME_DIR": "/r"
+    },
+    "refusal": "\"\" is not a plain path segment, so it names no socket of its own"
+  },
+  {
+    "name": "invalid path segment 1",
+    "sessionId": ".",
+    "env": {
+      "XDG_RUNTIME_DIR": "/r"
+    },
+    "refusal": "\".\" is not a plain path segment, so it names no socket of its own"
+  },
+  {
+    "name": "invalid path segment 2",
+    "sessionId": "..",
+    "env": {
+      "XDG_RUNTIME_DIR": "/r"
+    },
+    "refusal": "\"..\" is not a plain path segment, so it names no socket of its own"
+  },
+  {
+    "name": "invalid path segment 3",
+    "sessionId": "a/b",
+    "env": {
+      "XDG_RUNTIME_DIR": "/r"
+    },
+    "refusal": "\"a/b\" is not a plain path segment, so it names no socket of its own"
+  },
+  {
+    "name": "invalid path segment 4",
+    "sessionId": "a\\b",
+    "env": {
+      "XDG_RUNTIME_DIR": "/r"
+    },
+    "refusal": "\"a\\\\b\" is not a plain path segment, so it names no socket of its own"
+  },
+  {
+    "name": "invalid path segment 5",
+    "sessionId": "a\u0000b",
+    "env": {
+      "XDG_RUNTIME_DIR": "/r"
+    },
+    "refusal": "\"a\\u0000b\" is not a plain path segment, so it names no socket of its own"
+  }
+]
