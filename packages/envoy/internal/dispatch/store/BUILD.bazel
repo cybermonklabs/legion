@@ -53,6 +53,9 @@ _TABLE_CLASSES = [
 ]
 
 # keep
+_ROLE_RIGHTS = ["TestTheRolesOfARequestHaveTheSameRightsAfterEachMigration"]
+
+# keep
 _ONE_SOURCE = [
     "TestEachCopiedColumn",
     "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",
@@ -164,7 +167,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _MIGRATION_FILES + _ONE_SOURCE + [
+        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _ROLE_RIGHTS + _GENERATED_SQL + _CALIBRATION + _MIGRATION_FILES + _ONE_SOURCE + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -293,6 +296,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_role_rights_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_ROLE_RIGHTS),
     ],
     deadline = 60,
     services = ["postgres"],

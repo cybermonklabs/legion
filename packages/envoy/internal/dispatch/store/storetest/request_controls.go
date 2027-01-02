@@ -18,7 +18,7 @@ var indexControlLines string
 var indexControlTables = map[string]string{
 	"1": "graph_tuples", "2": "graph_tuples", "3": "graph_tuples",
 	"4": "issues", "5": "issues", "6": "issues", "7": "issues", "8": "issues", "9": "issues", "10": "issues", "11": "issues", "12": "issues", "13": "issues",
-	"14": "", "15": "search_items", "16": "search_items",
+	"14": "", "15": "search_items", "16": "search_items", "17": "events",
 }
 
 type indexControl struct{ sql, at, table, answer string }

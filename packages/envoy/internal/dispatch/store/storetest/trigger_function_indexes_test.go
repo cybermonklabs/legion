@@ -61,7 +61,8 @@ var triggerWholeReads = []triggerWholeRead{
 	},
 	{
 		table: "workflow_task_slots", function: "owe_workflow_task_readiness",
-		reason: "a change of a whole repository starts from the issues that hold a task, not from every pull request", bound: "one row per task of an issue's plan",
+		reason: "a change of a whole repository starts from the issues that hold a task, not from every pull request",
+		bound:  "one row per task of every issue's plan, of closed issues too; read at each push to a default branch",
 	},
 	{table: "merge_bot_groups", function: "merge_bot_first_readiness_history", reason: displacedGroup, bound: displacedOnly + groupsStored},
 	{table: "merge_bot_groups", function: "merge_bot_repair_first_readiness", reason: displacedGroup, bound: displacedOnly + groupsStored},
