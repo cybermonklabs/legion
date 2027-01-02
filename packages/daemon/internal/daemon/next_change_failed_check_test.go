@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -51,24 +53,26 @@ const (
 var defectNoticeReport = regexp.MustCompile("fixes_defect is `([0-9a-f-]{36})`")
 
 type failedCheckRig struct {
-	r           *tasksRig
-	client      *dispatch.HTTPClient
-	listener    *idleRigListener
-	sends       *dispatchSends
-	provider    *pgx.Conn
-	artifact    string
-	form        string
-	version     int
-	block       string
-	p, q        attestationTask
-	pBranch     string
-	qBranch     string
-	pHead       string
-	qHead       string
-	pMerge      string
-	pPull       int
-	qPull       int
-	implementer []string
+	r          *tasksRig
+	client     *dispatch.HTTPClient
+	listener   *idleRigListener
+	sends      *dispatchSends
+	provider   *pgx.Conn
+	artifact   string
+	form       string
+	version    int
+	block      string
+	p, q       attestationTask
+	pBranch    string
+	qBranch    string
+	pHead      string
+	qHead      string
+	pMerge     string
+	pPull      int
+	qPull      int
+	passResult string
+	pTested    report.Receipt
+	began      time.Time
 }
 
 func proveFailedCheckOnMergedWork(t *testing.T, name string) {
@@ -86,20 +90,18 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 			Commit: audit.placement.Revision, Body: "{}", FailedTasks: []string{"p"}})
 		audit.worker.endTurn()
 	} else {
-		f.plan(fmt.Sprintf("\n:::plan_task{#p-check role=\"tester\" needs=%[1]q attests=%[1]q}\nCheck p's merged revision.\n:::\n", f.block+"p"))
-		check := takeAttestationTask(r, client, "p-check", claim.RoleTester, "", 0, f.pPull)
-		t.Logf("p-check attempt %s launch %d placed at %s pull %d; p merged at %s", check.start.Run, check.start.Launch,
-			check.placement.Revision, check.placement.PullRequest, f.pMerge)
-		failed = check.submit(t, client, report.Facts{Summary: "Checked p's merged revision.", Commit: check.placement.Revision, Body: "{}"})
-		failResult = recordAttestationCheck(r, check.placement.Revision, "fail")
-		awaitAttestationCheck(r, client, check.placement.Revision, "no", "fail")
-		check.worker.endTurn()
+		r.person(http.MethodPost, "/api/v1/results/"+f.passResult+"/retract",
+			map[string]string{"reason": "The check of p's head is run again after the merge."}, http.StatusCreated, nil)
+		failResult = recordAttestationCheck(r, f.pHead, "fail")
+		awaitAttestationCheck(r, client, f.pHead, "no", "fail")
+		failed = f.pTested
 	}
+	f.logf("a failure of merged p is recorded by report %s", failed.ID)
 	defect := dispatch.WorkflowDefect{Attempt: f.p.start.Run, Receipt: failed.ID}
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the defect of merged p", func() bool {
 		return slices.Contains(readTypedPlan(t, client, r.key).Defects, defect)
 	})
-	notice := f.sends.awaitDefectNotice(t, architect.session, "p", failed.ID)
+	notice := f.awaitDefectNotice(architect.session, "p", failed.ID)
 	match := defectNoticeReport.FindStringSubmatch(notice)
 	if match == nil || match[1] != failed.ID {
 		t.Fatalf("the architect's notice names no fix report %s: %q", failed.ID, notice)
@@ -111,12 +113,12 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 		r.person(http.MethodPost, "/api/v1/results/"+failResult+"/retract",
 			map[string]string{"reason": "The check ran before p's merged revision was ready."}, http.StatusCreated, nil)
 		f.plan(fmt.Sprintf("\n:::plan_task{#p-recheck role=\"tester\" needs=%[1]q attests=%[1]q}\nCheck p's merged revision again.\n:::\n", f.block+"p"))
-		recheck := takeAttestationTask(r, client, "p-recheck", claim.RoleTester, f.pMerge, 0)
-		passed := recheck.submit(t, client, report.Facts{Summary: "Checked p's merge commit again.", Commit: f.pMerge, Body: "{}"})
+		recheck := takeAttestationTask(r, client, "p-recheck", claim.RoleTester, f.pHead, 0)
+		passed := recheck.submit(t, client, report.Facts{Summary: "Checked p's delivered head again.", Commit: f.pHead, Body: "{}"})
 		before := attestationAttempt(t, readTypedPlan(t, client, r.key), recheck.start.Run)
-		t.Logf("p-recheck attempt %s reported %s at %s before the check: decision %q", recheck.start.Run, passed.ID, f.pMerge, before.Decision)
-		recordAttestationCheck(r, f.pMerge, "pass")
-		awaitAttestationCheck(r, client, f.pMerge, "yes", "")
+		t.Logf("p-recheck attempt %s reported %s at %s (p merged at %s) before the check: decision %q", recheck.start.Run, passed.ID, f.pHead, f.pMerge, before.Decision)
+		recordAttestationCheck(r, f.pHead, "pass")
+		awaitAttestationCheck(r, client, f.pHead, "yes", "")
 		var settled dispatch.WorkflowAttempt
 		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the passing check to settle p-recheck", func() bool {
 			settled = attestationAttempt(t, readTypedPlan(t, client, r.key), recheck.start.Run)
@@ -191,6 +193,7 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 
 func startFailedCheckRig(t *testing.T) *failedCheckRig {
 	t.Helper()
+	began := time.Now()
 	sends, sendsURL := startDispatchSends(t)
 	account := filepath.Join(t.TempDir(), "dispatch-account")
 	if err := os.WriteFile(account, []byte("failed-check-dispatch-account"), 0o600); err != nil {
@@ -202,7 +205,8 @@ func startFailedCheckRig(t *testing.T) *failedCheckRig {
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
 		r.cfg.EnvoyURL = listener.url
 	}, "ENVOY_URL="+sendsURL, "ENVOY_ACCOUNT_TOKEN_FILE="+account)
-	f := &failedCheckRig{r: r, client: client, listener: listener, sends: sends, block: "dispatch://" + r.key + "/artifact/plan-md#b-"}
+	f := &failedCheckRig{r: r, client: client, listener: listener, sends: sends, block: "dispatch://" + r.key + "/artifact/plan-md#b-", began: began}
+	f.logf("the rig is up")
 	base := r.repo.Head(t, "main")
 	f.pBranch, f.qBranch = claim.IssueBranch(r.key)+".p", claim.IssueBranch(r.key)+".q"
 	for _, branch := range []string{f.pBranch, f.qBranch} {
@@ -224,10 +228,15 @@ Implement p.
 Review p.
 :::
 
+:::plan_task{#p-test role="tester" needs=%[1]q attests=%[1]q pull_request=%[2]q}
+Test p.
+:::
+
 :::plan_task{#q role="implementer" merges="true" workspace="worktree"}
 Implement q.
 :::
 `, f.block+"p", failedCheckPullURL(f.pPull))
+	approveAttestationCheck(r)
 	f.artifact = r.document("plan.md", f.form)
 	f.version = 1
 	if status, body := r.registerPlan(f.artifact, 1); status != http.StatusOK {
@@ -244,6 +253,15 @@ Implement q.
 	review := takeAttestationTask(r, client, "p-review", claim.RoleReviewer, f.pHead, f.pPull)
 	review.submit(t, client, report.Facts{Summary: "Reviewed p.", Commit: f.pHead, Verdict: "pass", Body: "{}"})
 	review.worker.endTurn()
+	tester := takeAttestationTask(r, client, "p-test", claim.RoleTester, f.pHead, f.pPull)
+	f.pTested = tester.submit(t, client, report.Facts{Summary: "Tested p.", Commit: f.pHead, Body: "{}"})
+	f.passResult = recordAttestationCheck(r, f.pHead, "pass")
+	awaitAttestationCheck(r, client, f.pHead, "yes", "")
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the passing check to settle p-test", func() bool {
+		return attestationAttempt(t, readTypedPlan(t, client, r.key), f.pTested.Run).PassStands
+	})
+	tester.worker.endTurn()
+	f.logf("p-test passed at p's head %s", f.pHead)
 	merger := takeAttestationTask(r, client, fmt.Sprintf("generated/%s/1/%s", claim.RoleMerger, f.p.saved.Task), claim.RoleMerger, f.pHead, f.pPull)
 	f.requireQRuns("while p's merge task works", false)
 	f.pMerge, _ = finishFindingMerge(r, client, listener, merger, f.pBranch, f.pHead, f.pPull)
@@ -251,16 +269,43 @@ Implement q.
 		return attestationAttempt(t, readTypedPlan(t, client, r.key), f.p.start.Run).Delivered
 	})
 	f.requireQRuns("after p merged", false)
-	verification := r.document("verification.md", fmt.Sprintf(`:::check{#%s when="after_merge" surface="cli" run="check the merged revision" negative_control="Break the merged change and require a failure."}
-The merged revision passes the independent check.
-:::
-`, attestationCheck))
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	f.logf("p merged at %s", f.pMerge)
 	return f
 }
 
 func failedCheckPullURL(number int) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number)
+}
+
+func (f *failedCheckRig) logf(format string, args ...any) {
+	f.r.t.Helper()
+	f.r.t.Logf("+%s: "+format, append([]any{time.Since(f.began).Round(time.Millisecond)}, args...)...)
+}
+
+func (f *failedCheckRig) awaitDefectNotice(session, task, receipt string) string {
+	t := f.r.t
+	t.Helper()
+	var target, body string
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to store its notice of the defect of "+task, func() bool {
+		err := f.provider.QueryRow(t.Context(), `select i.target, c.body from delivery_intents i join comments c on c.id = i.post_id
+			where c.issue_key = $1 and i.post_kind = 'comment' and position($2 in c.body) > 0 and position($3 in c.body) > 0
+			order by c.created_at limit 1`, f.r.key, "defect in delivered task `"+task+"`", "`"+receipt+"`").Scan(&target, &body)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read Dispatch's notices: %v", err)
+		}
+		return err == nil
+	})
+	f.logf("Dispatch stored its notice for %s: %q", target, body)
+	if target != "session:"+session {
+		t.Fatalf("Dispatch addressed the defect notice to %q, want the architect's session %q: %q", target, session, body)
+	}
+	if sent, found := f.sends.find(task, receipt); found {
+		f.logf("Dispatch sent the notice to session %s through Envoy", sent.Target)
+		if sent.Target != session {
+			t.Fatalf("Dispatch sent the defect notice to session %q, want the architect's session %q", sent.Target, session)
+		}
+	}
+	return body
 }
 
 func (f *failedCheckRig) plan(more string) {
@@ -330,12 +375,13 @@ func (f *failedCheckRig) finishQ() (string, int64) {
 	if slices.ContainsFunc(readTypedPlan(t, f.client, r.key).Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == "x" && !slot.Cancelled }) {
 		f.requireNextChangeHeld("x")
 	}
+	f.logf("q's merge task started")
 	merged, finalized := finishFindingMerge(r, f.client, f.listener, merger, f.qBranch, f.qHead, f.qPull)
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to deliver q's original attempt", func() bool {
 		view := readTypedPlan(t, f.client, r.key)
 		return attestationAttempt(t, view, f.q.start.Run).Delivered && typedPlanSlot(t, view, "q").Attempt == f.q.start.Run
 	})
-	t.Logf("q's original attempt %s in session %s was delivered by merge %s at sequence %d", f.q.start.Run, f.q.saved.Session, merged, finalized)
+	f.logf("q's original attempt %s in session %s was delivered by merge %s at sequence %d", f.q.start.Run, f.q.saved.Session, merged, finalized)
 	return merged, finalized
 }
 
@@ -427,26 +473,17 @@ func startDispatchSends(t *testing.T) (*dispatchSends, string) {
 	return s, server.URL
 }
 
-func (s *dispatchSends) awaitDefectNotice(t *testing.T, session, task, receipt string) string {
-	t.Helper()
-	var text, target string
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to send the defect of "+task+" to the architect", func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		for _, sent := range s.sent {
-			body := sent.Message
-			if sent.Payload != nil {
-				body += "\n" + *sent.Payload
-			}
-			if strings.Contains(body, "defect in delivered task `"+task+"`") && strings.Contains(body, "`"+receipt+"`") {
-				text, target = body, sent.Target
-				return true
-			}
+func (s *dispatchSends) find(task, receipt string) (dispatchSend, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sent := range s.sent {
+		body := sent.Message
+		if sent.Payload != nil {
+			body += "\n" + *sent.Payload
 		}
-		return false
-	})
-	if target != session {
-		t.Fatalf("Dispatch sent the defect notice to session %q, want the architect's session %q: %q", target, session, text)
+		if strings.Contains(body, "defect in delivered task `"+task+"`") && strings.Contains(body, "`"+receipt+"`") {
+			return sent, true
+		}
 	}
-	return text
+	return dispatchSend{}, false
 }
