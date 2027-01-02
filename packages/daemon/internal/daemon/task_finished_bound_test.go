@@ -1179,6 +1179,59 @@ func TestATaskFinishedNoticeAPauseHeldCountsItsBoundFromTheResume(t *testing.T) 
 	}
 }
 
+// TestATaskFinishedNoticeAReleaseHeldCountsItsBoundFromTheFirstAttemptAfterIt holds a
+// task-finished notice through a project release that lasts past the bound, while its architect's
+// holder is unresponsive. A release holds the notice only after the outbox claims its row
+// (releaseHolds in outbox_lanes.go), and the claim writes the row's first attempt where it has
+// none (claimRowSQL in record/store.go). A held claim offers the notice to no one, so it is no
+// attempt and must not start the bound. After the release the first failed attempt keeps the
+// close, and so does the retry one backoff after it, where a bound counted from the release's first
+// held claim is spent. Only the failed attempt a bound after the first attempt the release let run
+// frees the close, and the notice stays queued.
+func TestATaskFinishedNoticeAReleaseHeldCountsItsBoundFromTheFirstAttemptAfterIt(t *testing.T) {
+	t.Parallel()
+	rig := newTaskFinishedBoundRig(t)
+	queued := rig.clock
+	release := releasedMark(t)
+	rig.runner.release = release
+	rig.run("as the release begins")
+	rig.clock = queued.Add(taskFinishedUndeliveredAge + time.Minute)
+	rig.run("a bound and a minute into the release")
+	rig.wantAttempts("while the release holds the notice", 0)
+	rig.wantKept("while the release holds the notice")
+	var held int
+	if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where id = $1 and attempts = 0 and last_error = $2`,
+		rig.notice, record.ReleaseHoldText(rig.notice, errProjectReleased.Error())).Scan(&held); err != nil || held != 1 {
+		t.Fatalf("the notice %d is held by the release in %d rows (%v), want the outbox to have claimed it and held it with no attempt", rig.notice, held, err)
+	}
+
+	release.unmark()
+	released := rig.noticeNextAt()
+	rig.clock = released
+	rig.run("at the first attempt after the release")
+	rig.wantAttempts("at the first attempt after the release", 1)
+	rig.wantKept("at the first attempt after the release")
+
+	// This second failure is the discriminating one. Counted from the release's first held claim
+	// its age is more than a bound, and the attempt floor no longer keeps it. Counted from the first
+	// attempt after the release it is one retry backoff old.
+	rig.clock = rig.noticeNextAt()
+	rig.run("one retry backoff after the first attempt after the release")
+	rig.wantAttempts("one retry backoff after the first attempt after the release", 2)
+	rig.wantKept(fmt.Sprintf("%s after the release first held the notice, %s after the first attempt after the release",
+		rig.clock.Sub(queued), rig.clock.Sub(released)))
+
+	rig.clock = released.Add(taskFinishedUndeliveredAge - fault.Backoff(2))
+	rig.run("one retry backoff before the bound counted from the first attempt after the release")
+	rig.wantAttempts("one retry backoff before the bound counted from the first attempt after the release", 3)
+	rig.wantKept("one retry backoff before the bound counted from the first attempt after the release")
+
+	rig.clock = released.Add(taskFinishedUndeliveredAge)
+	rig.run("at the bound counted from the first attempt after the release")
+	rig.wantAttempts("at the bound counted from the first attempt after the release", 4)
+	rig.wantFreed("at the bound counted from the first attempt after the release", taskFinishedUndeliveredAge, released)
+}
+
 // TestATaskFinishedNoticeFirstTriedPastItsBoundCountsItsBoundFromThatAttempt holds a notice the
 // daemon first offers long after it was queued, as after a daemon that was down for that long with
 // no pause to mark the gap. None of that time is time in which a holder failed to answer, so none
