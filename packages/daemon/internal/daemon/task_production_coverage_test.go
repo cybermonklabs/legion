@@ -13,12 +13,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -134,8 +136,8 @@ func TestTwoNamedMergesCloseOnceEachDeliveryHasItsPass(t *testing.T) {
 	s.stage("second waits on its last pass")
 
 	closed, waiting := s.history(first), s.history(second)
-	s.replay(first.key)
-	s.replay(second.key)
+	s.replayMerges(first.key)
+	s.replayMerges(second.key)
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
 	r.boot()
@@ -149,7 +151,7 @@ func TestTwoNamedMergesCloseOnceEachDeliveryHasItsPass(t *testing.T) {
 	s.record(second, second.architect, "cov-a", second.a.merge)
 	s.verifiedOnce(second.key)
 	closed = s.history(second)
-	s.replay(second.key)
+	s.replayMerges(second.key)
 	s.sameHistory(second, "second-after-replay", closed)
 	s.verifiedOnce(second.key)
 	for _, is := range []*prodCovIssue{first, second} {
@@ -227,6 +229,77 @@ func newProdCovStory(t *testing.T, issues int) *prodCovStory {
 		signed: &provenSessionsRun{stepRecordsRig: r.stepRecordsRig}, begun: begun}
 	s.stage("booted")
 	return s
+}
+
+// replayMerges publishes each accepted report of issue again, its merges' reports among them, and
+// waits until the daemon's Dispatch consumer has taken and acknowledged each copy.
+func (s *prodCovStory) replayMerges(issue string) {
+	r := s.r
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "legion-go-" + r.cfg.Project + "-dispatch"
+	info := func() *jetstream.ConsumerInfo {
+		consumer, err := stream.Consumer(ctx, name)
+		if err != nil {
+			t.Fatalf("prodcov replay %s: read the consumer %s: %v", issue, name, err)
+		}
+		return consumer.CachedInfo()
+	}
+	before := info()
+	events, err := s.client.EventsAfter(ctx, issue, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last uint64
+	var replayed int
+	for _, raw := range events {
+		var event struct {
+			ID   int64  `json:"id"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil || event.ID == 0 {
+			t.Fatalf("prodcov replay %s: decode a stored event: %v", issue, err)
+		}
+		if event.Type != "workflow.report.accepted" {
+			continue
+		}
+		subject := "notifications.dispatch.issue." + r.cfg.Project + "." + issue + "." + event.Type
+		id := intake.DispatchEventID(event.ID)
+		envelope, err := json.Marshal(map[string]any{
+			"event_id": id, "source": "dispatch", "source_event_id": id, "topic": subject, "dedupe_key": id,
+			"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": string(raw), "trace_id": id,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := r.js.Publish(ctx, subject, envelope)
+		if err != nil {
+			t.Fatalf("prodcov replay %s: publish %s: %v", issue, subject, err)
+		}
+		last, replayed = ack.Sequence, replayed+1
+	}
+	if replayed == 0 {
+		t.Fatalf("prodcov replay %s: no accepted report to replay", issue)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	now := info()
+	for now.Delivered.Stream < last || now.NumAckPending > before.NumAckPending {
+		if time.Now().After(deadline) {
+			t.Errorf("prodcov replay %s: %d copies through stream message %d not acknowledged: before floor %d delivered %d ack-pending %d pending %d, now floor %d delivered %d ack-pending %d pending %d redelivered %d",
+				issue, replayed, last, before.AckFloor.Stream, before.Delivered.Stream, before.NumAckPending, before.NumPending,
+				now.AckFloor.Stream, now.Delivered.Stream, now.NumAckPending, now.NumPending, now.NumRedelivered)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+		now = info()
+	}
+	t.Logf("prodcov replay %s: %d copies through stream message %d acknowledged (floor %d, ack-pending %d before and %d after)",
+		issue, replayed, last, now.AckFloor.Stream, before.NumAckPending, now.NumAckPending)
 }
 
 func (s *prodCovStory) stage(name string) {
