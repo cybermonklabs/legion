@@ -199,7 +199,9 @@ async function podsKeep(services: Services, projects: string): Promise<void> {
   const has = join(services.tokens, "broker-has");
   rmSync(has, { force: true });
   writeFileSync(join(services.tokens, "broker-projects"), `${projects}\n`, { mode: 0o600 });
-  await until("the broker to start with the other projects", () => (existsSync(has) && readFileSync(has, "utf8").trim() === projects ? true : undefined), 120_000);
+  await until("the broker to start with the other projects", () => (existsSync(has) && readFileSync(has, "utf8").trim() === projects ? true : undefined), 120_000).catch((error: unknown) => {
+    throw new Refusal(`The broker did not start with ${projects}: ${String(error).slice(0, 600)}`);
+  });
 }
 
 export interface LostProject {
@@ -220,7 +222,7 @@ export async function losesProject(scenarios: { readonly rig: { readonly dispatc
     isTaken: async (said, log) => {
       const takenAt = Date.now();
       await podsKeep(services, "NAT");
-      return until("the host to hear that the project is gone", async () => (/can no longer see project PRIV/.test(await said()) ? Date.now() - takenAt : undefined), NEXT_LOGIN_MS, log).catch(() => null);
+      return until("the host to hear that the project is gone", async () => (/can no longer see project PRIV/.test(await said().catch(() => "")) ? Date.now() - takenAt : undefined), NEXT_LOGIN_MS, log).catch(() => null);
     },
   };
 }

@@ -483,12 +483,17 @@ export async function originOnNative(session: NativeSession): Promise<void> {
   const frames = relayFrames(session, [id], [warm, ...expected.map(({ words }) => words)]);
   judged(session, "origin-verdict.jsonl", "native-origin-ran", { ran, isRead, linesOutside, frames, answers: answers.map(({ status }) => status) });
   if (ran !== null) assert.deepEqual(ran, { ofThePerson: 1, ofAnotherSession: 0, belowTheLine: 0 }, "A command of another session ran, or the person's did not run once");
+  if (![200, 403].includes(Number(answers[0]!.status)) || ![200, 403].includes(Number(answers[1]!.status))) throw new Refusal(`The listener answers with an error: ${JSON.stringify(answers.map(({ status }) => status))}`);
   assert(answers[0]!.status === 200, `The listener refuses a session's message under its own name: ${JSON.stringify(answers[0])}`);
   assert(answers[1]!.status === 403, `The listener does not refuse a message that names the daemon as its sender: ${JSON.stringify(answers[1])}`);
   for (const [n, { name, rows, from }] of expected.entries()) {
     const one = found[n]!;
     assert((rows as readonly number[]).includes(one.rows), `${name} shows ${one.rows} times`);
-    if (one.rows === 0) continue;
+    assert((await rowsWith(session, id, expected[n]!.words)) <= 1, `${name} stands in more than one card`);
+    if (one.rows === 0) {
+      if (expected[n]!.words === claimed && (!Array.isArray(one.copies) || one.copies.length === 0)) throw new Refusal(`${name} never reached the mailbox, so its absence proves nothing: ${JSON.stringify(one.copies)}`);
+      continue;
+    }
     for (const { from: named } of one.cards as readonly ReturnType<typeof cardOf>[]) assert(named?.includes(from) && (from === DAEMON || !named.includes("legion-daemon")), `${name} does not show its sender ${from}: ${named}`);
     assert(one.reads > 0, `The agent never read ${name}`);
     assert(Array.isArray(one.copies) && one.copies.length > 0, `${name} did not come by the mailbox: ${JSON.stringify(one.copies)}`);

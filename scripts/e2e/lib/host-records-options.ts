@@ -198,6 +198,8 @@ const schedules: readonly Schedule[] = [
   { case: "follows", name: "native-paced", placement: ["local"] },
   { case: "follows", name: "native-gaps", placement: ["local"] },
   { case: "follows", name: "native-ends-unread", placement: ["local"] },
+  { case: "follows", name: "native-wakes-once", placement: ["local"] },
+  { case: "follows", name: "native-wakes-once-on-the-relay", placement: ["local"] },
   { case: "follows", name: "native-origin", placement: ["local"] },
   { case: "follows", name: "native-there-and-back", placement: ["local"] },
   { case: "follows", name: "native-loses-a-project", placement: ["local"] },

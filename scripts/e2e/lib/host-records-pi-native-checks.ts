@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
+import { wakesOnce } from "./host-records-native-wake";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import type { PiHost } from "./host-records-pi-host";
 import { clearsAndRegisters, marker, servicesOf } from "./host-records-pi-real-native";
@@ -124,3 +125,4 @@ export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promis
 export const piLosesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => losesAProject(piNative(scenarios, dir, UNHURRIED));
 export const piStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => stopsOnNative(piNative(scenarios, dir, UNHURRIED), { movesBack, sendsAgain });
 export const piQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: PiScenarios, dir: string): Promise<void> => quietCardsOnNative(piNative(scenarios, dir, UNHURRIED), then);
+export const piWakesOnce = (onRelay: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => wakesOnce(piNative(scenarios, dir, UNHURRIED), { hold: (words) => void scenarios.model.hold(words), release: (words) => void scenarios.model.release(words) }, onRelay);

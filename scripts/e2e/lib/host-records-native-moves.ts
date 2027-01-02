@@ -153,7 +153,7 @@ async function comesByTheMailbox(session: NativeSession, words: string): Promise
   assert(copies > 0 && frames === 0, `The mailbox alone did not bring ${words}: ${copies} copies and ${frames} frames of the relay`);
 }
 
-const isOnTheRelay = (session: NativeSession): Promise<true> =>
+export const isOnTheRelay = (session: NativeSession): Promise<true> =>
   until("the relay to know the session", async () => ((await fetch(`${session.rig.listener}/v1/registry/${session.id()}`, { signal: AbortSignal.timeout(10_000) })).status === 200 ? true : undefined), 180_000, session.log);
 
 /** One direct message, one on the followed topic, one of a person and, with a role, one to it. */
@@ -262,6 +262,7 @@ export async function losesAProject(session: NativeSession): Promise<void> {
     const before = { rows: [await rowsWith(session, session.id(), waits), await rowsWith(session, session.id(), beside)], asked: session.requests(waits) };
     const queued = await session.held?.(waits).catch(String);
     note(session, "native-held-by-the-host", { queued: queued ?? "not read on this host" });
+    if (typeof queued === "number" && queued < 2) throw new Refusal(`The program holds ${queued} messages and not both, so its own removal is not tried`);
     if (before.rows.some((count) => count > 0) || before.asked > 0) throw new Refusal(`A message does not wait behind the turn: ${JSON.stringify(before)}`);
     toldMs = await project.isTaken(async () => `${JSON.stringify(await session.records(session.id()))}${(await session.rows(session.id())).join("")}${((await session.heldLines?.(session.id())) ?? []).join("")}`, session.log);
     if ((await rowsWith(session, session.id(), beside)) > 0) throw new Refusal("The turn ended before the host heard of the loss, so the message did not wait for it");
@@ -329,7 +330,7 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     /** The attempt that each row shows: a card names it, and the person's own words without a card are the first one. The line that says that the person took the message back quotes it, and is no showing of it. */
     const seen = async (): Promise<{ readonly rows: number; readonly ofAttempts: readonly number[]; readonly asked: number; readonly quoted: number }> => {
       const all = (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words));
-      const isQuote = (card: string): boolean => /^\s*The person withdrew /m.test(card) && !/^ *attempt: \d+$/m.test(card);
+      const isQuote = (card: string): boolean => !card.replace(/^[^\n]*The person withdrew [^\n]*$/gm, "").includes(words);
       const cards = all.filter((card) => !isQuote(card));
       return { rows: cards.length, ofAttempts: cards.map((card) => Number(/^ *attempt: (\d+)$/m.exec(card)?.[1] ?? 1)), asked: session.requests(words), quoted: all.length - cards.length };
     };
@@ -393,11 +394,15 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     const isTakenBack = ({ isWithdrawn, error }: Json): boolean => isWithdrawn === true || /withdrew this attempt/i.test(String(error ?? ""));
     const isNotKnown = ({ error }: Json): boolean => /not known/i.test(String(error ?? ""));
     const { attempts, ofAttempts, rows, asked, quoted } = atTheEnd;
+    if (attempts.length !== (how.sendsAgain ? 2 : 1)) throw new Refusal(`Dispatch does not list each attempt: ${JSON.stringify(attempts)}`);
     assert(attempts.every((each) => isTakenBack(each) || isNotKnown(each) || ofAttempts.includes(Number(each.attempt))), `The person is not told what became of an attempt that never showed: ${JSON.stringify(attempts)}`);
     for (const each of attempts) assert(!isTakenBack(each) || !ofAttempts.includes(Number(each.attempt)), `An attempt shows that the person reads was taken back: ${JSON.stringify({ each, ofAttempts })}`);
     assert(rows <= 1, `The message shows ${rows} times`);
     if (rows > 0 || (asked > 0 && quoted === 0)) assert(attempts.some((each) => !isTakenBack(each)), `The agent got the message, and the person reads that each attempt was taken back: ${JSON.stringify(attempts)}`);
-    if (isNamed) assert(rows === 0 && (asked === 0 || quoted > 0), "The Stop names a message as taken back that the conversation or a request to the model holds");
+    const lateAndUntold = attempts.filter((each) => !isTakenBack(each) && !isNotKnown(each) && ofAttempts.includes(Number(each.attempt)) && !before.ofAttempts.includes(Number(each.attempt)));
+    const asksWithTheQuote = session.requests("The person withdrew ");
+    if (isNamed) assert(rows === 0 && (asked === 0 || (quoted > 0 && asked <= asksWithTheQuote)), "The Stop names a message as taken back that the conversation or a request to the model holds");
+    if (lateAndUntold.length > 0 && atTheEnd.replies.length === 0) throw new Refusal(`An attempt shows only after the Stop, and its person is told nothing of it. Read this one by hand: ${JSON.stringify({ lateAndUntold, before, after, atTheEnd })}`);
   } finally {
     goesOn();
     unwatch();
