@@ -33,6 +33,19 @@ function expectWidth(width: number): void {
   expect(handle().getAttribute("aria-valuenow")).toBe(String(width));
 }
 
+function pointersPressed(): number[] {
+  const pressed: number[] = [];
+  handle().addEventListener("pointerdown", ({ pointerId }) => pressed.push(pointerId));
+  return pressed;
+}
+
+function tell(type: "lostpointercapture" | "pointercancel", pointerId: number | undefined): void {
+  if (pointerId === undefined) throw new Error("no pointer was pressed");
+  act(() => {
+    handle().dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId }));
+  });
+}
+
 test.each([
   { left: 276, moved: 340, reversed: false },
   { left: 324, moved: 260, reversed: true },
@@ -47,14 +60,13 @@ test.each([
     await user.keyboard("{ArrowRight}");
     expectWidth(300);
 
+    const pressed = pointersPressed();
     await user.pointer([
       { coords: { clientX: 50 }, keys: "[MouseLeft>]", target: handle() },
       { coords: { clientX: 90 }, target: handle() },
     ]);
     expectWidth(moved);
-    act(() => {
-      handle().dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true }));
-    });
+    tell("lostpointercapture", pressed[0]);
     await user.pointer({ coords: { clientX: 200 }, target: handle() });
     expectWidth(moved);
     await user.pointer({ keys: "[/MouseLeft]", target: handle() });
@@ -63,19 +75,26 @@ test.each([
   }
 );
 
-test("a second finger takes over no drag, and keys bound elsewhere move nothing here", async () => {
+test("a second finger neither takes over a drag nor ends it, a drag that becomes a scroll goes back, and keys bound elsewhere move nothing here", async () => {
   const user = userEvent.setup();
   render(<Column arrowKeys={false} />);
+  const pressed = pointersPressed();
   await user.pointer([
     { coords: { clientX: 50 }, keys: "[TouchA>]", target: handle() },
     { coords: { clientX: 400 }, keys: "[TouchB>]", target: handle() },
     { coords: { clientX: 500 }, pointerName: "TouchB", target: handle() },
   ]);
   expectWidth(300);
+  await user.pointer({ keys: "[/TouchB]", target: handle() });
+  tell("lostpointercapture", pressed[1]);
   await user.pointer({ coords: { clientX: 60 }, pointerName: "TouchA", target: handle() });
   expectWidth(310);
+  tell("pointercancel", pressed[1]);
+  expectWidth(310);
+  tell("pointercancel", pressed[0]);
+  expectWidth(300);
   await user.tab();
   expect(document.activeElement).toBe(handle());
   await user.keyboard("{ArrowLeft}");
-  expectWidth(310);
+  expectWidth(300);
 });
