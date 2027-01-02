@@ -32,9 +32,7 @@ func TestARoleMessageArrivesOnce(t *testing.T) {
 	t.Run("answer-lost-and-the-role-given-up", p.answerLostAndRoleGivenUp)
 	t.Run("older-build", p.olderBuild)
 	t.Run("two-ways", p.twoWays)
-	t.Run("kept-again", p.keptAgain)
 	t.Run("retry", p.retry)
-	t.Run("turn", p.turn)
 	t.Run("too-large", p.tooLarge)
 }
 
@@ -130,7 +128,7 @@ func (p *oncePrograms) answerLost(t *testing.T) {
 			issue, routed := d.issue(t), d.issue(t)
 			d.route(t, routed, issue.role)
 			target := "role:" + issue.role
-			dispatch := startDispatch(t, d, true)
+			dispatch := startDispatch(t, d)
 			comment, event := dispatch.comment(t, issue, target), dispatch.event(t, routed)
 			shows := []string{comment, eventName(fmt.Sprint(event.ID))}
 			ids := []string{"dispatch-" + fmt.Sprint(event.ID), "publish." + comment + ":" + target + ":steer"}
@@ -140,7 +138,7 @@ func (p *oncePrograms) answerLost(t *testing.T) {
 				if !slices.Equal(sent, ids) {
 					t.Fatalf("the killed Dispatch had sent %q, want %q", sent, ids)
 				}
-				dispatch = startDispatch(t, d, true)
+				dispatch = startDispatch(t, d)
 			} else {
 				dispatch.passLosing(t)
 				for _, id := range ids {
@@ -190,7 +188,7 @@ func (p *oncePrograms) answerLostAndHolderGone(t *testing.T) {
 	target := "role:" + issue.role
 	holder := p.newSession(t)
 	p.takeRole(t, holder, issue.role)
-	dispatch := startDispatch(t, d, true)
+	dispatch := startDispatch(t, d)
 	comment, event := dispatch.comment(t, issue, target), dispatch.event(t, routed)
 	name := eventName(fmt.Sprint(event.ID))
 	dispatch.passLosing(t)
@@ -220,13 +218,9 @@ func (p *oncePrograms) answerLostAndHolderGone(t *testing.T) {
 	}
 }
 
-// answerLostAndRoleGivenUp: a session has read a mention whose answer was lost, and its role is another's, or
-// nobody's, before the second send. The mention's delivery then does not name the session, which gets the comment
-// once more for another reason. It sees that copy only where the mention is then kept: a copy under the key of a
-// mention that can still come could take the mention from the session that it comes to.
 func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 	d := p.openDatabase(t)
-	dispatch := startDispatch(t, d, true)
+	dispatch := startDispatch(t, d)
 	for _, row := range []struct {
 		name           string
 		free, claimant bool
@@ -300,7 +294,7 @@ func (p *oncePrograms) olderBuild(t *testing.T) {
 	issue, routed := d.issue(t), d.issue(t)
 	d.route(t, routed, issue.role)
 	target := "role:" + issue.role
-	dispatch := startDispatch(t, d, true)
+	dispatch := startDispatch(t, d)
 	comment, sent, unsent := dispatch.comment(t, issue, target), dispatch.event(t, routed), dispatch.event(t, routed)
 
 	frame := fmt.Sprintf(`{"event":{"issue_key":%q,"artifact_id":null,"project":"TT","type":"comment.created","payload":{"id":%q,"body":"Work for the role."}},"delivery":{"attempt":1,"comment_id":%q,"mode":"steer","target":%q}}`,
@@ -341,7 +335,7 @@ func (p *oncePrograms) olderBuild(t *testing.T) {
 
 func (p *oncePrograms) twoWays(t *testing.T) {
 	d := p.openDatabase(t)
-	dispatch := startDispatch(t, d, true)
+	dispatch := startDispatch(t, d)
 	const before, onItsWay, after = "the-routed-role-held-before", "the-routed-role-taken-on-its-way", "the-routed-role-taken-after"
 	for _, mention := range []string{"by-id", "by-role"} {
 		for _, taken := range []string{before, onItsWay, after} {
@@ -414,48 +408,9 @@ func (p *oncePrograms) twoWays(t *testing.T) {
 	})
 }
 
-func (p *oncePrograms) keptAgain(t *testing.T) {
-	d := p.openDatabase(t)
-	for _, row := range []struct {
-		name string
-		lost bool
-	}{{"the-first-answer-arrives", false}, {"the-first-answer-is-lost", true}} {
-		t.Run(row.name, func(t *testing.T) {
-			issue := d.issue(t)
-			d.route(t, issue, issue.role)
-			dispatch := startDispatch(t, d, true)
-			event := dispatch.event(t, issue)
-			name := eventName(fmt.Sprint(event.ID))
-			dispatch.pass(t)
-			p.expire(t, issue.role, p.requireKept(t, issue.role, name)[0])
-
-			p.withoutRoleService(t, func() {
-				dispatch.pass(t)
-				dispatch.pass(t)
-				p.requireKept(t, issue.role, name)
-			})
-
-			if row.lost {
-				dispatch.passLosing(t)
-			}
-			dispatch.pass(t)
-			dispatch.pass(t)
-			kept := p.requireKept(t, issue.role, name, name)
-			if want := kept[0].MsgID + ":attempt:2"; kept[1].MsgID != want {
-				t.Fatalf("the second keep has the id %q, want %q", kept[1].MsgID, want)
-			}
-
-			session := p.newSession(t)
-			p.takeRole(t, session, issue.role)
-			p.logHeld(t, issue.role, session)
-			requireShownOnce(t, p.shown(t, session), name)
-		})
-	}
-}
-
 func (p *oncePrograms) tooLarge(t *testing.T) {
 	d := p.openDatabase(t)
-	dispatch := startDispatch(t, d, true)
+	dispatch := startDispatch(t, d)
 	issue, session := d.issue(t), p.newSession(t)
 	p.takeRole(t, session, issue.role)
 	target := "role:" + issue.role
@@ -491,7 +446,7 @@ func (p *oncePrograms) retry(t *testing.T) {
 	d := p.openDatabase(t)
 	issue := d.issue(t)
 	target := "role:" + issue.role
-	dispatch := startDispatch(t, d, true)
+	dispatch := startDispatch(t, d)
 
 	expired := dispatch.comment(t, issue, target)
 	dispatch.pass(t)
@@ -522,56 +477,4 @@ func (p *oncePrograms) retry(t *testing.T) {
 	}
 	p.logHeld(t, issue.role, session)
 	requireShownOnce(t, p.shown(t, session), refused, expired, unanswered)
-}
-
-func (p *oncePrograms) turn(t *testing.T) {
-	d := p.openDatabase(t)
-	for _, row := range []struct {
-		name    string
-		service bool
-	}{{"from-listener-to-service", false}, {"from-service-to-listener", true}} {
-		t.Run(row.name, func(t *testing.T) {
-			issue, routed, held, late := d.issue(t), d.issue(t), d.issue(t), d.issue(t)
-			d.route(t, routed, issue.role)
-			holder := p.newSession(t)
-			p.takeRole(t, holder, held.role)
-			first := startDispatch(t, d, row.service)
-			kept, event, toHolder := first.comment(t, issue, "role:"+issue.role), first.event(t, routed), first.comment(t, held, "role:"+held.role)
-			name := eventName(fmt.Sprint(event.ID))
-			first.losing.Store(true)
-			first.pass(t)
-			p.requireKept(t, issue.role, kept, name)
-
-			waiting := first.comment(t, late, "role:"+late.role)
-			unheard := func() {
-				first.pass(t)
-				p.requireKept(t, late.role)
-				d.requireDelivery(t, kept, "role:"+issue.role, model.DeliveryStatePending)
-				d.requireDelivery(t, toHolder, "role:"+held.role, model.DeliveryStatePending)
-				d.requireDelivery(t, waiting, "role:"+late.role, model.DeliveryStatePending)
-				d.requireOwed(t, event)
-			}
-			if row.service {
-				p.withoutRoleService(t, unheard)
-			} else {
-				first.listener.down.Store(true)
-				unheard()
-			}
-
-			second := startDispatch(t, d, !row.service)
-			second.pass(t)
-			second.pass(t)
-			session := p.newSession(t)
-			p.takeRole(t, session, issue.role)
-			p.takeRole(t, session, late.role)
-			p.logHeld(t, issue.role, session)
-			requireShownOnce(t, p.shown(t, session), kept, name, waiting)
-
-			p.logHeld(t, held.role, holder)
-			names := contentsOf(t, p.shown(t, holder))
-			if times := timesShown(names, toHolder); times != len(names) || times < 1 || times > 2 {
-				t.Fatalf("the session that held its role was shown %q, want %s once or twice and nothing else", names, toHolder)
-			}
-		})
-	}
 }

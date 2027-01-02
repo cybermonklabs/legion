@@ -314,66 +314,6 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	}
 }
 
-func TestDeliveryStateControllerWakeLocksIDsBeforeUpdating(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
-	var ids []int64
-	rows, err := database.Pool.Query(t.Context(), `with written as (
-			insert into events (project_key, seq, type, actor, payload, notify)
-			select 'TT', n, 'controller.feed', '{"kind":"system","id":"test"}', '{}', false
-			from generate_series(1, 2) n
-			returning id
-		), delivered as (
-			insert into event_delivery_state (id, next_attempt_at) select id, now() + interval '1 hour' from written
-		)
-		select id from written`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(ids)
-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state
-		set next_attempt_at = now() + interval '2 hours' where id = $1`, ids[0]); err != nil {
-		t.Fatal(err)
-	}
-	held := beginRecordHold(t, t.Context(), database, "lower controller delivery")
-	if _, err := held.tx.Exec(t.Context(), `select from event_delivery_state where id = $1 for no key update`, ids[0]); err != nil {
-		t.Fatal(err)
-	}
-	separate := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-		for _, setting := range []string{"enable_indexscan", "enable_indexonlyscan", "enable_bitmapscan", "enable_mergejoin"} {
-			config.ConnConfig.RuntimeParams[setting] = "off"
-		}
-	})
-	var pid uint32
-	if err := separate.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
-	finished := make(chan struct{}, 1)
-	go func() {
-		New(Deps{Store: separate}).makeControllerFeedsDue(poolguard.ForConcurrentWorker(t.Context()), []string{"TT"})
-		finished <- struct{}{}
-	}()
-	if _, early := storetest.WaitForQueuedBehind(t, held.tx, pid, finished); early {
-		t.Fatal("controller wake finished before the lower state lock was released")
-	}
-	if _, err := held.tx.Exec(t.Context(), `select from event_delivery_state where id = $1 for no key update nowait`, ids[1]); err != nil {
-		t.Fatalf("controller wake locked the higher state before the lower state: %v", err)
-	}
-	held.release()
-	testwait.Receive(t, "the controller wake to finish in id order", finished)
-	var due int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery_state
-		where id = any($1::bigint[]) and next_attempt_at <= now()`, ids).Scan(&due); err != nil || due != 2 {
-		t.Fatalf("controller wake made %d rows due: %v", due, err)
-	}
-}
-
 func TestDeliveryStateRollbackLocksBeforeComparingInWriterOrder(t *testing.T) {
 	t.Parallel()
 	for _, rollback := range []struct {

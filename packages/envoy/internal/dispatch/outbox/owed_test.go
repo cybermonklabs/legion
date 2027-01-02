@@ -131,81 +131,47 @@ func TestOldestOwedNamesWhatIsStillOwed(t *testing.T) {
 	requireOldestOwed(t, deps, "after the blocked read", alone)
 }
 
-// The one copy that a comment's event still owes is for a session that holds the role of the comment's
-// mention, and the mention is kept for that role. The role service hands the mention to the holder, so the
-// publisher skips the copy, and nothing is owed. A mention that is kept at listener reached nobody yet, so
-// there the copy is owed and goes out. The count has no sender, and Deps.RolesAtService tells it the setting.
-// At service a holder that cannot be read leaves the copy undecided, so the count answers the error.
-func TestACopyBesideAMentionKeptForItsSessionsRoleIsOwedOnlyAtListener(t *testing.T) {
+func TestACopyBesideAMentionKeptForItsSessionsRoleIsNotOwed(t *testing.T) {
 	t.Parallel()
 	const reader, role = "s-kept-reader", "kept-reviewer"
 	const target = "role:" + role
-	topic := contracts.LegacyAgentSubject(reader)
-	for _, row := range []struct {
-		name      string
-		atService bool
-		copies    []string
-	}{
-		{name: "at listener", copies: []string{topic}},
-		{name: "at service", atService: true, copies: []string{}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			broker := events.NewBroker()
-			seedIssue(t, database, "T-1", new("session:"+reader))
-			comment := seedThreadComment(t, database, "T-1", "", backlogAlice, nil)
-			event := appendCommentEvent(t, database, broker, "comment.created", backlogAlice, model.Comment{
-				ID: comment, Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
-			})
-			seedDelivery(t, database, comment, target, "", model.DeliveryStateSent)
-			if _, err := database.Pool.Exec(t.Context(), `update comment_deliveries set state = 'queued' where comment_id = $1`, comment); err != nil {
-				t.Fatalf("keep the mention: %v", err)
-			}
-			seedIntents(t, database, event, comment)
-			if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set published_destinations = $2 where id = $1`, event.ID, []string{
-				contracts.LegacyDispatchIssueSubject("T-1", "comment.created"), contracts.DispatchIssueSubject("TT", "T-1", "comment.created"),
-			}); err != nil {
-				t.Fatalf("record the owner's topics as reached: %v", err)
-			}
-			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{role: reader})}
-			recordHolderAtSend(t, database, comment, reader, new(int64(holders.listener.epochOf(role))))
-			counted := Deps{Store: database, RoleClaims: holders, Sessions: holders, RolesAtService: row.atService}
-			var owed *Owed
-			unsent := map[string]int64{}
-			if len(row.copies) != 0 {
-				owed = &Owed{EventID: event.ID, Owner: "T-1", Since: event.CreatedAt, Destinations: []OwedDestination{{Kind: sendSession, Key: topic}}}
-				unsent[sendSession] = 1
-			}
-			requireOldestOwed(t, counted, "before the batch", owed)
-			requireUnsent(t, counted, "before the batch", unsent)
-			unread := counted
-			unread.RoleClaims = unreadableRoleClaims{}
-			if row.atService {
-				if got, err := OldestOwed(t.Context(), unread); got != nil || !errors.Is(err, errRoleBucketUnreachable) {
-					t.Errorf("with the role's holder unread the count answered %+v and %v, want the failed read alone", got, err)
-				}
-			} else {
-				requireOldestOwed(t, unread, "with the role's holder unread, which decides nothing at listener", owed)
-			}
-
-			publisher, sender := &recordingPublisher{}, &toldRoles{}
-			sending := Deps{Store: database, RoleClaims: holders, Sessions: holders, Publisher: publisher, Broker: broker}
-			if row.atService {
-				sending.RoleSender = sender
-			}
-			holding(t, sending).scan(t.Context(), unfenced{})
-			sent := []string{}
-			for _, item := range publisher.all() {
-				sent = append(sent, item.Topic)
-			}
-			if !slices.Equal(sent, row.copies) || len(sender.requests()) != 0 {
-				t.Errorf("the batch sent %v, and %d messages through the role service, want %v and none", sent, len(sender.requests()), row.copies)
-			}
-			if publishedAt(t, database, event.ID) == nil {
-				t.Error("the batch left the event unpublished")
-			}
-			requireOldestOwed(t, counted, "after the batch", nil)
-		})
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", new("session:"+reader))
+	comment := seedThreadComment(t, database, "T-1", "", backlogAlice, nil)
+	event := appendCommentEvent(t, database, broker, "comment.created", backlogAlice, model.Comment{
+		ID: comment, Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
+	})
+	seedDelivery(t, database, comment, target, "", model.DeliveryStateSent)
+	if _, err := database.Pool.Exec(t.Context(), `update comment_deliveries set state = 'queued' where comment_id = $1`, comment); err != nil {
+		t.Fatalf("keep the mention: %v", err)
 	}
+	seedIntents(t, database, event, comment)
+	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set published_destinations = $2 where id = $1`, event.ID, []string{
+		contracts.LegacyDispatchIssueSubject("T-1", "comment.created"), contracts.DispatchIssueSubject("TT", "T-1", "comment.created"),
+	}); err != nil {
+		t.Fatalf("record the owner's topics as reached: %v", err)
+	}
+	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{role: reader})}
+	recordHolderAtSend(t, database, comment, reader, new(int64(holders.listener.epochOf(role))))
+	counted := Deps{Store: database, RoleClaims: holders, Sessions: holders}
+	requireOldestOwed(t, counted, "before the batch", nil)
+	requireUnsent(t, counted, "before the batch", map[string]int64{})
+	unread := counted
+	unread.RoleClaims = unreadableRoleClaims{}
+	if got, err := OldestOwed(t.Context(), unread); got != nil || !errors.Is(err, errRoleBucketUnreachable) {
+		t.Errorf("with the role's holder unread the count answered %+v and %v, want the failed read alone", got, err)
+	}
+
+	publisher, sender := &recordingPublisher{}, &toldRoles{}
+	holding(t, Deps{
+		Store: database, RoleClaims: holders, Sessions: holders, Publisher: publisher, Broker: broker, RoleSender: sender,
+	}).scan(t.Context(), unfenced{})
+	if sent := publisher.all(); len(sent) != 0 || len(sender.requests()) != 0 {
+		t.Errorf("the batch sent %+v, and %d messages through the role service, want none", sent, len(sender.requests()))
+	}
+	if publishedAt(t, database, event.ID) == nil {
+		t.Error("the batch left the event unpublished")
+	}
+	requireOldestOwed(t, counted, "after the batch", nil)
 }

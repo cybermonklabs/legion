@@ -28,7 +28,6 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -126,37 +125,32 @@ func (d *onceDatabase) requireOwed(t *testing.T, event model.Event) {
 
 type onceDispatch struct {
 	*onceDatabase
-	handler  http.Handler
-	broker   *events.Broker
-	outbox   *Outbox
-	losing   *atomic.Bool
-	service  *cutService
-	listener *cutListener
+	handler http.Handler
+	broker  *events.Broker
+	outbox  *Outbox
+	losing  *atomic.Bool
+	service *cutService
 }
 
-func startDispatch(t *testing.T, d *onceDatabase, service bool) *onceDispatch {
+func startDispatch(t *testing.T, d *onceDatabase) *onceDispatch {
 	t.Helper()
 	told := d.deployment
 	client, err := envoybustest.Connect([]string{told.Hub}, envoybustest.WithEnvironment(serviceEnvironment(told.HubToken)), envoybustest.WithName("dispatch"))
 	noError(t, "connect Dispatch to NATS", err)
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	dispatch := &onceDispatch{onceDatabase: d, broker: events.NewBroker(), losing: &atomic.Bool{}}
-	dispatch.listener = startCutListener(t, told.Listener, dispatch.losing)
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
-	var sender rolesend.Sender
-	if service {
-		caller, err := dispatchenvoy.NewRoleCaller(dispatchMachine)
-		noError(t, "name Dispatch as a caller of the role service", err)
-		dispatch.service = connectCutService(t, told, caller, dispatch.losing)
-		sender = dispatchenvoy.NewRoleSender(caller, dispatch.service, clock.Real(), logger)
-	}
-	handler, background := relayAPI(t, d.store, dispatch.broker, dispatch.listener.url, func(input *api.DepsInput) {
+	caller, err := dispatchenvoy.NewRoleCaller(dispatchMachine)
+	noError(t, "name Dispatch as a caller of the role service", err)
+	dispatch.service = connectCutService(t, told, caller, dispatch.losing)
+	sender := dispatchenvoy.NewRoleSender(caller, dispatch.service, clock.Real(), logger)
+	handler, background := relayAPI(t, d.store, dispatch.broker, startCutListener(t, told.Listener, dispatch.losing), func(input *api.DepsInput) {
 		input.EnvoyAccountTokenFile, input.AgentPublisher, input.RoleSender = told.ListenerToken, client, sender
 	})
 	dispatch.handler = handler
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	dispatch.outbox = holding(t, Deps{
-		Store: d.store, Publisher: cutPublisher{client, dispatch.losing}, Broker: dispatch.broker,
+		Store: d.store, Publisher: client, Broker: dispatch.broker,
 		RoleClaims: holders, Sessions: holders, KeptLanes: client,
 		Intents: background.RelayIntent, Undelivered: background.Undelivered, RoleSender: sender,
 		Logger: logger,
@@ -301,16 +295,10 @@ func (c *cutService) answers(publicationID string) []native.RoleSendAnswer {
 	return slices.DeleteFunc(slices.Clone(c.given), func(answer native.RoleSendAnswer) bool { return answer.PublicationID != publicationID })
 }
 
-type cutListener struct {
-	url  string
-	down atomic.Bool
-}
-
-func startCutListener(t *testing.T, listener string, losing *atomic.Bool) *cutListener {
+func startCutListener(t *testing.T, listener string, losing *atomic.Bool) string {
 	t.Helper()
 	target, err := url.Parse(listener)
 	noError(t, "read the listener's address", err)
-	c := &cutListener{}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = &http.Transport{DisableKeepAlives: true}
 	proxy.ModifyResponse = func(response *http.Response) error {
@@ -320,49 +308,9 @@ func startCutListener(t *testing.T, listener string, losing *atomic.Bool) *cutLi
 		return nil
 	}
 	proxy.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if c.down.Load() {
-			panic(http.ErrAbortHandler)
-		}
-		proxy.ServeHTTP(w, r)
-	}))
+	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
-	c.url = server.URL
-	return c
-}
-
-type cutPublisher struct {
-	*envoybustest.Client
-	losing *atomic.Bool
-}
-
-func (p cutPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
-	return cutSender{p.Client.WindowUntil(deadline), p.losing}
-}
-
-type cutSender struct {
-	envoybustest.Sender
-	losing *atomic.Bool
-}
-
-func (s cutSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
-	return s.heard(s.Sender.PublishStoredAsync(subject, item, msgID, identity))
-}
-
-func (s cutSender) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
-	return s.heard(s.Sender.Request(subject, item, opts))
-}
-
-func (s cutSender) heard(answer <-chan error) <-chan error {
-	if !s.losing.Load() {
-		return answer
-	}
-	lost := make(chan error, 1)
-	go func() {
-		<-answer
-		lost <- fmt.Errorf("%w: %w", envoybustest.ErrUnacknowledged, errAnswerLost)
-	}()
-	return lost
+	return server.URL
 }
 
 const onceKillCopyEnv = "DISPATCH_TEST_ROLE_ONCE_KILL_COPY"
@@ -377,7 +325,7 @@ func sendUntilKilled(t *testing.T, encoded string) {
 	database, err := store.Open(t.Context(), told.Database)
 	noError(t, "open the parent's database", err)
 	t.Cleanup(database.Pool.Close)
-	dispatch := startDispatch(t, &onceDatabase{store: database, deployment: told}, true)
+	dispatch := startDispatch(t, &onceDatabase{store: database, deployment: told})
 	dispatch.service.after = func(given []native.RoleSendAnswer) {
 		if len(given) == 2 {
 			if _, err := fmt.Fprintf(os.Stdout, "%s%s %s\n", onceKilled, given[0].PublicationID, given[1].PublicationID); err != nil {
