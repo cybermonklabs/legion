@@ -24,15 +24,19 @@ const exitPoll = 20 * time.Millisecond
 // silence as an ending, because an ending is what releases the call, and releasing a call whose
 // tool may still be running is the one answer that cannot be taken back.
 func (e *Executor) followExit(gen *generation, attempt uuid.UUID) {
+	diagT, polls := time.Now(), 0
 	for {
 		select {
 		case <-e.ctx.Done():
 			return
 		default:
 		}
+		polls++
 		exit, found, err := gen.launcher.Exit(attempt)
 		switch {
 		case err == nil && found:
+			diagPhase("exit.follow", diagT)
+			diagCount("exit.polls", polls)
 			if exit.Unknown {
 				// The reaper waited but could not read the status. The call ends — the child is
 				// gone — and the unknown is recorded rather than dressed as a clean exit.
