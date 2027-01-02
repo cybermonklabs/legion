@@ -189,7 +189,7 @@ test.each([
     clientInstanceID: INSTANCE,
   }
   await expect(executeEnvoyTool(runtime, tool, args, cancel.signal)).rejects.toThrow("Not sent to ")
-  expect(tries).toBe(2)
+  expect(tries).toBe(1)
 })
 
 test("a send or a publish whose key another message holds is not delivered, and says so", async () => {

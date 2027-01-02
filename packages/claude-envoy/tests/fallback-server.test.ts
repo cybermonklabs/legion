@@ -1629,6 +1629,32 @@ describe("FallbackReader", () => {
   })
 })
 
+test.each([
+  ["envoy_send", { session_id: "ses_receiver", message: "ready" }],
+  ["envoy_publish", { topic: "notifications.team.x", message: "ready" }],
+])(
+  "the fallback server's %s makes no further try once its caller cancels it",
+  async (tool, args) => {
+    const cancel = new AbortController()
+    let tries = 0
+    const client = createEnvoyClient({
+      baseUrl: "http://envoy.test",
+      retryDelayMs: 0,
+      fetch: async () => {
+        tries += 1
+        cancel.abort()
+        if (tries > 1) return Response.json({ error: "it went on" }, { status: 400 })
+        return Response.json({ error: "the log is full", code: "stream_full" }, { status: 503 })
+      },
+    })
+    const identity = { id: "test-session", directory: "/work" }
+    await expect(
+      executeFallbackTool(identity, client, createTopicTracker(), tool, args, false, cancel.signal),
+    ).rejects.toThrow("Not sent to ")
+    expect(tries).toBe(1)
+  },
+)
+
 describe("executeFallbackTool state on failure", () => {
   test("subscribe failure: tracker does not retain topics when client throws", async () => {
     const tracker = createTopicTracker()

@@ -188,17 +188,31 @@ describe.each(["send", "publish"] as const)("a %s that waits", (call) => {
     expect(played.ended).toMatchObject({ details: { status: 404 } });
   });
 
-  test("ends at the next pause where its signal is aborted", async () => {
+  test.each([1, 4])("makes no further try where its signal is aborted in try %d", async (last) => {
     const stop = new AbortController();
     const played = await play(
       call,
       (_elapsed, attempt) => {
-        if (attempt === 4) stop.abort();
+        if (attempt === last) stop.abort();
         return refusal("stream_full")();
       },
       { signal: stop.signal }
     );
-    expect(played.tries).toBe(4);
+    expect(played.tries).toBe(last);
+    expect(played.ended).toBeInstanceOf(EnvoyNotSentError);
+  });
+
+  test("makes no further try where its signal is aborted in the pause after the first", async () => {
+    const stop = new AbortController();
+    const played = await play(
+      call,
+      () => {
+        setTimeout(() => stop.abort(), 1);
+        return refusal("stream_full")();
+      },
+      { signal: stop.signal }
+    );
+    expect(played.tries).toBe(1);
     expect(played.ended).toBeInstanceOf(EnvoyNotSentError);
   });
 });

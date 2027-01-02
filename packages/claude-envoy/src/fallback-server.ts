@@ -392,6 +392,7 @@ export async function executeFallbackTool(
   name: string,
   input: unknown,
   stopping: boolean,
+  cancelled?: AbortSignal,
 ): Promise<unknown> {
   const refusal = followRefusal(name, { stopping })
   if (refusal !== undefined) throw new Error(refusal)
@@ -410,7 +411,7 @@ export async function executeFallbackTool(
         message: args.message,
         ...(args.idempotency_key === undefined ? {} : { idempotencyKey: args.idempotency_key }),
         ...toMessageMetadata(args),
-        patient: {},
+        patient: { signal: cancelled },
       })
       if (result.keyTaken !== undefined) {
         return { message: keyTakenText(result, "envoy_send"), ...keyTakenDetails(result) }
@@ -433,7 +434,7 @@ export async function executeFallbackTool(
         topic: args.topic,
         message: args.message,
         ...toMessageMetadata(args),
-        patient: {},
+        patient: { signal: cancelled },
       })
       if (result.keyTaken !== undefined) {
         return { message: keyTakenText(result, "envoy_publish"), ...keyTakenDetails(result) }

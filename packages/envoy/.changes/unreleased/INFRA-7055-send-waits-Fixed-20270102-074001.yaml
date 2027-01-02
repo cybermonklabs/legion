@@ -5,6 +5,7 @@ body: |-
   A publish to a role that nobody holds is then `503 stream_full` too, and `503 bus_unanswered` while the listener has no connection to the bus, where each was a `404`.
   The listener also knows the refusal of a stream at its limit of messages as a full stream, where it knew only the limit of bytes.
   `envoy session send` and `envoy topic publish` send the same message again for up to two minutes while nothing was stored or nobody knows, and say `not sent` (exit 1) where no try can have stored it.
+  They end at once where the secrets broker refuses the agent's login for good.
 time: 2027-01-02T07:40:01Z
 custom:
     Issue: INFRA-7055

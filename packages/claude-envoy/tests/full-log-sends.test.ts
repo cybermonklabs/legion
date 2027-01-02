@@ -114,10 +114,10 @@ describe.skipIf(!envoyStackEnabled)("a message sent while the message log refuse
     expect(await storedOn(oldLog, topic)).toBe(1)
   })
 
-  test("for 3 seconds is published by a plugin that does not wait, in one request", async () => {
-    const topic = "notifications.team.full-log.three"
+  test("for 2 seconds is published by a plugin that does not wait, in one request", async () => {
+    const topic = "notifications.team.full-log.two"
     const takeThem = await refuseNewMessages(oldLog)
-    const open = span(3_000, "the message log refuses each message").then(takeThem)
+    const open = span(2_000, "the message log refuses each message").then(takeThem)
     const sends = counted(fetch)
     const client = createEnvoyClient({ baseUrl: old.envoyUrl, fetch: sends.fetch })
     const published = await client

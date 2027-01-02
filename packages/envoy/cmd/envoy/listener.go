@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -265,10 +266,16 @@ var storeUnknown = []string{listenerwire.CodeMaybeStored, listenerwire.CodeStore
 type failedTry struct{ refused, mayBeStored, passes bool }
 
 func judge(err error) failedTry {
+	if cipherclient.IsFinalRefusal(err) {
+		return failedTry{refused: true}
+	}
 	var refused *listenerclient.Refusal
 	if !errors.As(err, &refused) {
+		var login *cipherclient.RefusedError
+		var outage *cipherclient.UnavailableError
 		var network *net.OpError
-		return failedTry{mayBeStored: !errors.As(err, &network) || network.Op != "dial", passes: true}
+		neverLeft := errors.As(err, &login) || errors.As(err, &outage) || errors.As(err, &network) && network.Op == "dial"
+		return failedTry{mayBeStored: !neverLeft, passes: true}
 	}
 	var answer struct {
 		Code   string `json:"code"`

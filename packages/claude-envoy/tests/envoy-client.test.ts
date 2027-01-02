@@ -682,8 +682,8 @@ test("an envoy-send the listener did not send is refused with its sentence, exit
   }
   const refused = await runEnvoySend(["ses_receiver", "not", "yet"])
   expect(refused.code).toBe(1)
-  expect(refused.stderr).toBe(
-    "Claude Envoy send failed: Not sent to ses_receiver: Envoy stored nothing in 2 attempts over 0 s, " +
+  expect(refused.stderr.replace(/ over \d+ s, /, " over some time, ")).toBe(
+    "Claude Envoy send failed: Not sent to ses_receiver: Envoy stored nothing in 2 attempts over some time, " +
       `and none of them arrives later. The last attempt: ${sentence}\n`,
   )
   expect(printedResend(refused.stderr)).toBeUndefined()

@@ -214,7 +214,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: fallbackToolDefinitions(),
 }))
 
-mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
+mcpServer.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
   const { name, arguments: args } = request.params
   if (envoyClient === undefined || identity === undefined) {
     return mcpResult({
@@ -229,6 +229,7 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
       name,
       args,
       stopping,
+      signal,
     )
     return mcpResult(result)
   } catch (error) {

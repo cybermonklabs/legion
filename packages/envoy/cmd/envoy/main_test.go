@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/stretchr/testify/require"
 )
 
@@ -218,6 +219,45 @@ func TestAMessageToAnEnvoyThatIsNotThereIsNotSent(t *testing.T) {
 	r.in.WriteString("Is main green?")
 	require.Equal(t, failed, r.call(t.Context(), "session send session-2 --message-file -"))
 	require.Contains(t, r.trouble.String(), "not sent: Envoy stored nothing")
+}
+
+type failedLogin struct {
+	err   error
+	tries int
+}
+
+func (l *failedLogin) RoundTrip(*http.Request) (*http.Response, error) {
+	l.tries++
+	return nil, l.err
+}
+
+func TestAMessageWhoseLoginFailsIsNotSent(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name     string
+		err      error
+		sendWait time.Duration
+		tries    int
+		says     string
+	}{
+		{"the broker refuses it for good", &cipherclient.RefusedError{Status: 400, Code: "invalid_grant"}, sendTryLimit + 50*time.Millisecond, 1, "the secrets broker refused"},
+		{"its sign-in has ended", cipherclient.ErrSignInEnded, sendTryLimit + 50*time.Millisecond, 1, "no longer honours this sign-in"},
+		{"the broker refuses it for now", &cipherclient.RefusedError{Status: 400, Code: "use_dpop_nonce"}, 0, sendTries, "not sent: Envoy stored nothing in 3 tries"},
+		{"the broker has an outage", &cipherclient.UnavailableError{Status: 503}, 0, sendTries, "not sent: Envoy stored nothing in 3 tries"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, login := newRig(t), &failedLogin{err: c.err}
+			r.sendWait = c.sendWait
+			r.login = func(string) (http.RoundTripper, error) { return login, nil }
+			r.in.WriteString("Is main green?")
+			require.Equal(t, failed, r.call(t.Context(), "session send session-2 --message-file -"), r.trouble.String())
+			require.Contains(t, r.trouble.String(), c.says)
+			require.NotContains(t, r.trouble.String(), "may have been sent")
+			require.Equal(t, c.tries, login.tries)
+			require.Empty(t, r.server)
+		})
+	}
 }
 
 func TestTheLoginGoesToNoOtherHost(t *testing.T) {

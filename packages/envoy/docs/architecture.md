@@ -738,7 +738,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `BROKER_TOKEN_NOT_ACTIVE` | 401 | The broker says the token is not live |
 | `MEMBERSHIP_HELD` | 401 | Dispatch holds the token's person |
 | `DELEGATION_ONLY_TOKEN` | 403 | A delegated token asked for more than its policy permits |
-| `bus_unanswered` | 503 | The message bus or a bucket did not answer; nothing says the message is stored |
+| `bus_unanswered` | 503 | The message bus or a bucket did not answer; a send or a publish that it answers stored nothing, and its sender reads it so |
 | `role_view_not_ready` | 503 | The listener's copy of the role claims cannot be served, since its watch ended or has not filled; the error keeps the words of a bus that did not answer, which deployed clients read |
 | `stream_full` | 503 | The stream refused the message because it holds its limit of bytes or of messages, and still did when the request's wait for it ended; nothing was stored |
 | `not_sent` | 503 | Nothing was sent, since the deployed stream does not capture the topic, or the lookup of a copy stored under the message's key did not answer |

@@ -337,7 +337,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   that asks for none takes one whose broker trade failed) prints its `Sent` line, exits 0, and
   writes one line to stderr naming why it went without the credential, and where the refusal is
   final (a revoked sign-in) that it is, with its remedy. A send that may have arrived (an attempt
-  that got no answer, a 408 or a 5xx: the listener writes no 408, and a hop in front of it can
+  that got no answer, a 408, or a 5xx whose code does not say that nothing was stored, as
+  `stream_full` does: the listener writes no 408, and a hop in front of it can
   answer one after it forwarded the send) is not a
   failure: it exits 75 (`EX_TEMPFAIL`), names the key, and prints the command that sends it again
   under that key, which the listener drops as a repeat if the first copy arrived: `cd <dir> &&
@@ -353,8 +354,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   stored nothing: it prints `Claude Envoy send not delivered: …`, naming that message's event id,
   and exits 1; run again without the key, it goes under a new one. Any other refusal, one for the
   sender's rate among them, prints the listener's own sentence after `Claude Envoy send failed: `,
-  exits 1 and is not sent again; so does a listener that refused the connection or whose name did
-  not resolve.
+  exits 1 and is not sent again. A listener that refuses the connection, or whose name does not
+  resolve, stored nothing: the command tries it again as above, then says `Not sent` and exits 1.
 
 ## What a delivered line carries
 

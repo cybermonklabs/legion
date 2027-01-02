@@ -913,6 +913,7 @@ type RequestOptions = {
   readonly lastWord?: boolean;
   readonly fenced?: () => boolean;
   readonly signal?: AbortSignal | undefined;
+  readonly untilCancelled?: AbortSignal | undefined;
 };
 
 type MessagePosted = {
@@ -1058,6 +1059,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       (gated && config.stopping?.() === true) ||
       options.fenced?.() === true ||
       options.signal?.aborted === true;
+    const cancelled = (): boolean => options.untilCancelled?.aborted === true;
     let busUnanswered: EnvoyApiError | undefined;
     let sent = false;
     let unanswered = options.afterUnanswered === true;
@@ -1149,9 +1151,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       }
       lastEnd = saysMaybeStored && !saidMaybeStored ? end : ended("failed", end);
       saidMaybeStored ||= saysMaybeStored;
-      if (!lastAttempt) {
+      if (!lastAttempt && !cancelled()) {
         await waitForRetry(jittered(retryDelayMs), options.signal);
-        continue;
+        if (!cancelled()) continue;
       }
       throw lastEnd();
     }
@@ -1185,6 +1187,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         const answer = await post(call, `/v1/messages/${call}`, body, {
           ...options,
           ...(round === 0 ? {} : { retry: false }),
+          untilCancelled: patient?.signal,
           afterUnanswered: posted.unanswered,
           onAttempt: () => {
             posted.attempts += 1;
