@@ -46,7 +46,9 @@ type Unread struct {
 }
 
 // ReadStanding reads the place of the session's slice before its row, and the copy of its list before its record. Then it
-// reads fan-out's two loss values, and last the state of each store, which begins after the values that it proves.
+// reads fan-out's loss value for the mailboxes before that for the log: fan-out writes a new one for the log first, so
+// whoever sees the new mailboxes sees the new log too. Last comes the state of each store, which begins after the values
+// that it proves.
 //
 // The heartbeats share the loss values and the states, and so do the calls for mail. Each takes the next reading that
 // begins after its own values. One begins at once where none has begun within 50 ms, and else after these. A reading
@@ -72,9 +74,8 @@ func (s *Store) ReadStanding(ctx context.Context, session string) (Standing, *Un
 	if err != nil {
 		return Standing{}, &Unread{SessionRecordPart, err}
 	}
-	mailLoss := later(func() (openedKey, error) { return s.openLoss(ctx, native.MailboxStream) })
-	logLoss := later(func() (openedKey, error) { return s.openLoss(ctx, bus.Stream) })
-	mailDrawn, logDrawn := <-mailLoss, <-logLoss
+	mailDrawn := answered(s.openLoss(ctx, native.MailboxStream))
+	logDrawn := answered(s.openLoss(ctx, bus.Stream))
 	if ctx.Err() != nil && mailDrawn.err != nil {
 		return Standing{}, &Unread{MailboxesIdentityPart, lossUnread(native.MailboxStream, mailDrawn.err)}
 	}
@@ -127,12 +128,11 @@ type answer[T any] struct {
 	err error
 }
 
+func answered[T any](got T, err error) answer[T] { return answer[T]{got, err} }
+
 func later[T any](ask func() (T, error)) <-chan answer[T] {
 	answers := make(chan answer[T], 1)
-	go func() {
-		got, err := ask()
-		answers <- answer[T]{got, err}
-	}()
+	go func() { answers <- answered(ask()) }()
 	return answers
 }
 

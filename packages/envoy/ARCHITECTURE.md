@@ -230,6 +230,12 @@ The six share one module, which pins their dependency versions, and one image; t
   The write that notes it also names what was lost: the new identity of a store, or in `noted_list_lost` and `noted_list_again` the number of the list.
   So a call that has read the older copy at the same moment finds the loss noted, brings the copy up to date and tells nothing; a lost `base` that a program names comes with a gap at each call all the same.
 
+- A heartbeat with mail and a call for mail read the session's own values first: fan-out's place and its row, the copy of the list and the record.
+  Then each takes the next reading of fan-out's two loss values, and last that of each store's state, that begins after the values before it (`stores.Store.ReadStanding`).
+  All such calls of one kind share these six readings, and one replica begins each at most once in 50 ms, so their number does not grow with that of the sessions.
+  A reading that gets no answer holds up no later one, and a call that waits keeps its own limit.
+  Every other call reads in the same order and shares no pause.
+
 - Where both the log and the mailboxes get a new identity, fan-out stores the log's new value before that of the mailboxes, so a call reads the identity of the mailboxes first: whoever sees the new mailboxes sees the new log too, and notes both as one gap.
   A gap for new session records or for a new `envoy_fanout` begins at the store's `envoy_recovery.at`, if its `envoy_recovery.before` is the identity that the session's record names, and else 72 hours back.
   A session without a record goes by the records that its copy names, and without a copy by those in which its list was last compared.
