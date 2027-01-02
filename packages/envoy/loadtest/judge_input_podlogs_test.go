@@ -136,7 +136,7 @@ func TestTheReportSaysHowLongNewTextWaitedForTheKeywordIndex(t *testing.T) {
 	take := func(id string, read, committed time.Duration) string {
 		return `time=` + at(committed) + ` level=INFO msg="dispatch: the keyword index took a write" kind=comment id=` + id + ` committed_at=` + at(committed) + ` read_at=` + at(read)
 	}
-	api := []string{write("slow", 2*time.Minute), write("edited", 4*time.Minute), write("lost", 3*time.Minute), write("late", 30*time.Minute-time.Second)}
+	api := []string{write("slow", 2*time.Minute), write("edited", 4*time.Minute), write("lost", 3*time.Minute), write("late", 30*time.Minute-5*time.Second)}
 	worker := []string{take("slow", 2*time.Minute+time.Second, 2*time.Minute+3*time.Second),
 		take("edited", 4*time.Minute-time.Millisecond, 4*time.Minute+time.Second), take("edited", 14*time.Minute, 14*time.Minute+time.Second)}
 	for i := range 37 {
@@ -145,11 +145,17 @@ func TestTheReportSaysHowLongNewTextWaitedForTheKeywordIndex(t *testing.T) {
 	}
 	dir := stepWithPodLines(t, map[string][]string{"final-metrics-pod.log": api, "final-metrics-pod-worker.log": worker})
 	readAssembledInput(t, dir)
-	want := "- New text misses INFRA-7302 R4, at most 2s at p95 from its commit until the keyword index took it: p50 0.500 s, p95 3.000 s, highest 3.000 s, over 40 texts. " +
+	want := "- New text misses INFRA-7302 R4, at most 2s at p95 and 10s at p99 from its commit until the keyword index took it: p50 0.500 s, p95 3.000 s, p99 none, highest 3.000 s, over 40 texts. " +
 		"Never taken, and so above the limit: 1. Written while a batch took the same item, and so with an upper bound alone, which the highest leaves out: 1. " +
-		"Not among them, written in the window's last 2s: 1."
+		"Not among them, written in the window's last 10s: 1."
 	if md := reportOfStep(t, dir); !strings.Contains(md, want) {
 		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
+	}
+	p95 := 1.5
+	for p99, want := range map[float64]string{10: "New text meets ", 10.5: "New text misses "} {
+		if got := (newTextReading{Texts: 100, P95S: &p95, P99S: &p99}).text(); !strings.HasPrefix(got, want) {
+			t.Errorf("p95 %v s and p99 %v s read %q, want %q", p95, p99, got, want)
+		}
 	}
 }
 

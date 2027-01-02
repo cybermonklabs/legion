@@ -19,8 +19,11 @@ const (
 
 var keywordIndexMessages = []string{textWrittenMessage, keywordTookMessage, indexJoinMessage, indexJoinCutMessage}
 
-// newTextLimit is the most time, at p95, from a text's commit until the keyword index has it.
-const newTextLimit = 2 * time.Second
+// The most time from a text's commit until the keyword index has it, at p95 and at p99.
+const (
+	newTextLimit    = 2 * time.Second
+	newTextP99Limit = 10 * time.Second
+)
 
 type textItem struct{ kind, id string }
 
@@ -49,6 +52,7 @@ type newTextReading struct {
 	LeftOut    int      `json:"left_out"`
 	P50S       *float64 `json:"p50_s"`
 	P95S       *float64 `json:"p95_s"`
+	P99S       *float64 `json:"p99_s"`
 	HighestS   *float64 `json:"highest_s"`
 }
 
@@ -177,7 +181,7 @@ func (l *keywordIndexLog) newTextIn(window reportWindow) newTextReading {
 		if !inWindow(w.at, window.From, window.To) {
 			continue
 		}
-		if w.at.After(window.To.Add(-newTextLimit)) {
+		if w.at.After(window.To.Add(-newTextP99Limit)) {
 			r.LeftOut++
 			continue
 		}
@@ -205,7 +209,7 @@ func (l *keywordIndexLog) newTextIn(window reportWindow) newTextReading {
 		}
 		return nil
 	}
-	r.P50S, r.P95S = at(0.5), at(0.95)
+	r.P50S, r.P95S, r.P99S = at(0.5), at(0.95), at(0.99)
 	return r
 }
 
@@ -264,10 +268,10 @@ const keywordIndexMean = "How long the keyword index took to hold a new text, an
 
 func (r newTextReading) text() string {
 	if r.Texts == 0 {
-		return fmt.Sprintf("New text (INFRA-7302 R4): none in the window; %d left out, written in its last %s.", r.LeftOut, newTextLimit)
+		return fmt.Sprintf("New text (INFRA-7302 R4): none in the window; %d left out, written in its last %s.", r.LeftOut, newTextP99Limit)
 	}
 	verb := "misses"
-	if r.P95S != nil && *r.P95S <= newTextLimit.Seconds() {
+	if r.P95S != nil && *r.P95S <= newTextLimit.Seconds() && r.P99S != nil && *r.P99S <= newTextP99Limit.Seconds() {
 		verb = "meets"
 	}
 	seconds := func(v *float64) string {
@@ -276,10 +280,10 @@ func (r newTextReading) text() string {
 		}
 		return fmt.Sprintf("%.3f s", *v)
 	}
-	return fmt.Sprintf("New text %s INFRA-7302 R4, at most %s at p95 from its commit until the keyword index took it: p50 %s, p95 %s, highest %s, over %d texts. "+
+	return fmt.Sprintf("New text %s INFRA-7302 R4, at most %s at p95 and %s at p99 from its commit until the keyword index took it: p50 %s, p95 %s, p99 %s, highest %s, over %d texts. "+
 		"Never taken, and so above the limit: %d. Written while a batch took the same item, and so with an upper bound alone, which the highest leaves out: %d. "+
 		"Not among them, written in the window's last %s: %d.",
-		verb, newTextLimit, seconds(r.P50S), seconds(r.P95S), seconds(r.HighestS), r.Texts, r.NeverTaken, r.AtMost, newTextLimit, r.LeftOut)
+		verb, newTextLimit, newTextP99Limit, seconds(r.P50S), seconds(r.P95S), seconds(r.P99S), seconds(r.HighestS), r.Texts, r.NeverTaken, r.AtMost, newTextP99Limit, r.LeftOut)
 }
 
 func minuteSpans(minutes []time.Time) string {
