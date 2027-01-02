@@ -33,6 +33,7 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { DIALOG_SCOPE, type KeymapAction, MOD_KEY_LABEL, useKeymap } from "../../hooks/keymap";
 import { PHONE_VIEWPORT_QUERY, useCloseOnNavigation, useMediaQuery } from "../../hooks/useDialog";
 import { issueStatuses, statusText } from "../../lib/issue-status";
@@ -100,6 +101,7 @@ import {
   searchOperators,
   searchResultProse,
   snippetCut,
+  stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
 import { type FirstLine, useFirstLine } from "./useFirstLine";
