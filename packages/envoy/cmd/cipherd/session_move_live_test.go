@@ -209,16 +209,12 @@ func (s *moveStand) mover(t *testing.T, name string) *realMover {
 		}
 		return '_'
 	}, name)
-	m := &realMover{moveStand: s, id: id, follows: "notifications.team." + id, servers: s.hub, to: "native", running: make(chan *exec.Cmd, 1)}
-	m.login = s.session(t, id)
+	m := s.moverOf(s.session(t, id))
 	token, told, problem := m.login.token(t, s.brokers[0])
 	if told != "legacy" || problem != "" {
 		t.Fatalf("the token of %s names %q and %q, want legacy", id, told, problem)
 	}
 	m.oldToken, m.oldLogin = token, m.login.admitted(t, token, "legacy")
-	s.mu.Lock()
-	s.movers[id] = m
-	s.mu.Unlock()
 
 	m.client = listenertest.StartStandIn(t, s.admin, id, func(frame listenertest.Frame) []string {
 		if strings.Contains(string(frame.Msg.Data), "unread") {
@@ -239,6 +235,14 @@ func (s *moveStand) mover(t *testing.T, name string) *realMover {
 	})
 	m.unread = m.mail(t, "unread")
 	m.hears(t, "unread")
+	return m
+}
+
+func (s *moveStand) moverOf(login pathSession) *realMover {
+	m := &realMover{moveStand: s, login: login, id: login.name, follows: "notifications.team." + login.name, servers: s.hub, to: "native", running: make(chan *exec.Cmd, 1)}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.movers[m.id] = m
 	return m
 }
 
