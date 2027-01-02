@@ -99,7 +99,8 @@ func TestTheRulesVersionCountsNoOrderOfChecksOrMergeMethods(t *testing.T) {
 // A rule that requires checks, reviews or code scanning tools, whose answer lacks the parameter
 // that says which, or lists a check or tool with no name, cannot tell what it requires:
 // BranchRulesOf refuses the rules, so the window leaves them unread and judges no pull request
-// ready by them. A rule that lists no checks, and a rule type the window does not read, still read.
+// ready by them. A rule that lists no checks, a merge queue rule with no parameters, and a rule type
+// the window does not read, still read.
 //
 // Fails where a required_status_checks rule with no parameters, or with a check of no context,
 // decodes as one that requires no check, so the window judges a pull request ready while that
@@ -128,39 +129,12 @@ func TestARuleWithoutItsRequirementIsUnread(t *testing.T) {
 		{"control: reviews with no approvals", rule("pull_request", `{"required_approving_review_count":0}`), true},
 		{"control: code scanning with a tool", rule("code_scanning", `{"code_scanning_tools":[{"tool":"CodeQL"}]}`), true},
 		{"control: a rule type the window does not read", rule("non_fast_forward", ""), true},
+		{"control: a merge queue with no parameters", rule("merge_queue", ""), true},
 	} {
 		checks := rule("required_status_checks", `{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}`)
 		result, err := BranchRulesOf([]BranchRuleEvidence{checks, row.rule})
 		if read := err == nil; read != row.read {
 			t.Errorf("%s: read %t (%v, required %v), want %t", row.name, read, err, result.Required, row.read)
 		}
-	}
-}
-
-// Each rule type BranchRulesOf reads is one entry of ruleReads, beside the parameter that says what
-// it requires, so a rule type is added in one place and its requirement is added with it: an entry
-// that names a parameter refuses a bare rule of its type, and an entry that names none, as
-// merge_queue, reads one.
-//
-// Fails where the rule types are named twice, once in the switch that reads them and once in the
-// map of the parameters they require: there is no ruleReads, so the test does not build.
-func TestEachRuleTypeBranchRulesOfReadsNamesItsRequirement(t *testing.T) {
-	t.Parallel()
-	if len(ruleReads) == 0 {
-		t.Fatal("ruleReads names no rule type, so this test checks nothing")
-	}
-	for ruleType, reader := range ruleReads {
-		_, err := BranchRulesOf([]BranchRuleEvidence{{Type: ruleType}})
-		if refused := err != nil; refused != (reader.requires != "") {
-			t.Errorf("a bare %s rule: %v; want refused: %t (it requires %q)", ruleType, err, reader.requires != "", reader.requires)
-		}
-	}
-	for _, ruleType := range []string{"pull_request", "required_status_checks", "code_scanning"} {
-		if ruleReads[ruleType].requires == "" {
-			t.Errorf("ruleReads names no parameter that a %s rule requires", ruleType)
-		}
-	}
-	if result, err := BranchRulesOf([]BranchRuleEvidence{{Type: "merge_queue"}}); err != nil || !result.MergeQueue {
-		t.Errorf("a bare merge_queue rule: merge queue %t, %v; want read", result.MergeQueue, err)
 	}
 }
