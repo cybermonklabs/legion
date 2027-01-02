@@ -173,7 +173,7 @@ type StartFacts struct {
 	// workspace from before the import holds the work.
 	RevisionMissing bool
 	ImportedPull    Answer
-	// NeedsNewProcess says that the commit to work on is only checked out when a process starts.
+	// NeedsNewProcess says that only the start of a process gives the agent the commits to work on.
 	NeedsNewProcess bool
 
 	// Confirmed says that Dispatch confirmed this launch with this binding in this pass, and PullClosed
@@ -524,7 +524,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 		waits.Unbound = dispatchOnly
 		return waits
 	}
-	if attach && unbound && w.InPodRound {
+	if (attach || restart) && unbound && w.InPodRound {
 		return startWaits(MissingPodRound)
 	}
 	if (step.Notice || step.NoticeOnly) && replace != "" {
