@@ -702,6 +702,10 @@ The six share one module, which pins their dependency versions, and one image; t
   A refusal always comes from a reading of the whole text, so its words do not depend on the parts.
   `internal/dispatch/textparts` finds the parts without a parser, and the package holds no document and stores nothing: `docs` does.
 
+- `internal/dispatch/blockcut` finds the words around a change of a long paragraph, so that the editor's code reads and writes those and not the whole paragraph.
+  It compares letters and knows no rule of Markdown, so its answer is a guess, sent with the signs and marks in the rest of the paragraph.
+  The editor's code (`packages/proof-editor/src/stretch.ts`) decides whether the words read and write alone as they do in their paragraph: a wrong guess costs a reading of the block, and never changes an answer.
+
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.
   Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.
