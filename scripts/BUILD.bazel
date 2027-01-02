@@ -1067,7 +1067,10 @@ tool_harness_test(
     name = "merger_native_queue_replay_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
-    args = ["scripts/e2e/merger-role", "queue_replay_test"],
+    args = [
+        "scripts/e2e/merger-role",
+        "queue_replay_test",
+    ],
     data = [
         "e2e/merger-role/probe.py",
         "e2e/merger-role/queue_replay_test.py",
@@ -1081,7 +1084,11 @@ tool_harness_test(
         "MERGER_PROBE_MODEL_TOKEN_COMMAND",
         "OPENAI_BASE_URL",
     ],
-    tags = ["local", "manual", "requires-network"],
+    tags = [
+        "local",
+        "manual",
+        "requires-network",
+    ],
     tools = ["omp"],
 )
 
