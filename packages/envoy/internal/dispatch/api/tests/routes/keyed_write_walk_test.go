@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -608,7 +609,23 @@ func (call keyedCall) sentOnce(t *testing.T, name string) (keyedChange, bool) {
 	if !call.succeeded(answer) {
 		t.Fatalf("%s, with no commit failed, answered %d %s, want %s", name, answer.Code, apitest.CutBody(answer.Body.String()), call.Want())
 	}
-	return before.change(t, call.withoutRewriteLog(t, before, call.State(t))), reached
+	change := before.change(t, call.withoutRewriteLog(t, before, call.State(t)))
+	call.requireFirstAnswerAgain(t, name, answer)
+	return change, reached
+}
+
+func (call keyedCall) requireFirstAnswerAgain(t *testing.T, name string, first *httptest.ResponseRecorder) {
+	t.Helper()
+	repeat := call.tour.Serve(call.request(t))
+	apitest.RequireAnswerAgain(t, name+", sent again once it landed,", first, repeat)
+	headers := func(answer *httptest.ResponseRecorder) http.Header {
+		own := answer.Header().Clone()
+		own.Del(contracts.IdempotencyReplayedHeader)
+		return own
+	}
+	if want, got := headers(first), headers(repeat); !maps.EqualFunc(want, got, slices.Equal) {
+		t.Errorf("%s, sent again once it landed, has the headers %v, want those of the first answer, %v", name, got, want)
+	}
 }
 
 func (call keyedCall) serve(t *testing.T, sent *http.Request, name string) (*httptest.ResponseRecorder, bool) {

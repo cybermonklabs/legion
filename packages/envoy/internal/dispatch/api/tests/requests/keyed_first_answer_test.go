@@ -559,26 +559,37 @@ func TestTheAnswerOfAKeyedWriteNamesEachEventThatItsTransactionStored(t *testing
 	type events struct{ first, second model.Event }
 	both := func(stored events) []model.Event { return []model.Event{stored.first, stored.second} }
 	first := func(stored events) []model.Event { return []model.Event{stored.first} }
+	unstored := func(stored events) string {
+		return fmt.Sprintf("its transaction stored the events [%d], which its answer does not name", stored.second.ID)
+	}
 	for _, tc := range []struct {
 		name           string
 		handed         func(events) []model.Event
 		named, unnamed func(events) []model.Event
-		reported       bool
+		partial        bool
+		problem        func(events) string
 	}{
 		{name: "each named", handed: both, named: both},
 		{name: "one left out on purpose", handed: first, named: first, unnamed: func(stored events) []model.Event { return []model.Event{stored.second} }},
-		{name: "one left out of the answer alone", handed: first, named: both, reported: true},
-		{name: "one forgotten after the commit too", handed: first, named: first, reported: true},
+		{name: "one left out of the answer alone", handed: first, named: both, problem: unstored},
+		{name: "one forgotten after the commit too", handed: first, named: first, problem: unstored},
+		{name: "one forgotten after the commit alone", handed: both, named: first, problem: func(stored events) string {
+			return fmt.Sprintf("it publishes the events [%d], and the answer that its commit stored names [%d %d]", stored.first.ID, stored.first.ID, stored.second.ID)
+		}},
+		{name: "each named, and the handler says later that not each is", handed: both, named: both, partial: true, problem: func(events) string {
+			return "it says after its commit whether its answer names every event"
+		}},
 	} {
 		for form, handOver := range handOverForms {
 			t.Run(tc.name+", by "+form, func(t *testing.T) {
 				t.Parallel()
 				var problems []string
+				var stored events
 				rig := newHandingRig(t, func(h handedRun) {
 					core.ReportBrokenHandOverForTest(h.r, reportTo(&problems))
 					h.named(func(w http.ResponseWriter, r *http.Request) {
 						tx := h.written(r.Context())
-						stored := events{h.event(tx), h.event(tx)}
+						stored = events{h.event(tx), h.event(tx)}
 						if err := handOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: h.sent, Events: tc.handed(stored)}); err != nil {
 							h.t.Errorf("hand over: %v", err)
 						}
@@ -587,14 +598,21 @@ func TestTheAnswerOfAKeyedWriteNamesEachEventThatItsTransactionStored(t *testing
 						if tc.unnamed != nil {
 							h.rig.Server.PublishUnnamed(r.Context(), tc.unnamed(stored)...)
 						}
+						if capture, _ := r.Context().Value(core.WriteCaptureKey{}).(*core.WriteEventCapture); tc.partial {
+							capture.MarkPartial()
+						}
 						core.WriteJSON(w, http.StatusCreated, h.sent)
 					})
 				})
 				if answered := rig.Send(t, "a", nil, "alice", "events"); answered.Code != http.StatusCreated {
 					t.Fatalf("the write answers %d %s", answered.Code, answered.Body.String())
 				}
-				if reported := len(problems) != 0; reported != tc.reported {
-					t.Fatalf("the broken rules of the request are %q, want one: %v", problems, tc.reported)
+				var want []string
+				if tc.problem != nil {
+					want = []string{tc.problem(stored)}
+				}
+				if !slices.Equal(problems, want) {
+					t.Fatalf("the broken rules of the request are %q, want %q", problems, want)
 				}
 			})
 		}

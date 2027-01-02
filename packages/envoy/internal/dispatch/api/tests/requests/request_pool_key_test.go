@@ -20,9 +20,9 @@ import (
 )
 
 // TestAWriteOnTheRequestPoolKeepsItsKeyOnTheServersOwn removes a push subscription whose row another transaction holds, so the
-// write waits longer than the lease of its key. The claim of the key, the renewal of its lease and the kept answer run on the
-// server's own pool. A renewal that fails is only logged, and the write goes on without its key. The mark that the write
-// committed is the one statement of the key on the request pool, since it has to commit with the write.
+// write waits longer than the lease of its key. The claim of the key and the renewal of its lease run on the server's own pool.
+// A renewal that fails is only logged, and the write goes on without its key. The mark that the write committed stores its
+// answer too, and is the one statement of the key on the request pool, since it has to commit with the write.
 func TestAWriteOnTheRequestPoolKeepsItsKeyOnTheServersOwn(t *testing.T) {
 	t.Parallel()
 	const route, key = "DELETE " + apitest.PushSubscriptionsPath + "/{id}", "slow"
@@ -72,8 +72,7 @@ func TestAWriteOnTheRequestPoolKeepsItsKeyOnTheServersOwn(t *testing.T) {
 	}{
 		{"the claim", "insert into request_keys ", false},
 		{"the renewal", "update request_keys set leased_at = now()", false},
-		{"the kept answer", "update request_keys set status = $4", false},
-		{"the mark of the commit", "update request_keys set committed_at", true},
+		{"the mark of the commit, with the answer", "update request_keys set committed_at", true},
 	} {
 		ran := 0
 		for _, statement := range sent {

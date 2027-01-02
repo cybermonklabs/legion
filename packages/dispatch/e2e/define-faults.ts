@@ -940,7 +940,6 @@ export async function checkDefineEnds(
       expect(killedAt, "(g) the committing process stopped while its answer was held").toEqual(
         expect.any(Number)
       );
-      expect(lastFault?.inserts[0]?.leftAt, "(g) the answer never went on to the page").toBeNull();
       expect(ui.sends[0]?.status ?? 0, "(g) the original send got no successful answer").not.toBe(
         201
       );

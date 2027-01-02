@@ -79,7 +79,8 @@ func TestARepeatGetsTheFirstAnswerOfAKilledServer(t *testing.T) {
 		_, artifactID := pair.a.createIssueIn(t, project, "An edit committed before its answer", "Before the kill.")
 		const key, marker = "edit-killed-after-commit", "Stored once."
 		path := editPath(artifactID)
-		content := fmt.Sprintf(`{"summary":"Add a line","ops":[{"op":"insert","after":"end","markdown":%q}]}`, marker+"\n")
+		_, guard := pair.a.textAndToken(t, artifactID)
+		content := fmt.Sprintf(`{"summary":"Add a line","precondition":{"document":%q},"ops":[{"op":"insert","after":"end","markdown":%q}]}`, guard, marker+"\n")
 		var before int
 		var lastEvent int64
 		if err := pair.database.Pool.QueryRow(t.Context(),
