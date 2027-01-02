@@ -38,6 +38,7 @@ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import { opensIssueDocumentQuote } from "../conversation/composer-model";
+import { TreeReplyProvider } from "../conversation-tree/tree-reply";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
@@ -494,18 +495,24 @@ function IssueDetail({
     <WholeIssueRead.Provider value={whole}>
       <section className={fills ? "flex min-h-0 flex-1 flex-col" : undefined} ref={page} {...root}>
         <FocusedNodeProvider>
-          <div className="contents" ref={holdOver} />
-          <Frame beside={beside} head={head} over={over} route={route} />
-          <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
-            <div
-              className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : (body?.className ?? "")}`}
-              data-testid="issue-body"
-              {...(fills ? {} : body?.attributes)}
-            >
-              {children}
+          <TreeReplyProvider
+            show={() => showTab("conversation")}
+            threads={conversationPage.threads === true}
+            writes={conversationTree === true && issue.data?.closed_at === null}
+          >
+            <div className="contents" ref={holdOver} />
+            <Frame beside={beside} head={head} over={over} route={route} />
+            <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
+              <div
+                className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : (body?.className ?? "")}`}
+                data-testid="issue-body"
+                {...(fills ? {} : body?.attributes)}
+              >
+                {children}
+              </div>
+              <div className="flex shrink-0 self-stretch empty:hidden" ref={holdBeside} />
             </div>
-            <div className="flex shrink-0 self-stretch empty:hidden" ref={holdBeside} />
-          </div>
+          </TreeReplyProvider>
         </FocusedNodeProvider>
       </section>
     </WholeIssueRead.Provider>
