@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -178,7 +179,7 @@ func (s *awsSetup) constructHub(t *testing.T) {
 		provision = append(provision, "$JS.API.STREAM.INFO."+name, "$JS.API.STREAM.CREATE."+name)
 	}
 	slices.Sort(provision)
-	provision = append(provision, "$JS.API.STREAM.INFO."+bus.Stream, "$JS.API.STREAM.UPDATE."+bus.Stream, "$JS.API.INFO", "$KV."+bus.RoleGroupsBucket+".>", "$KV."+bus.RoleGroupsCopyBucket+".>")
+	provision = append(provision, "$JS.API.STREAM.INFO."+bus.Stream, "$JS.API.CONSUMER.INFO."+bus.Stream+".*", "$JS.API.STREAM.UPDATE."+bus.Stream, "$JS.API.INFO", "$KV."+bus.RoleGroupsBucket+".>", "$KV."+bus.RoleGroupsCopyBucket+".>")
 	args.Authorization = &envoyaws.AuthorizationArgs{
 		Users: []envoyaws.UserArgs{
 			{
@@ -199,7 +200,7 @@ func (s *awsSetup) constructHub(t *testing.T) {
 	}
 	args.Topology = &envoyaws.NatsTopologyArgs{
 		Image: topologyJobImage, NatsAudience: setupAudience, TaskRoleArn: pulumi.String(exampleRole("example-topology")),
-		Stores: []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_private_projects", "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"},
+		Stores: []string{bus.Stream, "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_private_projects", "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"},
 	}
 	children := constructed(t, natsServiceType, "example-nats", args)
 	s.hub = taskOf(t, children, "example-nats-task", "example-bus."+setupZone)
@@ -288,7 +289,7 @@ func (s *awsSetup) operatorJetStream(t *testing.T, r *setupRig) nats.JetStreamCo
 	return js
 }
 
-func (s *awsSetup) provision(t *testing.T, r *setupRig) {
+func (s *awsSetup) provisionJetStream(t *testing.T, r *setupRig) nats.JetStreamContext {
 	t.Helper()
 	conn, err := nats.Connect("nats://"+r.address(t, r.name(s.hub.name, "nats"))+":4222", nats.CustomInboxPrefix("_INBOX_PROVISION"),
 		nats.Nkey(publicKey(t, s.keys.provision), s.keys.provision.Sign))
@@ -296,6 +297,12 @@ func (s *awsSetup) provision(t *testing.T, r *setupRig) {
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(nats.MaxWait(20 * time.Second))
 	require.NoError(t, err)
+	return js
+}
+
+func (s *awsSetup) provision(t *testing.T, r *setupRig) {
+	t.Helper()
+	js := s.provisionJetStream(t, r)
 	require.NoError(t, rolestoretest.ProvisionOn(js))
 	log, err := js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
@@ -378,7 +385,8 @@ func (s *awsSetup) keepsAMessageOverNewContainers(t *testing.T, r *setupRig) {
 	t.Helper()
 	role := "example-waiting"
 	require.Equal(t, native.RoleSendOutcomeStored, s.sendAsDispatch(t, r, role))
-	require.Equal(t, 1, s.waiting(t, r))
+	require.Equal(t, 1, s.waiting(t, r, role))
+	s.fanoutReadsTheLog(t, r)
 	for _, task := range slices.Concat(s.programs(), []*setupTask{s.dispatchListen, s.listener, s.broker, s.hub}) {
 		r.remove(t, task)
 	}
@@ -391,16 +399,39 @@ func (s *awsSetup) keepsAMessageOverNewContainers(t *testing.T, r *setupRig) {
 	r.healthy(t, s.broker)
 	s.startListeners(t, r)
 	s.startPrograms(t, r)
-	require.Equal(t, 1, s.waiting(t, r))
+	require.Equal(t, 1, s.waiting(t, r, role))
 	require.Equal(t, native.RoleSendOutcomeStored, s.sendAsDispatch(t, r, role))
-	require.Equal(t, 2, s.waiting(t, r))
+	require.Equal(t, 2, s.waiting(t, r, role))
+	s.fanoutReadsTheLog(t, r)
 }
 
-func (s *awsSetup) waiting(t *testing.T, r *setupRig) int {
+func (s *awsSetup) waiting(t *testing.T, r *setupRig, role string) int {
 	t.Helper()
-	info, err := s.operatorJetStream(t, r).StreamInfo(native.RoleMailboxStream)
+	lane := bus.KeptRoleSubject(contracts.RoleClaimKey(setupProject, role))
+	info, err := s.operatorJetStream(t, r).StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: lane})
 	require.NoError(t, err)
-	return int(info.State.Msgs)
+	return int(info.State.Subjects[lane])
+}
+
+// fanoutReadsTheLog waits until each slice of fan-out has read the log to its last message.
+func (s *awsSetup) fanoutReadsTheLog(t *testing.T, r *setupRig) {
+	t.Helper()
+	js := s.provisionJetStream(t, r)
+	log, err := js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	for slice := range native.FanoutSlices {
+		reader := topology.FanoutLogReaderName(slice)
+		var read uint64
+		require.Eventually(t, func() bool {
+			info, err := js.ConsumerInfo(bus.Stream, reader)
+			if err != nil {
+				return false
+			}
+			read = info.Delivered.Stream
+			return read >= log.State.LastSeq
+		}, time.Minute, time.Second, "%s of fan-out reads the log to %d", reader, log.State.LastSeq)
+		t.Logf("%s has read to %d of %d", reader, read, log.State.LastSeq)
+	}
 }
 
 func (s *awsSetup) sendAsDispatch(t *testing.T, r *setupRig, role string) string {
@@ -409,6 +440,8 @@ func (s *awsSetup) sendAsDispatch(t *testing.T, r *setupRig, role string) string
 	require.NoError(t, err)
 	defer conn.Close()
 	publication := bus.PublishDedupePrefix + randomText(t)
+	scope, err := native.RoleServiceDispatchScope("dispatch")
+	require.NoError(t, err)
 	envelope, err := json.Marshal(contracts.Envelope{
 		EventID: id.New(), Source: "dispatch", Topic: contracts.RoleTopicPrefix + contracts.RoleClaimKey(setupProject, role), DedupeKey: publication,
 		SourceEventID: bus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: uuid.NewString()}),
@@ -417,7 +450,7 @@ func (s *awsSetup) sendAsDispatch(t *testing.T, r *setupRig, role string) string
 	require.NoError(t, err)
 	body, err := native.EncodeRoleSendRequest(native.RoleSendRequest{
 		PublicationID: publication, Role: role, Project: setupProject, Projects: []string{setupProject}, Envelope: envelope,
-		DeliveryMode: native.RoleDeliveryOrdinary, Authority: native.RoleRequestAuthority{Scope: &native.CanonicalScope{Scope: native.RoleScopeAll}},
+		DeliveryMode: native.RoleDeliveryOrdinary, Authority: native.RoleRequestAuthority{Scope: &scope},
 	})
 	require.NoError(t, err)
 	subject, err := native.RoleSendSubject(native.RoleCallerDispatch, "dispatch", "")
