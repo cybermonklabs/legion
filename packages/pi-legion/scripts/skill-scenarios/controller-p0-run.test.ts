@@ -431,6 +431,19 @@ cat "$P/label-texts.log"
 const WAKE_FOR_ONE_CARD =
   "1 Envoy message above arrived with no turn to read it: read it and act on it.";
 
+// PROBE ONLY (INFRA-9347 timing; never merged): keep the run's own logs (Dispatch's holds
+// since_start_ms and its migration lines) in the target's undeclared outputs.
+function keepRunLogs(work: string) {
+  const out = process.env.TEST_UNDECLARED_OUTPUTS_DIR;
+  if (!out || !existsSync(work)) return;
+  for (const file of readdirSync(work, { encoding: "utf8", recursive: true })) {
+    if (!/(^|\/)(logs\/[^/]+\.log|daemon\.log|fixture\.log)$/.test(file)) continue;
+    const to = path.join(out, "run-logs", path.basename(work), file);
+    mkdirSync(path.dirname(to), { recursive: true });
+    copyFileSync(path.join(work, file), to);
+  }
+}
+
 function scoredControllerRun(work: string, env: Record<string, string> = {}) {
   if (process.env.TEST_SRCDIR) {
     for (const [name, value] of Object.entries(prebuilt)) {
@@ -566,6 +579,7 @@ test.skipIf(skip)(
       expect(wake).toBeGreaterThan(startReply?.i ?? Number.POSITIVE_INFINITY);
       expect(tickReply?.i).toBeGreaterThan(wake);
     } finally {
+      keepRunLogs(work);
       dropRunDatabases(work);
     }
   }
@@ -599,6 +613,7 @@ test.skipIf(skip)(
       expect(wake).toBeGreaterThan(card);
       expect(assistants[0]?.i).toBeGreaterThan(wake);
     } finally {
+      keepRunLogs(work);
       dropRunDatabases(work);
     }
   }
