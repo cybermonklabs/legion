@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The read role dispatch_reader can now read the columns of github_review_intake, the table that keeps each signed GitHub review until its issue event is written.
+  The migration that makes the table grants them, as every migration that adds a table must.
+  A head write and the stored attribution pass now ask whether a review waits for its issue event in the batch that writes the attribution, and not in a statement after it.
+  So the write of an attribution move holds back the snapshots of other readers for no more statements than it did before the review intake.
+time: 2027-01-02T12:50:54Z
+custom:
+  Issue: INFRA-3570
