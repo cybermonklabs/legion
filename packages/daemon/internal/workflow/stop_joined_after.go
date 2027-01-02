@@ -52,7 +52,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 		inside: map[string]bool{source: true}}
 	open := map[string]bool{}
 	// The walk grows while it is read, so its length is read on each pass.
-	for i := 0; i < len(walk); i++ {
+	for i := 0; i < min(len(walk), 1); i++ {
 		parent := walk[i]
 		children, err := reader.ListChildren(ctx, parent)
 		if err != nil {
