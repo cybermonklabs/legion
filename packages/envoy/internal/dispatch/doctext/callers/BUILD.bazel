@@ -1,0 +1,21 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "callers_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["callers_test.go"],
+    data = glob(["testdata/**"]) + [":envoy_go_files"],  # keep
+)
+
+# keep
+tree_files(
+    name = "envoy_go_files",
+    srcs = [
+        "//dispatch/internal:go_tree",
+        "//packages/envoy:go_tree",
+    ],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
+)
