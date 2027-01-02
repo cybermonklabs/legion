@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -200,26 +199,38 @@ func TestTheSearchStepLeavesNoNoteOfAnUnwrittenRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	const counts = `select concat_ws(' ', (select count(*) from search_items), (select count(*) from search_items_unwritten))`
-	write := func(opts copyOptions, stopped string) {
+	stopAfter := func(steps int) {
 		t.Helper()
-		if err := mp.writeSearchItems(t.Context(), newLogger("copy"), opts); err == nil || !strings.Contains(err.Error(), stopped) {
-			t.Fatalf("the search step ended with %v, want it stopped with %q", err, stopped)
+		mp.stopper = &copyStopper{left: steps}
+		if err := mp.writeSearchItems(t.Context(), newLogger("copy"), copyOptions{}); err == nil || !strings.Contains(err.Error(), errCopyStopped.Error()) {
+			t.Fatalf("the search step ended with %v, want it stopped with %q", err, errCopyStopped)
 		}
 	}
+	indexesLeft := func() int {
+		t.Helper()
+		left, err := mp.indexesLeft(t.Context(), copySearchIndexSet(copyOptions{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(left)
+	}
+	// A step is a shard of the rows or an index, and every shard is written before the first index.
+	stopAfter(1)
+	for dropped := indexesLeft(); indexesLeft() == dropped; {
+		stopAfter(1)
+	}
 	var rows int
-	write(copyOptions{EndBy: time.Now().Add(-time.Hour)}, "the copy stops before the next index build")
 	if err := mp.db.Pool.QueryRow(t.Context(), `select count(*) from search_items`).Scan(&rows); err != nil || rows == 0 {
 		t.Fatalf("the copy holds %d rows of search_items (%v), want some", rows, err)
 	}
 	wantReplicas(t, mp, counts, fmt.Sprintf("%d %d", rows, rows))
-	left, err := mp.indexesLeft(t.Context(), copySearchIndexSet(copyOptions{}))
-	if err != nil || len(left) == 0 {
-		t.Fatalf("the stopped copy has %d indexes of search_items to build (%v), want some", len(left), err)
+	left := indexesLeft()
+	if left == 0 {
+		t.Fatal("the stopped copy has no index of search_items to build, want some")
 	}
-	mp.stopper = &copyStopper{left: len(left)}
-	write(copyOptions{}, errCopyStopped.Error())
-	if left, err := mp.indexesLeft(t.Context(), copySearchIndexSet(copyOptions{})); err != nil || len(left) != 0 {
-		t.Fatalf("the copy stopped after its indexes has %d to build (%v), want none", len(left), err)
+	stopAfter(left)
+	if left := indexesLeft(); left != 0 {
+		t.Fatalf("the copy stopped after its indexes has %d to build, want none", left)
 	}
 	wantReplicas(t, mp, counts, fmt.Sprintf("%d %d", rows, rows))
 	mp.stopper = nil
