@@ -342,6 +342,7 @@ func DeclaredFor(inputs Inputs) []Store {
 		rowsINFRA8494(),
 		[]Store{SessionRecords()},
 		rowsINFRA8633(),
+		rowsINFRA9487(),
 	)
 	for i := range stores {
 		stores[i].stamps = map[string]string{VersionMetadataKey: Version, InputsMetadataKey: digest}

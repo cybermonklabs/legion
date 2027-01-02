@@ -29,6 +29,7 @@ go_library(
         "rows_infra-8494.go",
         "rows_infra-8633.go",
         "rows_infra-9386.go",
+        "rows_infra-9487.go",
         "server_sets.go",
         "session_records.go",
         "stored_record_bytes.go",
@@ -39,6 +40,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",

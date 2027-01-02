@@ -404,7 +404,7 @@ func TestTheMessageStreamsDeclareNoMaxMsgSize(t *testing.T) {
 
 func TestEveryStoreDiscardsNewAndHasItsCountLimit(t *testing.T) {
 	t.Parallel()
-	limits := map[string]int64{topology.IntakeDeliveriesStream: 1_600_000}
+	limits := map[string]int64{topology.IntakeDeliveriesStream: 1_600_000, topology.KeptNoticesStream: 8_775_840}
 	for _, store := range topology.Declared() {
 		config := store.Config()
 		if config.Discard != nats.DiscardNew {

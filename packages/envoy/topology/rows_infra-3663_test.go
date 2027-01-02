@@ -75,10 +75,12 @@ func TestEachStreamWithALongDuplicateWindowStatesTheIDsItHolds(t *testing.T) {
 		characters int
 	}
 	want := map[string]ids{
-		topology.CIEventsStream:   {"18683902", 36},
-		topology.CICopiesStream:   {"21065083", 137},
-		topology.CIReceiptsStream: {"0", 0},
+		topology.CIEventsStream:    {"18683902", 36},
+		topology.CICopiesStream:    {"21065083", 137},
+		topology.CIReceiptsStream:  {"0", 0},
+		topology.KeptNoticesStream: {"4387920", 81},
 	}
+	windows := map[string]time.Duration{topology.KeptNoticesStream: 72 * time.Hour}
 	for _, store := range topology.Declared() {
 		name, stated := store.Name(), store.MessageIDs
 		if stated == nil {
@@ -91,8 +93,12 @@ func TestEachStreamWithALongDuplicateWindowStatesTheIDsItHolds(t *testing.T) {
 		if got := (ids{held.Value, stated.Characters}); got != want[name] {
 			t.Errorf("%s states %+v, want %+v", name, got, want[name])
 		}
-		if held.Source == "" || store.Config().Duplicates != 6*time.Hour {
-			t.Errorf("%s counts the ids of 6 hours by %q and keeps them for %s", name, held.Source, store.Config().Duplicates)
+		window, ok := windows[name]
+		if !ok {
+			window = 6 * time.Hour
+		}
+		if held.Source == "" || store.Config().Duplicates != window {
+			t.Errorf("%s counts the ids of %s by %q and keeps them for %s", name, window, held.Source, store.Config().Duplicates)
 		}
 		delete(want, name)
 	}
