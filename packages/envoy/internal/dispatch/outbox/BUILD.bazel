@@ -469,6 +469,7 @@ go_test(
         "role_once_programs_test.go",
         "role_once_test.go",
         "role_orders_test.go",
+        "role_orders_today_test.go",
         "role_orders_world_test.go",
         "role_retry_copy_test.go",
         "role_schema_transaction_test.go",
@@ -508,7 +509,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + ["TestTodayEndedRouteLost", "TestTodayBeforeFollowerLost"] + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -996,4 +997,33 @@ filegroup(
         tags = ["cpu:4"],
     )
     for name, test in ROLE_ORDERS.items()
+]
+
+[
+    go_test_part(
+        name = "round_%d_%s" % (round, name),
+        size = "small",
+        timeout = "short",
+        of = "outbox_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        services = services,
+        shared = True,
+        tags = ["exclusive"],
+    )
+    for round in [1, 2, 3]
+    for name, test, services in [
+        ("alone_%s_today_test" % part, test, ["postgres"])
+        for part, test in {
+            "ended_route_lost": "TestTodayEndedRouteLost",
+            "before_follower_lost": "TestTodayBeforeFollowerLost",
+        }.items()
+    ] + [
+        ("alone_%s_%s_test" % (part, half), ROLE_ORDERS["outbox_role_orders_%s_%s_test" % (part, half)], ["postgres_dispatch"])
+        for part in ["ended_route_lost", "before_follower_lost"]
+        for half in ["holder_read", "no_holder_read"]
+    ]
 ]

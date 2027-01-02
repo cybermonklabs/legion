@@ -574,7 +574,7 @@ func playOrders(t *testing.T, part orderPart, half orderHalf, byLookup bool) {
 			t.Errorf("%d ends are within a limit, want %d: %s", limits[limit.name], want, limit.name)
 		}
 	}
-	t.Logf("ran %d orders in %s", ran, time.Since(began).Round(time.Second))
+	fmt.Printf("PLAYED\t%s\t%d\t%s\n", t.Name(), ran, time.Since(began))
 	if want := ordersPlayed[part][half]; ran != want {
 		t.Errorf("ran %d orders, want %d", ran, want)
 	}
