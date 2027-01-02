@@ -2213,7 +2213,8 @@ This version does none of the work that they finish, and reads what that work wr
 7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts.
-   Where a table, a column or a function of the older search upkeep still stands on a database with content, this version refuses the database before it changes anything, and the message names the first of them: take steps 5 and 6 again.
+   Where a table, a column or a function of the older search upkeep still stands on a database with content, this version refuses the database before it changes anything, and the message names the first of them.
+   Then begin with step 5 again where `select activated_at from search_upkeep_state` answers no time, and with step 6 otherwise, and start this version once both queries of step 6 answer true.
    This version has no repair of the search windows, so a window that is not corrected by then keeps the ids of blocks that are gone until its document, comment, message or ask is next written.
 
 This version goes back to `legion-envoy-v102.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.

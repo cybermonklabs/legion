@@ -12,7 +12,10 @@ import (
 
 const olderUpkeepGoneMigration = 20270101203006
 
-const olderUpkeepRemovalRelease = "legion-envoy-v102.0.0"
+const (
+	olderUpkeepSwitchRelease  = "legion-envoy-v91.0.0"
+	olderUpkeepRemovalRelease = "legion-envoy-v102.0.0"
+)
 
 var (
 	olderUpkeepTables = []string{
@@ -62,8 +65,8 @@ func refuseOlderUpkeep(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Mi
 	if err != nil || filled == "" {
 		return err
 	}
-	return fmt.Errorf("migrations refused, none applied: the database holds content (table %s) and still has %d objects of the older search upkeep (the first is the %s), which this build neither reads nor removes: run %s on it until both queries of step 6 of \"To upgrade an existing database\" in the guide Running Dispatch answer true, then this build; where that release refuses too, take step 5 there first",
-		filled, len(standing), standing[0], olderUpkeepRemovalRelease)
+	return fmt.Errorf("migrations refused, none applied: the database holds content (table %s) and still has %d objects of the older search upkeep (the first is the %s), which this build neither reads nor removes: first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch. Where \"select activated_at from search_upkeep_state\" answers no time, begin with step 5, which runs %s. Otherwise begin with step 6, which runs %s until both of its queries answer true. Then start this build",
+		filled, len(standing), standing[0], olderUpkeepSwitchRelease, olderUpkeepRemovalRelease)
 }
 
 func firstFilledTable(ctx context.Context, tx pgx.Tx, tables []string) (string, error) {

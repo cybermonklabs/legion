@@ -113,7 +113,8 @@ func requireMigrationsRefused(t *testing.T, store *Store, table string) {
 	if err == nil {
 		t.Fatalf("Migrate passed over a database with content in %s and %q", table, standing)
 	}
-	for _, want := range []string{"none applied", "(table " + table + ")", "the " + standing[0], "run legion-envoy-v102.0.0 on it"} {
+	for _, want := range []string{"none applied", "(table " + table + ")", "the " + standing[0], "select activated_at from search_upkeep_state",
+		"step 5, which runs legion-envoy-v91.0.0", "step 6, which runs legion-envoy-v102.0.0 until both of its queries answer true"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not say %q: %v", want, err)
 		}
