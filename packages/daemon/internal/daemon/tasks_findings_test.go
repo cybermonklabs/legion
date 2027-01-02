@@ -355,7 +355,7 @@ func finishFindingMerge(r *tasksRig, client *dispatch.HTTPClient, listener *idle
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-GitHub-Event", "pull_request")
-	request.Header.Set("X-GitHub-Delivery", "land-"+r.key)
+	request.Header.Set("X-GitHub-Delivery", fmt.Sprintf("land-%s-%d", r.key, number))
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
