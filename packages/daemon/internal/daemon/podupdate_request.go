@@ -67,7 +67,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	pod, split := groupPod(group)
 	open := openPodRound(group)
 	if open != "" {
-		withdrawn, err := s.recoverRoomWithdrawal(ctx, issue, open, group)
+		withdrawn, err := s.recoverRoomWithdrawal(ctx, issue, open)
 		if err != nil {
 			return api.PodUpdateResponse{}, nil, err
 		}

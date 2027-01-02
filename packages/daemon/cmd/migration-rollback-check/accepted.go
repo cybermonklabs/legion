@@ -54,7 +54,10 @@ var acceptedMigrations = []acceptedMigration{{
 	version:    20270102022006,
 	path:       daemon + "/internal/store/migrations/20270102022006_pod_update_room.up.sql",
 	fileSHA256: "72704b74bf900db6a2a1398eff58f38a22d265630331c89a568e16507e2972a3",
-	previous:   []string{"3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc"},
+	previous: []string{
+		"3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc",
+		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238",
+	},
 	findings: []string{
 		"CREATE TRIGGER pod_update_room_tree_fence ON public.pod_update_room",
 		"CREATE TRIGGER pod_update_room_truncate_fence ON public.pod_update_room",
@@ -62,7 +65,7 @@ var acceptedMigrations = []acceptedMigration{{
 	reason: "both triggers run the existing legion_tree_fence on the newly created pod_update_room table only. " +
 		"The row trigger reads the issue tree and existing transaction fence. The truncate trigger rejects a truncate under that fence. " +
 		"The function writes no rows, sets no configuration, and changes no catalog objects. " +
-		"The table has no foreign keys or inheritance, and Legion 61.0.0, 61.0.1, and 61.1.0 have no references to it.",
+		"The table has no foreign keys or inheritance. Legion 61.0.0, 61.0.1, 61.1.0, 61.2.0, and 61.2.1 have no references to it.",
 }}
 
 type recordMatch struct {
