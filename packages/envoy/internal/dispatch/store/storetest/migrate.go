@@ -38,6 +38,15 @@ func MigrateToMovedPostsCopy(ctx context.Context, database *store.Store) error {
 	return err
 }
 
+// LinksCompared leaves the copy of the links as the release before does: every text is copied, and a comparison that
+// began after the last older server found no difference.
+func LinksCompared(ctx context.Context, database *store.Store) error {
+	_, err := database.Pool.Exec(ctx, `
+		update table_copies set copied_at = coalesce(copied_at, now()), compared_at = now(), place = place || '{"stage": "both-ways"}'
+		where copy = 'text_links'`)
+	return err
+}
+
 // MigrateOlderEvents applies every embedded migration to a database whose events are older than event_delivery_state.
 // Between the two it does what the release before facts.DeliveryStateOnlyVersion does there (facts.CopyDeliveryState).
 func MigrateOlderEvents(ctx context.Context, database *store.Store) error {

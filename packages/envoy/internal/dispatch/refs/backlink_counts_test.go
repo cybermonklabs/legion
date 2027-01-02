@@ -261,14 +261,14 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	}
 
 	storedBlock := specRef + "#b2"
-	execFixture(t, tx, "index the spec block that the store holds", `
-		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
-		values ($1::uuid, 'b2', $2, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', $2)
-	`, specID, storedBlock)
 	execFixture(t, tx, "store the spec block's node", `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
 	`, storedBlock)
+	execFixture(t, tx, "index the spec block that the store holds", `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
+		values ($1::uuid, 'b2', $2, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', $2)
+	`, specID, storedBlock)
 	for _, target := range [][2]string{{"issue", "CORE-1"}, {"block", askPart}, {"block", removedAskPart}} {
 		execFixture(t, tx, "link the stored spec block to "+target[1], `
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
