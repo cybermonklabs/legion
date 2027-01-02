@@ -130,12 +130,11 @@ func TestASearchByMeaningIsRerankedOnlyWithAReranker(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
 		name        string
-		armsSetting core.MeaningVectorArms
 		headers     map[string]string
 		everySearch bool
 	}{
-		{"the arms setting and every search reranked", core.MeaningVectorArmsOn, nil, true},
-		{"both headers in one request", core.MeaningVectorArmsOff, map[string]string{searchkit.MeaningVectorArmsHeader: "on", searchkit.RerankerHeader: "on"}, false},
+		{"every search reranked", nil, true},
+		{"the header of one request", map[string]string{searchkit.RerankerHeader: "on"}, false},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()

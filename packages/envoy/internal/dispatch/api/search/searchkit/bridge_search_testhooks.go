@@ -32,15 +32,19 @@ import (
 
 const AskBlockNodeSQLForTest = askBlockNodeSQL
 
-var JoinMeaningSearchArmsForTest = joinMeaningSearchArms
-
 const CrossProjectGraceForTest = crossProjectGrace
 
 var ErrSearchWithoutOriginForTest = errSearchWithoutOrigin
 
 var ErrSearchWithoutViewerForTest = errSearchWithoutViewer
 
+var JoinMeaningSearchArmsForTest = joinMeaningSearchArms
+
 var MarkSnippetForTest = markSnippet
+
+func MeaningProjectScopeCandidateProjectFuncForTest(v meaningProjectScope) func(column string) string {
+	return v.candidateProject
+}
 
 var MeaningStatementAtACutForTest = meaningStatementAtACut
 

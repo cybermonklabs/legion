@@ -1085,7 +1085,7 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			statements := searchkit.SearchStatementsExactNumberForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))
-			candidates := searchkit.SearchStatementsMeaningEveryForTest(statements)
+			candidates := searchkit.SearchStatementsMeaningForTest(statements)
 			if row.keywordsOnly {
 				candidates = searchkit.SearchStatementsKeywordForTest(statements)
 			}

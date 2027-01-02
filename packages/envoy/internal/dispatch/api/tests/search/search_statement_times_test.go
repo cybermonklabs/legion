@@ -183,10 +183,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 
 	t.Run("a read that counts its own matches", func(t *testing.T) {
 		parts.armed.Store(false)
-		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = core.MeaningVectorArmsOff
-		wantNames = []string{"bm25_read", "statement_page", "statement_count", "statement"}
-		search(t)
-
+		w.served.Hooks.MeaningArmsInline, w.served.Hooks.BeforeMeaningItem = false, nil
 		apitest.SearchComment(t, w.handler, w.issue, "bob", "The "+searchAtCutQuery+" is moored.")
 		query.Set("author", "bob")
 		wantNames = nil

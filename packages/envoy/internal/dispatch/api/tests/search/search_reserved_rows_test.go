@@ -132,7 +132,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 		{"by words, one list", byWords, true, core.MeaningVectorArmsAll, nil},
 		{"by meaning, through the graphs", byMeaning, false, core.MeaningVectorArmsAll, nil},
 		{"by meaning, through the graphs of every project", url.Values{"q": {searchAtCutQuery}}, true, core.MeaningVectorArmsAll, nil},
-		{"by meaning, before the graphs", byMeaning, false, core.MeaningVectorArmsOff, []string{"document", "comment"}},
+		{"by meaning, with the arms of issues and asks alone", byMeaning, false, core.MeaningVectorArmsOn, []string{"document", "comment"}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = read.oneList, read.arms
@@ -176,7 +176,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 		}
 	})
 	t.Run("the check for related items", func(t *testing.T) {
-		for _, arms := range []core.MeaningVectorArms{core.MeaningVectorArmsOn, core.MeaningVectorArmsOff} {
+		for _, arms := range []core.MeaningVectorArms{core.MeaningVectorArmsOn, core.MeaningVectorArmsAll} {
 			w.served.Deps.MeaningVectorArms = arms
 			for _, check := range []struct {
 				project string

@@ -304,7 +304,7 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 // A search waiting in line for a meaning slot takes one that comes free within its wait, and
 // searches by meaning: its answer is not marked, and its record lists the wait, ok, before the
 // embedding, and names the unscoped meaning shape, searchShapeMeaningEvery, the shape of a search
-// naming no project, filter or cut (meaningStatementFor). Its server waits pastTheRun, so the row
+// naming no project, filter or cut (SearchParameters.meaningShape). Its server waits pastTheRun, so the row
 // does not race the wait to give the slot back.
 func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	t.Parallel()

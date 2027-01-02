@@ -1,8 +1,6 @@
 package searchkit
 
 import (
-	"slices"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,10 +51,6 @@ var (
 
 var meaningVectorFormArms = []*meaningVectorArmKind{&meaningVectorDocumentArm, &meaningVectorCommentArm}
 
-func (k SearchKinds) hasVectorFormArm() bool {
-	return slices.ContainsFunc(meaningVectorFormArms, func(arm *meaningVectorArmKind) bool { return arm.rankedIn(k) })
-}
-
 var meaningVectorArmOf = func() (of [len(SearchIndexedKinds)]*meaningVectorArmKind) {
 	for _, arm := range meaningVectorArmKinds {
 		of[arm.search] = arm
@@ -105,8 +99,11 @@ select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rows
          where ` + arm.live("$2") + `)`
 }
 
-func (s *Server) meaningVectorFormArmsRun(parameters SearchParameters) bool {
-	return parameters.Versions == nil && parameters.Kinds.hasVectorFormArm() && s.meaningVectorArms(parameters.VectorArms) == core.MeaningVectorArmsAll
+func (s *Server) meaningQueueArmsOf(parameters SearchParameters) []*meaningVectorArmKind {
+	if parameters.Versions != nil {
+		return nil
+	}
+	return meaningQueueArms(parameters, s.meaningVectorArms(parameters.VectorArms))
 }
 
 func meaningVectorReachColumns(p meaningVectorParams) []string {

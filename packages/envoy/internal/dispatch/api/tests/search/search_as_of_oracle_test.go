@@ -18,8 +18,9 @@
 // (cutReadsCostProblems). It holds the fixtures each test adds, and the reads of each
 // side's statement those tests compare. cutMainMeaningBody holds a hit by meaning to its own
 // visibility and not to the projects its reader may read, which main's program and the head's hold
-// it to as well: TestASearchByMeaningAtAPastTimeNamesNoHiddenRow holds a search at a past time to
-// those, and TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers one of the present.
+// it to as well: TestASearchByMeaningNamesNoHiddenRow holds a search of the present and one at a
+// past time to those, and TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers one of the
+// present with every arm on.
 package search_test
 
 import (
@@ -256,7 +257,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	for _, every := range []int{2, 3} {
 		cutReadsChangeEvery(t, database, every, "")
 	}
-	label, kinds := "changed=2/3 reader=all", searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest)
+	label, kinds := "changed=2/3 reader=all", searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 	cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
 	sampler := cutReadsSampler{database: database}
 	headReads, _ := cutReadsHold(t, sampler, live, asRun, label)
@@ -479,7 +480,7 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
 		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: apisearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
 	if controls {
-		kinds := searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest)
+		kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 		for _, kind := range kinds {
 			var windows int
 			for _, count := range scoped.raw[kind] {
@@ -534,7 +535,7 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 			cutControlCrossing(t, arms["ask"])
 			cutControlDegradedPage(t, database, embedder, cut, scoped, label)
 		case controls:
-			for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+			for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 				cutControlTies(t, arms[kind])
 			}
 			cutControlPage(t, pages[0])
@@ -826,7 +827,7 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 	t.Helper()
 	head, main := cutSideReadOf(t, database, cutUnpaged(t, search.live)), cutSideReadOf(t, database, cutEveryRow(search.main))
 	arms := cutWalksHold(t, database, search.raw, search.main, head.sides, main.sides, label)
-	for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		cutStageHolds(t, fmt.Sprintf("%s representative windows of the %s arm", label, kind),
 			arms[kind].head.representativeRows(), arms[kind].main.representativeRows())
 	}
@@ -865,7 +866,7 @@ type cutSideRead struct {
 
 func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.Statement) cutSideRead {
 	t.Helper()
-	kinds := searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest)
+	kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 	sql, selects := cutWalkArrays(t, statement.SQL, kinds)
 	for _, stage := range cutStageReads {
 		selects = append(selects, cutRelationSelect(stage.relation, stage.order))
@@ -1066,7 +1067,7 @@ const cutMeaningColumns = "kind, list, issue_key, owner_artifact_id, artifact_id
 
 func cutWalksHold(t *testing.T, database *store.Store, raw map[string]map[string]int, main explaintest.Statement, heads, mains map[string]cutWalkSide, label string) map[string]cutWalkArm {
 	t.Helper()
-	kinds := searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest)
+	kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 	arms := make(map[string]cutWalkArm, len(kinds))
 	for _, kind := range kinds {
 		arm := cutWalkArmOfSides(t, database, raw[kind], main, kind, heads[kind], mains[kind], nil)
@@ -1206,7 +1207,7 @@ func cutWalkByOwner(t *testing.T, kind string, rows []string) map[string]string 
 
 func cutWalkRawCounts(t *testing.T, database *store.Store, cut asof.Cut, statement explaintest.Statement) map[string]map[string]int {
 	t.Helper()
-	kinds := searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest)
+	kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 	arms := make(map[string]string, len(kinds))
 	windowKinds := make([]string, 0, len(kinds))
 	for _, arm := range kinds {
@@ -1975,7 +1976,7 @@ func cutReadsCutNowWith(t *testing.T, database *store.Store, fill func(testing.T
 func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label string) map[string]string {
 	t.Helper()
 	problems := make(map[string]string)
-	for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		headArm, mainArm := head[searchMeaningArmKinds[kind]], main[searchMeaningArmKinds[kind]]
 		if headArm.blocks == 0 || mainArm.blocks == 0 {
 			problems[kind] = fmt.Sprintf("rule 6: the %s arm has no measured reads (main's %.0f blocks, the head's %.0f)",
@@ -2050,7 +2051,7 @@ func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.
 	mainReads = sampler.armBlocks(t, main)
 	headReads = sampler.armBlocks(t, live)
 	problems := cutReadsCostProblems(t, headReads, mainReads, label)
-	for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		if problem, found := problems[kind]; found {
 			t.Errorf("%s: %s", label, problem)
 		}
@@ -2064,7 +2065,7 @@ func cutControlReadsMainAsHead(t *testing.T, sampler cutReadsSampler, main expla
 	again := sampler.armBlocks(t, main)
 	problems := cutReadsCostProblems(t, again, mainReads, label)
 	unequal := cutReadsUnequalArms(again, mainReads)
-	for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		if problem, found := problems[kind]; found {
 			t.Errorf("%s: the checker found a problem where both sides run main's statement: %s", label, problem)
 		}
@@ -2077,7 +2078,7 @@ func cutControlReadsMainAsHead(t *testing.T, sampler cutReadsSampler, main expla
 
 func cutReadsUnequalArms(reads, mainReads map[string]cutReadsArm) map[string]string {
 	problems := make(map[string]string)
-	for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		arm, mainArm := reads[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
 		if arm.blocks != mainArm.blocks {
 			problems[kind] = fmt.Sprintf("the %s arm reads %.0f blocks as the head's side and %.0f as main's, a ratio of %.3f, want exactly 1; the counted runs read %v blocks of the catalogs as the head's side and %v as main's",
@@ -2093,7 +2094,7 @@ func cutControlReadsPlantedRead(t *testing.T, sampler cutReadsSampler, main expl
 	t.Helper()
 	label += ", with a read of projects planted in each arm's walk"
 	planted := main
-	for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		walk := cutWalkTest(kind)
 		if count := strings.Count(planted.SQL, walk); count != 1 {
 			t.Fatalf("%s: main's statement holds %d of the %s arm's walk test %q, want 1: the control has nothing to plant on", label, count, kind, walk)
@@ -2102,7 +2103,7 @@ func cutControlReadsPlantedRead(t *testing.T, sampler cutReadsSampler, main expl
 	}
 	reads := sampler.armBlocks(t, planted)
 	unequal := cutReadsUnequalArms(reads, mainReads)
-	for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		copied, mainArm := reads[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
 		if problem, found := unequal[kind]; found && copied.blocks > mainArm.blocks {
 			t.Logf("%s: the control planted a read of projects in the %s arm's walk, and the comparison found it, %.0f blocks more: %s", label, kind, copied.blocks-mainArm.blocks, problem)
@@ -2125,7 +2126,7 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 		return 1
 	}
 	planted := head
-	for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		window := "'" + searchMeaningArmKinds[kind] + "'"
 		walk := "public." + apitest.SearchTextsCopied + "(" + window
 		if count := strings.Count(planted.SQL, walk); count != 2 {
@@ -2139,7 +2140,7 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 	}
 	reads := sampler.armBlocks(t, planted)
 	problems := cutReadsCostProblems(t, reads, mainReads, label)
-	for _, kind := range searchKindsAsked(searchkit.SearchKindsByWordsAloneForTest) {
+	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		cutControlReadsFound(t, label, kind, fmt.Sprintf("planted extra embedding reads in the head's %s arm (scans: %d)", kind, scans(kind)), reads, mainReads, problems)
 	}
 }

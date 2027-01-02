@@ -203,6 +203,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (searchPage, error) {
 	run := s.runKeywordOnlyDegraded
 	busy := false
+	arms := s.meaningQueueArmsOf(parameters)
 	switch {
 	case parameters.KeywordsOnly:
 		run = s.runKeywordsOnly
@@ -210,7 +211,7 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
-	case s.meaningVectorsFillOn(ctx, s.SearchReads(parameters)) != core.FillDone:
+	case (parameters.Versions != nil || len(arms) > 0) && s.meaningVectorsFillOn(ctx, s.SearchReads(parameters)) != core.FillDone:
 		trace.noteNoEmbedder()
 	default:
 		slots := s.MeaningSearchSlots()
@@ -220,7 +221,7 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 			if err := slots.WaitForAnswerer(ctx); err != nil {
 				return searchPage{}, err
 			}
-		case !parameters.Kinds.hasMeaningArm() && !s.meaningVectorFormArmsRun(parameters):
+		case parameters.Versions == nil && len(arms) == 0:
 			if !slots.TryInteractive() {
 				held = false
 				run = s.runKeywordsOnly
@@ -440,11 +441,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
 	fill := core.FillNotDone
-	var queueArms []*meaningVectorArmKind
-	if parameters.Versions == nil {
+	queueArms := s.meaningQueueArmsOf(parameters)
+	if len(queueArms) > 0 {
 		fills := searchReads{pool: s.Deps.Store.Pool, deadline: deadline, clock: boundClock}.within(core.FillRecordReadBound)
 		fill = s.meaningVectorsFillOn(ctx, fills)
-		queueArms = meaningQueueArms(parameters, s.meaningVectorArms(parameters.VectorArms))
 	}
 	var marks []context.Context
 	if len(queueArms) > 0 {

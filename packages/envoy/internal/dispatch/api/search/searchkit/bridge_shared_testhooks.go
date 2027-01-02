@@ -34,6 +34,8 @@ const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject
 
+const MeaningOneProjectJoinedForTest = meaningOneProjectJoined
+
 type MeaningProjectScopeForTest = meaningProjectScope
 
 func NewRelatedInputForTest(f RelatedInputFieldsForTest) *RelatedInput {
