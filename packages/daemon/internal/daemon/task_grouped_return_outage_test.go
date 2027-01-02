@@ -694,8 +694,28 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 		return
 	}
 	requireGroupedReturnOpen(t, setup, "after the corrected checks pass and before the corrected join is delivered")
-	merger := takeAttestationTask(r, client, fmt.Sprintf("generated/merger/%d/%s", view.Plan.Generation, typedPlanSlot(t, view, "j").Key),
-		claim.RoleMerger, joined, setup.pull)
+	join := typedPlanSlot(t, view, "j").Key
+	var merging dispatch.WorkflowTaskSlot
+	var seen dispatch.WorkflowSnapshot
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		seen = readTypedPlan(t, client, r.key)
+		i := slices.IndexFunc(seen.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+			return slot.Role == string(claim.RoleMerger) && slot.Serves != nil && *slot.Serves == join && !slot.Cancelled
+		})
+		if i >= 0 {
+			merging = seen.Tasks[i]
+		}
+		return i >= 0 && (merging.Attempt != "" || merging.LaunchReady)
+	}) {
+		var slots []string
+		for _, slot := range seen.Tasks {
+			slots = append(slots, fmt.Sprintf("%s role=%s ready=%t launch=%t attempt=%s delivery=%v state=%s", slot.ID, slot.Role,
+				slot.Ready, slot.LaunchReady, slot.Attempt, slot.DeliveryReady, slot.State))
+		}
+		t.Fatalf("no merger of join %s became ready after the corrected checks passed: slots %q, checks %+v, pulls %+v",
+			join, slots, seen.Checks, seen.PullRequests)
+	}
+	merger := takeAttestationTask(r, client, merging.ID, claim.RoleMerger, joined, setup.pull)
 	merged, _ := finishFindingMerge(r, client, setup.listener, merger, branch+".join", joined, setup.pull)
 	var closed dispatch.CloseState
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to close "+r.key+" as verified once the corrected join merged with passing checks", func() bool {
