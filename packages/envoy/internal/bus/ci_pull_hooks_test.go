@@ -128,6 +128,70 @@ func TestANotificationPullReadsTheDeliveryQueuedBehindAHeartbeatBeforeItsCallerE
 	}
 }
 
+func TestANotificationPullKeepsItsDeliveryBehindEachHeartbeatItsExpiryAllows(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, false)
+	const reader = "ci-wait-heartbeats-reader"
+	const subject = "notifications.github.octo-org.octo-repo.pr.44.checks"
+	const expires = 700 * time.Second
+	const heartbeats = int(expires / (5 * time.Second))
+	ctx := rowWait(t)
+	pull, err := client.CreateNotificationPull(ctx, jetstream.ConsumerConfig{
+		Name: reader, FilterSubject: subject, DeliverPolicy: jetstream.DeliverAllPolicy,
+		AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create the notification consumer: %v", err)
+	}
+	holdingNotificationReplyReads()
+	reached, goOn := make(chan heldNotificationRead, 1), make(chan struct{})
+	proceed := sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(proceed)
+	var once sync.Once
+	notificationReplyReadsHeld.Store(reader, func(inbox string, _ *notificationReplies) {
+		once.Do(func() {
+			reached <- heldNotificationRead{inbox: inbox}
+			<-goOn
+		})
+	})
+	t.Cleanup(func() { notificationReplyReadsHeld.Delete(reader) })
+	type answer struct {
+		msg *nats.Msg
+		err error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		msg, err := pull.Next(ctx, expires)
+		answers <- answer{msg, err}
+	}()
+	held := testwait.Receive(t, "the pull to reach the read of its replies", reached)
+	probe := probeInbox(t, pull, held.inbox)
+	forger := testnats.Connect(t, testnats.URL(t))
+	for range heartbeats {
+		if err := forger.PublishMsg(&nats.Msg{Subject: held.inbox, Header: nats.Header{"Status": {pullStatusHeartbeat}, "Description": {"Idle Heartbeat"}}}); err != nil {
+			t.Fatalf("send a heartbeat to the pull's inbox: %v", err)
+		}
+	}
+	ack, err := client.PublishAckWithin(ctx, contracts.Envelope{
+		EventID: "evt-heartbeats-settlement", Source: "github", SourceEventID: "heartbeats-settlement",
+		Topic: subject, DedupeKey: "github.heartbeats-settlement", IssuedAt: 1,
+		PayloadSummary: "checks settled", Payload: `{"kind":"checks"}`, TraceID: "trace",
+	})
+	if err != nil {
+		t.Fatalf("publish the settlement: %v", err)
+	}
+	reachedThePullsConnection(t, pull, probe, fmt.Sprintf("the settlement behind %d heartbeats", heartbeats), "")
+	proceed()
+	got := testwait.Receive(t, "the notification pull to answer once its worker read its replies", answers)
+	if got.err != nil || got.msg == nil {
+		t.Fatalf("a notification pull whose worker was held while %d heartbeats and then its delivery were queued answered %v, %v, want the delivery", heartbeats, got.msg, got.err)
+	}
+	meta, err := got.msg.Metadata()
+	if err != nil || meta.Consumer != reader || meta.Sequence.Stream != ack.Sequence {
+		t.Fatalf("a notification pull whose worker was held while %d heartbeats and then its delivery were queued answered metadata %+v (%v), want %s at stream sequence %d", heartbeats, meta, err, reader, ack.Sequence)
+	}
+}
+
 var notificationRepliesEmptyHeld sync.Map
 
 var holdingEmptyNotificationReads = sync.OnceFunc(func() {

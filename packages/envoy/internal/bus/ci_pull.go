@@ -90,9 +90,18 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 var errCINotConnected = errors.New("bus: no NATS connection to pull the CI durable on")
 
 const (
-	pullMargin    = time.Second
-	pullReplyRoom = 64
+	pullMargin        = time.Second
+	pullReplyRoom     = 64
+	pullHeartbeatRoom = 1 << 16
 )
+
+func pullRoom(expires, heartbeat time.Duration) int {
+	room := 1 + pullReplyRoom
+	if heartbeat > 0 {
+		room += int(min(expires/heartbeat, pullHeartbeatRoom)) + 1
+	}
+	return room
+}
 
 type pulledConsumer struct{ stream, durable string }
 
@@ -243,7 +252,7 @@ func (p *NotificationPull) CheckInfo(ctx context.Context) error {
 }
 
 func (p *NotificationPull) consumerAction(ctx context.Context, op string, data []byte) error {
-	reply, err := p.request(ctx, op, data, 0)
+	reply, err := p.request(ctx, op, data, 0, pullRoom(0, 0))
 	if err != nil {
 		return err
 	}
@@ -318,7 +327,7 @@ func (p *NotificationPull) Next(ctx context.Context, expires time.Duration) (*na
 	if err != nil {
 		return nil, err
 	}
-	msg, err := p.request(ctx, "MSG.NEXT", data, heartbeat)
+	msg, err := p.request(ctx, "MSG.NEXT", data, heartbeat, pullRoom(expires, heartbeat))
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +337,7 @@ func (p *NotificationPull) Next(ctx context.Context, expires time.Duration) (*na
 	return msg, nil
 }
 
-func (p *NotificationPull) request(ctx context.Context, op string, data []byte, heartbeat time.Duration) (*nats.Msg, error) {
+func (p *NotificationPull) request(ctx context.Context, op string, data []byte, heartbeat time.Duration, room int) (*nats.Msg, error) {
 	watch := p.watch
 	bounded, stop := watch.bound(ctx)
 	defer stop()
@@ -339,7 +348,7 @@ func (p *NotificationPull) request(ctx context.Context, op string, data []byte, 
 		if watch.lost() {
 			return nil, unsentBy(ErrRequestLostWithConnection)
 		}
-		return p.requestOnConnection(asked, op, data, heartbeat, &sending)
+		return p.requestOnConnection(asked, op, data, heartbeat, room, &sending)
 	})
 	if !answered {
 		if sending.CompareAndSwap(pullSendOpen, pullSendLeft) {
@@ -356,12 +365,12 @@ const (
 	pullSendLeft
 )
 
-func (p *NotificationPull) requestOnConnection(bounded context.Context, op string, data []byte, heartbeat time.Duration, sending *atomic.Int32) (*nats.Msg, error) {
+func (p *NotificationPull) requestOnConnection(bounded context.Context, op string, data []byte, heartbeat time.Duration, room int, sending *atomic.Int32) (*nats.Msg, error) {
 	conn, client := p.watch.conn, p.watch.client
 	inbox := conn.NewInbox()
 	requestCtx, unwatch := client.watchNotificationInbox(bounded, conn, inbox)
 	defer unwatch()
-	replies := &notificationReplies{arrived: make(chan *nats.Msg, 1+pullReplyRoom), kept: func(msg *nats.Msg) bool {
+	replies := &notificationReplies{arrived: make(chan *nats.Msg, room), kept: func(msg *nats.Msg) bool {
 		if status, _ := pullStatus(msg); op == "MSG.NEXT" && status == "" {
 			_, delivered := p.own.Of(msg)
 			return delivered
