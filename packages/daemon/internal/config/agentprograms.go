@@ -141,10 +141,10 @@ func readProgramFile(path string) (AgentProgram, error) {
 
 func becomesPath(value string, environment map[string]string) bool {
 	role := func(name string) string {
-		switch name {
-		case "$":
+		switch {
+		case name == "$":
 			return name
-		case "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME":
+		case slices.Contains(runtime.RoleDirectories, name):
 			return "/"
 		}
 		return "?"

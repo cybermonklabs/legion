@@ -82,6 +82,26 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	}
 }
 
+func TestAConversationOfAProgramThatAFileDescribesIsRecorded(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, 20270102111500-1)
+	row := testerConversation("019a2e51-f158-78d3-8cce-c93ee37ddc8f", at(1))
+	row.Harness = "goose_acp"
+	if _, err := st.RegisterConversation(t.Context(), row); !refusedBy(err, "23514", "agent_conversations_harness_check") {
+		t.Fatalf("register %s before the migration = %v, want the old harness check to refuse it", row.Harness, err)
+	}
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("upgrade the store: %v", err)
+	}
+	written, err := st.RegisterConversation(t.Context(), row)
+	if err != nil {
+		t.Fatalf("register a conversation of %s: %v", row.Harness, err)
+	}
+	row.Source = ConversationRegistered
+	sameConversation(t, written, row)
+}
+
 func TestTheCodexConversationMigrationKeepsEveryHarnessAcrossRollback(t *testing.T) {
 	t.Parallel()
 	const version = 20261226063429
@@ -116,11 +136,6 @@ func TestTheCodexConversationMigrationKeepsEveryHarnessAcrossRollback(t *testing
 	}
 	register(codex)
 
-	unknown := testerConversation("ses-unknown", at(4))
-	unknown.Harness = "unknown-backend"
-	if _, err := st.RegisterConversation(ctx, unknown); !refusedBy(err, "23514", constraint) {
-		t.Fatalf("register an unknown harness after the migration = %v, want the widened harness check to refuse it", err)
-	}
 	if block, err := migrations.WayBack(version); !errors.Is(err, migrations.ErrNoWayBack) {
 		t.Fatalf("way back of the widened check = %q, %v; want both the constraint and the rows retained", block, err)
 	}

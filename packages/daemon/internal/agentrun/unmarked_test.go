@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -113,10 +114,11 @@ func TestTheFirstWorkOfAProgramWithoutMessageIDsIsSavedAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := unmarked(t)
 		worked := make(chan struct{})
+		once := sync.OnceFunc(func() { close(worked) })
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			if turn.Text() == "Do it." {
 				turn.Call("make")
-				close(worked)
+				once()
 				return turn.Hold()
 			}
 			turn.Say("Done.")

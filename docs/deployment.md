@@ -1721,7 +1721,8 @@ Each role needs all three capabilities.
 When the file lacks one that a role needs, the daemon does not start, and its message names the role, the program, the file and the missing capability.
 The daemon also does not start with a file that it cannot read, or that has an unknown key or a value of the wrong kind.
 
-A value of `environment` can name a variable of the role as `$NAME`, `skills` can also name one of `environment`, and `$$` stands for `$`.
+A value of `environment` can name, as `$NAME`, `HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, a variable of `pod.env` or of `provider_keys`, and `LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE` when `model_key_command` is set.
+`skills` can also name a variable of `environment`, and `$$` stands for `$`.
 The roles of a pod share their home directory, and `$XDG_STATE_HOME` is the role's own directory on the pod's volume, so let the program keep its conversations and its skills below that.
 When that volume is gone, the role starts a new conversation.
 Dispatch and Envoy know each conversation by a UUID that Legion gives it, whatever ID the program gives it.
@@ -1729,7 +1730,7 @@ Legion puts one directory with a `SKILL.md` into the directory of `skills` for e
 
 The program gets its model key from `provider_keys`, or from the shell command in the file that `LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE` names, which is the command of `model_key_command`.
 `environment` takes no credential.
-The daemon also does not start when the file sets a variable that Legion, the worker image or `provider_keys` sets, or names one that no role has.
+The daemon also does not start when the file sets a variable that Legion, the worker image or `provider_keys` sets, or names one that is not in this list.
 When the role has a model of its own, the launcher chooses it with the program's ACP setting of the category `model`, and refuses the start of a program that offers none.
 
 The program needs Kubernetes, and `NATS_AUTH: broker` in the environment of the pods, because only Envoy's own program brings it its messages.

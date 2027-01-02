@@ -230,7 +230,8 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 }
 
 // CheckProgramFile refuses a file of agent_programs that sets a variable which Legion, the worker image or
-// provider_keys sets in the pod, or that names a variable which no role of the pod has.
+// provider_keys sets in the pod, or that names a variable other than those of RoleDirectories, pod.Env, provider_keys
+// and the command for the model key.
 func CheckProgramFile(file shimwire.LauncherProgramFile, pod Pod, providerKeys map[string]string, launchSecrets []string, exchange PodExchange) error {
 	taken := podVariables(Pod{}, launchSecrets, exchange)
 	for name := range providerKeys {
@@ -242,12 +243,13 @@ func CheckProgramFile(file shimwire.LauncherProgramFile, pod Pod, providerKeys m
 			return fmt.Errorf("sets %s, which %s", name, s.who)
 		}
 	}
-	lacks := func(value string, own map[string]string) (missing string) {
+	given := slices.Concat([]string{"$"}, runtime.RoleDirectories, slices.Collect(maps.Keys(pod.Env)), slices.Collect(maps.Keys(providerKeys)))
+	if slices.Contains(launchSecrets, runtime.ClaudeModelKeyCommandSecret) {
+		given = append(given, runtime.ClaudeModelKeyCommandFileVariable)
+	}
+	lacks := func(value string, given []string) (missing string) {
 		os.Expand(value, func(name string) string {
-			_, legion := taken[name]
-			_, operator := pod.Env[name]
-			_, file := own[name]
-			if name != "$" && !legion && !operator && !file {
+			if !slices.Contains(given, name) {
 				missing = name
 			}
 			return ""
@@ -255,12 +257,12 @@ func CheckProgramFile(file shimwire.LauncherProgramFile, pod Pod, providerKeys m
 		return missing
 	}
 	for _, name := range variables {
-		if missing := lacks(file.Environment[name], nil); missing != "" {
-			return fmt.Errorf("names $%s in %s, a variable that no role has", missing, name)
+		if missing := lacks(file.Environment[name], given); missing != "" {
+			return fmt.Errorf("names $%s in %s, which not every role has", missing, name)
 		}
 	}
-	if missing := lacks(file.Skills, file.Environment); missing != "" {
-		return fmt.Errorf("names $%s in skills, a variable that no role has", missing)
+	if missing := lacks(file.Skills, append(given, variables...)); missing != "" {
+		return fmt.Errorf("names $%s in skills, which not every role has", missing)
 	}
 	return nil
 }

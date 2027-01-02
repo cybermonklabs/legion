@@ -23,3 +23,7 @@ func BackendOf(backend Backend) BackendInfo {
 		Runtimes: []string{"kubernetes"}, AgentProgram: shimwire.AgentProgramFromFile,
 	}
 }
+
+// RoleDirectories are the variables that name a directory in the environment of every role of a pod. A file of
+// agent_programs can use them.
+var RoleDirectories = []string{"HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"}
