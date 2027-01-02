@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+  `ENVOY_NOTIFICATIONS` stores a private project's own wake subject,
+  `private.*.notifications.legion.wake`, which every Legion daemon already reads through
+  `legion-go-<KEY>-private-wake`, whatever its login. The role service, where it holds a private
+  project's roles, wakes the daemon there for a message that waits for a role. Until now no stream took
+  that wake: the daemon did not hear of the message, and the role service's minute pass failed, so
+  `envoy_role_service_pass_completed_timestamp_seconds` stood still while the message waited. No session
+  can follow the subject, the listener's publish route refuses it, and the event store does not read it.
+
+  Which start adds the subject to a stream that exists depends on the
+  stream's retention: with `limits`, that of the first shared listener of this release, and with
+  `interest`, that of the session listener, which has the retention durable. A listener with
+  `ENVOY_STREAMS_OPERATOR_MADE=1` adds nothing, and neither does the topology Job, whose table does not
+  hold this stream. Where no listener that can add the subject runs without that setting, start the
+  session listener of this release without it once, by the steps under "The stores that the Job does not
+  make" in `packages/envoy/infra/docs/nats-hub.md`. The stream must list the subject before a private
+  project's roles move to the role service: until then a wake there is not stored, as before this
+  release.
+
+  Of the grants that Envoy builds, the role service's storage login alone can publish on the subject. A
+  user with `permissions` of its own takes no deny from Envoy: where such a user may publish `>`,
+  `private.>` or the subject itself, add `private.*.notifications.legion.wake` to its `publish.deny`.
+
+  A session that follows Legion records by two topics that overlap in part, such as
+  `notifications.dispatch.record.*.INFRA-12.>` and `notifications.dispatch.record.INFRA.>`, no longer
+  gets a consumer filter of `private.>`: the filter keeps to private records.
+time: 2026-12-31T04:00:00Z
+custom:
+  Issue: INFRA-9626

@@ -35,3 +35,33 @@ func TestDispatchControllerFeedManifest(t *testing.T) {
 		t.Fatalf("ordinary Dispatch event = %+v, feed = %t, error = %v", got, feed, err)
 	}
 }
+
+func TestAControllerFeedManifestIsMadeOnEitherFormOfItsOwnRoleTopicAlone(t *testing.T) {
+	t.Parallel()
+	role := ControllerRoleToken("tt")
+	for _, row := range []struct {
+		topic string
+		made  bool
+	}{
+		{RoleTopicPrefix + role, true},
+		{RoleSubject("TT", role), true},
+		{RoleTopicPrefix + "legion-tt-architect", false},
+		{RoleSubject("TT", "legion-tt-architect"), false},
+		{RoleTopicPrefix + ControllerRoleToken("other"), false},
+		{RoleSubject("OTHER", role), false},
+		{RoleSubject(NoProject, role), false},
+	} {
+		item := Envelope{
+			EventID: "dispatch-41", Source: "dispatch", SourceEventID: "41", Topic: row.topic,
+			Payload: `{"id":41,"type":"controller.feed","project":"TT","actor":{"kind":"system","id":"controller-feed"},"payload":{"project":"TT","changes":[{"kind":"created"}],"text":"TT-1 was created"}}`,
+		}
+		manifest, feed, err := DispatchControllerFeedManifest(item)
+		if !feed || (err == nil) != row.made {
+			t.Errorf("the manifest of a feed on %s: feed %t, error %v; want made %t", row.topic, feed, err, row.made)
+			continue
+		}
+		if row.made && manifest.Topic != row.topic {
+			t.Errorf("the manifest of a feed on %s is on %s, want the feed's own topic", row.topic, manifest.Topic)
+		}
+	}
+}

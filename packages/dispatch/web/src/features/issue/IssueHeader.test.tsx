@@ -45,7 +45,8 @@ import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
@@ -189,6 +190,77 @@ function header(
     user,
   };
 }
+
+test.each([
+  [409, "ISSUE_CHECKS_NOT_PASSING", "The deployment check did not pass."],
+  [409, "ISSUE_CLOSE_BASIS_CHANGED", "The issue's close basis changed. Try again."],
+  [503, "ISSUE_CHECKS_UNREADABLE", "Dispatch could not read the deployment check."],
+] as const)(
+  "a close refused with %i %s shows the server's message in Not saved and leaves the issue open",
+  async (status, code, message) => {
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    client.setQueryData(issueQuery(base.key).queryKey, details);
+    const restoreReads = mockHeaderReads();
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const fetch = globalThis.fetch;
+    const patches: { body: unknown; key: string | null }[] = [];
+    const fetched = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+      if (String(input) === "/api/v1/issues/CORE-1" && init?.method === "PATCH") {
+        patches.push({
+          body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
+          key: new Headers(init.headers).get("Idempotency-Key"),
+        });
+        return Response.json({ code, error: message }, { status });
+      }
+      return fetch(input, init);
+    }) as typeof globalThis.fetch);
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MarginProvider>
+            <main>
+              <CachedHeader isClosed={false} />
+            </main>
+          </MarginProvider>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const trigger = within(screen.getByTestId("issue-state-actions")).getByRole("button", {
+        name: "Status In progress",
+      });
+      const pressedAt = Date.now();
+      await user.click(screen.getByRole("button", { name: "Close issue" }));
+      await waitFor(
+        () => {
+          const pending = screen.getByRole("region", { name: "Pending changes" });
+          expect(
+            within(pending).getByText(`Not saved: CORE-1 set to done — ${message}`)
+          ).toBeInTheDocument();
+          expect(trigger).not.toHaveAttribute("aria-disabled");
+          expect(trigger).toHaveAccessibleName("Status In progress");
+        },
+        { timeout: FIRST_BACKOFF_MS / 2 }
+      );
+      expect(Date.now() - pressedAt).toBeLessThan(FIRST_BACKOFF_MS);
+      expect(patches).toEqual([{ body: { status: "done" }, key: expect.any(String) }]);
+      expect(client.getQueryData<IssueDetails>(issueQuery(base.key).queryKey)?.status).toBe(
+        "in_progress"
+      );
+    } finally {
+      view.unmount();
+      realClock();
+      fetched.mockRestore();
+      subscribers.mockRestore();
+      restoreReads();
+    }
+  }
+);
 
 async function pressAsBrowser(press: () => void): Promise<void> {
   await act(async () => {
@@ -765,7 +837,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
     const opener = view.q.getByRole("button", { name: "Unsubscribe" });
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Unsubscribe" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Unsubscribe" }));
     act(() => dialog.getByRole("button", { name: "Confirm" }).focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
@@ -830,7 +902,7 @@ test("Unsubscribe hands the focus on when an earlier read of the subscribers was
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
     act(() =>
-      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+      within(screen.getByRole("dialog", { name: "Unsubscribe" }))
         .getByRole("button", { name: "Confirm" })
         .focus()
     );
@@ -879,7 +951,7 @@ test("an Unsubscribe the reader stopped is read again, and the read that draws t
     act(() => opener.focus());
     await user.keyboard("{Enter}");
     act(() =>
-      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+      within(screen.getByRole("dialog", { name: "Unsubscribe" }))
         .getByRole("button", { name: "Confirm" })
         .focus()
     );
@@ -929,7 +1001,7 @@ test("the unsubscribe's Retry, walked back onto Unsubscribe, hands the focus on 
     const opener = await openSubscribers(view.user);
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Unsubscribe" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Unsubscribe" }));
     act(() => dialog.getByRole("button", { name: "Confirm" }).focus());
     await view.user.keyboard("{Enter}");
     const retry = await view.q.findByRole("button", { name: "Retry" });
@@ -1006,7 +1078,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     const opener = view.q.getByRole("button", { name: "Close issue" });
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
     await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
@@ -1017,7 +1089,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     await act(async () => saved.resolve(answer));
     notifications.tell();
     await afterFrameAndTasks();
-    expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).not.toBeInTheDocument();
     expect(document.activeElement).toBe(view.q.getByRole("button", { name: "Details" }));
   } finally {
@@ -1076,7 +1148,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     const opener = view.q.getByRole("button", { name: "Close issue" });
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
     await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
@@ -1091,7 +1163,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     await afterFrameAndTasks();
     await act(async () => reread.resolve());
     await afterFrameAndTasks();
-    expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).not.toBeInTheDocument();
     expect(
       document.activeElement === view.q.getByRole("button", { name: "Details" }),
@@ -1922,10 +1994,14 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
       });
       if (isClosed) {
         expect(box, "a closed issue's due date box takes a day").toBeDisabled();
-        expect(clear, "a closed issue's due date can be cleared").toBeDisabled();
+        expect(clear, "a closed issue's due date can be cleared").toHaveAttribute(
+          "aria-disabled",
+          "true"
+        );
       } else {
         expect(box).toBeEnabled();
         expect(clear).toBeEnabled();
+        expect(clear).not.toHaveAttribute("aria-disabled");
       }
     } finally {
       view.unmount();

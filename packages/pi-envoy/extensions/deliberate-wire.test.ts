@@ -38,6 +38,7 @@ async function bootProbe(query: string, extensionEntry?: string) {
       return replies.length > 0 ? replies : undefined;
     });
     expect(terminal).toEqual([expected]);
+    if (expected === "nak") expect(session.replies(inbox)).toContain("refused:claim_release");
     expect(session.cards(message)).toHaveLength(expected === "done" ? 1 : 0);
   };
 }

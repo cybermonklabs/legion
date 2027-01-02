@@ -153,6 +153,21 @@ var v2CreateCalls = map[string]createCall{
 			}, "alice")
 		},
 	},
+	"POST /api/v2/issues/{key}/search-intake": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			apitest.SeedExec(t, rig.Database, "configure the search intake session", `
+				insert into new_issue_settings (label, session, updated_by) values ('', 's1', '{}')
+				on conflict (singleton) do update set session = excluded.session`)
+			apitest.SeedExec(t, rig.Database, "hold the outbox as a relay that reads search intakes", `
+				insert into duty_holds (name, holder, token, expires_at) values ('dispatch-outbox', gen_random_uuid(), $1, now() + interval '1 day')
+				on conflict (name) do update set token = excluded.token, expires_at = excluded.expires_at`,
+				model.SearchIntakeRelayTokenPrefix+"every-create")
+			return apitest.DispatchRequest(t, rig.Handler, method, fixture.Path(pattern),
+				map[string]any{"body": "A search whose message names its project.", "session": "s1"}, "alice")
+		},
+	},
 	"POST /api/v2/artifacts/{id}/restores":                             {postCall: noObject},
 	"POST /api/v2/agents/{session_id}/interrupts":                      {postCall: noObject},
 	"POST /api/v2/search-records/{id}/opened-hits":                     {postCall: noObject},
@@ -171,11 +186,15 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/delivery-rank":                                       {postCall: noObject},
 	"POST /api/v2/deploys":                                             {postCall: noObject},
 	"POST /api/v2/going-requests":                                      {postCall: noObject},
+	"POST /api/v2/issues/{key}/constraints":                            {postCall: noObject},
 	"POST /api/v2/issues/{key}/handoffs":                               {postCall: noObject},
 	"POST /api/v2/issues/{key}/lenses":                                 {postCall: noObject},
+	"POST /api/v2/issues/{key}/nodes/{id}/findings":                    {postCall: noObject},
+	"POST /api/v2/issues/{key}/nodes/{id}/pointers":                    {postCall: noObject},
 	"POST /api/v2/issues/{key}/result-carries":                         {postCall: noObject},
 	"POST /api/v2/issues/{key}/result-carries/dry-run":                 {postCall: noObject},
 	"POST /api/v2/issues/{key}/results":                                {postCall: noObject},
+	"POST /api/v2/issues/{key}/risks":                                  {postCall: noObject},
 	"POST /api/v2/issues/{key}/results/dry-run":                        {postCall: noObject},
 	"POST /api/v2/machine-login-lookups":                               {postCall: noObject},
 	"POST /api/v2/markdown-file-round-trips":                           {postCall: noObject},

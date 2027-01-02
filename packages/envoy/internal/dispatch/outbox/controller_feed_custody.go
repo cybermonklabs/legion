@@ -70,8 +70,9 @@ func observeAcceptedControllerFeeds(ctx context.Context, deps Deps, items []*bat
 			continue
 		}
 		role := contracts.ControllerRoleToken(strings.ToLower(item.event.Project))
+		topic := subjectnames.RoleTopic(role)
 		carried := item.item
-		carried.Topic = contracts.RoleTopicPrefix + role
+		carried.Topic = topic
 		read, cancel := context.WithTimeout(ctx, probeTimeout)
 		accepted, err := bus.AcceptedControllerFeed(read, lane, bus.ControllerFeedReceiptIDs(carried))
 		cancel()
@@ -91,7 +92,7 @@ func observeAcceptedControllerFeeds(ctx context.Context, deps Deps, items []*bat
 			if item.delivered == nil {
 				item.delivered = make(recordedSet)
 			}
-			item.delivered[recordedKey(contracts.RoleTopicPrefix+role)] = struct{}{}
+			item.delivered[recordedKey(topic)] = struct{}{}
 		}
 	}
 }
@@ -203,7 +204,7 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	if err != nil {
 		return previous, time.Time{}, err
 	}
-	item.Topic = contracts.RoleTopicPrefix + debt.id.Role
+	item.Topic = subjectnames.RoleTopic(debt.id.Role)
 	ids := bus.ControllerFeedReceiptIDs(item)
 	if len(ids) == 0 || ids[0].IssuedAt != debt.id.IssuedAt {
 		return previous, time.Time{}, fmt.Errorf("invalid committed controller feed %d", debt.id.EventID)
@@ -251,14 +252,14 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 		return previous, accepted, err
 	}
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
-	err = awaitAnswer(ctx, forward.send(ctx, deps, sender, item, nil))
+	err = awaitForward(ctx, forward, forward.send(ctx, deps, sender, item, nil))
 	if _, final := endedForGood(err); errors.Is(err, bus.ErrRefused) && !final {
 		manifest, feed, manifestErr := contracts.DispatchControllerFeedManifest(item)
 		if manifestErr != nil {
 			return previous, time.Time{}, manifestErr
 		}
 		if feed {
-			err = awaitAnswer(ctx, forward.send(ctx, deps, sender, manifest, nil))
+			err = awaitForward(ctx, forward, forward.send(ctx, deps, sender, manifest, nil))
 		}
 	}
 	if err != nil {

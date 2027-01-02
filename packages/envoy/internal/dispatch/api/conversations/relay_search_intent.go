@@ -28,7 +28,7 @@ func (s *Server) searchIntakePrecheck(
 		outcome, err := s.settleSearchIntakeRefusal(ctx, intent, attempt, claim, fence)
 		return outcome, true, err
 	}
-	outcome, err := s.recordIntentRetry(ctx, intent, SendOutcome{failure: err.Error()}, fence)
+	outcome, err := s.recordIntentRetry(ctx, intent, attempt, SendOutcome{failure: err.Error()}, fence)
 	return outcome, true, err
 }
 
@@ -49,7 +49,7 @@ func unconfirmedSearchDelivery(intent model.DeliveryIntent) string {
 	if intent.Reason != model.IntentReasonSearchIntake {
 		return ""
 	}
-	switch failure := core.Deref(intent.LastError); failure {
+	switch failure := intent.LastRetryFailure(); failure {
 	case storeUnconfirmedText, receiptTimeoutText:
 		return failure
 	default:

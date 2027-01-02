@@ -18,9 +18,9 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/posts_conditions.go
   - packages/envoy/dispatchbody
   - packages/envoy/dispatchwire/posts
-  - packages/envoy/internal/dispatch/api/deps_posts.go
+  - packages/envoy/internal/dispatch/api/conversations/deps_posts.go
   - packages/envoy/internal/dispatch/api/core/deps_posts.go
-  - packages/envoy/internal/dispatch/api/server_comments_state.go
+  - packages/envoy/internal/dispatch/api/conversations/server_comments_state.go
   - packages/envoy/internal/dispatch/api/core/server_comments_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_posts.go
 ---

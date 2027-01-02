@@ -53,8 +53,9 @@ What an earlier run left stays for [`lib/leftovers.sh`](./lib/leftovers.md#lible
 Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
 Every scratch Postgres gets `--cpus 2 --memory 2g`.
 A scratch PostgreSQL container using the default `dynamic_shared_memory_type=posix` also gets `--shm-size 1g` ([Containers a test starts](../../../docs/testing/containers-a-test-starts.md)).
+Only `host-records-pod-kind.sh`'s PostgreSQL publishes a host port that Docker chooses, on loopback, because its stack takes only a loopback DSN ([its page](./host-records-pod-kind.md#selectors-and-pod-cases) says why).
 NATS gets `--cpus 1` `--memory 512m`, except the sealed credential proof's NATS helpers, which get `--cpus 2` `--memory 512m`.
-`single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, whose file gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and whose NATS volume `docker compose down -v` removes when the run ends.
+`single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, with an override file the script writes that gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and `docker compose down -v` removes the project's NATS volume when the run ends.
 `dispatch-compose-credential.sh` and `//scripts:dispatch_compose_credential_live_test` apply a proof-only Compose override from `lib/dispatch-compose-credential.sh` that gives the proof `dispatch` service `cpus: 2` and `mem_limit: 2g` without adding production defaults to `dispatch.compose.yml`; the sealed live proof also bounds its helper containers, and its PostgreSQL is the server its Bazel target declares, not a container.
 `broker-boot-recovery.sh`'s nginx sidecars get `--memory 256m` in every arm.
 The original candidate positive and an already-fixed actual merge base get `--cpus 0.2` with one worker.
@@ -62,14 +63,21 @@ A genuinely pre-fix actual merge base gets `--cpus 0.1` with `worker_processes a
 The matched current-source paced and unpaced causal arms both get `--cpus 0.1` with one worker.
 Each sidecar's network-namespace sampler has its own cgroup, `--cpus 0.1 --memory 64m`, and runs only `sh` and `cat`.
 The proof's Docker owner/reaper serializes creates and starts, and removes objects by recorded ID, or by the exact random name for an unknown create; its EXIT trap removes no Docker objects.
-A kind proof's containers on the kind network get `--cpus 2 --memory 2g`:
+A kind proof's test driver containers on the kind network get `--cpus 2 --memory 2g`:
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
-The exceptions are kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)), and the driver containers of `first-message-pod-kind.sh`, `issue-create-production-kind.sh` and `claude-plugin-layout-kind.sh`.
-The node container has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
-The first two driver containers get `--cpus 4 --memory 8g`: each runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it, which 2g does not hold.
+PostgreSQL and NATS containers that the kind proof scripts start with `docker run` use the service limits above.
+Kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)), has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
+The exceptions to the 2g rule are the driver containers of `first-message-pod-kind.sh`, `issue-create-production-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh` and `role-profile-kind.sh`.
+The first two driver containers get `--cpus 4 --memory 12g`: each runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it.
+A cold build of that driver, `go -C packages/daemon test -c -tags e2e ./internal/daemon` with the default compiler flags, peaks at about 8.2 GiB of anonymous memory, so the limit is 12g.
+The other driver containers build nothing: they run binaries their scripts build on the host before the containers start.
 `claude-plugin-layout-kind.sh`'s driver container gets `--cpus 4 --memory 6g`: its driver boots the daemon twice and runs NATS and the listener beside it.
-`burstable-kind.sh`'s pods declare memory limits of 8 Gi and 32 Gi, which the kubelet admits against the host's memory;
-a smaller cap on the node lets the kernel kill pod processes below their own limits, and the kubelet does not see why.
+The driver containers of `automatic-upgrade-kind.sh` and `role-profile-kind.sh` get `--cpus 4 --memory 6g` too.
+`first-message-pod-kind.sh`'s cleanup container, which gives the run's files back to the caller with `chown` before the script removes them, gets `--cpus 1 --memory 512m`.
+`host-records-pod-kind.sh`'s short reads of the candidate worker image, its `legion version`, Oh My Pi's version and the files that name its plugins' build commits and Claude Code pin, get `--cpus 1 --memory 512m` too.
+`burstable-kind.sh`'s two issue pods each request 8 Gi of memory, with limits of 32 Gi and 8 Gi.
+The scheduler places a pod only where its memory request fits in the node's remaining allocatable memory, which the kubelet derives from the node's capacity.
+A memory cap on the kind node container can make the kernel kill pod processes before those pods reach their own memory limits.
 
 No start in these scripts gives a service a secret in its command line, which every user of the machine reads for as long as the process runs (`ps` prints it).
 A database password, a bearer token, a signing key or a model key reaches a service through its environment ([`lib/rig.sh`](./lib/rig.md#librigsh)'s `start_with_settings`, and the `--setting` list of `start_held` and `start_kept`), and a `docker run` takes a generated password through an `--env-file` written under `umask 077`.

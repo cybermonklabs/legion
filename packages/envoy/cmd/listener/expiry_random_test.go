@@ -333,7 +333,7 @@ func (s *randomSchedule) store() {
 		}
 		data := marshalListenerEnvelope(s.t, listenerTestEnvelope(subject, fmt.Sprintf("expiry-random-%d", len(s.steps))))
 		if project != "" {
-			data = deliberateFrame(s.t, routed(s.t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), subject, ""))
+			data = deliberateFrame(s.t, dispatchComment(s.t, project, "a comment", subject, ""))
 		}
 		ack, err := s.js.Publish(subject, data)
 		if err != nil {

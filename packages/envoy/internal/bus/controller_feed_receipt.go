@@ -64,7 +64,8 @@ func ControllerFeedOf(item contracts.Envelope) (ControllerFeedID, bool) {
 		return ControllerFeedID{}, false
 	}
 	role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
-	if _, ok := ControllerNoticeLane(role); !ok || item.Topic != contracts.RoleTopicPrefix+role ||
+	topic, _ := contracts.CanonicalTopic(item.Topic)
+	if _, ok := ControllerNoticeLane(role); !ok || topic != contracts.RoleSubject(contracts.RoleProject(role), role) ||
 		event.Project != contracts.RoleProject(role) {
 		return ControllerFeedID{}, false
 	}

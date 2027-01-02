@@ -70,20 +70,6 @@ func (s ReplyPathStatus) Ready() bool {
 	return !refused && s.State != ReplyPending
 }
 
-// ReplyPathHooks are test hooks, given to DialReplyPath through WithReplyPathHooks. Production
-// passes none. ConfirmationStarts runs on the reply path's goroutine before every probe's SUB, the
-// dial's first and each retry and resend included. RefusalsHeld, while open, keeps each refusal
-// callback in a buffer, applied in order once it closes; the goroutine keeps running meanwhile.
-type ReplyPathHooks struct {
-	ConfirmationStarts func()
-	RefusalsHeld       <-chan struct{}
-}
-
-// WithReplyPathHooks gives DialReplyPath its test hooks. Every other dial ignores them.
-func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.replyPathHooks = hooks })
-}
-
 // ReplyPath is the outbox's reply path: a NATS connection of its own under an inbox prefix of its
 // own, and the subscription on that whole inbox (<inbox>.>) that hears the stream's answers to the
 // outbox's sends. For each life of the connection it holds that subscription in one of four
@@ -115,12 +101,13 @@ func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
 // connection's callbacks, in nats.go's queue order: a refusal counts in the life whose callbacks
 // it falls between, and an event of any connection but the installed one changes nothing.
 type ReplyPath struct {
+	replyPathTestHooks
+
 	client     *Client
 	conn       replyConn
 	inbox      string
 	clk        clock.Clock
 	lines      *callbackLines
-	hooks      ReplyPathHooks
 	observer   *connectionObserver
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -134,8 +121,6 @@ type ReplyPath struct {
 	mu      sync.Mutex
 	rec     replyRecord
 	changed chan struct{}
-	holding bool
-	held    []replyEvent
 }
 
 type connectionObserver struct {
@@ -193,7 +178,7 @@ func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opt
 		return nil, fmt.Errorf("bus: the reply path's inbox %q holds a rune the server quotes in a refusal, which nats.go would not match to the probe", inbox)
 	}
 	settings := parseConnectOptions(opts)
-	rp := openReplyPath(inbox, settings.clock, settings.logger, settings.replyPathHooks)
+	rp := openReplyPath(inbox, settings.clock, settings.logger, settings.testHooks)
 	settings.inboxPrefix = inbox
 	settings.permissionErrOnSubscribe = true
 	settings.observer = rp.observer
@@ -220,25 +205,24 @@ func QuotedAsItIs(subject string) bool {
 }
 
 func newReplyPath(conn replyConn, inbox string, clk clock.Clock, logger *slog.Logger) *ReplyPath {
-	rp := openReplyPath(inbox, clk, logger, ReplyPathHooks{})
+	rp := openReplyPath(inbox, clk, logger, testHooks{})
 	rp.start(conn)
 	return rp
 }
 
-func openReplyPath(inbox string, clk clock.Clock, logger *slog.Logger, hooks ReplyPathHooks) *ReplyPath {
+func openReplyPath(inbox string, clk clock.Clock, logger *slog.Logger, hooks testHooks) *ReplyPath {
 	ctx, cancel := context.WithCancel(context.Background())
 	rp := &ReplyPath{
-		inbox:     inbox,
-		clk:       clk,
-		lines:     newCallbackLines(logger, "dispatch-outbox"),
-		hooks:     hooks,
-		ctx:       ctx,
-		cancel:    cancel,
-		wake:      make(chan struct{}, 1),
-		probed:    make(chan struct{}),
-		tryFailed: make(chan struct{}),
-		changed:   make(chan struct{}),
-		holding:   hooks.RefusalsHeld != nil,
+		replyPathTestHooks: hooks.ofReplyPath(),
+		inbox:              inbox,
+		clk:                clk,
+		lines:              newCallbackLines(logger, "dispatch-outbox"),
+		ctx:                ctx,
+		cancel:             cancel,
+		wake:               make(chan struct{}, 1),
+		probed:             make(chan struct{}),
+		tryFailed:          make(chan struct{}),
+		changed:            make(chan struct{}),
 	}
 	rp.observer = &connectionObserver{
 		installed: func(nc *nats.Conn, up bool) { rp.handle(replyEvent{kind: lifeInstalled, conn: nc, up: up}) },
@@ -253,9 +237,7 @@ func openReplyPath(inbox string, clk clock.Clock, logger *slog.Logger, hooks Rep
 func (rp *ReplyPath) start(conn replyConn) {
 	rp.conn = conn
 	rp.running.Go(rp.run)
-	if held := rp.hooks.RefusalsHeld; held != nil {
-		rp.running.Go(func() { rp.releaseRefusals(held) })
-	}
+	rp.afterStartForTest()
 }
 
 func (rp *ReplyPath) awaitFirstProbe() {
@@ -341,7 +323,7 @@ func (rp *ReplyPath) PublishAutomaticEnvelopeUntil(ctx context.Context, session,
 
 func (rp *ReplyPath) publishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep, forwardDeadline time.Time, deadline func() time.Time) (StoredAck, error) {
 	checkDeadline := func() error {
-		if deadline != nil && !rp.client.windowTime().Now().Before(deadline()) {
+		if deadline != nil && !rp.client.windowClock.Now().Before(deadline()) {
 			return ErrWindowDeadline
 		}
 		return nil
@@ -387,29 +369,7 @@ func (rp *ReplyPath) refused(nc *nats.Conn, subject, reason string) {
 	}
 	rp.mu.Lock()
 	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, subject: subject, reason: reason}
-	if rp.holding {
-		rp.held = append(rp.held, ev)
-		rp.mu.Unlock()
-		return
-	}
-	work := rp.applyLocked(ev)
-	rp.mu.Unlock()
-	rp.wakeFor(work)
-}
-
-func (rp *ReplyPath) releaseRefusals(held <-chan struct{}) {
-	select {
-	case <-held:
-	case <-rp.ctx.Done():
-		return
-	}
-	rp.mu.Lock()
-	rp.holding = false
-	for _, ev := range rp.held {
-		rp.applyLocked(ev)
-	}
-	rp.held = nil
-	work := rp.rec.work()
+	work := rp.aroundRefusalForTest(rp.applyLocked)(ev)
 	rp.mu.Unlock()
 	rp.wakeFor(work)
 }
@@ -490,9 +450,7 @@ func (rp *ReplyPath) probe(job replyJob) {
 	if job.work == replyResend {
 		answered = resendAnswered
 	}
-	if starts := rp.hooks.ConfirmationStarts; starts != nil {
-		starts()
-	}
+	rp.beforeProbeForTest()
 	whole := rp.inbox + ".>"
 	sub, err := job.pin.SubscribeSync(whole)
 	if err != nil {
@@ -712,7 +670,7 @@ func (r replyRecord) take() (replyRecord, replyJob) {
 type clientReplyConn struct{ client *Client }
 
 func (c clientReplyConn) Current(ctx context.Context) (pinnedConn, error) {
-	pinned, err := c.client.pinLife(ctx, nil, nil)
+	pinned, err := c.client.pinLife(ctx, &windowTestHooks{})
 	if err != nil {
 		return nil, err
 	}

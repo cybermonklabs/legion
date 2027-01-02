@@ -37,6 +37,7 @@ type pendingEvent struct {
 	asksUnfollow                bool
 	reachesNobody               bool
 	anyPrivate                  bool
+	somebodyMisses              bool
 	architectOnly               bool
 	architectCustodyUnavailable bool
 	rowVersion                  string
@@ -102,7 +103,7 @@ var readBatchWithArchitectHandoversSQL = fmt.Sprintf(readBatchTemplate, architec
 	"case when e.issue_key is not null and e.notify then ("+architectReoffersSQL+") end")
 var readBatchBeforeArchitectCustodySQL = fmt.Sprintf(readBatchTemplate, architectFactNotOwed, "null::text[]", "null::jsonb")
 
-const readBatchTemplate = `
+var readBatchTemplate = `
 	with held as materialized (
 		select exists (
 			select from duty_holds
@@ -172,7 +173,7 @@ const readBatchTemplate = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, ` + access.AnyPrivateProjectSQL + `,
+	       r.window_size, ri.key, ri.project_key, ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `,
 	       coalesce(e.owed_keys = ` + architectFactOnly + `, false), %[2]s, %[3]s, e.xmin::text
 	from ranked r
 	cross join lateral (select candidate.*, candidate.xmin from events candidate where candidate.id = r.id limit 1) e
@@ -246,6 +247,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&recordKey,
 			&recordProject,
 			&item.anyPrivate,
+			&item.somebodyMisses,
 			&item.architectOnly,
 			&item.architectHandoverSubjects,
 			&item.architectReoffers,

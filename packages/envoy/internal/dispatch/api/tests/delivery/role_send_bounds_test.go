@@ -105,11 +105,16 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 				}
 				if !row.pending {
 					want := "not sent: the relay could not send it within " + strconv.Itoa(row.hours) + " hours of its write"
+					remembers := want
 					if row.tried {
 						want = "delivery may already have been delivered; the relay could not settle it within " + strconv.Itoa(row.hours) + " hours of its write"
+						remembers = rolesend.UnconfirmedCause
 					}
-					if err != nil || !outcome.Settled || stored.State != model.IntentFailed || core.DerefForTest(stored.LastError) != want {
-						t.Fatalf("past its bound the relay answered %+v (%v), storing %+v, want it ended with %q", outcome, err, stored, want)
+					if err != nil || !outcome.Settled || stored.State != model.IntentFailed || core.DerefForTest(stored.LastError) != remembers {
+						t.Fatalf("past its bound the relay answered %+v (%v), storing %+v, want it ended with %q", outcome, err, stored, remembers)
+					}
+					if attempt := attemptOfPost(t, rig.database, post, 1); attempt.failure != want {
+						t.Errorf("the attempt's own line says %q, want %q", attempt.failure, want)
 					}
 					comments := apitest.UndeliveredComments(t, rig.database)
 					if len(comments) != 1 || !strings.Contains(comments[0], "within "+strconv.Itoa(row.hours)+" hours") ||
@@ -258,8 +263,8 @@ func TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold(t *testing.T
 					if firstTry == nil {
 						t.Fatal("the send began without its first try on record")
 					}
-					if attempt := attemptOfPost(t, rig.database, post, 1); attempt.session != roleHolder {
-						t.Fatalf("the open send has attempt %+v, want the role holder recorded", attempt)
+					if attempt := attemptOfPost(t, rig.database, post, 1); attempt.session != "" {
+						t.Fatalf("the open send has attempt %+v, want it to name nobody", attempt)
 					}
 					if row.cancelled {
 						cancel()
@@ -269,8 +274,10 @@ func TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold(t *testing.T
 				}
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent})
 				outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, publisherFence(firstPublisher))
+				// The end of a try asks for the hold only where it takes something back: a first try's time, or a cause
+				// that the try took away. Every other end stops the lane.
 				wantError := errPublisherHoldTaken
-				if row.cancelled {
+				if row.cancelled || row.tried {
 					wantError = model.ErrFencePassed
 				}
 				if !errors.Is(err, wantError) || !errors.Is(err, model.ErrRelayUnsent) || outcome != (model.IntentOutcome{}) {
@@ -285,16 +292,13 @@ func TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold(t *testing.T
 					} else if stored.FirstTriedAt != nil {
 						t.Errorf("the cancelled, unsent try keeps first try %v, want none", stored.FirstTriedAt)
 					}
-					if attempt := attemptOfPost(t, rig.database, post, 1); attempt != (recordedAttempt{state: model.DeliveryStatePending}) {
-						t.Errorf("the cancelled, unsent attempt is %+v, want its resolution undone", attempt)
-					}
 				} else {
 					if stored.FirstTriedAt == nil || !stored.FirstTriedAt.Equal(*firstTry) {
 						t.Errorf("the old holder left first try %v, want %v kept for the next holder", stored.FirstTriedAt, firstTry)
 					}
-					if attempt := attemptOfPost(t, rig.database, post, 1); attempt.session != roleHolder {
-						t.Errorf("the old holder left attempt %+v, want its recorded session kept", attempt)
-					}
+				}
+				if attempt := attemptOfPost(t, rig.database, post, 1); attempt != (recordedAttempt{state: model.DeliveryStatePending}) {
+					t.Errorf("the unsent attempt is %+v, want it pending with no session", attempt)
 				}
 				if stored.State != model.IntentPending || stored.AttemptCount != 0 || stored.LastError != nil {
 					t.Errorf("the unsent relay left %+v, want the post pending with no retry counted", stored)
@@ -444,14 +448,13 @@ func TestARoleTryWhoseFirstTryChangedBeforeItsSendIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		for _, row := range []struct {
-			name                    string
-			tried, pinned, holdLost bool
+			name            string
+			tried, holdLost bool
 		}{
 			{name: "first try"},
 			{name: "later try", tried: true},
-			{name: "first try with a recorded holder", pinned: true},
-			{name: "first try whose publisher hold is lost", pinned: true, holdLost: true},
-			{name: "later try whose publisher hold is lost", tried: true, pinned: true, holdLost: true},
+			{name: "first try whose publisher hold is lost", holdLost: true},
+			{name: "later try whose publisher hold is lost", tried: true, holdLost: true},
 		} {
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -464,9 +467,7 @@ func TestARoleTryWhoseFirstTryChangedBeforeItsSendIsLeftAlone(t *testing.T) {
 						t.Fatalf("record the earlier try: %v", err)
 					}
 				}
-				if row.pinned {
-					rig.reads.set(holds(roleHolder, "steer"))
-				}
+				rig.reads.set(holds(roleHolder, "steer"))
 				rig.givePublisherHold(t, firstPublisher)
 				intent := testserver.IntentOfPost(t, rig.database, post.ID)
 				var replaced bool
@@ -489,16 +490,12 @@ func TestARoleTryWhoseFirstTryChangedBeforeItsSendIsLeftAlone(t *testing.T) {
 				if !replaced {
 					t.Fatal("the relay did not compare its claimed first try before sending")
 				}
-				if row.pinned && atWrite.session != roleHolder {
-					t.Fatalf("at the first-try write the attempt is %+v, want the role's holder recorded", atWrite)
-				}
 				wantOutcome, wantAttempt := model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}, recordedAttempt{state: model.DeliveryStatePending}
-				var wantError error
-				if row.holdLost {
-					wantOutcome, wantAttempt, wantError = model.IntentOutcome{}, atWrite, errPublisherHoldTaken
+				if atWrite != wantAttempt {
+					t.Errorf("at the first-try write the attempt is %+v, want %+v, which names nobody before the send", atWrite, wantAttempt)
 				}
-				if !errors.Is(err, wantError) || outcome != wantOutcome {
-					t.Errorf("the relay answered %+v (%v), want %+v (%v)", outcome, err, wantOutcome, wantError)
+				if err != nil || outcome != wantOutcome {
+					t.Errorf("the relay answered %+v (%v), want %+v", outcome, err, wantOutcome)
 				}
 				stored := testserver.IntentOfPost(t, rig.database, post.ID)
 				if stored.FirstTriedAt == nil || !stored.FirstTriedAt.Equal(want) || stored.State != model.IntentPending ||

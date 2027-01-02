@@ -74,7 +74,7 @@ func TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynce
 	own := contracts.LegacyAgentSubject(sessionID)
 	relays := &sessionRelays{sessions: rig.deps.sessions, private: rig.private}
 	slack := bus.SessionMessage{Subject: channel, Data: []byte(`{"source":"slack","topic":"` + channel + `","payload":"private channel text"}`)}
-	event := bus.SessionMessage{Subject: own, Data: routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")}
+	event := bus.SessionMessage{Subject: own, Data: dispatchComment(t, "PRIV", "PRIV's comment", own, "")}
 	judge := func(over string, slackWant frameAction) {
 		t.Helper()
 		if absent := rig.private.absent(); absent != map[frameAction]int64{frameGiveBack: 1}[slackWant] {

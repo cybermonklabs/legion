@@ -4,12 +4,10 @@ package conversations_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -17,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func messageReceipt(t *testing.T, database *store.Store, messageID string) (state, session, title string) {
@@ -111,6 +108,10 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
 		},
 		{
+			name: "the listener kept it for a role of another project than the issue", role: "legion-infra-infra-7347-reviewer",
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+		},
+		{
 			name: "the listener handed it to the role's stopped agent", role: apitest.HandedOffRole,
 			wantState: model.DeliveryStateSent, wantSession: apitest.StoppedNewest, wantEnvelope: "handed-off-", published: true,
 		},
@@ -145,38 +146,18 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 				}
 				return envelope != nil && strings.HasPrefix(*envelope, prefix)
 			}
-			waits := tc.wantFailure != ""
-			messageFailure := tc.wantFailure
 			mentionState, mentionFailure, mentionEnvelope := tc.wantState, tc.wantFailure, tc.wantEnvelope
-			if waits {
-				messageFailure = fmt.Sprintf("%s. The relay stopped after %d hours", tc.wantFailure, int(model.IntentSendWindow/time.Hour))
-				mentionFailure = messageFailure + "; its event was not published"
-			}
 			if tc.mentionKept {
 				mentionState, mentionFailure, mentionEnvelope = model.DeliveryStateQueued, "", "kept-"
 			}
 
-			input := map[string]any{"body": "Who holds this?", "target": roleTarget, "delivery": "aside"}
-			var message model.Message
-			if waits {
-				created := make(chan *httptest.ResponseRecorder, 1)
-				go func() {
-					created <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", input, "alice")
-				}()
-				testserver.AgeRoleWaitPastTheSendWindow(t, database, roleTarget, tc.wantFailure)
-				response := testwait.Receive(t, "the role message's create to answer once its wait for a holder ended", created)
-				if response.Code != http.StatusCreated {
-					t.Fatalf("the role message: status=%d body=%s", response.Code, response.Body.String())
-				}
-				message = apitest.DecodeBody[model.Message](t, response)
-			} else {
-				message = apitest.CreateIssueMessage(t, handler, issue.Key, input, "alice")
-			}
+			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
+				"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
+			}, "alice")
 			if got := message.Deliveries; len(got) != 1 || got[0].State != tc.wantState || got[0].SessionID != tc.wantSession ||
-				!strings.HasPrefix(core.DerefForTest(got[0].Error), messageFailure) || (!waits && core.DerefForTest(got[0].Error) != "") ||
-				!envelopeLike(got[0].EnvelopeID, tc.wantEnvelope) {
+				core.DerefForTest(got[0].Error) != tc.wantFailure || !envelopeLike(got[0].EnvelopeID, tc.wantEnvelope) {
 				t.Fatalf("the role message's deliveries = %#v, want one %s attempt to %q failing %q with an envelope %q",
-					got, tc.wantState, tc.wantSession, messageFailure, tc.wantEnvelope)
+					got, tc.wantState, tc.wantSession, tc.wantFailure, tc.wantEnvelope)
 			}
 			if state, session, title := messageReceipt(t, database, message.ID); state != tc.wantState || session != tc.wantSession || title != "" {
 				t.Fatalf("the role message's receipt names %s to %q titled %q, want %s to %q with no title", state, session, title, tc.wantState, tc.wantSession)
@@ -186,9 +167,6 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 				"body": "Can the role explain this?", "delivery": "btw",
 				"mentions": []map[string]any{{"target": roleTarget}},
 			}))
-			if waits && !tc.mentionKept {
-				testserver.AgeRoleWaitPastTheSendWindow(t, database, roleTarget, tc.wantFailure)
-			}
 			settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 			if len(settled) != 1 || settled[0].State != mentionState || core.DerefForTest(settled[0].SessionID) != tc.wantSession ||
 				core.DerefForTest(settled[0].Error) != mentionFailure || !envelopeLike(settled[0].EnvelopeID, mentionEnvelope) {

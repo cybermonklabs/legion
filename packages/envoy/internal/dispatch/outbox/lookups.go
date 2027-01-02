@@ -390,7 +390,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // credit list jsonb_array_elements refuses - backs off the events that read it and holds back
 // their owners' later session copies, and nothing else. A recipient read that fails for the stop
 // or for the connection fails every event that asked it, as each run alone would.
-func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
+func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntents, want *wanted) (*lookups, error) {
 	found := &lookups{
 		asks: map[string][]string{}, roots: map[string]threadRoot{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
@@ -442,7 +442,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 		}
 		found.privateArchitectProjects = private
 	}
-	if err := loadEventIntents(ctx, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
+	if err := loadEventIntents(ctx, db, relaying, slices.Sorted(maps.Keys(want.events)), found); err != nil {
 		return nil, err
 	}
 	return found, nil

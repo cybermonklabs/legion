@@ -140,12 +140,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
 		return workflow.State{}, err
 	}
-	if slices.ContainsFunc(s.Tasks, func(task workflow.Task) bool { return task.Wait == workflow.WaitJoin }) {
-		if err := tx.QueryRow(ctx, `select exists (select 1 from task_workflow_imports where issue = $1 and project = $2)`,
-			issue.Key, issue.Project).Scan(&s.DispatchOwnsJoinStarts); err != nil {
-			return workflow.State{}, fmt.Errorf("read task import ownership of %s: %w", issue.Key, err)
-		}
-	}
 	switch e.Kind {
 	case workflow.EventReport:
 		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)

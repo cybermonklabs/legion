@@ -39,9 +39,11 @@ func DispatchControllerFeedManifest(item Envelope) (Envelope, bool, error) {
 		return item, true, fmt.Errorf("decode controller feed %q: %w", item.EventID, err)
 	}
 	sourceID := strconv.FormatInt(feed.ID, 10)
+	role := ControllerRoleToken(strings.ToLower(feed.Project))
+	topic, _ := CanonicalTopic(item.Topic)
 	if feed.ID <= 0 || item.SourceEventID != sourceID || item.EventID != "dispatch-"+sourceID ||
 		feed.Project == "" || feed.Payload.Project != feed.Project ||
-		item.Topic != RoleTopicPrefix+ControllerRoleToken(strings.ToLower(feed.Project)) ||
+		topic != RoleSubject(RoleProject(role), role) ||
 		feed.Actor.Kind != "system" || feed.Actor.ID != "controller-feed" ||
 		len(feed.Payload.Changes) == 0 || feed.Payload.Text == "" {
 		return item, true, fmt.Errorf("controller feed %q has no valid manifest", item.EventID)

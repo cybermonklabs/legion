@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -26,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The route needs no project read scope and answers no ordinary event.",
 		Handler: (&server{Server: s}).getControllerFeedPart,
 		Query:   controllerFeedPartQuery{},
-		Shape:   core.RouteShape{Status: http.StatusOK, Response: controllerFeedPart{}},
+		Shape:   core.RouteShape{Status: http.StatusOK, Response: controllerFeedPart{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
 		IDs:     &core.IdRoute{Reason: "the numeric id of the exact controller feed event"},
 		Refusals: []apicode.Refusal{
 			core.PositionRefusal,
@@ -52,7 +53,7 @@ func (s *server) getControllerFeedPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	missing := func() { core.WriteError(w, r, apicode.NotFound, "No controller feed part at that address.") }
-	if !provesControllerSession(caller) || s.Deps.ControllerFeedHolder == nil {
+	if !requestkit.ProvesControllerSession(caller) || s.Deps.ControllerFeedHolder == nil {
 		missing()
 		return
 	}

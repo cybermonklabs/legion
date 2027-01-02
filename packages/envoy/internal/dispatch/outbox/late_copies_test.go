@@ -38,6 +38,11 @@ func copiedComment(number int) model.Event {
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: fmt.Sprintf("00000000-0000-0000-0009-%012d", number), Body: "copied"}}}
 }
 
+func copiedMessage(number int) model.Event {
+	return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: "copied"}}}
+}
+
 func messagesOfGuardedCopies(copies int, eachAlone bool) int {
 	const permit, witness, marker, effect = 1, 1, 1, 1
 	alone := permit + witness + marker + effect
@@ -322,6 +327,8 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 		published     []string
 		refused       map[string]string
 		gone          bool
+		message       bool
+		fails         bool
 		want          []string
 		deliveries    int
 	}{
@@ -332,8 +339,14 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 			want:    []string{laneReaderSubject()}, deliveries: 1},
 		{name: "of a session whose id is past the graph's bound", session: unfit, want: []string{contracts.LegacyAgentSubject(unfit)}},
 		{name: "of an event that is gone", session: laneReader, gone: true},
+		{name: "of a message, whose deliveries the graph does not hold", session: laneReader, message: true, want: []string{laneReaderSubject()}},
+		{name: "after a write of it that failed", session: laneReader, fails: true, want: []string{laneReaderSubject()}, deliveries: 1},
 	} {
-		event := appendEvent(t, database, broker, copiedComment(index+1))
+		copied := copiedComment
+		if row.message {
+			copied = copiedMessage
+		}
+		event := appendEvent(t, database, broker, copied(index+1))
 		if _, err := database.Pool.Exec(t.Context(), `
 			update events set published_at = now(), published_destinations = coalesce($2::text[], '{}'), refused_destinations = nullif($3::jsonb, 'null') where id = $1
 		`, event.ID, row.published, row.refused); err != nil {
@@ -347,6 +360,13 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 		late.keep([]*batchEvent{{pendingEvent: pendingEvent{event: event}, outcome: outcome{reached: []string{contracts.LegacyAgentSubject(row.session)}}}}, false, nil)
 		if len(late.kept) != 1 {
 			t.Fatalf("%s: %d copies are kept, want the one", row.name, len(late.kept))
+		}
+		if row.fails {
+			failing := &failingRead{fragment: "update events e set published_destinations", failed: make(chan struct{})}
+			late.store = tracedStore(t, database, failing)
+			if err := late.record(t.Context()); err == nil {
+				t.Fatalf("setup: %s: the write went through", row.name)
+			}
 		}
 		if err := late.record(t.Context()); err != nil {
 			t.Fatalf("%s: record the late copy: %v", row.name, err)
@@ -363,6 +383,9 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 		comment, _ := commentOf(event)
 		if delivered := history(t, database, graphstore.KindComment, comment.ID, graphstore.TupleDeliveredTo); len(delivered) != row.deliveries {
 			t.Errorf("%s: the comment has the deliveries %+v, want %d", row.name, delivered, row.deliveries)
+		}
+		if caused := tuplesUnder(t, database, event.ID); caused != row.deliveries {
+			t.Errorf("%s: the event caused %d tuples of the graph, want %d", row.name, caused, row.deliveries)
 		}
 	}
 }

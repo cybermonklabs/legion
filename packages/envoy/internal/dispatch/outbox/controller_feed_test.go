@@ -811,7 +811,7 @@ func holdExpirySuccessorFrames(t *testing.T, stored []envoybustest.StoredMessage
 	for _, message := range stored {
 		computed.Frames = append(computed.Frames, string(message.Data))
 	}
-	if *updateRecordFixtures {
+	if *update {
 		out, err := json.MarshalIndent(computed, "", "  ")
 		if err != nil {
 			t.Fatalf("encode %s: %v", expirySuccessorFixture, err)

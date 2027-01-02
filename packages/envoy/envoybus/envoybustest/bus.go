@@ -45,7 +45,7 @@ type (
 	MessageTooLargeError    = bus.MessageTooLargeError
 	RefusedOutcome          = bus.RefusedOutcome
 	ReplyPath               = bus.ReplyPath
-	ReplyPathHooks          = bus.ReplyPathHooks
+	ReplyPathState          = bus.ReplyPathState
 	ReplyPathStatus         = bus.ReplyPathStatus
 	KeptCopyKind            = bus.KeptCopyKind
 )
@@ -79,6 +79,9 @@ const (
 	ReplyRefused                  = bus.ReplyRefused
 	ConnLockWait                  = bus.ConnLockWait
 	RequestTimeout                = bus.RequestTimeout
+	ConnectionProbeHeader         = bus.ConnectionProbeHeader
+	RelayReplyDone                = bus.RelayReplyDone
+	Stream                        = bus.Stream
 	RepairBucketsCreate           = bus.RepairBucketsCreate
 )
 
@@ -164,6 +167,10 @@ func WithName(name string) ConnectOption {
 
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return bus.WithEnvironment(lookup)
+}
+
+func WithInboxPrefix(prefix string) DialOption {
+	return bus.WithInboxPrefix(prefix)
 }
 
 func WithReplicas(n int) ConnectOption {
@@ -278,6 +285,10 @@ func ForwardMsgID(key string, subject string) string {
 	return bus.ForwardMsgID(key, subject)
 }
 
+func DeliverSubject(sessionID string) string {
+	return bus.DeliverSubject(sessionID)
+}
+
 func StoredMsgID(item contracts.Envelope) string {
 	return bus.StoredMsgID(item)
 }
@@ -344,10 +355,6 @@ func WithCredential(option nats.Option, keeper natscred.Keeper) bus.DialOption {
 
 func WithMaxPayloadCap(n int64) ConnectOption {
 	return bus.WithMaxPayloadCap(n)
-}
-
-func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
-	return bus.WithReplyPathHooks(hooks)
 }
 
 func BatchItemAnswer(index int, outcome BatchOutcome) error {

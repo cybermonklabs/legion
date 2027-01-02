@@ -196,7 +196,7 @@ func newHoldOnce(t *testing.T) *holdOnce {
 	return hold
 }
 
-func (h *holdOnce) hook(string) {
+func (h *holdOnce) Hook(string) {
 	first := false
 	h.first.Do(func() { first = true })
 	if !first {

@@ -161,8 +161,14 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		if status != http.StatusServiceUnavailable || retryAfter != "1" {
 			t.Fatalf("%s answered %d with Retry-After %q, want 503 with 1; body %s", what, status, retryAfter, raw)
 		}
-		if !strings.Contains(raw, `"error":"`+storedCopyUnreadablePrefix+": ") || strings.Contains(raw, `"event_id"`) {
-			t.Fatalf("%s answered %s, want the stored-copy error and no envelope", what, raw)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(raw), &refusal); err != nil || refusal.Error == "" || strings.Contains(raw, `"event_id"`) {
+			t.Fatalf("%s answered %s (%v), want an error and no envelope", what, raw, err)
+		}
+		for _, private := range []string{"read sequence", "named no sequence", "duplicate verdict", "notifications.agent.", "holds nothing at sequence"} {
+			if strings.Contains(refusal.Error, private) {
+				t.Errorf("%s exposes a stored-copy diagnostic %q: %s", what, private, raw)
+			}
 		}
 		if outcome != string(outcomeStoredCopyUnreadable) {
 			t.Fatalf("%s was recorded %v, want %s", what, outcome, outcomeStoredCopyUnreadable)

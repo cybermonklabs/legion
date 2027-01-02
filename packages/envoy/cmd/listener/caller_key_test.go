@@ -83,6 +83,9 @@ func callerKeyPost(t *testing.T, d *listenerDeps, route string, body any, creden
 	} else {
 		handler = sendHandler(d, logging.New("caller-key"))
 	}
+	routes := http.NewServeMux()
+	privateRoutes{mux: refusalCheckedRoutes{routes}, deps: d}.Handle(path, handler)
+	handler = routes
 	if credential.shared {
 		handler = apiAuth(listenerAPIAuth{token: rigSharedToken, logger: logging.New("caller-key-auth")}, handler)
 		request.Host = "127.0.0.1:9020"

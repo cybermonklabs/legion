@@ -15,7 +15,7 @@
 // test runs beside other tests, and its result is reused until the migrations or the store change.
 //
 // It prints two lines on stdout: the count of migrations the migration applies
-// (store.MigrationCount: the set's baseline as one and each file it does not cover), the blocks,
+// (the set's baseline as one and each file it does not cover), the blocks,
 // the count at which a new baseline is due and the bound, then "cold migration: ok" or "cold migration: OVER THE BOUND: <blocks> blocks is
 // above <bound>" with the command that makes a new baseline. It exits 0 at or under the bound and 1
 // above it. It exits 2 when it cannot take the measurement (a flag missing or wrong, no calibration
@@ -37,11 +37,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -105,11 +107,6 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	migrations, err := store.MigrationCount()
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
-		return exitUnmeasured
-	}
 	ctx := context.Background()
 	scratch, err := testdb.CreateScratch(ctx, *serverURL, "template1", "cold_migration")
 	if err != nil {
@@ -131,7 +128,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	within, lines := verdict(migrations, blocks, inForce.Figure(12), inForce.Bound())
+	within, lines := verdict(migrationCount(set), blocks, inForce.Figure(12), inForce.Bound())
 	for _, line := range lines {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
@@ -139,6 +136,10 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		return exitOver
 	}
 	return exitWithin
+}
+
+func migrationCount(set []pgmigrate.Migration) int {
+	return pgmigrate.PlanRun(set, nil, pgmigrate.Through(math.MaxInt)).Len()
 }
 
 func verdict(migrations int, blocks, due, bound int64) (bool, [2]string) {

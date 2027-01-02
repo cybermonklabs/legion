@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -295,6 +296,15 @@ type forgedWindow struct {
 	forging *forger
 }
 
+func publishedAndNotStored(t *testing.T, database *store.Store, adminURL, issue string, written []model.Event) ([]int64, map[string][]string) {
+	t.Helper()
+	published := publishedOf(t, database, written)
+	stored := streamBySubject(t, adminURL)
+	return slices.DeleteFunc(published, func(id int64) bool {
+		return !slices.ContainsFunc(issueSubjectsOf(issue), func(subject string) bool { return !slices.Contains(stored[subject], fmt.Sprint(id)) })
+	}), stored
+}
+
 func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, database *store.Store, broker *events.Broker, start func(t *testing.T, lane []string) *forger, issue string, routedAt int) forgedWindow {
 	t.Helper()
 	lane := issueSubjectsOf(issue)
@@ -321,16 +331,7 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 		missing := f.unrefused(forged)
 		return missing, len(missing) == 0 || len(publishedOf(t, database, written)) > 0
 	})
-	stored := streamBySubject(t, adminURL)
-	var counted []int64
-	for _, id := range publishedOf(t, database, written) {
-		for _, subject := range lane {
-			if !slices.Contains(stored[subject], fmt.Sprint(id)) {
-				counted = append(counted, id)
-				break
-			}
-		}
-	}
+	counted, stored := publishedAndNotStored(t, database, adminURL, issue, written)
 	return forgedWindow{written: written, held: held, forged: forged, counted: counted, stored: stored, forging: f}
 }
 
@@ -391,7 +392,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			control := row.grant(t, controlling)
 			control.Publish = append(control.Publish, natsgrant.DispatchReplyPrefix(machine)+".>")
 			server := testnats.StartGranted(t,
-				testnats.GrantedUser{Public: dispatchKey, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener))},
+				testnats.GrantedUser{Public: dispatchKey, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch))},
 				testnats.GrantedUser{Public: sessionKey, Grant: grantOf(row.grant(t, forging))},
 				testnats.GrantedUser{Public: controlKey, Grant: grantOf(control)},
 			)
@@ -610,5 +611,110 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 	agent := contracts.LegacyAgentSubject(holder)
 	if stored := streamBySubject(t, server.AdminURL); !slices.Equal(stored[agent], []string{fmt.Sprint(committed["T-1"][1].ID)}) {
 		t.Fatalf("%s holds %v, want event %d's role forward once", agent, stored[agent], committed["T-1"][1].ID)
+	}
+}
+
+// A grant withdrawn while a fast batch is open costs no event and repeats none. The withdrawal ends
+// the outbox's right to hear the stream's answers and not its right to publish, so what is left of
+// the batch still reaches the stream after the reply path read the refusal, and its answers reach
+// nobody. Until the row is given back, no event is marked published that the stream lacks: the marks
+// are read before the stream, so that holds at any moment, and the test asks while the proxy keeps
+// the rest of the batch from the stream, in the first two rows once the pass gave up its wait for
+// the commit's answer and recorded what the batch came to. In the last row the batch is still open
+// as the row comes back, and the reconnect ends it. An event that an earlier holder may have sent
+// goes alone, so one event goes out under this outbox's take before the lane commits.
+func TestAGrantWithdrawnInsideAnOpenBatchLosesAndRepeatsNoEvent(t *testing.T) {
+	t.Parallel()
+	const count, middle = 40, 20
+	for _, row := range []struct {
+		name, machine  string
+		answered, lost bool
+	}{
+		{name: "its first answer waits and the rest leaves after the refusal", machine: "outbox-open-batch-first"},
+		{name: "its middle waits and leaves after the refusal", machine: "outbox-open-batch-middle", answered: true},
+		{name: "its middle waits and is lost", machine: "outbox-open-batch-lost", answered: true, lost: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, seed, regrant := outboxInboxServer(t, row.machine, true)
+			_, js := streamCheckBus(t, server.AdminURL)
+			database, broker := storetest.Open(t), events.NewBroker()
+			seedIssues(t, database,
+				`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+				`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`,
+			)
+			proxy := testnats.StartProxy(t, server.URL())
+			acknowledgements := clocktest.New(time.Now())
+			path := dialOutboxAs(t, proxy.URL(), seed, row.machine, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
+			awaitReplyPath(t, path, "the outbox's reply path confirmed", confirmedAndOpen)
+			runOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, 200)
+			everySent := func(what string) {
+				t.Helper()
+				testwait.Until(t, what, func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
+			}
+			earlier, lane := laneEvents("T-1", "earlier", 1), laneEvents("T-1", "open", count)
+			appendEvents(t, database, broker, earlier)
+			everySent("the event before the lane sent")
+
+			withdraw := func() {
+				t.Helper()
+				regrant(false)
+				awaitReplyPath(t, path, "the reply path's refusal once the row is withdrawn", func(status envoybustest.ReplyPathStatus, fence bool) bool {
+					return status.State == envoybustest.ReplyRefused && !fence
+				})
+			}
+			var rest *testnats.Withheld
+			restAtTheProxy := func(want int) {
+				t.Helper()
+				t.Cleanup(rest.Drop)
+				testwait.Until(t, fmt.Sprintf("the batch's last %d messages, its commit among them, held at the proxy", want), func() (int, bool) {
+					held := rest.Count()
+					return held, held == want
+				})
+			}
+			if row.answered {
+				rest = proxy.WithholdFrom("", fmt.Sprintf("T-1-open-event-%02d", middle))
+				appendEvents(t, database, broker, lane)
+				restAtTheProxy(2 * (count - middle))
+				withdraw()
+			} else {
+				answer := proxy.WithholdDelivery("", `"type":"ack"`)
+				t.Cleanup(answer.Drop)
+				appendEvents(t, database, broker, lane)
+				testwait.Receive(t, "the stream's answer to the batch's first message held at the proxy", answer.Held())
+				withdraw()
+				rest = proxy.Withhold("", "T-1-open-event-")
+				answer.Release()
+				restAtTheProxy(2*count - 1)
+			}
+
+			if !row.lost {
+				armed := acknowledgements.AwaitArmed(t, "the pass's wait for the commit's answer", 1)
+				acknowledgements.Set(armed[len(armed)-1])
+				testwait.Until(t, "the pass backing off an event of the batch, which it records with the marks it makes", func() (int, bool) {
+					var backedOff int
+					if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where attempt_count > 0`).Scan(&backedOff); err != nil {
+						t.Fatalf("count the events backed off: %v", err)
+					}
+					return backedOff, backedOff > 0
+				})
+			}
+			if ahead, stored := publishedAndNotStored(t, database, server.AdminURL, "T-1", lane); len(ahead) != 0 {
+				t.Fatalf("events %v are marked published while the stream lacks them: it holds %v", ahead, stored)
+			}
+			if row.lost {
+				rest.Drop()
+			} else {
+				rest.Release()
+				testwait.Until(t, "the stream storing the rest of the batch while the grant is gone", func() (uint64, bool) {
+					head := streamHead(t, js)
+					return head, head == uint64(2*(len(earlier)+count))
+				})
+			}
+
+			regrant(true)
+			everySent("every event of the lane sent once the row is given back")
+			requireStoredOnceInOrder(t, server.AdminURL, "T-1", append(earlier, lane...))
+		})
 	}
 }
