@@ -1,7 +1,9 @@
 // A fake of the GCS JSON API's object methods for the publish, retention and pod-step tests: every generation of an
-// object name is kept (a read names one, or gets the live one, the highest), ifGenerationMatch, CRC32C in x-goog-hash,
-// object listing with versions, a fake clock for timeCreated, the bucket lifecycle rules applied as the clock moves,
-// per-bucket write and read faults, and a barrier that holds uploads until a set number have arrived.
+// object name is kept (a read names one, or gets the live one), ifGenerationMatch, CRC32C in x-goog-hash, object listing
+// with versions, a fake clock for timeCreated, the bucket lifecycle rules applied as the clock moves, per-bucket write
+// and read faults, and a barrier that holds uploads until a set number have arrived. As in a versioned GCS bucket, each
+// write makes its version the live one, and deleting the live version leaves no live object: the older versions stay
+// noncurrent, seen only by reads and listings that ask for versions.
 import http from "node:http";
 import { crc32c, crc32cBase64 } from "../lib/crc32c.mjs";
 
@@ -9,6 +11,7 @@ const DAY_MS = 86_400_000;
 
 export function fakeGcs({ start = Date.parse("2027-01-01T00:00:00Z") } = {}) {
   const buckets = new Map(); // bucket -> Map(name -> [version...]), oldest first
+  const lives = new Map(); // bucket -> Map(name -> the live version's generation); no entry: no live version
   let nowMs = start;
   let lastGeneration = 0;
   const state = {
@@ -35,7 +38,10 @@ export function fakeGcs({ start = Date.parse("2027-01-01T00:00:00Z") } = {}) {
     },
   };
   const versions = (bucket, name) => buckets.get(bucket)?.get(name) ?? [];
-  const live = (bucket, name) => versions(bucket, name).at(-1) ?? null;
+  const live = (bucket, name) => {
+    const generation = lives.get(bucket)?.get(name);
+    return versions(bucket, name).find((v) => v.generation === generation) ?? null;
+  };
 
   // Writes a version as an upload would, with no request: for seeding a bucket.
   function put(bucket, name, data, { timeCreated = nowMs } = {}) {
@@ -44,6 +50,8 @@ export function fakeGcs({ start = Date.parse("2027-01-01T00:00:00Z") } = {}) {
     if (!buckets.has(bucket)) buckets.set(bucket, new Map());
     if (!buckets.get(bucket).has(name)) buckets.get(bucket).set(name, []);
     buckets.get(bucket).get(name).push(version);
+    if (!lives.has(bucket)) lives.set(bucket, new Map());
+    lives.get(bucket).set(name, version.generation);
     return version;
   }
 
@@ -51,6 +59,7 @@ export function fakeGcs({ start = Date.parse("2027-01-01T00:00:00Z") } = {}) {
     const kept = versions(bucket, name).filter((v) => v.generation !== generation);
     if (kept.length) buckets.get(bucket).set(name, kept);
     else buckets.get(bucket)?.delete(name);
+    if (lives.get(bucket)?.get(name) === generation) lives.get(bucket).delete(name);
   }
 
   // Applies GCS lifecycle rules ({rule: [{action: {type: "Delete"}, condition: {age, matchesPrefix}}]}) at the
@@ -134,7 +143,8 @@ export function fakeGcs({ start = Date.parse("2027-01-01T00:00:00Z") } = {}) {
         a < b ? -1 : 1
       ))
         if (name.startsWith(prefix))
-          for (const v of all ? list : list.slice(-1)) items.push(meta(bucket, name, v));
+          for (const v of all ? list : [live(bucket, name)].filter(Boolean))
+            items.push(meta(bucket, name, v));
       const page = Number(url.searchParams.get("maxResults") || 1000);
       const from = Number(url.searchParams.get("pageToken") || 0);
       const out = { kind: "storage#objects", items: items.slice(from, from + page) };

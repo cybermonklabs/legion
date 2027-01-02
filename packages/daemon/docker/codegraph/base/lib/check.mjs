@@ -48,8 +48,13 @@ export function hiddenChanges(root) {
   return hidden;
 }
 
+// The statement that makes stock sync hash a row's file. Stock sync skips a file when its size and floor(mtime) both
+// equal the row's (extraction/index.js:2365), so modified_at 0 alone does not do it for a same-size file whose mtime is
+// the epoch. No file has size -1, so the row's size never matches.
+const INVALIDATE = "UPDATE files SET modified_at = 0, size = -1 WHERE path = ?";
+
 // The alignment before sync. A row whose path is in D, or hidden from D (hiddenChanges), or forced (a file the content
-// check named), gets modified_at 0, so stock sync must hash its file: the base's size and mtime may equal the
+// check named), is invalidated (INVALIDATE), so stock sync must hash its file: the base's size and mtime may equal the
 // checkout's for a changed file. Every other row gets the checkout file's current size and mtime, from a stat and no
 // hash, so stock sync skips it. This trusts Git (a path outside D and not hidden from it has the base commit's content)
 // and the digest checks (the database is the one the builder published for that commit).
@@ -67,7 +72,7 @@ export function alignStats({
       .all()
       .map((r) => r.path);
     const update = handle.prepare("UPDATE files SET modified_at = ?, size = ? WHERE path = ?");
-    const invalidate = handle.prepare("UPDATE files SET modified_at = 0 WHERE path = ?");
+    const invalidate = handle.prepare(INVALIDATE);
     let aligned = 0;
     let absent = 0;
     let invalidated = 0;
@@ -155,7 +160,12 @@ function contentFindings({ db, root, engine }) {
       extraRows++;
       named.add(file);
     }
-  const ok = hashMismatches === 0 && missingRows === 0 && extraRows === 0 && duplicateRows === 0 && unreadable === 0;
+  const ok =
+    hashMismatches === 0 &&
+    missingRows === 0 &&
+    extraRows === 0 &&
+    duplicateRows === 0 &&
+    unreadable === 0;
   return {
     named,
     result: {
@@ -180,12 +190,12 @@ export function contentCheck({ db, root, engine, named = null }) {
   return findings.result;
 }
 
-// Sets modified_at 0 on the rows of files, so the next stock sync hashes each file again and re-indexes the ones whose
-// row is stale. A file without a row needs nothing: sync adds it. Returns the number of rows changed.
+// Invalidates the rows of files (INVALIDATE), so the next stock sync hashes each file again and re-indexes the ones
+// whose row is stale. A file without a row needs nothing: sync adds it. Returns the number of rows changed.
 export function forceReindex(db, files) {
   const handle = openDatabase(db);
   try {
-    const invalidate = handle.prepare("UPDATE files SET modified_at = 0 WHERE path = ?");
+    const invalidate = handle.prepare(INVALIDATE);
     let changed = 0;
     handle.exec("BEGIN");
     for (const file of files) changed += Number(invalidate.run(file).changes);
@@ -196,16 +206,17 @@ export function forceReindex(db, files) {
   }
 }
 
-// The check the acceptance runs: the content check; when it fails, the rows of the files it names get modified_at 0
-// and stock sync runs in the index directory (CodeGraph's launcher, CODEGRAPH_DIR set to the directory's name), so sync
-// hashes each of those files and parses it again when it differs; then the content check runs again. The result is the
-// second check's counts with reindexed (the number of files named), syncExit and first (the first check's counts).
+// The check the acceptance runs: the content check; when it fails, the rows of the files it names are invalidated
+// (INVALIDATE) and stock sync runs in the index directory (CodeGraph's launcher, CODEGRAPH_DIR set to the directory's
+// name), so sync hashes each of those files and parses it again when it differs; then the content check runs again. The
+// result is the second check's counts with reindexed (the number of files named), syncExit and first (the first check's
+// counts).
 export function checkIndex({ db, root, engine, env = process.env }) {
   const first = contentFindings({ db, root, engine });
   if (first.result.ok) return { ...first.result, reindexed: 0 };
   const handle = openDatabase(db);
   try {
-    const invalidate = handle.prepare("UPDATE files SET modified_at = 0 WHERE path = ?");
+    const invalidate = handle.prepare(INVALIDATE);
     handle.exec("BEGIN");
     for (const file of first.named) invalidate.run(file);
     handle.exec("COMMIT");

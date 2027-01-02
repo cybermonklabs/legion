@@ -9,8 +9,13 @@ import { test } from "node:test";
 import { createFileBackend } from "../lib/file-backend.mjs";
 import { indexName, objectNames } from "../lib/model.mjs";
 import { BUILDER, bucketsOf, ENGINE, HISTORY, ID, index, publish, REPO } from "./flow-helpers.mjs";
-import { env, git, HERE, repo, run, tmpdir } from "./helpers.mjs";
+import { env, git, HERE, LISTED, repo, run, tmpdir, writeConfig } from "./helpers.mjs";
 import { unknownMembers } from "./s2names.mjs";
+
+// The golden engine hash, not computed by the tool (review 10): the SHA-256 of the fake engine's compact JSON,
+// printf '%s' '{"cli":"1.6.4","extraction":29,"kind":"stock","schema":16,"settings":{}}' | sha256sum, which is
+// s2-golden/fake-engine-manifest.json's engineHash.
+const GOLDEN_ENGINE = "1e18a5c26f834bedba3666d32bf3a02ee83bd0939a7f8e1734db8dd73cfd3187";
 
 test("build publishes a sealed base to both buckets in s2's record shapes", async () => {
   const e = env();
@@ -29,7 +34,7 @@ test("build publishes a sealed base to both buckets in s2's record shapes", asyn
       ).filter((p) => p !== "/objectGeneration"),
       []
     );
-    assert.equal(idx.engine.hash, ENGINE);
+    assert.equal(idx.engine.hash, GOLDEN_ENGINE);
     assert.equal(idx.entries.length, 1);
     const entry = idx.entries[0];
     assert.equal(entry.commit, commits[2]);
@@ -52,7 +57,7 @@ test("build publishes a sealed base to both buckets in s2's record shapes", asyn
     assert.equal(m.generation, entry.generation);
     assert.equal(
       crypto.createHash("sha256").update(JSON.stringify(m.engine)).digest("hex"),
-      ENGINE
+      GOLDEN_ENGINE
     );
     assert.equal(m.files.length, 4);
     const work = tmpdir();
@@ -117,6 +122,38 @@ test("build skips a bucket whose newest usable entry already names the commit, a
   assert.match(wrongRole.stderr, /is a test bucket, and this build writes production buckets/);
 });
 
+test("a build whose tip is already published writes the list it carries over a lower revision in each bucket, and lists no new entry (review finding 7)", async () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[1]).code, 0);
+  const backend = createFileBackend(bucketsOf(e));
+  const held = async (bucket) =>
+    JSON.parse((await backend.read(bucket, "v1/sources.json")).data).revision;
+  for (const bucket of ["west", "central"])
+    assert.equal(await held(bucket), 1, `CONTROL: ${bucket} holds list revision 1`);
+  // The image's list moves to revision 5; the branch stays at the published commit.
+  const carried = {
+    ...e,
+    CODEGRAPH_BASE_CONFIG: writeConfig(tmpdir("cgb-config."), { ...LISTED, revision: 5 }),
+  };
+  const again = publish(carried, dir, commits[1]);
+  assert.equal(again.code, 0, again.stderr);
+  assert.deepEqual(
+    [again.json.buckets["us-west1"].result, again.json.buckets["us-central1"].result],
+    ["skipped", "skipped"],
+    "CONTROL: the base needs no build"
+  );
+  for (const bucket of ["west", "central"]) {
+    const revision = await held(bucket);
+    assert.equal(
+      revision,
+      5,
+      `${bucket} holds list revision 5 after the skipped build; it holds revision ${revision}`
+    );
+    assert.equal((await index(e, bucket)).entries.length, 1, `${bucket}: no new entry`);
+  }
+});
+
 // A commit whose parent is parent and whose tree is treeOf's, with parent's committer time: a different commit in the
 // same committer second.
 function sameSecondCommit(source, parent, treeOf) {
@@ -154,17 +191,6 @@ async function setNewestRunSequence(e, bucket, runSequence) {
     { data: Buffer.from(JSON.stringify(idx)) },
     { ifGenerationMatch: current.generation }
   );
-}
-
-function generationCount(e, bucket) {
-  return fs.readdirSync(
-    path.join(
-      bucketsOf(e),
-      bucket,
-      "objects",
-      `v1/${REPO}/repositories/${ID}/engines/${ENGINE}/generations`
-    )
-  ).length;
 }
 
 test("a different commit in the same committer second as the published one publishes: the builder orders by when it fetched the tip", async () => {
@@ -214,25 +240,29 @@ test("a branch moved back to an older commit publishes that commit: the later ob
   );
 });
 
-test("a build whose tip fetch is older than the newest entry's is recorded as superseded and publishes nothing", async () => {
+test("a build whose commit the branch still names publishes above an entry of a tip fetch ahead of its clock, and its entry orders last by run sequence (review finding 2)", async () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(e, dir, commits[2]).code, 0);
-  // Another builder fetched the tip an hour from now and published it: this build's fetch is the older one.
+  // Another builder, its clock an hour ahead, fetched commits[2] and published it. By the clocks this build's fetch is
+  // the older one; but the branch, read again after that entry was listed, names this build's commit.
   const later = Date.now() + 3600_000;
   for (const bucket of ["west", "central"]) await setNewestRunSequence(e, bucket, later);
-  const late = publish(e, dir, commits[1]);
-  assert.equal(late.code, 0, late.stderr);
-  assert.equal(late.json.state, "superseded");
-  assert.equal(late.json.buckets["us-west1"].result, "superseded");
-  assert.equal(late.json.buckets["us-central1"].result, "superseded");
+  const back = publish(e, dir, commits[1]);
+  assert.equal(back.code, 0, back.stderr);
+  assert.equal(back.json.buckets["us-west1"].result, "published");
+  assert.equal(back.json.buckets["us-central1"].result, "published");
   for (const bucket of ["west", "central"]) {
     const idx = await index(e, bucket);
     assert.deepEqual(
-      idx.entries.map((x) => [x.commit, x.runSequence]),
-      [[commits[2], later]]
+      idx.entries.map((x) => x.commit),
+      [commits[2], commits[1]]
     );
-    assert.equal(generationCount(e, bucket), 1, "no objects of the superseded generation");
+    const newest = idx.entries[1].runSequence;
+    assert.ok(
+      newest > later,
+      `${bucket}: the newest entry orders last by run sequence: ${later}, ${newest}`
+    );
   }
 });
 

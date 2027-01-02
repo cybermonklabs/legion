@@ -120,6 +120,61 @@ test("install -t --color -- -i --target none -y runs install without init, and s
   assert.ok(!fs.existsSync(path.join(dir, ".codegraph", "codegraph.db")), "install built an index");
 });
 
+// A CodeGraph CLI that appends its arguments as one JSON line to its log and exits with status.
+function exitingCli(status) {
+  const dir = tmpdir("cgb-cli.");
+  const cli = path.join(dir, "codegraph");
+  const log = path.join(dir, "args.log");
+  fs.writeFileSync(
+    cli,
+    "#!/usr/bin/env node\n" +
+      `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");\n` +
+      `process.exit(${status});\n`
+  );
+  fs.chmodSync(cli, 0o755);
+  return {
+    cli,
+    calls: () =>
+      fs.existsSync(log)
+        ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(JSON.parse)
+        : [],
+    clear: () => fs.rmSync(log, { force: true }),
+  };
+}
+
+test("install --init --refresh and install --init --print-config claude run CodeGraph's install as given, with its exit status", () => {
+  // stock's install action returns for --print-config and --refresh before it reads its init flag
+  // (/opt/codegraph/lib/dist/bin/codegraph.js, install's action), so neither prepares the checkout.
+  const stock = exitingCli(7);
+  const e = { ...env(), CODEGRAPH_BASE_CLI: stock.cli };
+  // A listed checkout, and no base in any bucket.
+  const { dir } = repo(HISTORY);
+  const control = intercept(["install", "--init"], e, { cwd: dir });
+  assert.match(
+    control.stderr,
+    new RegExp(`CodeGraph base: base-missing for ${REPO} `),
+    "CONTROL: install --init prepares the listed checkout, which has no base"
+  );
+  for (const args of [
+    ["install", "--init", "--refresh"],
+    ["install", "--init", "--print-config", "claude"],
+  ]) {
+    stock.clear();
+    const result = intercept(args, e, { cwd: dir });
+    assert.doesNotMatch(
+      result.stderr,
+      /CodeGraph base: /,
+      `${args.join(" ")} prepared the checkout`
+    );
+    assert.deepEqual(stock.calls(), [args], `${args.join(" ")} did not reach CodeGraph as given`);
+    assert.equal(result.code, 7, `${args.join(" ")}: ${result.stderr}`);
+    assert.ok(
+      !fs.existsSync(path.join(dir, ".codegraph")),
+      `${args.join(" ")} made an index directory`
+    );
+  }
+});
+
 test("install -yi from a subdirectory of a checkout whose top level has an index runs install without init", () => {
   const s = based();
   const fresh = checkoutAt(s.dir, s.commits[1]);

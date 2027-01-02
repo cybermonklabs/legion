@@ -44,7 +44,6 @@ await Promise.all(
         opts: { repo: spec.repo, repositoryId: spec.repositoryId },
         engine: { cli: "1.6.4", settings: {} },
         hash: spec.engine,
-        config: { sources: { revision: 1, sources: [] } },
       });
     } catch (error) {
       buckets[region] = { result: "failed", reason: String(error.message || error) };

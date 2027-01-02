@@ -7,6 +7,8 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { test } from "node:test";
+import { createFileBackend } from "../lib/file-backend.mjs";
+import { indexName } from "../lib/model.mjs";
 import { BUILDER, bucketsOf, HISTORY, ID, REPO } from "./flow-helpers.mjs";
 import { git, repo, env as rowEnv, run, TOOL, tmpdir } from "./helpers.mjs";
 
@@ -343,5 +345,141 @@ test("a failed fetch or checkout prints its exit status and line counts, never G
   for (const result of [missing, long, init]) {
     assert.ok(!result.stdout.includes(marker), "stdout names no path of the repository");
     assert.ok(!result.stderr.includes(marker), "stderr names no path of the repository");
+  }
+});
+
+test("the fetch reads the listed source's URL: Git configuration the caller's environment carries cannot rewrite it (review finding 8)", () => {
+  const { dir: source, commits } = repo(HISTORY);
+  git(source, "update-ref", "refs/heads/main", commits[1]);
+  // A mirror: another repository, whose main names a commit the source does not hold.
+  const mirror = repo([{ "m.ts": "mirror\n" }]);
+  const listed = `file://${source}`;
+  const other = `file://${mirror.dir}`;
+  for (const [shape, extra] of [
+    [
+      "GIT_CONFIG_COUNT",
+      {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: `url.${other}.insteadOf`,
+        GIT_CONFIG_VALUE_0: listed,
+      },
+    ],
+    ["GIT_CONFIG_PARAMETERS", { GIT_CONFIG_PARAMETERS: `'url.${other}.insteadOf'='${listed}'` }],
+  ]) {
+    const e = env(extra);
+    const url = execFileSync("git", ["ls-remote", "--get-url", listed], {
+      cwd: tmpdir(),
+      env: e,
+      encoding: "utf8",
+    }).trim();
+    assert.equal(
+      url,
+      other,
+      `CONTROL: ${shape} sends Git itself from the listed source to the mirror`
+    );
+    const result = run(buildArgs(e, { source: listed }), e);
+    assert.equal(result.code, 0, `${shape}: ${result.stderr}`);
+    assert.equal(
+      result.json.commit,
+      commits[1],
+      `${shape}: the build fetched the listed source's main, not the mirror's (the mirror's is ${mirror.commits[0]})`
+    );
+  }
+});
+
+test("the base describes the fetched checkout: an inherited GIT_INDEX_FILE or GIT_DIR points neither the full build nor the manifest at another repository", async () => {
+  const { dir: source, commits } = repo(HISTORY);
+  git(source, "update-ref", "refs/heads/main", commits[1]);
+  // The fetched commit's files and blobs, as the fixture's own Git names them.
+  const tree = git(source, "ls-tree", "-r", commits[1])
+    .split("\n")
+    .map((line) => {
+      const [meta, name] = line.split("\t");
+      return [name, meta.split(" ")[2]];
+    });
+  // Another repository, whose own exclude file ignores every .ts file.
+  const other = repo([{ "m.ts": "m\n" }]);
+  fs.mkdirSync(path.join(other.dir, ".git", "info"), { recursive: true });
+  fs.writeFileSync(path.join(other.dir, ".git", "info", "exclude"), "*.ts\n");
+  for (const [shape, extra] of [
+    ["GIT_INDEX_FILE", { GIT_INDEX_FILE: path.join(other.dir, ".git", "index") }],
+    ["GIT_DIR", { GIT_DIR: path.join(other.dir, ".git") }],
+  ]) {
+    const e = env(extra);
+    const result = run(buildArgs(e, { source: `file://${source}` }), e);
+    assert.equal(result.code, 0, `${shape}: ${result.stderr}`);
+    assert.equal(
+      result.json.commit,
+      commits[1],
+      `${shape}: CONTROL: the build fetched the listed commit`
+    );
+    const backend = createFileBackend(bucketsOf(e));
+    const name = indexName(REPO, ID, result.json.engineHash);
+    for (const bucket of ["west", "central"]) {
+      const entry = JSON.parse((await backend.read(bucket, name)).data).entries.at(-1);
+      const manifest = JSON.parse(
+        (
+          await backend.read(bucket, entry.manifest.object, {
+            generation: entry.manifest.objectGeneration,
+          })
+        ).data
+      );
+      const files = manifest.files.map((file) => [file.path, file.blob]);
+      assert.ok(
+        manifest.files.every((file) => /^[0-9a-f]{40}$/.test(file.blob ?? "")),
+        `${shape}: every files[].blob in ${bucket}'s manifest is a 40-hex blob: ${JSON.stringify(files)}`
+      );
+      assert.deepEqual(
+        files,
+        tree,
+        `${shape}: ${bucket}'s manifest names the fetched commit's files with their blobs`
+      );
+    }
+  }
+});
+
+test("a build reads the branch again under the broker, targeted at owner/name, from the URL it fetched (review finding 2)", async () => {
+  const broker = stubBroker();
+  const e = env({ PATH: `${broker.bin}:${process.env.PATH}` });
+  const { dir, commits } = repo(HISTORY, { origin: `https://${PRIVATE.repo}.git` });
+  const source = `file://${dir}`;
+  const args = buildArgs(e, {
+    repoName: PRIVATE.repo,
+    id: PRIVATE.id,
+    source,
+    extra: ["--source-broker", "https://broker.invalid"],
+  });
+  git(dir, "update-ref", "refs/heads/main", commits[2]);
+  const first = run(args, e);
+  assert.equal(first.code, 0, first.stderr);
+  // The listed entry's builder had a clock an hour ahead: by the clocks, the next build's fetch is the older one.
+  const backend = createFileBackend(bucketsOf(e));
+  const name = indexName(PRIVATE.repo, PRIVATE.id, first.json.engineHash);
+  for (const bucket of ["west", "central"]) {
+    const got = await backend.read(bucket, name);
+    const index = JSON.parse(got.data);
+    for (const entry of index.entries) entry.runSequence = Date.now() + 3600_000;
+    await backend.upload(
+      bucket,
+      name,
+      { data: Buffer.from(JSON.stringify(index)) },
+      { ifGenerationMatch: got.generation }
+    );
+  }
+  git(dir, "update-ref", "refs/heads/main", commits[1]);
+  const before = broker.calls().length;
+  const result = run(args, e);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.state, "published", "the branch read again names the build's commit");
+  const reads = broker
+    .calls()
+    .slice(before)
+    .filter((call) => call.includes("ls-remote"));
+  assert.ok(reads.length > 0, "the build read the branch again under the broker");
+  for (const call of reads) {
+    assert.equal(call[0], "GITHUB_CODEGRAPH_BASES_READ");
+    assert.deepEqual(targetsOf(call), ["theorem-labs/agent-infra"]);
+    assert.equal(call[call.indexOf("--") + 1], "git");
+    assert.ok(call.includes(source), `it reads the URL it fetched: ${call.join(" ")}`);
   }
 });

@@ -10,7 +10,7 @@ import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import { alignStats, contentCheck, differences, forceReindex } from "./check.mjs";
 import { bucketOrder, loadConfig } from "./config.mjs";
-import { cowAttach, cowChildEnv, cowEnabled } from "./cow.mjs";
+import { cowAttach, cowChildEnv, cowEnabled, loadCow, openDatabase } from "./cow.mjs";
 import { digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, loadEngine, readEngine } from "./engine.mjs";
 import { ensureGcLoop } from "./gc.mjs";
@@ -217,13 +217,15 @@ function git(root, args, options = {}) {
 }
 
 // A fetcher of base commits for the checkout at root: fetch(commit) is whether the checkout holds commit, after at most
-// one `git fetch` from origin within the per-fetch bound and what is left of the budget.
+// one `git fetch` from origin within the per-fetch bound and what is left of the budget. A commit that one fetch did not
+// bring is not fetched again in this prepare (isAncestor and tries both ask for it).
 function fetcher(root, env) {
   const timeout = bound(env.CODEGRAPH_BASES_FETCH_TIMEOUT_MS, FETCH_TIMEOUT_MS);
   let left = bound(env.CODEGRAPH_BASES_FETCH_BUDGET_MS, FETCH_BUDGET_MS);
+  const failed = new Set();
   return (commit) => {
     if (hasCommit(root, commit)) return true;
-    if (left <= 0) return false;
+    if (failed.has(commit) || left <= 0) return false;
     const started = Date.now();
     // No pipes: a child of git that outlives a killed fetch then holds none of ours open.
     spawnSync(
@@ -232,7 +234,9 @@ function fetcher(root, env) {
       { stdio: "ignore", timeout: Math.min(timeout, left), killSignal: "SIGKILL" }
     );
     left -= Date.now() - started;
-    return hasCommit(root, commit);
+    if (hasCommit(root, commit)) return true;
+    failed.add(commit);
+    return false;
   };
 }
 
@@ -389,19 +393,32 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
   }
 }
 
+// The fields of an entry's integrity record (R14): each object's name, object generation, size and SHA-256, and the raw
+// database's size and SHA-256.
+const INTEGRITY = [
+  ["manifest", "object"],
+  ["manifest", "objectGeneration"],
+  ["manifest", "size"],
+  ["manifest", "sha256"],
+  ["database", "object"],
+  ["database", "objectGeneration"],
+  ["database", "size"],
+  ["database", "sha256"],
+  ["raw", "size"],
+  ["raw", "sha256"],
+];
+
 // Whether the store's base may stand for entry of bucket (R14): the store's record of it, written when its download
-// passed the digest checks, names that bucket, the entry's object generations, raw size and raw SHA-256, and its
-// database still has that size. Else prepare downloads the entry and checks it again.
+// passed the digest checks, names that bucket and the entry's whole integrity record, and its database still has the
+// raw size. Else prepare downloads the entry and checks it again. The raw database is not hashed again here: its record
+// was written after the download's checks.
 function storedMatches(base, entry, bucket) {
   const record = base.entry ?? {};
-  if (
-    base.bucket !== bucket ||
-    record.manifest?.objectGeneration !== entry.manifest?.objectGeneration ||
-    record.database?.objectGeneration !== entry.database?.objectGeneration ||
-    record.raw?.size !== entry.raw?.size ||
-    record.raw?.sha256 !== entry.raw?.sha256
-  )
-    return false;
+  if (base.bucket !== bucket) return false;
+  for (const [part, field] of INTEGRITY) {
+    const want = entry?.[part]?.[field];
+    if (want === undefined || record[part]?.[field] !== want) return false;
+  }
   try {
     return fs.statSync(base.db).size === entry.raw.size;
   } catch {
@@ -410,9 +427,9 @@ function storedMatches(base, entry, bucket) {
 }
 
 // The candidates newest first, one per generation, each with its sources in the order to try them: the store's base
-// when its record matches the selected entry (the first bucket's, regional first, that lists the generation), then the
-// generation's entry in each bucket that lists it, regional first. An object failure in one source moves on to the
-// next. A generation that a readable index withdraws is no candidate. tryOrder puts them in the order to try.
+// when its record matches the generation's entry in the bucket that the record names (tried as that bucket's source),
+// then the generation's entry in each bucket that lists it, regional first. An object failure in one source moves on to
+// the next. A generation that a readable index withdraws is no candidate. tryOrder puts them in the order to try.
 async function candidates({ backend, order, repo, repositoryId, engineHash, repoDir }) {
   const name = indexName(repo, repositoryId, engineHash);
   const indexes = [];
@@ -443,9 +460,9 @@ async function candidates({ backend, order, repo, repositoryId, engineHash, repo
     if (withdrawn(base.generation) || base.entry?.withdrawn) continue;
     const c = byGeneration.get(base.generation);
     if (c) {
-      const selected = c.sources[0];
-      if (storedMatches(base, selected.entry, selected.bucket))
-        c.sources.unshift({ ...selected, kind: "store", base });
+      const own = c.sources.find((s) => s.bucket === base.bucket);
+      if (own && storedMatches(base, own.entry, own.bucket))
+        c.sources.unshift({ ...own, kind: "store", base });
     } else if (storedMatches(base, base.entry, base.bucket))
       byGeneration.set(base.generation, {
         generation: base.generation,
@@ -502,27 +519,39 @@ function parseSync(stdout) {
   return { added: count("Added"), modified: count("Modified"), removed: count("Removed") };
 }
 
-// Moves the staged index directory into place: the old index directory (a database without CodeGraph's schema, an empty
-// directory, the write holder) goes aside first, as a directory rename cannot replace a directory that holds files.
-function publishIndex(staging, indexDir) {
-  const aside = path.join(
-    path.dirname(indexDir),
-    `.codegraph-replaced-${crypto.randomBytes(8).toString("hex")}`
-  );
-  let moved = false;
-  try {
-    fs.renameSync(indexDir, aside);
-    moved = true;
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+// The files of the index directory that belong to its database: stock CodeGraph's write-ahead log and its index (db/
+// index.js WAL_SIDECAR_SUFFIXES) and a rollback journal. Left beside a new database, SQLite would read them as its own.
+const SIDECARS = ["-wal", "-shm", "-journal"];
+
+// Puts the staged index into the index directory and leaves the directory's other files as they are (the .gitignore,
+// the write holder, a daemon's files, a user's files): it folds any write-ahead log of the staged database into it,
+// deletes the old database's sidecars, renames the database into place (one atomic rename over the old one), then the
+// receipt. The index directory and the write holder in it stay at their paths throughout. A shared-page index (cow.mjs)
+// is a pointer that names its container: the container, with its SQLite files and .base link, moves in first under its
+// own names, so the pointer in place always names a container that is there; after the rename, one writable open
+// through the layer reaps the containers of the replaced index that no handle still reads, with their base links.
+function publishIndex(staging, indexDir, env) {
+  const db = path.join(staging, "codegraph.db");
+  if (fs.existsSync(`${db}-wal`)) {
+    // Through the layer: a pointer needs it, and plain SQLite would apply a container's log over its header.
+    const handle = openDatabase(db, {}, env);
+    try {
+      handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      handle.close();
+    }
+    if (fs.existsSync(`${db}-wal`) && fs.statSync(`${db}-wal`).size > 0)
+      throw new Outcome("error", { reason: "the staged database's log did not fold into it" });
   }
-  try {
-    fs.renameSync(staging, indexDir);
-  } catch (error) {
-    if (moved) fs.renameSync(aside, indexDir);
-    throw error;
-  }
-  if (moved) fs.rmSync(aside, { recursive: true, force: true });
+  for (const name of fs.readdirSync(staging))
+    if (name.startsWith("codegraph.db.cgcow-"))
+      fs.renameSync(path.join(staging, name), path.join(indexDir, name));
+  const target = path.join(indexDir, "codegraph.db");
+  for (const suffix of SIDECARS) fs.rmSync(`${target}${suffix}`, { force: true });
+  fs.renameSync(db, target);
+  fs.renameSync(path.join(staging, "base-receipt.json"), path.join(indexDir, "base-receipt.json"));
+  fsyncPath(indexDir);
+  if (loadCow(env)) openDatabase(target, {}, env).close();
 }
 
 // Runs stock sync on the staged index directory name (CODEGRAPH_DIR), with the shared-page layer preloaded where it is
@@ -541,10 +570,10 @@ async function stockSync({ env, t, root, name }) {
 }
 
 // Fills a new staging index directory beside the index directory (a name of one component under .codegraph-, which
-// CodeGraph's scan skips) with fill(staging, name); when fill returns a receipt, writes it there and renames the
-// directory into place. So the index directory holds no index or a ready one, never a base that sync has not finished
-// (review H5). The staging directory never outlives the call.
-async function staged(indexDir, fill) {
+// CodeGraph's scan skips) with fill(staging, name); when fill returns a receipt, writes it there and publishes the index
+// into the index directory (publishIndex). So the index directory holds no index or a ready one, never a base that sync
+// has not finished (review H5). The staging directory never outlives the call.
+async function staged(indexDir, env, fill) {
   const name = `.codegraph-staging-${crypto.randomBytes(8).toString("hex")}`;
   const staging = path.join(path.dirname(indexDir), name);
   try {
@@ -557,7 +586,8 @@ async function staged(indexDir, fill) {
         path.join(staging, "base-receipt.json"),
         `${JSON.stringify(result.receipt)}\n`
       );
-      publishIndex(staging, indexDir);
+      publishIndex(staging, indexDir, env);
+      await pausePoint("published", env);
     }
     return result;
   } finally {
@@ -675,13 +705,13 @@ async function install(args) {
     let fallback = null;
     let forced = new Set();
     if (cowEnabled(env)) {
-      const cow = await staged(indexDir, (staging, name) =>
+      const cow = await staged(indexDir, env, (staging, name) =>
         cowInstall({ ...args, d }, staging, name)
       );
       if (cow.receipt) return cow.receipt;
       ({ fallback, forced } = cow);
     }
-    const copy = await staged(indexDir, (staging, name) =>
+    const copy = await staged(indexDir, env, (staging, name) =>
       copyInstall({ ...args, d, forced, fallback }, staging, name)
     );
     return copy.receipt;

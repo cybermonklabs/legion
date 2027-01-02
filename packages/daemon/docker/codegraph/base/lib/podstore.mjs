@@ -22,6 +22,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isHeld, lockFile, processAlive, procStat, withLockFile } from "./holds.mjs";
+import { errorReason } from "./reason.mjs";
 import { pausePoint } from "./testhooks.mjs";
 
 // The store lock guards short steps (a selection with its hold and reservation, a gc pass), so a wait longer than this
@@ -499,7 +500,7 @@ export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
         })),
       });
     } catch (error) {
-      failed.push({ repo, repositoryId, error: String(error?.message ?? error) });
+      failed.push({ repo, repositoryId, error: errorReason(error) });
     }
   const state = failed.length > 0 ? "partial" : repositories.length === 0 ? "empty" : "ok";
   return { state, store: root, repositories, failed };

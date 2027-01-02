@@ -62,7 +62,7 @@ test("CODEGRAPH_BASES_STORE names the store over the default roots", () => {
   assert.match(usage.stderr, /CODEGRAPH_BASES_STORE/, "the usage text names the setting");
 });
 
-test("a loop pass runs each hook before gc, and a failing hook stops neither the next one nor gc", async () => {
+test("a loop pass runs each hook before gc, and a failing hook stops neither the next one nor gc; a hook's failure is its code, never its message", async () => {
   const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
   const store = e.CODEGRAPH_BASES_STORE;
   const older = fakeBase(store, gen(1), 1);
@@ -74,7 +74,12 @@ test("a loop pass runs each hook before gc, and a failing hook stops neither the
     hooks: [
       async () => {
         seen.push(generationsIn(store));
-        throw new Error("marks unreadable");
+        throw Object.assign(new Error(`EACCES: permission denied, open '${store}/marks/x'`), {
+          code: "EACCES",
+        });
+      },
+      async () => {
+        throw new TypeError(`cannot read ${store}/marks/y`);
       },
       async () => {
         seen.push(generationsIn(store));
@@ -88,7 +93,8 @@ test("a loop pass runs each hook before gc, and a failing hook stops neither the
     "both hooks ran before gc"
   );
   assert.deepEqual(result.hooks, [
-    { ok: false, error: "marks unreadable" },
+    { ok: false, error: "EACCES" },
+    { ok: false, error: "TypeError" },
     { ok: true, result: { marks: 0 } },
   ]);
   assert.equal(result.deleted, 1);
@@ -121,6 +127,15 @@ test("a repository whose gc pass fails is reported, and the pass goes on to the 
     assert.deepEqual(
       result.json.failed.map((f) => [f.repo, f.repositoryId]),
       [[FIRST, 7]]
+    );
+    assert.deepEqual(
+      result.json.failed.map((f) => f.error),
+      ["lock-timeout"],
+      "a repository it could not lock is reported by a stable reason"
+    );
+    assert.ok(
+      !result.stdout.includes(`${store}/`),
+      `the output names no path in the store (the log rule): ${result.stdout}`
     );
     assert.deepEqual(
       generationsIn(store),
