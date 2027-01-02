@@ -24,6 +24,9 @@ var callersTriggers = map[string]string{
 	"issue_role_holders_revise":       "it writes one row alone, the count of the saved row's issue, whose policy asks for the same project",
 	"legion_fence_activation": "only a server's registration writes server_processes, as the tables' owner. As its owner it could tell " +
 		"a request of a hidden project's fence in the text of its error",
+	"clear_launch_task_text": "it clears a launch that the view showed the writer, so the rights of its owner would add nothing",
+	"save_launch_task_text": "it writes the one launch that the writer names: as its owner it could write the text of a launch of a hidden project, " +
+		"and tell that such a launch has one",
 	"owe_workflow_task_readiness_trunk": ownerWithTheTaskTables,
 	"owe_workflow_task_readiness_write": ownerWithTheTaskTables,
 	"record_launch_team_lifecycle":      ownerWithTheTaskTables,
