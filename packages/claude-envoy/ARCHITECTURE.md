@@ -570,6 +570,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
 
 - A topic that one process of a session takes over from another has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
+  Where this process was asked first and the other one saved its later follow before, this one counts from its own ask, but the saved time stays that of the other one, and the next start counts from it.
   That process saves the topic before the time, so until the time is there, the other one counts its mail from the time of the topic's saved line, and leaves the topic out of each position that it saves.
   While the list cannot be read, a process that runs or starts registers what it has in memory, and takes off the row only what it still owes an unsubscribe for.
   A message on a topic that it does not follow then waits as each followed message does, and a stop or a move to another session gives it back to the listener.

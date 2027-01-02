@@ -596,6 +596,28 @@ describe("the saved time of a topic that two live processes of a session follow"
     })
   })
 
+  test("it is that of this process's own follow where the other process follows the topic too while this one reads the list, and a message from between the two is shown here", async () => {
+    const world = await twoProcesses()
+    const { scheduler, second, two, notifier, begin, follow, bring, holdReads } = world
+    const before = second.process.now()
+    await scheduler.advance(10_000)
+    const release = holdReads(second)
+    const followed = await begin(second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const storedAt = second.process.now()
+    await scheduler.advance(5_000)
+    await follow(TEAM)
+    const saved = savedTime(world)
+    release()
+    await followed()
+    await bring(second, storedAt)
+    await bring(second, before, `${MAIL}-before`)
+    expect({
+      shown: [shownBy(notifier), shownBy(notifier, "-before")],
+      isSavedTimeKept: savedTime(world) === saved,
+    }).toEqual({ shown: [1, 0], isSavedTimeKept: true })
+  })
+
   test("it is that of the later follow where one process left the topic in between, also after mail reached the other", async () => {
     const world = await twoProcesses({ isFollowedFirst: true })
     const { scheduler, first, one, second, follow, bring } = world
