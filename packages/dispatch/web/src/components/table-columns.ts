@@ -4,7 +4,6 @@ import type {
   SortingState,
   VisibilityState,
 } from "@tanstack/react-table";
-import type { ReactNode } from "react";
 import { type TableAddressGrammar, tableAddressGrammar } from "../lib/page-address";
 import { PAGE_SIZES } from "./page-sizes";
 import type { LayoutColumns } from "./table-layout";
@@ -29,7 +28,7 @@ export interface TableColumn<Row> {
 
 export interface DrawnColumn<Row> extends TableColumn<Row> {
   readonly by?: (row: Row) => string | number;
-  readonly cell: (row: Row) => ReactNode;
+  readonly cell: NonNullable<ColumnDef<Row>["cell"]>;
 }
 
 export const columnsById = <Row>(
@@ -139,7 +138,7 @@ export function columnDefs<Row>(
 ): ColumnDef<Row>[] {
   return columns.map((column) => ({
     accessorFn: (row) => column.by?.(row) ?? "",
-    cell: ({ row }) => column.cell(row.original),
+    cell: column.cell,
     id: column.id,
     header: column.header,
     size: column.size,
