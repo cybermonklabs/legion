@@ -39,6 +39,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
+- Envoy's own program (`envoy-agent`) runs beside an Oh My Pi or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
+  The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy, its environment names no server of Envoy's native path, and the launcher's hello says `envoyProgram`.
+  Otherwise the plugin of Oh My Pi receives: exactly one of the two does, so that no message is lost or comes twice.
+  Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
+  The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
+
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
@@ -88,6 +94,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A compaction and a command that the program answers itself end no wait, as in the daemon.
   Dispatch can still take such a wait late, from a request that was on its way when the later turn began.
   So the launcher then gives the daemon the end of the turn that saved the wait, and the daemon ends exactly that wait as interrupted.
+  If the later turn has declared a wait of its own by then, Dispatch stores the late one as interrupted and the newer one stands: the ID of a wait is a UUID of version 7, which carries the time of its save.
   One function says that a wait is over (`whyOver`), from the files, the journal and the time at the moment of each use, and nothing keeps its answer.
   The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
 
@@ -201,9 +208,17 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
   Where that file does not tell, the clients see no writer, and never a guessed one.
 
+- A client that may write can also change the agent itself through that socket, and the runner does this for every program.
+  A `!` command (`shell.go`) runs beside the program, with its directory and its environment, also during a turn, one at a time and for at most 120 seconds.
+  Only a person runs one: a connection for many writers that names an agent, Legion or nobody as the writer is refused.
+  As each command of the launcher for the role, it has a home layer of its own in memory: it does not see what the agent wrote elsewhere in its home, and what it writes there goes with it.
+  Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
+  The next prompt begins with what ran and what came out, and the clients do not see that as words of the person.
+
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
-  The launcher reaches the files of a Claude Code or Codex conversation, the journal, the lines for the clients, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
+  The launcher reaches the files of a Claude Code or Codex conversation, the journal, the `!` commands, the lines for the clients, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
+  Codex and Oh My Pi read the text of the role themselves, at each start.
   What lies below `/var/run/legion` it takes from the real path of the directory that the image and the pod give, resolved once, because `/var/run` is a symlink in the image.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
@@ -444,8 +459,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The migration does not exclude older daemon writers that lack this finalizer; their writes have no same-source publication guarantee.
   Removing the binding and baseline schema requires stopping every daemon that shares the database; live schema removal is unsupported.
 
-- Under `runtime.tmux.pane_user`, each pane's own command starts its shim as the pane user, and every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> worker-shim host <op>`, and each op and each answer line has a bound.
-  Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and nothing else; the daemon never installs it.
+- Under `runtime.tmux.pane_user`, each pane's own command starts its shim as the pane user, and every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> pane-host <op>`, and each op and each answer line has a bound.
+  Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and `<legion> pane-host` and nothing else; the daemon never installs it.
   Without a pane user, a pane reads every key the daemon reads.
 
 - The leak guard runs the shared public leak check and keeps no visibility: the only visibility it reads is the one the shared check asks `legion gh` for, read fresh each time.
@@ -829,7 +844,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), from the role's shim or, for an agent that the pod's launcher runs, from a command beside it (`internal/launcher/agentrun.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/pod.md`).
   A role that the launcher runs itself has no shim.
-  The start of each such role but the project controller carries `LEGION_WARM_CODEGRAPH=1`: once the agent's conversation is open, the launcher runs the same warm-up as a command of the role beside the agent (`legion worker-shim host warm-codegraph-pod-run <workspace>`).
+  The start of each such role but the project controller carries `LEGION_WARM_CODEGRAPH=1`: once the agent's conversation is open, the launcher runs the same warm-up as a command of the role beside the agent (`legion pane-host warm-codegraph-pod-run <workspace>`).
   A warm-up first looks at a held lease each second until the holder refreshes it, which shows that the holder lives, or until the lease is free or stale: so the warm-up after a killed build waits for at most 60 s and then builds.
   A lease that is a symbolic link to nothing, or a directory with a file in it, is never taken over: no warm-up of that workspace builds the index until someone removes the lease.
   A stop of a role that the launcher runs gives the build no grace: the launcher sends SIGKILL to the warm-up and its build with everything else of that agent.
@@ -859,7 +874,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   CodeGraph's own lock is no help between roles of a gVisor pod: it knows its holder by a process ID, and there each role, and each warm-up that the launcher runs beside an agent, has process IDs of its own.
   The warm-up has the same limit: it can remove the lock of a CodeGraph that runs in another role, and it can take a process of its own role for the holder of such a lock and build nothing at that start.
   The lease keeps the warm-ups of all roles apart while its holder touches it, so this concerns only a CodeGraph that a role runs by itself against its role prompt, and the build of a warm-up that itself stood still for more than 60 s.
-  A role that the launcher runs has the warm-up under a `role-init` of its own, as a command of the launcher (`legion worker-shim host warm-codegraph-pod-run`).
+  A role that the launcher runs has the warm-up under a `role-init` of its own, as a command of the launcher (`legion pane-host warm-codegraph-pod-run`).
   The memory guard protects that `role-init` and that command, and may end the `codegraph` build below them: the command then records the build as `killed`, and the agent runs on.
   A role that the pod's launcher runs has no worker shim and records no session evidence (`public.legion_session_evidence`).
 

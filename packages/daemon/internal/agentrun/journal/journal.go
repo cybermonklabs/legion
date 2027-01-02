@@ -704,6 +704,18 @@ func (j *Journal) Blocks(sent string) int {
 	return 0
 }
 
+// Unproven gives the messages that went into this conversation and have no proof.
+func (j *Journal) Unproven(conversation string) (messages []string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for id, m := range j.state.Messages {
+		if m.Proof == "" && len(m.Sent) > 0 && m.Conversation == conversation {
+			messages = append(messages, id)
+		}
+	}
+	return messages
+}
+
 // Into saves that the end of a job of this actor, with this number of blocks, goes into the turn that runs, before the
 // program gets it, and gives the new ID under which it goes in. When Shown gives its proof, it is unread. Until then a
 // stop does not hold it. While it had no turn of its own, Message says that it is unknown, and only where to find it.
