@@ -11,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -52,18 +51,6 @@ type leaderHolderSessions struct {
 
 func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
 	return bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, sendRequestBound(roleHolderReadTimeout))
-}
-
-func (d *listenerDeps) holderEntry(ctx context.Context, sessionID string) (entry session.SessionEntry, listed bool, err error) {
-	entry, err = cachedThenLeaderHolderSessions{d.sessions, d.clk()}.Holder(ctx, sessionID)
-	if !errors.Is(err, nats.ErrKeyNotFound) {
-		return entry, false, err
-	}
-	found := d.recipientOf(ctx, sessionID, session.SessionEntry{}, err)
-	if found.last != nil && found.last.Kind() != listentry.OwnList {
-		return session.SessionEntry{}, false, nil
-	}
-	return found.entry, found.entry.SessionID != "", nil
 }
 
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {

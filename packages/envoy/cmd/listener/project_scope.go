@@ -313,6 +313,11 @@ func (s *edgeScope) holderConfirmed(ctx context.Context, sessions *session.Sessi
 	return result, nil
 }
 
+func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions *session.SessionRegistry, holderID string) (bool, error) {
+	entry, _ := sessions.Lookup(holderID)
+	return s.showsConfirmed(ctx, sessions, holderID, entry)
+}
+
 func unresolvedHolder(logger *logging.Logger, role string, err error) error {
 	var resolution *roles.ReadError
 	var claimRead *holderSessionUnread
