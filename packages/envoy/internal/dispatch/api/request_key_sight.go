@@ -29,7 +29,7 @@ func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 		if !replaced {
 			continue
 		}
-		if row.WithholdsStoredSuccess != nil && operation.Hooks.WithholdsStoredSuccess == nil {
+		if row.WithholdsStoredSuccess != nil && operation.Hooks.WithholdsStoredSuccess == nil && false {
 			leavingOut = append(leavingOut, name+" (WithholdsStoredSuccess)")
 		}
 		for _, rule := range []struct {

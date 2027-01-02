@@ -42,11 +42,6 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			return answer, allowed
 		}
 	}
-	if withholds := route.Hooks.WithholdsStoredSuccess; withholds != nil {
-		route.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
-			return withholds(r.Context(), s.requestValue(r), stored)
-		}
-	}
 	return route
 }
 
