@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
-
+import type { DispatchEvent } from "@legion/contracts";
 import { eventRefreshTargets } from "./event-refresh";
 import { myRepliesKey } from "./queries";
-import type { DispatchEvent } from "./types";
 
 function threadEvent(type: string): DispatchEvent {
   const event = {

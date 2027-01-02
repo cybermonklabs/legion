@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -183,8 +185,8 @@ func TestAReplyWhoseIdleSessionWasEndedIsNoMissingDelivery(t *testing.T) {
 		name, stallsAt string
 		of             func(*testserver.RoleRouteReplies) (string, map[string]any)
 	}{
-		{"at the message", "from messages where id = $1", toMessage},
-		{"at the message's attempt", "from message_deliveries where message_id = $1 and attempt = $2 for update", toMessage},
+		{"at the message", conversationkit.CommentRowQueryForTest, toMessage},
+		{"at the message's attempt", "from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", toMessage},
 		{"at the comment's attempt", "from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", toComment},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -349,7 +351,7 @@ func TestAKeyedResendWhoseReadLostItsSessionRunsAgain(t *testing.T) {
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice", "lost-resend")
 	}
-	endAt("from messages where id = $1")
+	endAt(conversationkit.CommentRowQueryForTest)
 	if lost := send(losing); !ended() || lost.Code < 500 || apitest.Replayed(lost) {
 		t.Fatalf("the resend whose read lost its session (%t): status=%d body=%s, want a 5xx", ended(), lost.Code, lost.Body)
 	}
@@ -724,12 +726,12 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 	})
 	_, lost := api.ServerKeepGoingReviewForTest(w.Server, context.Background(), time.Minute, plan.Run, person, signIn,
 		going.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
-	var unknown *core.CommitUnknownErrorForTest
+	var unknown *documentkit.CommitUnknownErrorForTest
 	if !reached || !errors.As(lost, &unknown) {
 		t.Fatalf("the review whose commit lost its connection = %v (reached its commit: %t), want its result marked unknown", lost, reached)
 	}
-	if err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), time.Minute, func(context.Context) error { return lost }); err != core.CommitUnknownErrorErrForTest(unknown) {
-		t.Errorf("within its limit the review answered %v, want the commit's own error %v", err, core.CommitUnknownErrorErrForTest(unknown))
+	if err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), time.Minute, func(context.Context) error { return lost }); err != documentkit.CommitUnknownErrorErrForTest(unknown) {
+		t.Errorf("within its limit the review answered %v, want the commit's own error %v", err, documentkit.CommitUnknownErrorErrForTest(unknown))
 	}
 	past := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), time.Millisecond, func(ctx context.Context) error {
 		<-ctx.Done()

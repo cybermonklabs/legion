@@ -1,6 +1,7 @@
 import type { PromptSubmitArgs, PromptSubmitResult, SessionAppendResult } from "claude-code"
 import {
   HOST_STOPPED,
+  MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModCallResults,
   type ModContentBlock,
   type ModEvent,
@@ -8,6 +9,7 @@ import {
   type ModRowAttributionAnswer,
   type ModTurnReason,
   type ModUnreadMessage,
+  modVersionAtLeast,
   personRow,
 } from "../hooks/mod-protocol"
 import type {
@@ -46,14 +48,33 @@ export type HostEvent =
   | "a /clear"
   | "a /resume"
   | "a /resume back"
+  | "the plugin's server dies"
+  | "a new server comes"
+  | "the new server sends again"
+  | "a question waits"
+  | "the server answers"
+  | "a write waits"
+  | "Claude Code answers the write"
+  | "another plugin refuses a person's messages"
+  | "the other plugin lets them in"
+
+export interface KnownFault {
+  readonly name: string
+  readonly says: string
+  readonly needs: readonly (readonly HostEvent[])[]
+}
 
 export interface Start {
   readonly name: string
   readonly version: string
   readonly hasRecords: boolean
   readonly namesHeldRows?: true
+  readonly changesServer?: true
+  readonly answersFirst?: true
+  readonly refusesPeople?: true
   readonly mail: readonly MessageKind[]
   readonly before: readonly HostEvent[]
+  readonly leftOut?: readonly KnownFault[]
 }
 
 const ALL_FAIL = "each turn fails before its request until none starts"
@@ -63,10 +84,14 @@ export type End = (typeof ENDS)[number]
 const OWN_SESSION = "own"
 const STOP_NOTE = "The person withdrew "
 const REPLACED = "the plugin took a message's words out of this line"
+const ROUNDS_MAX = 20
+const SUBMITS_MAX = 3
 const ONLY_FLAGS: ReadonlySet<HostEvent> = new Set([
   "a write is refused",
   "a write is answered as its turn ends",
   "a lookup fails",
+  "a question waits",
+  "a write waits",
 ])
 const LONGEST_SLEEP_MS = 2_000
 
@@ -74,11 +99,23 @@ interface Message {
   readonly id: string
   readonly kind: MessageKind
   readonly words: string
-  readonly uuids: Set<string>
   state: "to write" | "open" | "done" | "told"
+  token?: string
+  row?: string
   comesAgain: boolean
+  isOwed: boolean
   isAhead?: "until its turn ends" | "until the next request"
   lastRow?: Row
+}
+
+interface Offer {
+  readonly message: Message
+  readonly server: number
+  readonly switches: number
+  readonly isCopy: boolean
+  isAsked: boolean
+  isAnswered: boolean
+  submits: number
 }
 
 interface Row {
@@ -88,10 +125,13 @@ interface Row {
   waits: boolean
   place: number
   behind: readonly (QueuedPrompt | Row)[]
+  readonly isBehindEnter: boolean
   isCarried: boolean
   isMissed: boolean
   isCutNext: boolean
 }
+
+type RowEnd = "rows-given-back" | "rows-let-go" | "rows-read"
 
 interface QueuedPrompt {
   readonly text: string
@@ -122,13 +162,21 @@ const textOf = (content: readonly ModContentBlock[]): string =>
   content.map((block) => String(block["text"])).join("\n")
 
 export function createWorld(
-  { version, hasRecords, mail, namesHeldRows }: Start,
+  {
+    version,
+    hasRecords,
+    mail,
+    namesHeldRows,
+    changesServer,
+    answersFirst,
+    refusesPeople: mayRefusePeople,
+  }: Start,
   startWriter: StartWriter,
 ) {
   const faults: string[] = []
   const toCome = [...mail]
   const messages: Message[] = []
-  const messageOf = new Map<string, Message>()
+  const offers = new Map<string, Offer>()
   const conversations = new Map<string, Row[]>()
   const store = new Map<string, unknown>()
   let session = OWN_SESSION
@@ -152,6 +200,27 @@ export function createWorld(
   let losses = 0
   let lostQuotes = 0
   let switches = 0
+  let server = 1
+  let isServerGone = false
+  let unheard: (() => void)[] = []
+  let refusesPeople = false
+  let peopleRefusals = 0
+  let stopping: string | undefined
+  let holdsQuestion = false
+  let heldQuestions = 0
+  let questions: (() => void)[] = []
+  let holdsWrite = false
+  let heldWrites = 0
+  let writes: (() => void)[] = []
+  let isNoteOut = false
+  const waitingActs = new Set<Promise<void>>()
+  const refusedByNew: Message[] = []
+  const forgotten = new Set<Message>()
+  const notedAnew = new Set<string>()
+  const refusedByStore = new Set<Message>()
+  const unnamed = new Set<string>()
+  const letGo = new Set<string>()
+  const leftRows = new Set<string>()
 
   const fault = (text: string): void => void faults.push(text)
   const rows = (): Row[] => conversations.get(session) ?? []
@@ -187,12 +256,14 @@ export function createWorld(
 
   const addRow = (text: string, waits = false, uuid = `row-${++made}`): Row => {
     const message = writtenIn(text)
+    const behind = waits ? promptsOut() : []
     const row: Row = {
       uuid,
       text,
       waits,
       place: waits ? Number.POSITIVE_INFINITY : ++places,
-      behind: waits ? promptsOut() : [],
+      behind,
+      isBehindEnter: entered !== undefined && behind.includes(entered),
       isCarried: false,
       isMissed: false,
       isCutNext: false,
@@ -203,18 +274,35 @@ export function createWorld(
     message.lastRow = row
     if (session !== OWN_SESSION) fault(`${message.id} shows in another session`)
     if (message.state === "told") fault(`${message.id} shows after its sender heard of its end`)
-    if (rows().filter((other) => other.message === message).length > 1) {
-      fault(`${message.id} shows twice`)
-    }
+    const earlier = rows().find((other) => other !== row && other.message === message)
+    if (earlier === undefined) return row
+    const lookup = unnamed.has(earlier.uuid) ? ", and a lookup did not name its first row" : ""
+    fault(`${message.id} shows twice${lookup}`)
     return row
+  }
+
+  const judgeQuotes = (text: string): void => {
+    if (!takesTurnPrompts) return
+    for (const { id, kind, lastRow, words } of messages) {
+      const isQuoted = text !== words && text.includes(words)
+      if (kind !== "person's message" || !isQuoted) continue
+      if (notedAnew.has(lastRow?.uuid ?? "")) fault(`${id} stands as a row and is quoted`)
+    }
   }
 
   const done = (message: Message): void => {
     if (message.state === "told" || message.state === "done") return
     message.state = "done"
-    if (message.lastRow?.isCarried === true) return
-    if (message.lastRow?.isMissed === true) message.isAhead = "until its turn ends"
-    else fault(`${message.id} is done before a request had it`)
+    const { id, lastRow } = message
+    if (lastRow?.isCarried === true) return
+    if (lastRow?.isMissed === true) message.isAhead = "until its turn ends"
+    else if (letGo.has(lastRow?.uuid ?? "")) {
+      message.state = "told"
+      fault(`${id} is called read, and its row was let go`)
+    } else {
+      const place = lastRow?.isBehindEnter === true ? ", and its row came behind an Enter" : ""
+      fault(`${id} is done before a request had it${place}`)
+    }
   }
 
   const tell = (message: Message, end: "withdrawn" | "not known"): void => {
@@ -232,43 +320,97 @@ export function createWorld(
       else message.state = "to write"
       return
     }
-    if (result.uuid !== undefined) message.uuids.add(result.uuid)
     if (result.waits !== true) done(message)
+    else if (result.uuid !== undefined) follow(message, result.uuid)
+  }
+
+  const endedRows = new Map<string, RowEnd>()
+
+  const isDelivered = ({ isOwed, state }: Message): boolean => state === "open" && !isOwed
+
+  const endRow = (message: Message, end: RowEnd): void => {
+    if (end === "rows-read") done(message)
+    else if (end === "rows-let-go") tell(message, "not known")
+    else message.state = "to write"
+  }
+
+  const follow = (message: Message, uuid: string): void => {
+    if (message.row !== undefined) return
+    message.row = uuid
+    const end = endedRows.get(uuid)
+    if (end !== undefined) endRow(message, end)
+  }
+
+  const followAppended = (text: string, uuid: string): void => {
+    const message = writtenIn(text)
+    if (message?.kind === "person's message" && isDelivered(message)) follow(message, uuid)
   }
 
   const observe = (event: ModEvent): void => {
-    if (event.kind === "append") {
-      writtenIn(textOf(event.message.content))?.uuids.add(event.uuid)
-      return
-    }
+    if (event.kind === "append") followAppended(textOf(event.message.content), event.uuid)
     if (event.kind === "rows-given-back") {
       for (const message of messages) {
-        const isGivenBack =
-          event.messageIds.includes(message.id) ||
-          event.uuids.some((uuid) => message.uuids.has(uuid))
-        if (isGivenBack && message.state === "open") message.state = "to write"
+        const isOwn = !hasRecords || event.tokens?.includes(message.token ?? "") !== false
+        const isGivenBack = event.messageIds.includes(message.id) && isOwn
+        if (isGivenBack && isDelivered(message)) message.state = "to write"
       }
+    }
+    if (
+      event.kind !== "rows-given-back" &&
+      event.kind !== "rows-let-go" &&
+      event.kind !== "rows-read"
+    ) {
       return
     }
-    if (event.kind !== "rows-read" && event.kind !== "rows-let-go") return
-    for (const message of messages) {
-      if (!event.uuids.some((uuid) => message.uuids.has(uuid))) continue
-      if (event.kind === "rows-read") done(message)
-      else tell(message, "not known")
+    for (const uuid of event.uuids) {
+      endedRows.set(uuid, event.kind)
+      const message = messages.find(({ row }) => row === uuid)
+      if (message !== undefined && isDelivered(message)) endRow(message, event.kind)
     }
   }
 
+  const hear = (act: () => void): void => {
+    if (isServerGone) unheard.push(act)
+    else act()
+  }
+
   const attribute = async (asked: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
-    const message = messageOf.get(asked.token)
-    if (message === undefined) throw new Error(`no message has the token ${asked.token}`)
-    if (asked.phase === "after-write") {
-      message.uuids.add(asked.uuid)
-      return { saved: true }
+    const offer = offers.get(asked.token)
+    if (offer === undefined) throw new Error(`no message has the token ${asked.token}`)
+    if (isServerGone || holdsQuestion) {
+      holdsQuestion = false
+      offer.isAsked = true
+      await new Promise<void>((resolve) => questions.push(resolve))
+      offer.isAsked = false
     }
+    const { message } = offer
+    if (offer.server !== server) {
+      const isOfThisSession = offer.switches === switches
+      const isPrompted = isEntering || entered !== undefined
+      if (asked.phase === "before-write" && isOfThisSession && !isPrompted) {
+        refusedByNew.push(message)
+        if (!isQueued(message)) forgotten.add(message)
+      }
+      return { saved: false }
+    }
+    if (asked.phase === "after-write") return { saved: true }
     if (message.state === "told") return { saved: false, ended: true }
     if (!refuses()) return { saved: true }
+    refusedByStore.add(message)
     message.comesAgain = true
     return { saved: false }
+  }
+
+  const isRefused = (text: string): boolean =>
+    refusesPeople && writtenIn(text)?.kind === "person's message"
+
+  const isSubmittedOn = ({ id, token = "" }: Message): boolean => {
+    const sent = offers.get(token)
+    if (sent === undefined) return false
+    sent.submits += 1
+    if (sent.submits <= SUBMITS_MAX) return false
+    fault(`${id} is submitted without end`)
+    return true
   }
 
   const startProcess = (): { readonly writer: MessageWriter; readonly engine: WriterHost } => {
@@ -280,8 +422,17 @@ export function createWorld(
       append: ({ message }) =>
         alive(async (): Promise<SessionAppendResult> => {
           const text = textOf(message.content)
-          if (refuses()) return { deny: "not now" }
-          const { uuid } = addRow(text, true)
+          if (isRefused(text) || refuses()) return { deny: "not now" }
+          const isFirst = writtenIn(text)?.lastRow === undefined
+          const { message: noted, uuid } = addRow(text, true)
+          const isNotedAnew = isFirst && !isEntering && noted !== undefined && forgotten.has(noted)
+          if (isNotedAnew) notedAnew.add(uuid)
+          if (holdsWrite) {
+            holdsWrite = false
+            isNoteOut = text.startsWith(STOP_NOTE)
+            await new Promise<void>((resolve) => writes.push(resolve))
+            isNoteOut = false
+          }
           if (isAnsweredLate) {
             isAnsweredLate = false
             await new Promise<void>((resolve) => lateAnswers.push(resolve))
@@ -295,6 +446,13 @@ export function createWorld(
             endingQuotes += 1
             if (endingQuotes > 1) fault("one turn's end sends two quotes")
           }
+          judgeQuotes(text)
+          const again = writtenIn(text)
+          if (again !== undefined) {
+            forgotten.delete(again)
+            if (isSubmittedOn(again)) return never()
+          }
+          if (isRefused(text)) return { drop: "another plugin drops it" }
           const { promise, resolve } = Promise.withResolvers<PromptSubmitResult>()
           queue.push({ text, answer: resolve, entersTurn: wait === false })
           return promise
@@ -302,7 +460,9 @@ export function createWorld(
       rowStands: (uuid) =>
         alive(() => {
           if (losesLookup()) return undefined
-          return named(uuid) !== undefined
+          const isNamed = named(uuid) !== undefined
+          if (!isNamed && rows().some((row) => row.uuid === uuid)) unnamed.add(uuid)
+          return isNamed
         }),
       placeOf: (uuid, answer) =>
         alive((): RowPlace | undefined => {
@@ -321,7 +481,9 @@ export function createWorld(
       claudeVersion: () => version,
       engine: () => engine,
       send: (event) => {
-        if (own === processes) observe(event)
+        if (own !== processes) return
+        if (event.kind === "rows-let-go") for (const uuid of event.uuids) letGo.add(uuid)
+        hear(() => observe(event))
       },
       sleep: (ms) =>
         ms > LONGEST_SLEEP_MS ? never() : new Promise((resolve) => sleepers.push(resolve)),
@@ -342,8 +504,22 @@ export function createWorld(
       : { kind: "card", text, ...(kind === "card" ? {} : { dispatchMessageId: id }) }
     message.state = "open"
     message.comesAgain = false
-    const token = `token-${messageOf.size + 1}`
-    messageOf.set(token, message)
+    message.isOwed = false
+    const token = `token-${offers.size + 1}`
+    const isCopy = [...offers.values()].some((other) => other.message === message)
+    const sent: Offer = {
+      message,
+      server,
+      switches,
+      isCopy,
+      isAnswered: false,
+      isAsked: false,
+      submits: 0,
+    }
+    offers.set(token, sent)
+    message.token = token
+    delete message.row
+    forgotten.delete(message)
     void writer
       .writeOnce(engine, id, {
         content: [{ type: "text", text }],
@@ -355,14 +531,17 @@ export function createWorld(
         ...(isLookedFor ? { serverVerifiedAbsent: true as const } : {}),
       })
       .then((result) => {
-        if (own === processes) answered(message, result)
+        sent.isAnswered = true
+        if (own !== processes || sent.server !== server || isServerGone) return
+        answered(message, result)
       })
   }
 
   const offerAgain = async (): Promise<void> => {
-    if (session !== OWN_SESSION) return
+    if (session !== OWN_SESSION || isServerGone) return
     const offered = messages.filter(
-      ({ comesAgain, state }) => state === "to write" || (state === "open" && comesAgain),
+      ({ comesAgain, isOwed, state }) =>
+        !isOwed && (state === "to write" || (state === "open" && comesAgain)),
     )
     for (const message of offered) offer(message)
     if (offered.length > 0) await settled()
@@ -376,7 +555,8 @@ export function createWorld(
     for (const message of messages) {
       if (message.state !== "to write" && message.state !== "open") continue
       if (rows().some((row) => holds(row, message))) message.state = "done"
-      else offer(message, true)
+      else if (isServerGone) message.isOwed = true
+      else if (!message.isOwed) offer(message, true)
     }
   }
 
@@ -391,6 +571,8 @@ export function createWorld(
   const switchTo = (next: string): void => {
     switches += 1
     writer.sessionEnded()
+    hear(() => endedRows.clear())
+    for (const { lastRow } of messages) if (lastRow !== undefined) leftRows.add(lastRow.uuid)
     keepRows(({ waits }) => !waits)
     loseAhead()
     openSession(next)
@@ -405,6 +587,7 @@ export function createWorld(
 
   const enterPrompt = async (prompt: QueuedPrompt): Promise<Row | undefined> => {
     const { text } = prompt
+    const own = processes
     const claim = writer.claimRow([{ type: "text", text }])
     const uuid = `row-${++made}`
     const replaced = (): Row => {
@@ -415,10 +598,22 @@ export function createWorld(
       writer.rowRefused(claim, "refused")
       return replaced()
     }
+    if (answersFirst === true && prompt.entersTurn) {
+      prompt.answer({ text })
+      await settled()
+    }
     const token = claim?.name?.token
     if (claim !== undefined && token !== undefined) {
       const asked = { token, uuid, door: "prompt", submitted: true, phase: "before-next" } as const
-      if (!(await attribute(asked)).saved) {
+      const { saved } = await writer.attributeLine(claim, asked)
+      const isForgotten = offers.get(asked.token)?.server !== server
+      const isRefusedByStore = [...refusedByStore].some(({ words }) => words === text)
+      if (own !== processes) return await never<undefined>()
+      if (!saved) {
+        const isNoted = offers.get(claim.name?.token ?? "")?.server === server
+        if (isForgotten && isNoted && !isRefusedByStore) {
+          fault("a line loses its words, and the server sent them")
+        }
         writer.rowRefused(claim, "unsaved")
         return replaced()
       }
@@ -428,8 +623,8 @@ export function createWorld(
       return undefined
     }
     const row = addRow(text, false, uuid)
-    row.message?.uuids.add(uuid)
     if (claim !== undefined) writer.rowStored(claim, uuid)
+    hear(() => followAppended(text, uuid))
     prompt.answer({ text })
     return row
   }
@@ -462,6 +657,7 @@ export function createWorld(
     const late = lateAnswers.splice(0)
     for (const answer of late) answer()
     void ended.then(async (stop) => {
+      if (stopping === id) stopping = undefined
       for (const message of messages) {
         if (stop?.withdrawn.includes(message.id) === true) tell(message, "withdrawn")
       }
@@ -498,6 +694,8 @@ export function createWorld(
 
   const isQuote = ({ text }: QueuedPrompt): boolean => writtenIn(text) === undefined
 
+  const isPerson = ({ text }: QueuedPrompt): boolean => writtenIn(text)?.kind === "person's message"
+
   const loseQuote = (answered: (text: string) => PromptSubmitResult): void => {
     const [lost] = queue.splice(queue.findIndex(isQuote), 1)
     if (lost === undefined) throw new Error("no quote waits")
@@ -512,6 +710,10 @@ export function createWorld(
     const entering = queue.filter(({ entersTurn }) => entersTurn)
     queue = queue.filter(({ entersTurn }) => !entersTurn)
     for (const prompt of entering) {
+      if (turn !== current) {
+        prompt.answer({ drop: "removed from the queue" })
+        continue
+      }
       if (takesBack(prompt)) continue
       const row = await enterPrompt(prompt)
       if (row !== undefined && current.isFirst) current.firstRequest.push(row)
@@ -539,9 +741,9 @@ export function createWorld(
         id,
         kind,
         words: `These are the words of ${id}.`,
-        uuids: new Set(),
         state: "to write",
         comesAgain: false,
+        isOwed: false,
       }
       messages.push(message)
       offer(message)
@@ -556,6 +758,7 @@ export function createWorld(
     },
     "a person presses Enter": async () => {
       isStopped = false
+      notedAnew.clear()
       isEntering = true
       await writer.promptEnters()
       isEntering = false
@@ -582,12 +785,15 @@ export function createWorld(
     "a quote is dropped": () => loseQuote(() => ({ drop: "another plugin drops it" })),
     "a quote starts no turn": () => loseQuote((text) => ({ text })),
     "the next request is composed": async () => {
-      if (turn === undefined) throw new Error("no turn runs")
-      turn.composed = await compose(turn)
+      const current = turn
+      if (current === undefined) throw new Error("no turn runs")
+      current.composed = await compose(current)
     },
     "a step begins": async () => {
       if (turn === undefined) throw new Error("no turn runs")
-      const composed = turn.composed ?? (await compose(turn))
+      const current = turn
+      const composed = current.composed ?? (await compose(current))
+      if (turn !== current) return
       delete turn.composed
       for (const row of rows()) row.isMissed = !turn.isFirst && !composed.includes(row)
       step = {
@@ -629,6 +835,7 @@ export function createWorld(
     "a Stop": async () => {
       if (turn === undefined) throw new Error("no turn runs")
       const { id: turnId } = turn
+      stopping = turnId
       writer.withdraw({ turnId, token: turnId, deadline: Date.now() + 60_000, waiting: [] })
       tellOpen(({ kind }) => kind === "direct message as a card")
       await interrupt()
@@ -648,12 +855,80 @@ export function createWorld(
     "a /clear": () => switchTo("cleared"),
     "a /resume": () => switchTo("resumed"),
     "a /resume back": () => switchTo(OWN_SESSION),
+    "the plugin's server dies": () => {
+      isServerGone = true
+      holdsQuestion = false
+      for (const message of messages) {
+        message.isOwed ||= message.state === "open" || message.state === "to write"
+      }
+    },
+    "a new server comes": () => {
+      isServerGone = false
+      server += 1
+      endedRows.clear()
+      for (const act of unheard.splice(0)) act()
+    },
+    "the new server sends again": () => {
+      for (const message of messages) {
+        if (!message.isOwed) continue
+        message.isOwed = false
+        if (message.state === "open" || message.state === "to write") offer(message)
+      }
+    },
+    "a question waits": () => {
+      heldQuestions += 1
+      holdsQuestion = true
+    },
+    "the server answers": () => {
+      for (const answer of questions.splice(0)) answer()
+    },
+    "a write waits": () => {
+      heldWrites += 1
+      holdsWrite = true
+    },
+    "Claude Code answers the write": () => {
+      for (const answer of writes.splice(0)) answer()
+    },
+    "another plugin refuses a person's messages": () => {
+      peopleRefusals += 1
+      refusesPeople = true
+      const refused = queue.filter(({ text }) => isRefused(text))
+      queue = queue.filter((prompt) => !refused.includes(prompt))
+      for (const { answer } of refused) answer({ drop: "another plugin drops it" })
+    },
+    "the other plugin lets them in": () => {
+      refusesPeople = false
+    },
+  }
+
+  const serverEvents = (): HostEvent[] => {
+    if (changesServer !== true) return []
+    const events: HostEvent[] = []
+    const isOwn = session === OWN_SESSION
+    if (isServerGone) events.push("a new server comes")
+    else {
+      if (server === 1 && messages.length > 0) events.push("the plugin's server dies")
+      if (isOwn && messages.some(({ isOwed }) => isOwed)) events.push("the new server sends again")
+      if (questions.length > 0) events.push("the server answers")
+      else if (heldQuestions === 0 && !holdsQuestion) events.push("a question waits")
+    }
+    if (writes.length > 0) events.push("Claude Code answers the write")
+    else if (heldWrites === 0 && !holdsWrite) events.push("a write waits")
+    if (refusesPeople) events.push("the other plugin lets them in")
+    else if (mayRefusePeople === true && peopleRefusals === 0 && queue.some(isPerson)) {
+      events.push("another plugin refuses a person's messages")
+    }
+    return events
   }
 
   const possible = (): HostEvent[] => {
-    const events: HostEvent[] = []
+    const events = serverEvents()
     const isOwn = session === OWN_SESSION
-    if (toCome.length > 0 && isOwn) events.push("a message comes")
+    if (waitingActs.size > 0) {
+      if (turn !== undefined && !isServerGone) events.push("an Escape", "a Stop")
+      return events
+    }
+    if (toCome.length > 0 && isOwn && !isServerGone) events.push("a message comes")
     if (!isRefusing && refusals === 0) events.push("a write is refused")
     if (turn !== undefined && lates === 0 && toCome.length > 0 && isOwn) {
       events.push("a write is answered as its turn ends")
@@ -689,11 +964,44 @@ export function createWorld(
         if (!step.isQuiet) events.push("0.25 seconds pass")
       }
     }
-    events.push("an Escape", "a Stop")
+    events.push("an Escape")
+    if (!isServerGone) events.push("a Stop")
+    if (isServerGone) return events
     if (hasRecords && messages.some((message) => message.state === "open" && isQueued(message))) {
       events.push("a Stop that Claude Code answers late")
     }
     return events
+  }
+
+  const takesTurnPrompts = modVersionAtLeast(version, MOD_TURN_PROMPT_CLAUDE_VERSION)
+
+  const judgeCopies = (): void => {
+    if (changesServer !== true || !takesTurnPrompts) return
+    if (questions.length === 0 && writes.length === 0) return
+    for (const sent of offers.values()) {
+      const { isAnswered, isAsked, isCopy, message, server: by } = sent
+      if (isAnswered || isAsked || !isCopy || by !== server) continue
+      if (message.kind !== "person's message") continue
+      const isBehind = [...offers.values()].some(
+        (other) => other !== sent && other.message === message && !other.isAnswered,
+      )
+      if (isBehind || isQueued(message)) continue
+      const behind = isNoteOut ? " behind a Stop's note" : ""
+      fault(`the copy of ${message.id} waits for its answer${behind}`)
+    }
+  }
+
+  const judgeRefused = (refused: readonly Message[]): void => {
+    if (!takesTurnPrompts || session !== OWN_SESSION) return
+    if (isStopped || stopping !== undefined || refusesPeople) return
+    for (const message of refused) {
+      const { isOwed, kind, state } = message
+      if (refusedByStore.has(message)) continue
+      if (kind !== "person's message" || state !== "open" || isOwed) continue
+      if (isQueued(message) || rows().some((row) => holds(row, message))) continue
+      if (writes.length > 0) refusedByNew.push(message)
+      else fault(`${message.id} waits, and the new server sent it`)
+    }
   }
 
   const happens = async (event: HostEvent): Promise<void> => {
@@ -703,8 +1011,42 @@ export function createWorld(
     }
     await offerAgain()
     if (!possible().includes(event)) throw new Error(`${event} cannot come now`)
-    await acts[event]()
+    const act = Promise.resolve(acts[event]())
+    let isOver = false
+    const over = act.then(() => {
+      isOver = true
+    })
+    await Promise.race([over, settled().then(settled)])
+    if (!isOver && (questions.length > 0 || writes.length > 0)) {
+      waitingActs.add(over)
+      void over.then(() => waitingActs.delete(over))
+    } else {
+      for (let looks = 0; looks < ROUNDS_MAX && !isOver; looks += 1) {
+        for (const wake of sleepers.splice(0)) wake()
+        await settled()
+      }
+      if (!isOver) fault(`${event} waits for good`)
+    }
     if (!ONLY_FLAGS.has(event)) await settled()
+    judgeCopies()
+    judgeRefused(refusedByNew.splice(0))
+    refusedByStore.clear()
+  }
+
+  const serve = async (): Promise<void> => {
+    holdsQuestion = false
+    holdsWrite = false
+    refusesPeople = false
+    if (isServerGone) await happens("a new server comes")
+    if (session === OWN_SESSION && messages.some(({ isOwed }) => isOwed)) {
+      await happens("the new server sends again")
+    }
+    while (questions.length > 0 || writes.length > 0) {
+      await happens(questions.length > 0 ? "the server answers" : "Claude Code answers the write")
+      await settled()
+    }
+    await Promise.all(waitingActs)
+    await settled()
   }
 
   const runTurn = async (): Promise<void> => {
@@ -771,10 +1113,11 @@ export function createWorld(
         row.isCarried,
         messages.filter((message) => holds(row, message)).map(({ id }) => id),
       ]),
-      messages.map(({ id, state, comesAgain, isAhead, lastRow }) => [
+      messages.map(({ id, state, comesAgain, isOwed, isAhead, lastRow }) => [
         id,
         state,
         comesAgain,
+        isOwed,
         isAhead,
         lastRow && [kept.indexOf(lastRow), lastRow.isCarried, lastRow.isMissed],
       ]),
@@ -799,6 +1142,18 @@ export function createWorld(
     lateAnswers = []
     endingQuotes = undefined
     isLosing = false
+    isServerGone = false
+    unheard = []
+    refusesPeople = false
+    server += 1
+    endedRows.clear()
+    holdsQuestion = false
+    questions = []
+    holdsWrite = false
+    writes = []
+    isNoteOut = false
+    waitingActs.clear()
+    for (const message of messages) message.isOwed = false
     loseAhead()
     ;({ writer, engine } = startProcess())
     openSession(OWN_SESSION)
@@ -809,8 +1164,10 @@ export function createWorld(
       kill()
       await settled()
     }
+    await serve()
     const hadTurns = await runQueue(end === ALL_FAIL ? failTurn : runTurn)
     if (session !== OWN_SESSION) await happens("a /resume back")
+    await serve()
     for (let offers = 0; offers < 2; offers += 1) {
       await offerAgain()
       await runQueue()
@@ -829,9 +1186,14 @@ export function createWorld(
     await typedTurn()
     for (const message of messages) {
       if (message.state === "told") continue
-      if (message.state !== "done") fault(`${message.id} has no end`)
+      if (message.state !== "done") {
+        const isLeft = leftRows.has(message.row ?? "")
+        const row = isLeft ? ", and its server follows a row from before a switch" : ""
+        fault(`${message.id} has no end${row}`)
+      }
       if (!rows().some((row) => row.isCarried && holds(row, message))) {
-        fault(`${message.id} is lost`)
+        const row = letGo.has(message.lastRow?.uuid ?? "") ? ", and its row was let go" : ""
+        fault(`${message.id} is lost${row}`)
       }
     }
     return { hadTurns }
@@ -840,32 +1202,58 @@ export function createWorld(
   return { faults, finish, happens, leftByKill, possible }
 }
 
+const comeInOrder = (events: readonly HostEvent[], needs: KnownFault["needs"]): boolean => {
+  const [next, ...rest] = needs
+  if (next === undefined) return true
+  const at = events.findIndex((event) => next.includes(event))
+  return at !== -1 && comeInOrder(events.slice(at + 1), rest)
+}
+
 export async function searchOrders(
   start: Start,
   depth: number,
   startWriter: StartWriter,
   isSought: (fault: string) => boolean = () => true,
   most = 5,
-): Promise<{ readonly runs: number; readonly found: readonly string[] }> {
+): Promise<{
+  readonly runs: number
+  readonly found: readonly string[]
+  readonly leftOut: ReadonlySet<KnownFault>
+}> {
   let runs = 0
   const found: string[] = []
+  const leftOut = new Set<KnownFault>()
   const killed = new Set<string>()
+  const firstFault = (
+    faults: readonly string[],
+    events: readonly HostEvent[],
+  ): string | undefined => {
+    for (const fault of faults) {
+      const known = start.leftOut?.find(
+        ({ needs, says }) => fault.endsWith(says) && comeInOrder(events, needs),
+      )
+      if (known === undefined) return fault
+      leftOut.add(known)
+    }
+    return undefined
+  }
   const played = async (events: readonly HostEvent[]) => {
     const world = createWorld(start, startWriter)
-    for (const event of [...start.before, ...events]) {
+    for (const event of events) {
       await world.happens(event)
-      if (world.faults.length > 0) break
+      if (firstFault(world.faults, events) !== undefined) break
     }
     return world
   }
   const walk = async (events: readonly HostEvent[]): Promise<void> => {
     let next: readonly HostEvent[] = []
     const judged = new Set<End>()
+    const all = [...start.before, ...events]
     for (const end of ENDS) {
       runs += 1
       if (judged.has(end)) continue
-      const world = await played(events)
-      const isEarly = world.faults.length > 0
+      const world = await played(all)
+      const isEarly = firstFault(world.faults, all) !== undefined
       if (!isEarly) {
         next = world.possible()
         const left = world.leftByKill()
@@ -876,7 +1264,7 @@ export async function searchOrders(
           killed.add(left)
         }
       }
-      const [first] = world.faults
+      const first = firstFault(world.faults, all)
       if (first !== undefined && isSought(first)) {
         found.push(`${[...events, ...(isEarly ? [] : [end])].join(", ")}: ${first}`)
       }
@@ -889,5 +1277,5 @@ export async function searchOrders(
     }
   }
   await walk([])
-  return { runs, found }
+  return { runs, found, leftOut }
 }

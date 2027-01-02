@@ -5,14 +5,21 @@ on:
     types: [opened, ready_for_review, labeled]
 
 permissions:
+  # ci.yaml asks for it: its ci job reads the Daemon rollback run of a required selection alone.
+  actions: read
   contents: read
   # ci.yaml signs in to the build service with an OIDC token (bazel/remote/README.md).
   id-token: write
 
 jobs:
+  # Only a pull request that carries the full-ci label needs this job: it removes the label, so that adding it
+  # again starts a run, and skips the larger tests when an earlier run of the same merge commit covers them.
+  # Without the label, the larger tests start at once and wait for one GitHub-hosted runner, not two.
   earlier-run:
     name: Find an earlier Full CI run
-    if: github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    if: >-
+      github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') &&
+      contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -37,7 +44,18 @@ jobs:
   larger:
     name: Larger package tests
     needs: earlier-run
-    if: ${{ !cancelled() && needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false' }}
+    if: >-
+      !cancelled() && github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') &&
+      (contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false' ||
+      !contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    # A called workflow gets at most its caller's permissions, and GitHub refuses the whole run before any job
+    # starts when one of its jobs asks for more, even a job that would skip. The called ci job reads earlier
+    # job logs and signs in to the build service; prepare-packages reads the pull request, and skips here.
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger

@@ -1,17 +1,14 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { isReviewVersionMoved } from "../../api/client";
-import { keyMintedAt } from "../../lib/send-key";
 import { SendStoppedError } from "../writes/keyed-write";
 import { shape } from "../writes/tab-storage";
-import { defineWriteKind, ofKind, type Write, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, ofKind } from "../writes/write-kind";
+import { byFirstPress, type Write } from "../writes/write-rows";
 
 interface ReviewWrite {
   readonly reason?: string;
-}
-
-function firstPressedAt({ key }: Write): number {
-  return keyMintedAt(key) ?? 0;
 }
 
 function movedReview(row: Write): Write<ReviewWrite> | undefined {
@@ -31,7 +28,7 @@ export const reviewWrite = defineWriteKind<ReviewWrite>({
   kept: shape.record({ reason: shape.optional(shape.string) }),
   landed: (client, write, answer, awaited) => {
     for (const moved of movedReviews(client, write)) {
-      if (firstPressedAt(moved) < firstPressedAt(write)) writesOf(client).supersede(moved.id);
+      if (byFirstPress(moved, write) < 0) writesOf(client).supersede(moved.id);
     }
     if (!awaited || answer === null) void client.invalidateQueries();
   },
@@ -53,7 +50,7 @@ export function refusedReviews(
 ): readonly [answered: Error | undefined, reason: string | undefined] {
   let answered: Error | undefined;
   let reason: string | undefined;
-  for (const row of [...rows].sort((a, b) => firstPressedAt(a) - firstPressedAt(b))) {
+  for (const row of [...rows].sort(byFirstPress)) {
     if (row.status !== "refused") continue;
     answered = row.refusal instanceof SendStoppedError ? undefined : row.refusal;
     reason = movedReview(row)?.detail.reason ?? reason;

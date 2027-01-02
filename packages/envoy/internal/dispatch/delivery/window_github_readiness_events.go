@@ -229,7 +229,10 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 }
 
 // windowReadinessFence holds what review and status events said about a pull request until a
-// GitHub read proves it.
+// GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, or with
+// no conflict result, which the readiness repair reads again with no event to come: Retries counts
+// such reads in a row, and RetryAt, on the repair's clock, is the earliest time the repair reads them
+// again (windowReadinessRetry, windowConflictRetry).
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -237,11 +240,13 @@ type windowReadinessFence struct {
 	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
 	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
 	Retry      bool                           `json:"retry,omitempty"`
+	Retries    int                            `json:"retries,omitempty"`
+	RetryAt    time.Time                      `json:"retry_at,omitzero"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {
 	if f.Head != head {
-		f.Head, f.Review, f.Statuses = head, false, nil
+		f.Head, f.Review, f.Statuses, f.Retries, f.RetryAt = head, false, nil, 0, time.Time{}
 	}
 }
 
@@ -402,8 +407,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		sha = p["head_sha"]
 		if number > 0 && sha != "" {
-			if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
-				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
+			if _, err := tx.Exec(ctx, windowFactsInsert, source.repo, number, sha); err != nil {
 				return err
 			}
 		}
@@ -433,7 +437,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
+			_, err := tx.Exec(ctx, `select pg_notify($2, '') where exists (`+windowReadinessLandingMembers+`)`,
 				source.repo, MergeWindowRefreshChannel)
 			return err
 		}
@@ -442,14 +446,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if sha == "" || number <= 0 {
 			return nil
 		}
-	case "policy":
-		if err := recordReadinessPolicy(ctx, tx, source); err != nil {
-			return err
-		}
 	case "status":
-		if err := lockReadinessPolicyShared(ctx, tx, source.repo); err != nil {
-			return err
-		}
 		if s := source.readinessStatus; s.Run > 0 {
 			if err := recordRecentReadinessCheck(ctx, tx, source.repo, *s); err != nil {
 				return err
@@ -459,13 +456,17 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	default:
 		return nil
 	}
-	if number == 0 && kind != "push" && kind != "policy" && kind != "status" {
+	if number == 0 && kind != "push" && kind != "status" {
 		return nil
 	}
+	// Before a pull request's first observation (bootstrap) the rules recorded on the repository's
+	// row say which statuses can make a read due, while they are read: a ruleset wake makes them
+	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
+	// the intake keeps every status, as it does where no rules are known.
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified,
-			case when proof.bootstrap then w.required_checks end,
-			case when proof.bootstrap then w.required_check_apps end
+			case when proof.bootstrap and w.reviews_read then w.required_checks end,
+			case when proof.bootstrap and w.reviews_read then w.required_check_apps end
 		from pull_request_window_facts f
 		cross join lateral (
 			select f.github_readiness->>'head' as head,
@@ -474,15 +475,10 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
 			then f.github_readiness end as observation) v
 		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
-		cross join (
-			select max(recorded_at) as at from merge_window_readiness_policy_fences
-			where repo = $1 and $5 <> ''
-		) witness
 		cross join lateral (
 			select coalesce(v.observation->'rules'->>'ref' =
-				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref) and
-				((v.observation->'rules'->>'policy_at')::timestamptz is not distinct from witness.at), false) as verified,
-				(f.github_readiness is null and witness.at is null and w.merge_queue is not null and exists (
+				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref), false) as verified,
+				(f.github_readiness is null and w.merge_queue is not null and exists (
 					select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
 					and h.head_sha = f.head_sha and h.base_ref = w.default_branch and h.state = 'open'
 				)) as bootstrap
@@ -492,7 +488,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
 		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
 			case when proof.verified then v.observation->'rules'->'required' ? $5
-				when proof.bootstrap then $5 = any(w.required_checks)
+				when proof.bootstrap then not w.reviews_read or $5 = any(w.required_checks)
 				else true end))
 		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
 	if err != nil {
@@ -553,20 +549,18 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				h.o.Review = ""
 				h.o.NonCandidate = false
 			}
-		case "policy":
-			if h.o != nil {
-				h.o.Rules = nil
-			}
 		case "checks":
 			if h.o == nil {
 				continue
 			}
-			var settlement []byte
+			var settlement, view []byte
 			if err := tx.QueryRow(ctx, `select (select settlement from pull_request_window_checks
-				where repo = $1 and number = $2 and head_sha = $3)`, source.repo, h.number, h.head).Scan(&settlement); err != nil {
+				where repo = $1 and number = $2 and head_sha = $3), (select settlement from pull_request_event_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and (select serving from ci_lane_serving))`,
+				source.repo, h.number, h.head).Scan(&settlement, &view); err != nil {
 				return err
 			}
-			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement) {
+			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement, view) {
 				continue
 			}
 			h.o.HeadChecks = nil
@@ -618,7 +612,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if !changed {
 		return nil
 	}
-	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
+	_, err = tx.Exec(ctx, `select pg_notify($1, ''), pg_notify($2, '')`, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	return err
 }
 
@@ -693,7 +687,7 @@ func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo
 		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
 		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
 		}} rateLimit{cost}}`, windowReviewNodeVariables{ID: d.Node}, &data, cost); err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", err, "github_readiness_review")
+			cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", windowReadFailure{err}, "github_readiness_review")
 			continue
 		}
 		n := data.Node

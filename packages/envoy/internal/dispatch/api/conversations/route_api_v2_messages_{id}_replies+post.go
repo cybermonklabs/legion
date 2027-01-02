@@ -7,13 +7,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, SendsOnLaterPost: true,
+		Sight: core.SightPathForAPI,
 		Description: "The targeted session's answer to one delivery attempt of a message, " +
 			"under a bearer credential: the session names itself in actor, and the attempt must be " +
 			"its own; a cookie caller, an attempt that is not its own and a body naming neither or both of body and " +
@@ -24,11 +26,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of the attempt is 500, never a refusal. A body is posted as the " +
 			"session's reply in the message's " +
 			"conversation, its in_reply_to_block naming one block of the message it answers, and marks the attempt sent; " +
-			"answers 201 the reply and appends message.answered. Once the attempt is answered, follow_up=true posts other " +
+			"answers 201 the reply and appends comment.answered. Once the attempt is answered, follow_up=true posts other " +
 			"text as the session's follow-up, threaded under its first reply (201); with follow_up=false (the default), or " +
 			"with text the session already posted there, nothing is posted and the stored message answers 200 marked " +
-			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; an error on " +
-			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. " +
+			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; one in the exact " +
+			"words that Dispatch writes for an attempt a Retry in another mode replaced is 400 INVALID_MESSAGE; an error on " +
+			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. An answer to a direct " +
+			"message goes to its conversation alone: one that names mentions is 400 MESSAGE_INPUT and stores nothing. " +
 			"{id} may also be the id of a definition whose side question went to the session. Nothing is posted then, and " +
 			"the answer is 202 with the definition's id, a state and a body. The first body sent within " +
 			fmt.Sprintf("%d seconds ", core.WholeDurationUnits(core.SideQuestionWait, time.Second)) +
@@ -38,11 +42,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"DEFINITION_ANSWER_LATE. 404 MESSAGE_NOT_FOUND " +
 			"for an id that names neither a message nor a definition whose side question went to the session, or an " +
 			"attempt of 1 or more the message does not have; an attempt below 1 is 403 " +
-			"REPLY_FORBIDDEN. " + laterPostDescription + " " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
+			"REPLY_FORBIDDEN. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).replyMessageV2,
-		Resource: "replies", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "replies", Kind: routing.KindCollection, Key: "{id}",
 		Query: MessageRepliesV2Query{},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: MessageReplyInput{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: MessageReplyInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: core.ReplyRead{},
 			Also: []core.RouteAnswer{
@@ -53,13 +57,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Delegation: core.DelegationMessageReplyForAPI,
 		Scope:      core.ScopeSessionForAPI,
-		IDs:        &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound, OrDefinition: true},
-		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-			(&Server{Server: apiMoveServer}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
+		IDs:        v2MessageIDs(),
+		Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&Server{Server: s}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
-			core.MessageInputRefusal, core.MessageInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
+			conversationkit.MessageInputRefusal, conversationkit.MessageInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
 			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, definitionLateRefusal,
 		},
 	}

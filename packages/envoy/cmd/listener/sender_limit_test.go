@@ -81,11 +81,13 @@ func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	return registry, sessions
 }
@@ -324,9 +326,14 @@ func (p pendingAnswer) awaitServerStored(t *testing.T, server *testnats.Server, 
 	t.Helper()
 	ctx := testwait.Context(t)
 	what := "the server itself to store the message on " + subject + " whose acknowledgement does not reach the listener"
+	var last uint64
 	testwait.Until(t, what, func() (uint64, bool) {
 		p.requireUnanswered(t, what)
-		stored := server.StoredOn(t, ctx, bus.Stream, subject)
+		stored, gaveUp := server.StoredOnInWait(t, ctx, bus.Stream, subject)
+		if gaveUp != nil {
+			return last, false
+		}
+		last = stored
 		return stored, stored == 1
 	})
 }
@@ -876,11 +883,26 @@ func TestSenderLimitCost(t *testing.T) {
 		t.Cleanup(func() { rig.deps.clock = routes })
 		const sender, target = "ses_cost_entry_409", "ses_cost_entry_409_target"
 		rig.register(t, target, nil)
-		stopped := rig.sendFrom(t, sender, target, map[string]any{"connected_only": true})
-		stopped.requireStatus(t, "the connected_only send to a stopped entry", http.StatusConflict)
-		stopped.requireOutcome(t, "the connected_only send to a stopped entry", outcomeSessionStopped)
-		stopped.requireUnnamed(t, "the connected_only send to a stopped entry")
+		refused := rig.sendFrom(t, sender, target, map[string]any{"connected_only": true})
+		refused.requireStatus(t, "the connected_only send to an entry nothing holds the relay subject of", http.StatusConflict)
+		refused.requireOutcome(t, "the connected_only send to an entry nothing holds the relay subject of", outcomeSessionStopped)
+		refused.requireUnnamed(t, "the connected_only send to an entry nothing holds the relay subject of")
 		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, target)
+		rig.requireCount(t, sender, true)
+	})
+
+	t.Run("409 for a task subagent's address costs nothing", func(t *testing.T) {
+		rig.limit(4, 1)
+		routes := rig.deps.clock
+		rig.deps.clock = heldToTheGiveUp(t)
+		t.Cleanup(func() { rig.deps.clock = routes })
+		const sender, parent, alias = "ses_cost_alias_409", "ses_cost_entry_409_parent", "subagent~c2VzX2Nvc3RfZW50cnlfNDA5X3BhcmVudA~task"
+		rig.register(t, parent, map[string]any{"topics": []string{contracts.LegacyAgentSubject(alias)}})
+		stopped := rig.sendFrom(t, sender, alias, nil)
+		stopped.requireStatus(t, "the send to the alias of an entry nothing holds the relay subject of", http.StatusConflict)
+		stopped.requireOutcome(t, "the send to the alias of an entry nothing holds the relay subject of", outcomeSessionStopped)
+		stopped.requireUnnamed(t, "the send to the alias of an entry nothing holds the relay subject of")
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, alias)
 		rig.requireCount(t, sender, true)
 	})
 
@@ -1257,37 +1279,30 @@ func TestSenderLimitCost(t *testing.T) {
 		moved.requireCount(t, sender, false)
 	})
 
-	t.Run("role send answered 202 for a repeat of a kept copy after a forward the stream stored costs one", func(t *testing.T) {
+	t.Run("role send that finds the role unclaimed after a forward the stream stored answers 503 maybe_stored and costs one", func(t *testing.T) {
 		released := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		released.deps.clock = heldToTheGiveUp(t)
-		released.deps.delivery.clock = heldToTheGiveUp(t)
 		released.limit(4, 1)
 		const sender, holder, role = "ses_cost_released", "ses_cost_released_holder", "cost-released"
-		idempotencyKey := uuid.NewString()
-		earlier := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
-		earlier.SourceSession = sender
-		if _, err := keepRoleMessage(*released.deps.delivery, role, earlier, bus.Keep{}); err != nil {
-			t.Fatalf("keep the earlier attempt; the listener log says why:\n%s", released.harness.logs.String())
-		}
 		claimRoleFor(t, released.deps.registry, released.deps.sessions, holder, role, nil)
 		forwards := released.loseFirstForwardAck(func() {
 			if _, err := released.deps.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 			}
 		})
-		answer := released.publishFrom(t, sender, contracts.RoleTopicPrefix+role, map[string]any{"idempotency_key": idempotencyKey})
+		answer := released.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
 		if *forwards != 1 {
 			t.Fatalf("the role send forwarded %d times, want the holder's one; body %s", *forwards, answer.raw)
 		}
 		if stored := released.storedOn(t, contracts.LegacyAgentSubject(holder)); stored != 1 {
 			t.Fatalf("the stream holds %d forwards for %s, want the one whose acknowledgement was lost", stored, holder)
 		}
-		answer.requireStatus(t, "the role send that found the role unclaimed", http.StatusAccepted)
-		if !answer.Kept || answer.EventID != earlier.EventID {
-			t.Fatalf("the role send answered %s, want kept with the earlier attempt's event %s", answer.raw, earlier.EventID)
+		answer.requireStatus(t, "the role send that found the role unclaimed", http.StatusServiceUnavailable)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(answer.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("the role send that found the role unclaimed answered %s (%v), want code %q: the former holder's subject holds it", answer.raw, err, listenerwire.CodeMaybeStored)
 		}
 		answer.requireNamed(t, "the role message the stream stored for the holder", sender)
-		awaitWake(t, released.wakes, wakeKindRole, role)
 		released.requireCount(t, sender, false)
 	})
 }

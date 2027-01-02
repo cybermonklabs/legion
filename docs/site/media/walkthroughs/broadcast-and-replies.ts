@@ -91,7 +91,7 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
       },
       act: async (page, _seeded, cue) => {
         await linger(page, 0.3);
-        const filter = page.getByRole("button", { name: /^Filter · \d+$/ });
+        const filter = page.getByRole("button", { name: /^Filter(?: · \d+)?$/ });
         await pointTo(page, filter);
         await filter.click();
         const machine = page.getByRole("button", { name: "Filter by machine" });

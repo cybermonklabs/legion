@@ -4,29 +4,28 @@ package testserver
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -54,18 +53,19 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	for name, sql := range map[string]string{
 		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": core.RouteRosterQueryForTest,
-		"commentThreadRepliesQuery":     conversations.CommentThreadRepliesQueryForTest,
-		"commentRowQuery":               core.CommentRowQueryForTest,
-		"scopedCommentSideTablesQuery":  core.ScopedCommentSideTablesQueryForTest,
-		"failedAttemptTimesSQL(target)": core.FailedAttemptTimesSQLForTest("target"),
-		"inboxsql.GateReviews":          inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
+		"commentThreadRepliesQuery":    conversations.CommentThreadRepliesQueryForTest,
+		"commentRowQuery":              conversationkit.CommentRowQueryForTest,
+		"scopedCommentSideTablesQuery": conversationkit.ScopedCommentSideTablesQueryForTest,
+		"failedAttemptTimesSQL":        conversationkit.FailedAttemptTimesSQLForTest,
+		"inboxsql.GateReviews":         inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
-		"itemBlockRowsQueries(comment)": conversations.ItemBlockRowsQueriesForTest[refs.ItemComment],
-		"asks.ThreadPageStatements":     asks.ThreadPageStatements[asks.StateAll],
-		"issueHeldQuery":                core.IssueHeldQueryForTest,
-		"asks.SnapshotTime":             asks.SnapshotTime,
-		"myRepliesCountQuery":           inbox.MyRepliesCountQueryForTest, "myRepliesPageQuery": inbox.MyRepliesPageQueryForTest,
+		"itemBlockRowsQuery":        conversations.ItemBlockRowsQueryForTest,
+		"asks.ThreadPageStatements": asks.ThreadPageStatements[asks.StateAll],
+		"asks.SnapshotTime":         asks.SnapshotTime,
+		"myRepliesCountQuery":       inbox.MyRepliesCountQueryForTest, "myRepliesPageQuery": inbox.MyRepliesPageQueryForTest,
 		"myAgentPageQuery": inbox.MyAgentPageQueryForTest(inbox.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
+		"inboxsql.PageCheckIns":                        inboxsql.PageCheckIns,
+		"labelfold.IssueLabelsQuery":                   labelfold.IssueLabelsQuery,
 		"artifactByIDStatement":                        core.ArtifactByIDStatementForTest,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
 		"asof.AskAnchorBlocksNotGivenStatement":        asof.AskAnchorBlocksNotGivenStatement,
@@ -76,15 +76,12 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"pastWaitingOnStatement":                       core.PastWaitingOnStatementForTest,
 		"seenAskStatement":                             core.SeenAskStatementForTest,
 		"sightIssueStatement":                          core.SightIssueStatementForTest,
+		"sightIssueNowStatement":                       core.SightIssueNowStatementForTest,
+		"sightArtifactNowStatement":                    core.SightArtifactNowStatementForTest,
 	} {
 		add(name, sql)
 	}
-	add("server.ownerlessRefusal", `select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1`)
-	add("server.answerMessageIDAsMissing", `
-			select (select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1),
-			       exists (select 1 from public.messages m where m.id = $1)
-		`)
-	add(apitest.ClockRead, apiMoveAccess.SelectNowQueryForTest)
+	add(apitest.ClockRead, apiaccess.SelectNowQueryForTest)
 	for _, sql := range []string{apitest.BeginRead, apitest.BeginSnapshot, apitest.CommitRead, apitest.RollbackRead} {
 		add(sql, sql)
 	}
@@ -126,21 +123,23 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	_, _ = delivery.ResolveSessionTitles(t.Context(), probe, ids)
 	add("resolveSessionTitlesQuery", probe.Sql)
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
+	add("access.RosterSessionsSQL", access.RosterSessionsSQL)
 	add("store.LocalSettingSQL", store.LocalSettingSQL)
+	add("store.SavePlanCacheMode", store.SavePlanCacheMode)
+	add("store.RestorePlanCacheMode", store.RestorePlanCacheMode)
 	return names, descriptions
 }
 
 func NewReadWireRig(t *testing.T, database *store.Store, maxConns int32, options TestServerOptions) ReadWireRig {
 	t.Helper()
-	sent, arguments := new(storetest.SentStatements), storetest.NewLargeArguments()
+	sent := new(storetest.SentStatements)
 	recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(maxConns), func(config *pgxpool.Config) {
 		config.MinConns, config.MinIdleConns = 0, 0
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, arguments)
 	})
 	options.Store, options.Identity, options.Settle = recorded, apitest.HeaderIdentity(database), time.Hour
 	handler, _, _, served := NewRegisteredTestServer(t, options)
 	testwait.Receive(t, "the recorded server's boot mark", api.ServerBootMarkForTest(served))
-	return ReadWireRig{Handler: handler, Database: database, pool: recorded.Pool, sent: sent, arguments: arguments,
+	return ReadWireRig{Handler: handler, Database: database, pool: recorded.Pool, sent: sent,
 		prepared:    &apitest.PreparedTexts{ByConnection: map[int]map[string]bool{}},
 		application: recorded.Pool.Config().ConnConfig.RuntimeParams["application_name"], Login: "alice"}
 }
@@ -150,7 +149,6 @@ type ReadWireRig struct {
 	Database       *store.Store
 	pool           *store.Pool
 	sent           *storetest.SentStatements
-	arguments      *storetest.LargeArguments
 	prepared       *apitest.PreparedTexts
 	application    string
 	Login          string
@@ -158,9 +156,9 @@ type ReadWireRig struct {
 	AnchoredRoot   bool
 }
 
-func (r ReadWireRig) Acquire(t *testing.T) *pgxpool.Conn {
+func (r ReadWireRig) Acquire(t *testing.T) *store.JudgedConn {
 	t.Helper()
-	conn, err := r.pool.Acquire(t.Context())
+	conn, err := r.pool.AcquireJudged(t.Context())
 	if err != nil {
 		t.Fatalf("acquire a request connection: %v", err)
 	}
@@ -173,22 +171,22 @@ func (r ReadWireRig) Request(t *testing.T, target string, trees bool) (*httptest
 		r.prepared.Add(trip)
 	}
 	before := r.prepared.Read
-	measured := fmt.Sprintf("%s after %d round trips", target, before)
-	r.arguments.Begin(measured)
 	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, r.Login)
 	if trees {
 		request.Header.Set(texttrees.Header, "1")
 	}
 	response := httptest.NewRecorder()
 	r.Handler.ServeHTTP(response, request)
-	read := apitest.SentRead{LargestArgumentBytes: r.arguments.Largest(measured)}
+	var read apitest.SentRead
 	for _, trip := range r.sent.RoundTripsSince(before) {
 		unprepared := r.prepared.Add(trip)
-		if strings.HasSuffix(trip.ApplicationName, apitest.DocumentStorePool) {
-			read.Documents = append(read.Documents, trip)
-			continue
-		}
 		if trip.ApplicationName != r.application {
+			switch apitest.PoolUseOf(trip.ApplicationName) {
+			case apitest.DocumentPool:
+				read.Documents = append(read.Documents, trip)
+			case apitest.UnknownPool:
+				t.Errorf("GET %s ran beside a round trip on the pool %q, and apitest.PoolUseOf does not say whether a read waits for it: %v", target, trip.ApplicationName, trip)
+			}
 			continue
 		}
 		if len(trip.Statements) == 1 && trip.Statements[0].SQL == storetest.PoolPing {
@@ -199,9 +197,6 @@ func (r ReadWireRig) Request(t *testing.T, target string, trees bool) (*httptest
 		}
 		read.Trips = append(read.Trips, trip)
 		read.Unprepared = append(read.Unprepared, unprepared...)
-		for _, statement := range trip.Statements {
-			read.LargestArgumentBytes = max(read.LargestArgumentBytes, statement.ArgumentBytes())
-		}
 	}
 	if len(read.Documents) != 0 && !r.ReadsDocuments {
 		t.Errorf("GET %s sent %d round trips on the document store's pool, want none: %v", target, len(read.Documents), read.Documents)

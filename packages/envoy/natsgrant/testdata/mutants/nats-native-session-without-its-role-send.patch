@@ -1,17 +1,17 @@
 # nats-native-session-without-its-role-send: a native session cannot send to a role, the first of RoleSession's publishes.
 # package: ./natsgrant/
 # must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
-# must fail: TestOnlyACallersOwnGrantPublishesItsSend
+# must fail: TestOnlyACallersOwnGrantPublishesItsCalls
 # package: ./internal/cipher/natscallout/
 # must fail: TestASessionPublishesItsOwnRoleSendAndNoOthers/native/as-answered
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
-@@ -21,7 +21,7 @@
+@@ -26,7 +26,7 @@
  		return Permissions{}, err
  	}
  	view := viewers(sessionID)
--	grant.Publish = append(append(grant.Publish, heartbeat), view.Publish...)
-+	grant.Publish = append(append(grant.Publish[1:], heartbeat), view.Publish...)
- 	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), view.Subscribe...)
+-	grant.Publish = slices.Concat(grant.Publish, reads.Publish, view.Publish)
++	grant.Publish = slices.Concat(grant.Publish[1:], reads.Publish, view.Publish)
+ 	grant.Subscribe = slices.Concat(grant.Subscribe, reads.Subscribe, view.Subscribe)
  	return built(grant), nil
  }

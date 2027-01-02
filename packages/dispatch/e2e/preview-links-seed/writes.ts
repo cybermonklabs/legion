@@ -1,4 +1,4 @@
-import type { GraphEdge } from "../../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { issueProject } from "../../web/src/lib/issue-key";
 import {
   devSignInCookie,
@@ -70,6 +70,10 @@ export class Preview {
     return this.request(method, `/api/v1/${path}`, body);
   }
 
+  writeLens(issue: string, lens: object): Promise<unknown> {
+    return this.request("POST", `/api/v2/issues/${issue}/lenses`, lens);
+  }
+
   private async request(method: string, route: string, body?: object): Promise<unknown> {
     const response = await fetch(new URL(route, this.base), {
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -101,14 +105,23 @@ export class Preview {
     return answer.length;
   }
 
+  async token(id: string): Promise<string> {
+    const answer = await this.send("GET", `artifacts/${id}/text`);
+    if (typeof answer === "object" && answer !== null && "token" in answer) {
+      const { token } = answer;
+      if (typeof token === "string" && token !== "") return token;
+    }
+    throw new Error("the preview's text of a document names no token");
+  }
+
   async lensKind(): Promise<string> {
-    const answer = await this.request("GET", "/api/v2/lens-kinds");
+    const answer = await this.request("GET", "/api/v2/schema");
     const first =
       typeof answer === "object" &&
       answer !== null &&
-      "items" in answer &&
-      Array.isArray(answer.items)
-        ? (answer.items[0] as unknown)
+      "lens_kinds" in answer &&
+      Array.isArray(answer.lens_kinds)
+        ? (answer.lens_kinds[0] as unknown)
         : undefined;
     if (
       typeof first === "object" &&
@@ -312,7 +325,7 @@ export async function writePlan(
       }
       for (let index = 0; index < (links["part_of from lens"] ?? 0); index++) {
         lensKind ??= await preview.lensKind();
-        await preview.send("POST", `issues/${standIn}/lenses`, {
+        await preview.writeLens(standIn, {
           kind: lensKind,
           on: `dispatch://${standIn}`,
           verdict: "A seeded lens on the stand-in.",
@@ -376,13 +389,6 @@ export async function documentCounts(
   return counts;
 }
 
-/**
- * The documents of the private stand-in project that a whole read of the stand-in lists citing it
- * from a block whose excerpt names that block. No read serves the stored excerpt of a document's
- * mention that the document's blocks hold, so these stand for it: the version write that indexes a
- * document's blocks stores, in the same transaction, the excerpt of each of its mentions, cut from
- * the block that holds the target's first link.
- */
 export function privateExcerptMentions(edges: readonly GraphEdge[]): number {
   const documents = new Set<string>();
   for (const edge of edges) {
@@ -506,7 +512,7 @@ async function writeTuples(
   churn: number,
   run: string
 ): Promise<{ before: number; last: number; rounds: TuplesRound[] }> {
-  const names: string[] = [];
+  let last: { id: string; name: string } | undefined;
   return churnUntil({
     changeOnce,
     nextTuples: () => log.next(standIn, TUPLES_WAIT_MS),
@@ -515,20 +521,23 @@ async function writeTuples(
     write: async (round) => {
       const where = await on();
       const name = `tuples-${standIn.toLowerCase()}-${run.toLowerCase()}-${round + 1}.md`;
-      await preview.send("POST", `issues/${where}/artifacts`, {
-        content: linkParagraphs(standIn, churn).join("\n\n"),
-        name,
-      });
-      const last = names.at(-1);
-      names.push(name);
-      if (last === undefined) return { removed: 0, retargeted: 0, written: churn };
+      const { id } = createdDocument(
+        await preview.send("POST", `issues/${where}/artifacts`, {
+          content: linkParagraphs(standIn, churn).join("\n\n"),
+          name,
+        })
+      );
+      const moving = last;
+      last = { id, name };
+      if (moving === undefined) return { removed: 0, retargeted: 0, written: churn };
       const moved = Math.floor(churn / 4);
       await preview.send("POST", `issues/${where}/artifacts`, {
         content: [
           ...linkParagraphs(decoy, moved),
           ...linkParagraphs(standIn, churn - moved, moved),
         ].join("\n\n"),
-        name: last,
+        name: moving.name,
+        precondition: { document: await preview.token(moving.id) },
       });
       return { removed: moved, retargeted: moved, written: churn };
     },

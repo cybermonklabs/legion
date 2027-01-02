@@ -274,6 +274,9 @@ func beforeConnection(err error) bool {
 	return false
 }
 
+// TransportFailure is the class of err, a failed request or read under ctx, such as "could not be
+// reached" or "did not answer in time". err can carry a host, a signed query or a token; the class
+// carries none of them.
 func TransportFailure(ctx context.Context, err error) string {
 	var dns *net.DNSError
 	var op *net.OpError

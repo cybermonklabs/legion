@@ -23,12 +23,13 @@ import (
 
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
 	namespace   = "example-hub"
 	statefulSet = "example-nats"
-	oldPlace    = "example-nats-config"
+	sharedName  = "example-nats-config"
 	annotation  = "example.org/nats-conf"
 	oldNatsConf = "include ./auth.conf\nport: 4222\n"
 	newNatsConf = "include ./auth.conf\nport: 4223\n"
@@ -137,7 +138,7 @@ func templateOf(annotations map[string]string, volume string, file corev1.Volume
 }
 
 func flatTemplate() corev1.PodTemplateSpec {
-	return templateOf(nil, "config", corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: oldPlace}}})
+	return templateOf(nil, "config", corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: sharedName}}})
 }
 
 func fromConfigMap(name string, items ...corev1.KeyToPath) corev1.VolumeProjection {
@@ -170,7 +171,7 @@ func (c *cluster) holds(file hubfile.File) corev1.PodTemplateSpec {
 
 func newCluster(t *testing.T) *cluster {
 	c := &cluster{t: t, objects: map[string]any{}}
-	c.configMap(oldPlace, map[string]string{"auth.conf": flatText, "nats.conf": oldNatsConf})
+	c.configMap(sharedName, map[string]string{"auth.conf": flatText, "nats.conf": oldNatsConf})
 	return c
 }
 
@@ -180,42 +181,38 @@ func (c *cluster) requireFiles(now hubfile.File, ofPods map[string]hubfile.File)
 	file, err := hubfile.Now(c.t.Context(), client, namespace, statefulSet)
 	require.NoError(c.t, err)
 	require.Equal(c.t, now, file)
+	name, err := hubfile.ConfigMapOf(c.objects[hubPath].(appsv1.StatefulSet).Spec.Template.Spec)
+	require.NoError(c.t, err)
+	require.Equal(c.t, now.ConfigMap, name)
 	files, err := hubfile.OfPods(c.t.Context(), client, namespace, statefulSet)
 	require.NoError(c.t, err)
 	require.Equal(c.t, ofPods, files)
 }
 
 // The hub's file of now is the one that the StatefulSet's template names, and each pod's is the one
-// that this pod mounts, through a roll from the old place to a file of its own and to the next one.
+// that this pod mounts, through a roll from one file with accounts to the next.
 func TestTheHubsFileFollowsTheRoll(t *testing.T) {
 	t.Parallel()
-	flat := hubfile.File{ConfigMap: oldPlace, AuthConf: flatText, NatsConf: oldNatsConf}
 	first, second := fileOf(t, oneAccount, newNatsConf), fileOf(t, oneAccount+"debug: false\n", newNatsConf+"trace: false\n")
 	require.NotEqual(t, first.ConfigMap, second.ConfigMap)
 
 	c := newCluster(t)
-	c.hub(flatTemplate(), 0, 3)
+	c.configMap(sharedName, map[string]string{"nats.conf": oldNatsConf})
+	before := c.holds(first)
+	c.hub(before, 0, 3)
 	for ordinal := range 3 {
-		c.pod(ordinal, flatTemplate())
+		c.pod(ordinal, before)
 	}
-	c.requireFiles(flat, map[string]hubfile.File{"example-nats-0": flat, "example-nats-1": flat, "example-nats-2": flat})
+	c.requireFiles(first, map[string]hubfile.File{"example-nats-0": first, "example-nats-1": first, "example-nats-2": first})
 
-	next := c.holds(first)
+	next := c.holds(second)
 	c.hub(next, 0, 3)
-	c.requireFiles(first, map[string]hubfile.File{"example-nats-0": flat, "example-nats-1": flat, "example-nats-2": flat})
+	c.requireFiles(second, map[string]hubfile.File{"example-nats-0": first, "example-nats-1": first, "example-nats-2": first})
 	c.pod(2, next)
-	c.requireFiles(first, map[string]hubfile.File{"example-nats-0": flat, "example-nats-1": flat, "example-nats-2": first})
+	c.requireFiles(second, map[string]hubfile.File{"example-nats-0": first, "example-nats-1": first, "example-nats-2": second})
 	delete(c.objects, "/api/v1/namespaces/"+namespace+"/pods/example-nats-1")
 	c.hubWithStatus(next, 0, 3, appsv1.StatefulSetStatus{ObservedGeneration: generation, Replicas: 2})
-	c.requireFiles(first, map[string]hubfile.File{"example-nats-0": flat, "example-nats-2": first})
-
-	c.pod(0, next)
-	c.pod(1, next)
-	c.configMap(oldPlace, map[string]string{"nats.conf": oldNatsConf})
-	last := c.holds(second)
-	c.hub(last, 0, 3)
-	c.pod(2, last)
-	c.requireFiles(second, map[string]hubfile.File{"example-nats-0": first, "example-nats-1": first, "example-nats-2": second})
+	c.requireFiles(second, map[string]hubfile.File{"example-nats-0": first, "example-nats-2": second})
 	for _, call := range c.calls {
 		require.True(t, strings.HasPrefix(call, "GET "), call)
 	}
@@ -228,7 +225,7 @@ func TestThePodsAreThoseOfTheDeclaredOrdinals(t *testing.T) {
 	c.hub(flatTemplate(), 5, 2)
 	c.pod(5, flatTemplate())
 	c.pod(6, flatTemplate())
-	flat := hubfile.File{ConfigMap: oldPlace, AuthConf: flatText, NatsConf: oldNatsConf}
+	flat := hubfile.File{ConfigMap: sharedName, AuthConf: flatText, NatsConf: oldNatsConf}
 	c.requireFiles(flat, map[string]hubfile.File{"example-nats-5": flat, "example-nats-6": flat})
 }
 
@@ -239,7 +236,7 @@ func TestAFileInADirectoryIsNotTheHubsFile(t *testing.T) {
 	file := fileOf(t, oneAccount, newNatsConf)
 	template := c.holds(file)
 	template.Spec.Volumes[1].Projected.Sources = append(template.Spec.Volumes[1].Projected.Sources,
-		fromConfigMap(oldPlace, corev1.KeyToPath{Key: "auth.conf", Path: "old/auth.conf"}, corev1.KeyToPath{Key: "nats.conf", Path: "old/nats.conf"}))
+		fromConfigMap(sharedName, corev1.KeyToPath{Key: "auth.conf", Path: "old/auth.conf"}, corev1.KeyToPath{Key: "nats.conf", Path: "old/nats.conf"}))
 	c.hub(template, 0, 1)
 	c.pod(0, template)
 	c.requireFiles(file, map[string]hubfile.File{"example-nats-0": file})
@@ -254,7 +251,7 @@ func TestAStatefulSetWithoutARangeDeclaresOneServer(t *testing.T) {
 	hub.Spec.Replicas, hub.Spec.Ordinals = nil, nil
 	c.objects[hubPath] = hub
 	c.pod(0, flatTemplate())
-	flat := hubfile.File{ConfigMap: oldPlace, AuthConf: flatText, NatsConf: oldNatsConf}
+	flat := hubfile.File{ConfigMap: sharedName, AuthConf: flatText, NatsConf: oldNatsConf}
 	c.requireFiles(flat, map[string]hubfile.File{"example-nats-0": flat})
 }
 
@@ -449,17 +446,17 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 		"a ConfigMap that is optional and missing": {func(c *cluster) corev1.PodTemplateSpec {
 			template := flatTemplate()
 			template.Spec.Volumes[1].ConfigMap.Optional = new(true)
-			c.without(oldPlace)
+			c.without(sharedName)
 			return template
-		}, []string{namespace + "/" + oldPlace}},
-		"the old place without auth-conf": {func(c *cluster) corev1.PodTemplateSpec {
-			c.configMap(oldPlace, map[string]string{"nats.conf": oldNatsConf})
+		}, []string{namespace + "/" + sharedName}},
+		"the shared ConfigMap without auth-conf": {func(c *cluster) corev1.PodTemplateSpec {
+			c.configMap(sharedName, map[string]string{"nats.conf": oldNatsConf})
 			return flatTemplate()
-		}, []string{"auth.conf", namespace + "/" + oldPlace}},
+		}, []string{"auth.conf", namespace + "/" + sharedName}},
 		"an empty auth-conf": {func(c *cluster) corev1.PodTemplateSpec {
-			c.configMap(oldPlace, map[string]string{"auth.conf": "", "nats.conf": oldNatsConf})
+			c.configMap(sharedName, map[string]string{"auth.conf": "", "nats.conf": oldNatsConf})
 			return flatTemplate()
-		}, []string{"auth.conf", namespace + "/" + oldPlace}},
+		}, []string{"auth.conf", namespace + "/" + sharedName}},
 		"an empty nats-conf": {func(c *cluster) corev1.PodTemplateSpec {
 			template := c.holds(file)
 			template.Annotations[annotation] = ""
@@ -482,16 +479,16 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 			template := flatTemplate()
 			template.Spec.Volumes[1].ConfigMap.Items = []corev1.KeyToPath{{Key: "other.conf", Path: "auth.conf"}, {Key: "nats.conf", Path: "nats.conf"}}
 			return template
-		}, []string{"other.conf", namespace + "/" + oldPlace}},
+		}, []string{"other.conf", namespace + "/" + sharedName}},
 		"two files": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
-			return projected(newNatsConf, fromConfigMap(oldPlace), fromConfigMap(file.ConfigMap, auth))
-		}, []string{"auth.conf", "two", oldPlace, file.ConfigMap}},
+			return projected(newNatsConf, fromConfigMap(sharedName), fromConfigMap(file.ConfigMap, auth))
+		}, []string{"auth.conf", "two", sharedName, file.ConfigMap}},
 		"two of nats-conf": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
-			return projected(newNatsConf, fromConfigMap(oldPlace), nats)
+			return projected(newNatsConf, fromConfigMap(sharedName), nats)
 		},
-			[]string{"nats.conf", "two", oldPlace, annotation}},
+			[]string{"nats.conf", "two", sharedName, annotation}},
 		"two files and one is binary data": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
 			c.objects["/api/v1/namespaces/"+namespace+"/configmaps/example-binary"] = corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "example-binary", Namespace: namespace}, BinaryData: map[string][]byte{"auth.conf": []byte(oneAccount)}}
@@ -504,14 +501,14 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 		}, []string{"nats.conf", "binary", namespace + "/example-binary"}},
 		"two files and one path that the kubelet cleans": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
-			return projected(newNatsConf, fromConfigMap(file.ConfigMap, auth), nats, fromConfigMap(oldPlace, corev1.KeyToPath{Key: "auth.conf", Path: "./auth.conf"}))
-		}, []string{"auth.conf", "two", oldPlace, file.ConfigMap}},
+			return projected(newNatsConf, fromConfigMap(file.ConfigMap, auth), nats, fromConfigMap(sharedName, corev1.KeyToPath{Key: "auth.conf", Path: "./auth.conf"}))
+		}, []string{"auth.conf", "two", sharedName, file.ConfigMap}},
 		"two of nats-conf and one path that the kubelet cleans": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
-			return projected(newNatsConf, fromConfigMap(oldPlace, corev1.KeyToPath{Key: "nats.conf", Path: "nats.conf"}), fromConfigMap(file.ConfigMap, auth), fromAnnotation(".//nats.conf", annotationField))
-		}, []string{"nats.conf", "two", oldPlace, annotation}},
+			return projected(newNatsConf, fromConfigMap(sharedName, corev1.KeyToPath{Key: "nats.conf", Path: "nats.conf"}), fromConfigMap(file.ConfigMap, auth), fromAnnotation(".//nats.conf", annotationField))
+		}, []string{"nats.conf", "two", sharedName, annotation}},
 		"auth-conf from an annotation": {func(*cluster) corev1.PodTemplateSpec {
-			return projected(oneAccount, fromAnnotation("auth.conf", annotationField), fromConfigMap(oldPlace, corev1.KeyToPath{Key: "nats.conf", Path: "nats.conf"}))
+			return projected(oneAccount, fromAnnotation("auth.conf", annotationField), fromConfigMap(sharedName, corev1.KeyToPath{Key: "nats.conf", Path: "nats.conf"}))
 		}, []string{"auth.conf", annotation}},
 		"a hash of another text": {func(c *cluster) corev1.PodTemplateSpec {
 			template := c.holds(file)
@@ -573,6 +570,24 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 	}
 }
 
+// The name alone is read where one ConfigMap gives auth.conf, and is an error where none or two do.
+func TestTheNameOfTheFileIsThatOfOneConfigMap(t *testing.T) {
+	t.Parallel()
+	auth := corev1.KeyToPath{Key: "auth.conf", Path: "auth.conf"}
+	for name, row := range map[string]struct {
+		template corev1.PodTemplateSpec
+		says     string
+	}{
+		"no volume":      {corev1.PodTemplateSpec{}, `"hub-file"`},
+		"no ConfigMap":   {projected(newNatsConf, fromAnnotation("nats.conf", annotationField)), "from 0 ConfigMaps"},
+		"two ConfigMaps": {projected(newNatsConf, fromConfigMap("example-one", auth), fromConfigMap("example-two", auth)), "from 2 ConfigMaps"},
+	} {
+		got, err := hubfile.ConfigMapOf(row.template.Spec)
+		require.Empty(t, got, name)
+		require.ErrorContains(t, err, row.says, name)
+	}
+}
+
 // Without the StatefulSet there is no hub.
 func TestAMissingStatefulSetIsNamed(t *testing.T) {
 	t.Parallel()
@@ -585,17 +600,13 @@ func TestAMissingStatefulSetIsNamed(t *testing.T) {
 	}
 }
 
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 // An API that does not answer is named without its address, which can hold a credential.
 func TestAFailedReadGivesNoAddress(t *testing.T) {
 	t.Parallel()
 	for kind, object := range map[string]string{
 		"statefulsets": "the StatefulSet " + namespace + "/" + statefulSet,
 		"pods":         "the pod " + namespace + "/example-nats-0",
-		"configmaps":   `the ConfigMap "` + namespace + "/" + oldPlace + `"`,
+		"configmaps":   `the ConfigMap "` + namespace + "/" + sharedName + `"`,
 	} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
@@ -604,7 +615,7 @@ func TestAFailedReadGivesNoAddress(t *testing.T) {
 			c.pod(0, flatTemplate())
 			server := httptest.NewServer(http.StripPrefix("/access/example-token", c))
 			t.Cleanup(server.Close)
-			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL + "/access/example-token", Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL + "/access/example-token", Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if strings.Contains(r.URL.Path, "/"+kind+"/") {
 					return nil, errors.New("the test drops this read")
 				}

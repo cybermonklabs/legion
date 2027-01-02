@@ -294,7 +294,7 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 		want SubjectRead
 	}{
 		{"never", SubjectRead{}},
-		{"value", SubjectRead{Listed: true, Seq: value}},
+		{"value", SubjectRead{Listed: true, Seq: value, Value: "v1"}},
 		{"deleted", SubjectRead{Listed: true, Seq: deleted, Marker: true}},
 		{"purged", SubjectRead{Listed: true, Seq: purged, Marker: true}},
 	} {
@@ -474,10 +474,10 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 		info = "$JS.API.STREAM.INFO." + stream
 		get  = "$JS.API.STREAM.MSG.GET." + stream
 
-		listed    = `{"total":1,"state":{"messages":1,"subjects":{"guard.scripted.k1":1}},"cluster":{"leader":"n1"}}`
-		notListed = `{"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}}`
 		noMessage = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 	)
+	listed := InfoOf(stream, `"total":1,"state":{"messages":1,"subjects":{"guard.scripted.k1":1}},"cluster":{"leader":"n1"}`)
+	notListed := InfoOf(stream, `"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}`)
 	message := func(header string) string {
 		answer, err := json.Marshal(map[string]any{"message": map[string]any{"subject": subject, "seq": 9, "hdrs": []byte(header)}})
 		if err != nil {
@@ -485,6 +485,7 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 		}
 		return string(answer)
 	}
+	other := InfoOf("OTHER", `"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}`)
 	for _, row := range []struct {
 		name       string
 		answers    []string
@@ -500,6 +501,8 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 			[]string{listed, noMessage, listed, message("NATS/1.0\r\nKV-Operation: DEL\r\n\r\n")}, []string{info, get, info, get}, SubjectRead{Listed: true, Seq: 9, Marker: true}, false},
 		{"a subject still listed whose message is still not found is unreadable",
 			[]string{listed, noMessage, listed, noMessage}, []string{info, get, info, get}, SubjectRead{}, true},
+		{"a value behind the answer about another stream",
+			[]string{other, listed, message("")}, []string{info, info, get}, SubjectRead{Listed: true, Seq: 9}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			registry := metrics.New()
@@ -518,6 +521,43 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 			}
 			if err != nil || got != row.want || count != 0 {
 				t.Fatalf("ReadSubject = %+v, %v with %d counted; want %+v, uncounted", got, err, count, row.want)
+			}
+		})
+	}
+}
+
+func TestReadSubjectRefusesACrossedAnswer(t *testing.T) {
+	t.Parallel()
+	const (
+		value      = `{"message":{"subject":"s.a","seq":7}}`
+		otherValue = `{"message":{"subject":"s.b","seq":8}}`
+	)
+	page := InfoOf("S", `"total":1,"state":{"messages":1,"subjects":{"s.a":1}},"cluster":{"leader":"n1"}`)
+	otherPage := InfoOf("S", `"total":1,"state":{"messages":1,"subjects":{"s.b":1}},"cluster":{"leader":"n1"}`)
+	otherEmpty := InfoOf("T", `"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}`)
+	leaderless := InfoOf("S", `"total":0,"state":{"messages":0}`)
+	own := SubjectRead{Listed: true, Seq: 7}
+	for name, row := range map[string]struct {
+		answers []string
+		want    SubjectRead
+		err     error
+	}{
+		"one page with another subject":                   {[]string{otherPage, page, value}, own, nil},
+		"each page with another subject":                  {[]string{otherPage, otherPage, otherPage, otherPage}, SubjectRead{}, ErrNoLeaderAnswer},
+		"one empty page of another stream":                {[]string{otherEmpty, page, value}, own, nil},
+		"each page of another stream":                     {[]string{otherEmpty, otherEmpty, otherEmpty, otherEmpty}, SubjectRead{}, ErrNoLeaderAnswer},
+		"one value of another subject":                    {[]string{page, otherValue, value}, own, nil},
+		"two values of another subject":                   {[]string{page, otherValue, otherValue, value}, own, nil},
+		"each value of another subject":                   {[]string{page, otherValue, otherValue, otherValue}, SubjectRead{}, ErrNoLeaderAnswer},
+		"a page and a value of another subject":           {[]string{otherPage, page, otherValue, value}, own, nil},
+		"no request is left after answers of no leader":   {[]string{leaderless, otherPage, leaderless, page}, SubjectRead{}, ErrNoLeaderAnswer},
+		"no request is left after a value of another one": {[]string{leaderless, leaderless, page, otherValue}, SubjectRead{}, ErrNoLeaderAnswer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requests := &scriptedRequests{answers: row.answers}
+			got, err := ReadSubject(testwait.Context(t), JetStreamAPI{Requests: requests}, "S", "s.a", guardWriter)
+			if !errors.Is(err, row.err) || got != row.want || len(requests.answers) > 0 {
+				t.Fatalf("ReadSubject = %+v, %v with %d answers unread; want %+v, %v", got, err, len(requests.answers), row.want, row.err)
 			}
 		})
 	}

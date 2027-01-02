@@ -14,10 +14,11 @@ import {
   type RowWindow,
   useBoxWindow,
   usePageWindow,
-  WINDOW_OVERSCAN,
   WindowSlotContext,
 } from "../../components/list/ListFrame";
-import { whereTheReaderIs } from "../doc/readers-place";
+import { WINDOW_OVERSCAN } from "../../components/list/overscan";
+import type { RowWindow as ListRowWindow } from "../../components/list-pane/list-types";
+import { whereTheReaderIs } from "../../lib/readers-place";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 
@@ -26,13 +27,7 @@ const DISMISSED_ROW_GAP = 12;
 export const DISMISSED_SHORT_ROW_PX = 58;
 export const DISMISSED_CARD_ROW_PX = 120;
 
-export interface DismissedWindowHandle {
-  drawRow: (id: string, index: number, land: (row: HTMLElement) => void) => () => void;
-  focusRow: (id: string, index: number, align?: "auto" | "center", onFocus?: () => void) => void;
-  focusTarget: () => string | undefined;
-  carryFocus: (id: string, index: number) => void;
-  windowedOrigin: () => string | undefined;
-}
+export type DismissedWindowHandle = ListRowWindow;
 
 type RowFocus =
   | { readonly element: Element; readonly id: string }

@@ -25,9 +25,8 @@ func makeVaultPrivateBesideItsAgent(t *testing.T, handler http.Handler, deps cor
 	testserver.MakeMessageProjectPrivate(t, deps)
 	apitest.CreateInteractionIssue(t, handler, "OPEN", "Public review", "Review in the open.")
 	apitest.SeedExec(t, deps.Store, "the marker of the filled session projects", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, deps.Store, "take s1 out of VAULT", `delete from session_projects where session_id = 's1'`)
 	apitest.SeedExec(t, deps.Store, "place s1 in OPEN", `insert into session_projects (session_id, project_key) values ('s1', 'OPEN')`)
-	apitest.SeedExec(t, deps.Store, "the listener's list of s1's projects", `insert into route_roster (answered, sessions, sent_at, expires_at)
-		values (true, '[{"session_id":"s1","projects":["OPEN"]}]', now(), now() + interval '1 hour')`)
 }
 
 func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
@@ -36,7 +35,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	var sent []map[string]any
 	listener := apitest.SessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
 
@@ -47,9 +46,10 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 		"body": "The second draft", "target": "session:s1", "delivery": "btw",
 	}, "alice")
 	testserver.AwaitIntentsSettled(t, database, targeted.ID, delivered.ID)
-	apitest.SeedExec(t, database, "a target-only root", `delete from message_deliveries where message_id = $1`, targeted.ID)
-	apitest.SeedExec(t, database, "a delivery-only root", `update messages set target = null where id = $1`, delivered.ID)
-	apitest.SeedExec(t, database, "the delivery-only root sorts first", `update messages set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
+	apitest.SeedExec(t, database, "a mention-only root", `delete from comment_deliveries where comment_id = $1`, targeted.ID)
+	apitest.SeedExec(t, database, "a mention-only root is a message that was carried with no attempt", `update comments set moved = true where id = $1`, targeted.ID)
+	apitest.SeedExec(t, database, "a delivery-only root", `delete from comment_mentions where comment_id = $1`, delivered.ID)
+	apitest.SeedExec(t, database, "the delivery-only root sorts first", `update comments set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
 	makeVaultPrivateBesideItsAgent(t, handler, deps)
 
 	for _, login := range []string{"alice", "bob"} {
@@ -87,7 +87,10 @@ func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.
 		assertAgentMessagePage(t, handler, login, "?limit=1", 1, []string{id})
 	}
 
-	token := apitest.MintPersonalToken(t, handler, "alice", "session owner", []string{model.ScopePerson})
+	apitest.SeedExec(t, deps.Store, "tie s1 to alice after bob", `insert into session_owners (session_id, login) values ('s1', 'alice')`)
+	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint the session owner's token",
+		apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens",
+			map[string]any{"name": "session owner", "projects": []string{"VAULT"}, "scopes": []string{model.ScopePerson}}, "alice"), http.StatusCreated))
 	v1 := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages?session=s1", nil, token.Token)
 	if v1.Code != http.StatusOK {
 		t.Fatalf("v1 as the session owner's token: %d %s", v1.Code, v1.Body.String())
@@ -149,8 +152,8 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		root := apitest.DecodeBody[model.Message](t, response)
 		roots[login] = root.ID
 		apitest.SeedExec(t, deps.Store, "the session's reply to "+login, `
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $2::text, target, id from messages where id = $1`,
+			insert into comments (direct_session_id, reply_to, answers, author, body)
+			select direct_session_id, id, id, '{"kind":"session","id":"s1"}'::jsonb, $2::text from comments where id = $1`,
 			root.ID, "The server is ready.")
 	}
 
@@ -179,11 +182,11 @@ func assertAgentUnreadCount(t *testing.T, handler http.Handler, login string, wa
 		}
 		return answer
 	}
-	states := apitest.DecodeBody[core.UserAgentStatesForTest](t, get("/api/v1/me/agents/state"))
+	states := apitest.DecodeBody[inbox.UserAgentStatesForTest](t, get("/api/v1/me/agents/state"))
 	if got := states["s1"].UnreadReplies; got != want {
 		t.Errorf("agent state as %s: unread %d, want %d", login, got, want)
 	}
-	mark := apitest.DecodeBody[core.MarkV2ForTest](t, get("/api/v2/me/marks/agent/s1"))
+	mark := apitest.DecodeBody[inbox.MarkV2ForTest](t, get("/api/v2/me/marks/agent/s1"))
 	if mark.UnreadReplies == nil || *mark.UnreadReplies != want {
 		t.Errorf("agent mark as %s: want unread %d, got %+v", login, want, mark)
 	}
@@ -237,7 +240,7 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			database := storetest.Open(t)
-			probe := &apitest.HoldConversationStatement{Prefix: conversations.AgentConversationRootsCTEForTest}
+			probe := &apitest.HoldConversationStatement{Prefix: conversations.AgentCommentRootsForTest}
 			handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				Store:    &store.Store{Pool: storetest.Traced(t, database.Pool, probe, nil)},
 				Identity: apitest.HeaderIdentity(database),
@@ -251,20 +254,26 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 			}, "bob")
 			before := func() {
 				testserver.MakeMessageProjectPrivate(t, deps)
-				apitest.SeedExec(t, database, "messages written after the project became private", `
-					insert into messages (issue_key, author, body, target, in_reply_to)
-					select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $2::text, target, id from messages where id = $1
-					union all
-					select $3, '{"kind":"user","id":"alice"}', $2, 'session:s1', null
-				`, message.ID, late, issue.Key)
-				apitest.SeedExec(t, database, "late delivery and request key on Bob's existing message", `
-					with delivery as (
-						insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-						values ($1, 2, 'btw', 's1', 'sent')
-						returning message_id
+				apitest.SeedExec(t, database, "posts written after the project became private", `
+					with reply as (
+						insert into comments (issue_key, author, body, reply_to, answers)
+						select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $2::text, id, id from comments where id = $1
+					), root as (
+						insert into comments (issue_key, author, body, moved)
+						values ($3, '{"kind":"user","id":"alice"}', $2, true)
+						returning id
 					)
-					insert into message_send_request_keys (message_id, send_request_key)
-					select message_id, 'late-request-key' from delivery
+					insert into comment_mentions (comment_id, target, delivery)
+					select id, 'session:s1', 'btw' from root
+				`, message.ID, late, issue.Key)
+				apitest.SeedExec(t, database, "late delivery and request key on Bob's existing post", `
+					with delivery as (
+						insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+						values ($1, 'session:s1', 2, 'btw', 's1', 'sent')
+						returning comment_id
+					)
+					insert into comment_send_request_keys (comment_id, send_request_key)
+					select comment_id, 'late-request-key' from delivery
 				`, message.ID)
 			}
 			probe.Before.Store(&before)

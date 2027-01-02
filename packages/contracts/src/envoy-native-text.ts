@@ -66,6 +66,7 @@ function goSpaceClass(): string {
 
 export const DIGEST_HEX_LENGTH = 64;
 export const RANDOM_ID_HEX_LENGTH = 32;
+export const CHECKSUM_HEX_LENGTH = 16;
 
 function isLowerHex(value: string, length: number): boolean {
   if (value.length !== length) return false;
@@ -82,6 +83,10 @@ export function isDigestHex(value: string): boolean {
 
 export function isRandomId(value: string): boolean {
   return isLowerHex(value, RANDOM_ID_HEX_LENGTH);
+}
+
+export function isChecksum(value: string): boolean {
+  return isLowerHex(value, CHECKSUM_HEX_LENGTH);
 }
 
 export function isWholeNumber(value: unknown, max: number): value is number {

@@ -3,15 +3,15 @@ package telemetry_test
 import (
 	"context"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var quadraticMigrations = map[string]string{
@@ -143,8 +143,8 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 //     (code 241), as production's refresh did.
 //
 // The case runs in parts (claimChangesParts), in their order, on one store: each part goes on from
-// the store the part before it left (claimChangesAt), so each of the case's writes, reads and
-// checks runs once, as in one case.
+// the store the part before it left (runCasePart), so each of the case's writes, reads and checks
+// runs once, as in one case.
 func TestTheRefreshStoresIssuesOfTenThousandClaimChangesReadsOneIssue(t *testing.T) {
 	runClaimChanges(t)
 }
@@ -176,10 +176,7 @@ type claimChanges struct {
 }
 
 // claimChangesParts are the case's parts, in their order, by test name.
-var claimChangesParts = []struct {
-	name string
-	run  func(*claimChanges)
-}{
+var claimChangesParts = []casePart[*claimChanges]{
 	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesReadsOneIssue", func(v *claimChanges) { v.fills(); v.readsOneIssue() }},
 	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticSpansControl", func(v *claimChanges) { v.selectsWithQuadratic("issue_state_spans") }},
 	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticIntervalsControl", func(v *claimChanges) { v.selectsWithQuadratic("issue_intervals") }},
@@ -187,59 +184,15 @@ var claimChangesParts = []struct {
 	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesRefreshes", (*claimChanges).refreshes},
 }
 
-// claimChangesLeft is the part of TestTheRefreshStoresIssuesOfTenThousandClaimChanges that ran
-// last in this test binary and passed, the index of the part after it, and how many stores the
-// binary had started then: that part goes on from its store, unless another test has started a
-// store since, which resets the same server and takes that store away.
-var claimChangesLeft struct {
-	v      *claimChanges
-	next   int
-	stores uint64
-}
+var claimChangesLeft partsLeft[*claimChanges]
 
-// runClaimChanges runs the part of claimChangesParts the test names, and leaves its store to the
-// next part if it passed.
 func runClaimChanges(t *testing.T) {
 	t.Helper()
-	at := slices.IndexFunc(claimChangesParts, func(part struct {
-		name string
-		run  func(*claimChanges)
-	}) bool {
-		return part.name == t.Name()
-	})
-	if at < 0 {
-		t.Fatalf("claimChangesParts holds no part %s", t.Name())
-	}
-	v := claimChangesAt(t, at)
-	claimChangesParts[at].run(v)
-	if !t.Failed() {
-		claimChangesLeft.v, claimChangesLeft.next = v, at+1
-		claimChangesLeft.stores = telemetrytest.StoresStarted()
-	}
-}
-
-// claimChangesAt gives the part at index at of claimChangesParts. Where the part before it passed
-// in this test binary and no test has started a store since, the part goes on from the store that
-// part left: the case reads and writes ClickHouse alone, over HTTP, so it needs no connection or
-// reader of the part before it. Otherwise, as when a part runs alone, it first runs the parts
-// before it, with their checks.
-func claimChangesAt(t *testing.T, at int) *claimChanges {
-	t.Helper()
-	left := claimChangesLeft
-	claimChangesLeft.v = nil
-	if left.v != nil && left.next == at && left.stores == telemetrytest.StoresStarted() {
-		left.v.t = t
-		t.Log("went on from the store the part before it left")
-		return left.v
-	}
-	v := &claimChanges{t: t}
-	if at > 0 {
-		t.Logf("no part before it passed in this test binary, so it runs parts 0 to %d first", at-1)
-	}
-	for _, part := range claimChangesParts[:at] {
-		part.run(v)
-	}
-	return v
+	runCasePart(t, &claimChangesLeft, claimChangesParts, func(t *testing.T) *claimChanges { return &claimChanges{t: t} },
+		func(t *testing.T, v *claimChanges) {
+			v.t = t
+			t.Log("went on from the store the part before it left")
+		})
 }
 
 // fills makes the store, holds its timeline refreshes, and fills project CLM (claimsFill).
@@ -271,7 +224,7 @@ func (v *claimChanges) readsOneIssue() {
 		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
 		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+claimChangesIssue, claimChangesReadLimit)
 		t.Logf("control: the quadratic events.%s of CLM-1: %d bytes at its peak, %v", view, memory, err)
-		if !telemetry.IsCode(err, 241) {
+		if !eventstoreaccess.IsCode(err, 241) {
 			t.Errorf("control: the quadratic events.%s of CLM-1 under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesReadLimit, err)
 		}
 	}
@@ -284,7 +237,7 @@ func (v *claimChanges) selectsWithQuadratic(view string) {
 	restore := viewInPlace(t, store, view, quadraticMigrations[view])
 	memory, err := readUnder(t, store, telemetrytest.Schema, refreshSelect(t), claimChangesRefreshLimit)
 	t.Logf("control: the refresh's SELECT of the 20 issues with the quadratic events.%s: %d bytes at its peak, %v", view, memory, err)
-	if !telemetry.IsCode(err, 241) {
+	if !eventstoreaccess.IsCode(err, 241) {
 		t.Errorf("control: the refresh's SELECT with the quadratic events.%s under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesRefreshLimit, err)
 	}
 	restore()
@@ -377,17 +330,33 @@ func refreshSelect(t *testing.T) string {
 
 // readUnder runs query as login under max_memory_usage limit, its answer discarded, and answers
 // the memory system.query_log gives it at its end, finished or failed, with the query's error.
-func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, limit int) (int, error) {
+func readUnder(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string, limit int) (int, error) {
 	t.Helper()
 	comment := "linear-" + uuid.NewString()
 	_, err := store.Client(login).Query(t.Context(), query+" FORMAT Null SETTINGS max_memory_usage = "+strconv.Itoa(limit)+
 		", query_plan_join_swap_table = 0, log_comment = '"+comment+"'")
-	var refused *telemetry.Error
+	var refused *eventstoreaccess.Error
 	if err != nil && !errors.As(err, &refused) {
 		t.Fatalf("%s as %s: %v", query, login.User, err)
 	}
-	store.FlushLogs(t)
-	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'"), err
+	flushedLogQuery := func(columns string) string {
+		store.FlushLogs(t)
+		return "SELECT " + columns + " FROM system.query_log WHERE log_comment = '" + comment + "' AND type != 'QueryStart'"
+	}
+	if err != nil {
+		return count(t, store, flushedLogQuery("max(memory_usage)")), err
+	}
+	logged := ""
+	testwait.Eventually(t, "the end of the query "+comment+" in system.query_log", func() bool {
+		logged = store.Query(t, telemetrytest.Admin, flushedLogQuery("count(), max(memory_usage)"))
+		return !strings.HasPrefix(logged, "0\t")
+	})
+	_, peak, _ := strings.Cut(logged, "\t")
+	memory, convErr := strconv.Atoi(peak)
+	if convErr != nil || memory <= 0 {
+		t.Fatalf("UNKNOWN: system.query_log gave %q (rows, peak) for %s as %s (%s): no peak was measured", logged, query, login.User, comment)
+	}
+	return memory, nil
 }
 
 // mixFill fills project MIX beside the timeline fixture: MIX-1 to MIX-5, 600 state events each,

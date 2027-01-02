@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"testing"
@@ -18,15 +19,24 @@ func ChosenID(prefix string, nth int) string {
 	return fmt.Sprintf("%s-0000-4000-8000-%012d", prefix, nth)
 }
 
-type RefusedAnswer struct {
-	Error string `json:"error"`
-	Code  string `json:"code"`
-}
-
 func SeedExec(t testing.TB, database *store.Store, what, query string, args ...any) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), query, args...)
+		return err
+	}); err != nil {
+		t.Fatalf("seed %s: %v", what, err)
+	}
+}
+
+// SeedChange is SeedExec for a statement that has to change a row.
+func SeedChange(t testing.TB, database *store.Store, what, query string, args ...any) {
+	t.Helper()
+	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		changed, err := tx.Exec(context.Background(), query, args...)
+		if err == nil && changed.RowsAffected() == 0 {
+			err = errors.New("it changed no row")
+		}
 		return err
 	}); err != nil {
 		t.Fatalf("seed %s: %v", what, err)

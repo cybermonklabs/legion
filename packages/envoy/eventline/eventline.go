@@ -9,7 +9,13 @@
 // A write waits for no output: the Log queues the line, and one goroutine writes the queue to
 // standard error in the order of the lines' numbers, so a standard error that takes nothing holds
 // up no program that writes a line. A line that finds the queue full, by its count of entries or by
-// the bytes they hold, is lost, and its number is a gap.
+// the bytes they hold, is lost, and its number is a gap. A line takes at most the first 4 KiB of each
+// text into the queue (logging.BoundText), so a caller whose text a line holds cannot fill it.
+//
+// Every line goes through internal/logging's NewCloudHandler: one JSON object a line, at INFO, in
+// the form Cloud Logging reads, whatever handler the program writes its other logs with. The
+// listener, the intake receiver and the daemon write their other logs with level and msg, so the
+// lines do not go through the handlers of those logs.
 package eventline
 
 import (
@@ -19,7 +25,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -36,6 +41,7 @@ const (
 	Listener       Program = "listener"
 	Dispatch       Program = "dispatch"
 	IntakeReceiver Program = "intake-receiver"
+	RoleService    Program = "role-service"
 	Daemon         Program = "daemon"
 )
 
@@ -126,40 +132,6 @@ func Start(program Program, replica string, opts ...Option) *Log {
 	return l
 }
 
-// InstallForTest installs a Log as Start does, writing to w and with no check that it is the
-// process's first, and answers it with the function that installs again the Log installed before
-// it and ends this one: its marks stop, and its writer writes what was queued and ends, so that no
-// line written after the function returned reaches w. The function waits for that at most
-// drainWait; where w takes nothing for longer, the writer ends once w has taken what was queued. A
-// second call does nothing. It is eventlinetest's; a program calls Start.
-func InstallForTest(program Program, replica string, w io.Writer, opts ...Option) (log *Log, restore func()) {
-	l := newLog(program, replica, w, opts)
-	previous := installed.Swap(l)
-	return l, sync.OnceFunc(func() {
-		installed.Store(previous)
-		ctx, cancel := context.WithTimeout(context.Background(), drainWait)
-		defer cancel()
-		l.endMarks(ctx.Done())
-		written := make(chan struct{})
-		go func() { l.queue <- queued{handler: writerEnd{written: written}} }()
-		select {
-		case <-written:
-		case <-ctx.Done():
-		}
-	})
-}
-
-type writerEnd struct {
-	slog.Handler
-	written chan struct{}
-}
-
-func (e writerEnd) Handle(context.Context, slog.Record) error {
-	close(e.written)
-	runtime.Goexit()
-	return nil
-}
-
 func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 	o := options{markEvery: defaultMarkEvery, queueLength: queueLength}
 	for _, opt := range opts {
@@ -192,8 +164,8 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 // write every line and record queued before the call; what is not written by then is lost when the
 // program exits. A program calls it, or its StopWindow's StopLog, right before an exit after Start
 // whose lines it must keep, with a deadline inside the stop's own budget, so a clean stop loses
-// nothing it wrote: Dispatch, the intake receiver and the daemon before each exit through their
-// windows, the listener before the exit of its ordered stop. The Log goes on taking lines after it,
+// nothing it wrote: Dispatch, the intake receiver, the role service and the daemon before each exit
+// through their windows, the listener before the exit of its ordered stop. The Log goes on taking lines after it,
 // each written in its turn, since a program can write one between its stop and its exit, and a
 // later call waits for those by its own deadline. Before Start it does nothing.
 func StopBy(deadline time.Time) {
@@ -220,7 +192,7 @@ func Stop() {
 // lines, so a record that must not wait for standard error either takes the lines' path: the
 // listener's census records. A record the queue has no room for is lost, which a record of a
 // sequence of its own shows as a gap there. The queue keeps a copy of r with its message and each
-// string value copied (ownedAttr). Before Start, h writes r at once.
+// string value copied, and bounded as in a line (ownedAttr). Before Start, h writes r at once.
 func Hand(h slog.Handler, r slog.Record) {
 	l := installed.Load()
 	if l == nil {
@@ -237,13 +209,6 @@ func Hand(h slog.Handler, r slog.Record) {
 	l.queueMu.Lock()
 	defer l.queueMu.Unlock()
 	l.enqueueLocked(queued{handler: h, record: kept})
-}
-
-// Flush returns once the writer has written every line and record queued before the call. It is
-// for a test that reads what the Log wrote, before it ends the Log: once InstallForTest's restore
-// has ended the writer, Flush does not return.
-func (l *Log) Flush() {
-	l.flush(nil)
 }
 
 func (l *Log) flush(done <-chan struct{}) {
@@ -376,7 +341,7 @@ func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 func ownedAttr(a slog.Attr) slog.Attr {
 	switch a.Value.Kind() {
 	case slog.KindString:
-		a.Value = slog.StringValue(strings.Clone(a.Value.String()))
+		a.Value = slog.StringValue(strings.Clone(logging.BoundText(a.Value.String())))
 	case slog.KindGroup:
 		members := slices.Clone(a.Value.Group())
 		for i, member := range members {

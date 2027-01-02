@@ -4,23 +4,20 @@
 # must fail: TestOnlyASessionAndDispatchReachTheACPRelay
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
-@@ -1,6 +1,9 @@
- package natsgrant
+@@ -3,6 +3,7 @@
+ import (
+ 	"slices"
  
--import "github.com/sjawhar/envoy/listenerwire/native"
-+import (
 +	"github.com/sjawhar/envoy/internal/bus"
-+	"github.com/sjawhar/envoy/listenerwire/native"
-+)
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
  
- // NativeSession is the whole grant of a session on the path native whose program can run that path, under
- // contextID, the context id of its token's authority (native.ContextID): RoleSession's rights, its own
-@@ -20,7 +23,7 @@
+@@ -25,7 +26,7 @@
  	if err != nil {
  		return Permissions{}, err
  	}
 -	view := viewers(sessionID)
 +	view := liveView(sessionID, bus.SessionReplies(sessionID))
- 	grant.Publish = append(append(grant.Publish, heartbeat), view.Publish...)
- 	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), view.Subscribe...)
+ 	grant.Publish = slices.Concat(grant.Publish, reads.Publish, view.Publish)
+ 	grant.Subscribe = slices.Concat(grant.Subscribe, reads.Subscribe, view.Subscribe)
  	return built(grant), nil

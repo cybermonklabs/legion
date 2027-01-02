@@ -6,13 +6,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/comments/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any " +
 			"caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or " +
 			"rejected is closed. {state: open} reopens a resolved thread root (a reply or an ask thread's comment is " +
@@ -36,8 +38,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"not read, which changes nothing: one of a project it does not read, or of an agent's conversation that " +
 			"the conversation's rule does not let it read.",
 		Handler:  (&Server{Server: s}).putCommentStateV2,
-		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+		Resource: "state", Kind: routing.KindState,
+		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
 			"open":     reflect.TypeFor[CommentStateInput](),
 			"resolved": reflect.TypeFor[ResolveCommentStateInput](),
 			"accepted": reflect.TypeFor[CommentStateInput](),
@@ -45,18 +47,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.ShapedComment{},
-			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: core.AcceptedComment{}}},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
+			Also:     []routing.StatusBody{{Status: http.StatusOK, Body: AcceptedComment{}}},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 		},
-		Delegation: core.DelegationResolveForAPI, DelegationState: "resolved",
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
+		Delegation: routing.DelegationResolve, DelegationState: "resolved",
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, HidesRow: missingCommentV2,
 		IDs: V2CommentIDs(),
-		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-			(&Server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
+		Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&Server{Server: s}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: core.DocumentContentRefusals(core.PlanDocumentWriteRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, core.AnchorDocumentMissingRefusal, core.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
-			core.EditLostRefusal,
+			core.UndeclaredKeyRefusal, CorrectionOfDirectRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, conversationkit.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
+			core.EditLostRefusal, core.PointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},

@@ -32,6 +32,7 @@ afterEach(() => {
 function page() {
   let scroll = 0;
   let grown = 0;
+  let hidden = false;
   const scroller = document.createElement("div");
   scroller.style.overflowY = "auto";
   const above = document.createElement("div");
@@ -44,7 +45,9 @@ function page() {
       scroll = value;
     },
   });
-  tab.getBoundingClientRect = () => ({ top: 300 + grown - scroll }) as DOMRect;
+  tab.getBoundingClientRect = () => ({ top: hidden ? 0 : 300 + grown - scroll }) as DOMRect;
+  tab.getClientRects = () =>
+    (hidden ? [] : [tab.getBoundingClientRect()]) as unknown as DOMRectList;
   globalThis.ResizeObserver = FakeObserver as unknown as typeof ResizeObserver;
   const hook = renderHook(() => useKeepTreePlace(tab));
   const sizesChanged = () => {
@@ -57,6 +60,10 @@ function page() {
     scroll: () => scroll,
     grow(by: number) {
       grown += by;
+      sizesChanged();
+    },
+    show(shown: boolean) {
+      hidden = !shown;
       sizesChanged();
     },
     scrollBeforeItsEvent(to: number) {
@@ -84,6 +91,20 @@ test("a scroll whose scroll event has not come before a size change stands: the 
     expect(drawn.scroll()).toBe(316);
     drawn.grow(40);
     expect(drawn.scroll()).toBe(356);
+  } finally {
+    drawn.hook.unmount();
+  }
+});
+
+test("a tree that was hidden and is shown again leaves the page where it stands", () => {
+  const drawn = page();
+  try {
+    drawn.show(false);
+    expect(drawn.scroll()).toBe(0);
+    drawn.show(true);
+    expect(drawn.scroll()).toBe(0);
+    drawn.grow(40);
+    expect(drawn.scroll()).toBe(40);
   } finally {
     drawn.hook.unmount();
   }

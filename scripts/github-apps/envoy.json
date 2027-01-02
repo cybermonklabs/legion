@@ -2,10 +2,12 @@
   "url": "https://github.com/cybermonklabs/legion",
   "default_permissions": {
     "actions": "read",
+    "administration": "read",
     "checks": "read",
     "contents": "read",
     "issues": "read",
     "metadata": "read",
+    "organization_administration": "read",
     "pull_requests": "read",
     "statuses": "read"
   },
@@ -19,6 +21,7 @@
     "pull_request_review",
     "pull_request_review_comment",
     "push",
+    "repository_ruleset",
     "workflow_run"
   ]
 }

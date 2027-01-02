@@ -124,13 +124,21 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		const merger = "generated/merger/1/code"
 		s.Attempts[0].Delivered = true
 		s.Tasks = append(s.Tasks, dispatch.WorkflowTaskSlot{
-			ID: merger, Key: merger, Role: "merger", Serves: new("code"), Attempt: "attempt-merger", TeamRun: "team",
+			ID: merger, Key: merger, Role: "merger", Serves: new("code"), Attempt: custodyTestAttempt, TeamRun: "team",
 		})
 		s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{
-			ID: "attempt-merger", Task: merger, TaskKey: merger, Current: true, TeamRun: "team",
+			ID: custodyTestAttempt, Task: merger, TaskKey: merger, Current: true, TeamRun: "team",
 			Inputs:   []dispatch.WorkflowInput{{Attempt: "attempt-implementation"}},
 			Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "original-merger"}},
 		})
+	}
+	cancelEveryTask := func(s *dispatch.WorkflowSnapshot) {
+		s.Plan = &dispatch.WorkflowPlan{ID: "owner-plan", Source: "owner", ArtifactID: new("plan-document"),
+			Version: new(2), Tasks: []dispatch.WorkflowTask{}}
+		s.Tasks = []dispatch.WorkflowTaskSlot{
+			{ID: "implement", Key: "code", Cancelled: true, CancelReason: new("the protected delivery stands")},
+			{ID: "test", Key: "test", Cancelled: true, CancelReason: new("agreed checks are still required")},
+		}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -156,6 +164,10 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 			s.Attempts[1].Decision, s.Attempts[1].PassStands = "waiting", false
 		}},
 		{"the confirmed merger still owes its report", withMerger},
+		{"every task cancelled while the confirmed merger still owes its report", func(s *dispatch.WorkflowSnapshot) {
+			cancelEveryTask(s)
+			withMerger(s)
+		}},
 		{"current task wait unresolved", func(s *dispatch.WorkflowSnapshot) {
 			s.People.Waits = append(s.People.Waits, dispatch.WorkflowWait{TaskKey: new("test"), Attempt: new("attempt-test"), Current: true})
 		}},
@@ -217,12 +229,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		}
 	}
 	cancelled := settled()
-	cancelled.Plan = &dispatch.WorkflowPlan{ID: "owner-plan", Source: "owner", ArtifactID: new("plan-document"),
-		Version: new(2), Tasks: []dispatch.WorkflowTask{}}
-	cancelled.Tasks = []dispatch.WorkflowTaskSlot{
-		{ID: "implement", Key: "code", Cancelled: true, CancelReason: new("the protected delivery stands")},
-		{ID: "test", Key: "test", Cancelled: true, CancelReason: new("agreed checks are still required")},
-	}
+	cancelEveryTask(&cancelled)
 	cancelled.Attempts = nil
 	cancelled.Revision = 15
 	if err := read(cancelled, 15, http.StatusConflict, "CLOSE_CHECK_PENDING"); err != nil || len(requests()) != 5 {
@@ -275,6 +282,168 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	if err := read(released, 20, http.StatusOK, ""); err != nil || len(requests()) != 9 {
 		t.Fatalf("released task with a selected delivered result: error %v, close requests %+v, want one new request", err, requests())
 	}
+}
+
+type endedMergerDispatch struct {
+	*deadWaitDispatch
+}
+
+func (d *endedMergerDispatch) PutTaskLaunchExecution(_ context.Context, _, _ string, number uint64, execution report.LaunchExecution) error {
+	if execution.EndedAt != nil {
+		d.f.snapshot.Attempts[0].Launches[number-1].EndedAt = execution.EndedAt
+	}
+	return nil
+}
+
+func (d *endedMergerDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	retirement, err := d.deadWaitDispatch.RetireReportLaunch(ctx, issue, attempt, number)
+	if err == nil {
+		d.f.snapshot.Attempts[0].Launches[number-1].Retired = true
+	}
+	return retirement, err
+}
+
+type endedMergerRig struct {
+	*deadWaitRig
+	closes int
+}
+
+func newEndedMergerRig(t *testing.T) *endedMergerRig {
+	t.Helper()
+	r := &endedMergerRig{deadWaitRig: newWaitRig(newSecondLaunch(t), false)}
+	board := &endedMergerDispatch{deadWaitDispatch: r.board}
+	r.w.dispatch, r.runner.dispatch = board, board
+	r.w.requestClose = func(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+		r.closes++
+		return dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID, Outcome: "closed"}, nil
+	}
+	merger := r.slot
+	merger.Role, merger.Serves, merger.LaunchReady = "merger", new("code"), false
+	r.snapshot.Attempts[0].Definition.Role = "merger"
+	r.snapshot.Tasks = []dispatch.WorkflowTaskSlot{merger, {ID: "implement", Key: "code", Role: "implementer"}}
+	r.snapshot.Plan = &dispatch.WorkflowPlan{ID: "owner-plan", Source: "owner", ArtifactID: new("plan-document"), Version: new(1),
+		Tasks: []dispatch.WorkflowTask{{ID: "implement", Role: "implementer", Merges: new(true)}}}
+	return r
+}
+
+func (r *endedMergerRig) dropsTask(kept ...dispatch.WorkflowTask) {
+	r.snapshot.Tasks[1].Cancelled, r.snapshot.Tasks[1].CancelReason = true, new("the issue needs no change")
+	r.snapshot.Plan.Version, r.snapshot.Plan.Tasks = new(2), append([]dispatch.WorkflowTask{}, kept...)
+}
+
+func (r *endedMergerRig) passedTask() dispatch.WorkflowTask {
+	r.snapshot.Tasks = append(r.snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "test", Key: "test", Role: "tester", Attempt: "attempt-test"})
+	r.snapshot.Attempts = append(r.snapshot.Attempts, dispatch.WorkflowAttempt{ID: "attempt-test", Task: "test", TaskKey: "test", Current: true,
+		Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "test-result", Status: report.Accepted}})
+	return dispatch.WorkflowTask{ID: "test", Role: "tester"}
+}
+
+func (r *endedMergerRig) processGoes(displaced bool) {
+	r.t.Helper()
+	r.clock.advance(time.Second)
+	r.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := r.m.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *r.second.ProcessLocator, Kind: runtime.Gone, At: r.clock.Now(), Displaced: displaced}}); err != nil {
+		r.t.Fatalf("observe the end of the merger's process: %v", err)
+	}
+}
+
+func (r *endedMergerRig) tellsDispatch() {
+	r.t.Helper()
+	if err := r.runner.RunOnce(r.ctx); err != nil {
+		r.t.Fatalf("run the outbox: %v", err)
+	}
+}
+
+func (r *endedMergerRig) saw(stage string, closes bool, retired ...uint64) {
+	r.t.Helper()
+	if r.closes > 0 != closes || !slices.Equal(r.board.retired, retired) {
+		r.t.Fatalf("%s: the daemon asked for the close %d times and retired the launches %v, want a close: %t, and the retired launches %v",
+			stage, r.closes, r.board.retired, closes, retired)
+	}
+	if got := r.starts(); got != 2 {
+		r.t.Fatalf("%s: the merger started %d times, want the 2 starts from before", stage, got)
+	}
+}
+
+func TestTheMergerOfADroppedTaskHoldsTheCloseUntilItsProcessEnds(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]struct {
+		process func(*endedMergerRig)
+		retired []uint64
+	}{
+		"its pod is gone, and Dispatch has that end": {func(r *endedMergerRig) { r.processGoes(false); r.tellsDispatch() }, []uint64{1}},
+		"its pod is gone":             {func(r *endedMergerRig) { r.processGoes(false) }, []uint64{1, 2}},
+		"the daemon replaced its pod": {func(r *endedMergerRig) { r.processGoes(true) }, []uint64{1, 2}},
+		"the daemon stopped it":       {func(r *endedMergerRig) { r.stops() }, []uint64{1, 2}},
+	} {
+		for plan, amend := range map[string]func(*endedMergerRig){
+			"every task dropped": func(r *endedMergerRig) { r.dropsTask() },
+			"one task kept":      func(r *endedMergerRig) { r.dropsTask(r.passedTask()) },
+		} {
+			t.Run(name+", "+plan, func(t *testing.T) {
+				t.Parallel()
+				r := newEndedMergerRig(t)
+				amend(r)
+				r.passes(2)
+				r.saw("the merger works", false, 1)
+				end.process(r)
+				r.passes(3)
+				r.saw("the merger's process has ended", true, end.retired...)
+			})
+		}
+	}
+}
+
+func TestTheEndedMergerOfADroppedTaskWaitsForTheReportOnItsWay(t *testing.T) {
+	t.Parallel()
+	for end, process := range map[string]func(*endedMergerRig){
+		"the daemon replaced its pod": func(r *endedMergerRig) { r.processGoes(true) },
+		"the daemon stopped it":       func(r *endedMergerRig) { r.stops() },
+	} {
+		for name, tc := range map[string]struct {
+			launcher launcherThatTells
+			waits    int
+		}{
+			"its launcher sends a report": {launcherThatTells{unanswered: 1, known: true}, 3},
+			"its launcher is away":        {launcherThatTells{}, 1},
+		} {
+			t.Run(end+", "+name, func(t *testing.T) {
+				t.Parallel()
+				r := newEndedMergerRig(t)
+				queue, err := newTaskIssueQueue(r.w, issueReads{}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.w.taskIssues = queue
+				run := store.TaskwayRun{Claim: r.second.Claim, Generation: r.second.ProcessGeneration}
+				if err := r.w.bootStore.RecordTaskwayRun(r.ctx, run, r.clock.Now()); err != nil {
+					t.Fatal(err)
+				}
+				r.dropsTask()
+				process(r)
+				launcher := &tc.launcher
+				launcher.Runtime = r.rig.rt
+				r.rig.sup.deps.Runtime = launcher
+				r.passes(tc.waits)
+				r.saw("a report can still arrive", false, 1)
+				if !queue.owesRetry() {
+					t.Error("the merger's launch stays open, and nobody looks at the issue again")
+				}
+				launcher.unanswered = 0
+				r.passes(3)
+				r.saw("no report can arrive", true, 1, 2)
+			})
+		}
+	}
+}
+
+func TestTheEndedMergerOfAPlannedTaskKeepsItsLaunch(t *testing.T) {
+	t.Parallel()
+	r := newEndedMergerRig(t)
+	r.processGoes(true)
+	r.passes(3)
+	r.saw("the plan still has the task that the merger serves", false, 1)
 }
 
 func TestARefusedSettledCloseTellsTheArchitectOncePerCause(t *testing.T) {
@@ -505,14 +674,17 @@ func (s twoMergeRetroSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime
 	return runtime.SpawnSpec{ReviewHead: s.head}, nil
 }
 
-func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
+func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		change    func(*dispatch.WorkflowLaunch, time.Time)
+		role      claim.Role
 		cancelled bool
 		keeps     bool
 	}{
 		{name: "the bound session", keeps: true},
+		{name: "a bound legacy production tester", role: claim.RoleTester, keeps: true},
+		{name: "an ended legacy production launch", role: claim.RoleTester, change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "another session", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Session = "ses-other" }},
 		{name: "an ended launch", change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "a replaced launch", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Retired = true }},
@@ -520,7 +692,11 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			const issue, project, task = custodyTestIssue, "LEGION", "generated/retro/1/default/build"
+			const issue, project = custodyTestIssue, "LEGION"
+			role, task := claim.RoleRetro, "generated/retro/1/default/build"
+			if tc.role != "" {
+				role, task = tc.role, "generated/production/1/default/build"
+			}
 			const revision, eventID = 10, 12
 			const rightHead = "e7a6bac7c4d1c5dda7be69c9117095c5bdb70222"
 			now := time.Now().UTC().Truncate(time.Microsecond)
@@ -536,9 +712,9 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 			rig.sup.deps.Specs = twoMergeRetroSpecs{head: rightHead}
 			rig.sup.deps.RoleCommits = func(_ context.Context, _ string, role claim.Role) (bool, error) {
-				return role != claim.RoleRetro, nil
+				return role != claim.RoleRetro && role != tc.role, nil
 			}
-			life, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
+			_, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -556,7 +732,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 					t.Fatal(err)
 				}
 				m, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
-					Issue: issue, Tree: issue, TreeEpoch: life.Epoch, Role: role, State: supervise.StateQueued})
+					Issue: issue, Tree: issue, Role: role, State: supervise.StateQueued})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -567,8 +743,12 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				rig.sayReady(token, m)
 				return token, m
 			}
-			worker, retro := boot("task-retro", claim.RoleRetro)
-			_, other := boot("task-other", claim.RoleTester)
+			worker, retro := boot("task-worker", role)
+			otherRole := claim.RoleTester
+			if role == otherRole {
+				otherRole = claim.RoleImplementer
+			}
+			_, other := boot("task-other", otherRole)
 			key := claim.TaskLaunch{Issue: issue, Task: task, Attempt: custodyTestAttempt, Launch: 1}
 			launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker)
 			if err != nil {
@@ -581,7 +761,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			if err := st.RecordTaskSession(ctx, launch, c.Session); err != nil {
 				t.Fatal(err)
 			}
-			if err := retro.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Write the retro.",
+			if err := retro.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Check the delivered work.",
 				PlanTask: task, TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}); err != nil {
 				t.Fatal(err)
 			}
@@ -593,16 +773,16 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				t.Fatalf("before close the retro has state %s and delivery %+v, want its bound turn", got.State, got.Pending)
 			}
 
-			shown := dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: "task-retro"}
+			shown := dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: "task-worker"}
 			if tc.change != nil {
 				tc.change(&shown, now)
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: revision, Status: "done", Labeled: true,
-				Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: "retro", Serves: new("default/build"),
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: string(role), Serves: new("default/build"),
 					Attempt: custodyTestAttempt, TeamRun: take.TeamRun, LaunchReady: true, Cancelled: tc.cancelled}},
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: task, TaskKey: task, Current: true,
 					TeamProject: project, TeamRun: take.TeamRun, Launches: []dispatch.WorkflowLaunch{shown},
-					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: "retro"}}},
+					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: string(role)}}},
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -625,7 +805,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
 			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, project, quietLogger())
-			work := &workflowRuntime{pool: pool, bootStore: st, records: records, dispatch: client, dispatchProject: project, log: quietLogger()}
+			work := &workflowRuntime{pool: pool, bootStore: st, records: records, dispatch: client, dispatchProject: project, projectID: rig.project, log: quietLogger()}
 			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 			if err != nil {
 				t.Fatal(err)

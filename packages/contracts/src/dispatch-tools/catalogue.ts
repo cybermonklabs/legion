@@ -14,8 +14,6 @@ import { dispatch_ask } from "./dispatch_ask";
 import { dispatch_check } from "./dispatch_check";
 import { dispatch_comment } from "./dispatch_comment";
 import { dispatch_config } from "./dispatch_config";
-import { dispatch_constraint } from "./dispatch_constraint";
-import { dispatch_constraints } from "./dispatch_constraints";
 import { dispatch_delete_comment } from "./dispatch_delete_comment";
 import { dispatch_delete_message } from "./dispatch_delete_message";
 import { dispatch_delivery_rank } from "./dispatch_delivery_rank";
@@ -26,29 +24,24 @@ import { dispatch_doc_read } from "./dispatch_doc_read";
 import { dispatch_edit_ask } from "./dispatch_edit_ask";
 import { dispatch_edit_comment } from "./dispatch_edit_comment";
 import { dispatch_edit_message } from "./dispatch_edit_message";
-import { dispatch_finding } from "./dispatch_finding";
 import { dispatch_followers } from "./dispatch_followers";
 import { dispatch_handoff_read } from "./dispatch_handoff_read";
 import { dispatch_handoff_write } from "./dispatch_handoff_write";
 import { dispatch_inbox } from "./dispatch_inbox";
 import { dispatch_issues } from "./dispatch_issues";
-import { dispatch_lens } from "./dispatch_lens";
-import { dispatch_lenses } from "./dispatch_lenses";
 import { dispatch_limits } from "./dispatch_limits";
 import { dispatch_merge_bot_shadow } from "./dispatch_merge_bot_shadow";
 import { dispatch_merge_bot_staging } from "./dispatch_merge_bot_staging";
 import { dispatch_message } from "./dispatch_message";
+import { dispatch_milestone } from "./dispatch_milestone";
 import { dispatch_next_issue } from "./dispatch_next_issue";
 import { dispatch_open_asks } from "./dispatch_open_asks";
 import { dispatch_parent_approve } from "./dispatch_parent_approve";
 import { dispatch_plan_approve } from "./dispatch_plan_approve";
 import { dispatch_plans } from "./dispatch_plans";
-import { dispatch_pointer } from "./dispatch_pointer";
-import { dispatch_premortem_convert } from "./dispatch_premortem_convert";
 import { dispatch_priorities } from "./dispatch_priorities";
 import { dispatch_project } from "./dispatch_project";
 import { dispatch_projects } from "./dispatch_projects";
-import { dispatch_proposed } from "./dispatch_proposed";
 import { dispatch_read } from "./dispatch_read";
 import { dispatch_reject_suggestion } from "./dispatch_reject_suggestion";
 import { dispatch_related } from "./dispatch_related";
@@ -60,13 +53,10 @@ import { dispatch_resolve_comment } from "./dispatch_resolve_comment";
 import { dispatch_result } from "./dispatch_result";
 import { dispatch_results } from "./dispatch_results";
 import { dispatch_review } from "./dispatch_review";
-import { dispatch_risk } from "./dispatch_risk";
 import { dispatch_search } from "./dispatch_search";
 import { dispatch_send_to_agent } from "./dispatch_send_to_agent";
-import { dispatch_settle } from "./dispatch_settle";
 import { dispatch_spec_form } from "./dispatch_spec_form";
 import { dispatch_spec_source } from "./dispatch_spec_source";
-import { dispatch_state } from "./dispatch_state";
 import { dispatch_steps } from "./dispatch_steps";
 import { dispatch_suggest } from "./dispatch_suggest";
 import { dispatch_whoami } from "./dispatch_whoami";
@@ -134,6 +124,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_deploys(),
       dispatch_merge_bot_shadow(),
       dispatch_merge_bot_staging(),
+      dispatch_milestone(),
       dispatch_results(),
       dispatch_artifact(),
       dispatch_artifact_delete(),
@@ -162,18 +153,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_steps(),
       dispatch_plans(),
       dispatch_inbox(),
-      dispatch_lens(),
-      dispatch_finding(),
-      dispatch_risk(),
       dispatch_requirement(),
       dispatch_check(),
-      dispatch_constraint(),
-      dispatch_constraints(),
-      dispatch_pointer(),
-      dispatch_lenses(),
-      dispatch_state(),
-      dispatch_settle(),
-      dispatch_proposed(),
-      dispatch_premortem_convert(),
     ] as const satisfies readonly DispatchToolSpec[]
 );

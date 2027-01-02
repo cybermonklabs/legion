@@ -3,12 +3,12 @@
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-catchup-store
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -20,7 +20,7 @@
+@@ -84,7 +84,7 @@
+ 		native.MailboxStream, bus.Stream,
  		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
- 		kvStream + native.FanoutBucket, kvStream + native.MarksBucket,
- 		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
--		topology.ControlStream,
-+		topology.ControlStream, kvStream + bus.RoleOutcomesBucket,
+ 		kvStream + native.FanoutBucket,
+-		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
++		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket, kvStream + bus.RoleOutcomesBucket,
  	} {
  		targets[stream] = stream
  	}

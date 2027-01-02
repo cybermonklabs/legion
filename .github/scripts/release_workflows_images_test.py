@@ -1,12 +1,16 @@
+import copy
 import fnmatch
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import tarfile
+from unittest import mock
 
+import release_workflows_test
 from release_workflows_test import (
     CLAUDE_GROUPS,
     ENVOY_GROUPS,
@@ -27,10 +31,16 @@ from release_workflows_test import (
     expected_effects,
     load_workflow,
     rendered,
+    run_job,
     string,
     truthy,
     version_args,
+    workflow_on,
 )
+
+
+class ReceiverArchiveRun(WorkflowRun):
+    require_receiver_archives = True
 
 
 class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
@@ -49,7 +59,7 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
 
     def test_merge_proofs_archive_publishes_with_attestation(self):
         world = self.world("merge-proofs-present")
-        present = WorkflowRun("present", world)
+        present = ReceiverArchiveRun("present", world)
         self.assertEqual(present.results["envoy_publish"]["result"], "success", present.ledger("failure"))
         self.assertEqual({name for name in present.artifacts if name.startswith("merge-proofs-image-oci-")},
                          {self.artifact})
@@ -68,9 +78,10 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
         self.assertEqual(build[2:4], (present.sha, present.sha))
         self.assertIn(f"LEGION_COMMIT={present.sha}", build)
         rows = present.ledger()
-        order = [rows.index(row) for row in (("index", self.image), ("attest-image", self.image, IMAGE_DIGEST),
-                                              ("image", f"{self.image}:{present.sha}"))]
-        self.assertEqual(order, sorted(order))
+        for _, image, *_ in listener_indexes:
+            order = [rows.index(row) for row in (("index", image), ("attest-image", image, IMAGE_DIGEST),
+                                                 ("image", f"{image}:{present.sha}"))]
+            self.assertEqual(order, sorted(order), image)
 
     def test_merge_proofs_build_failure_skips_publication(self):
         world = self.world("merge-proofs-build-failed")
@@ -81,11 +92,49 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
+    def test_automatic_receiver_index_requires_both_archives(self):
+        arm64_artifact = "intake-receiver-image-oci-arm64"
+        amd64_archive = "envoy-intake-receiver-amd64.oci.tar"
+        arm64_archive = "envoy-intake-receiver-arm64.oci.tar"
+        image = f"{LISTENER_IMAGE}-intake-receiver"
+        publisher = "envoy_publish/publish_indexes"
+        for missing in (True, False):
+            with self.subTest(missing_arm64=missing):
+                name = "receiver-arm64-missing" if missing else "receiver-archives-present"
+                plant = {arm64_artifact: lambda _: {}} if missing else None
+                run = ReceiverArchiveRun(name, self.world(name), plant=plant)
+                failures = run.ledger("failure")
+                self.assertEqual(run.results["intake_receiver_docker"]["result"], "success", failures)
+                self.assertEqual(run.job_results[publisher]["result"], "failure" if missing else "success", failures)
+                self.assertEqual(
+                    {artifact: set(files) for artifact, files in run.artifacts.items()
+                     if artifact.startswith("intake-receiver-image-oci-")},
+                    {"intake-receiver-image-oci-amd64": {amd64_archive}, arm64_artifact: {arm64_archive}},
+                )
+                self.assertCountEqual(
+                    [row[-2] for row in run.ledger("image-input") if row[1] == "intake_receiver_docker" and row[-2]],
+                    ["linux/amd64", "linux/arm64"],
+                )
+                tag = f"{image}:{run.sha}"
+                published = [row for row in run.ledger("index-archives", "index", "attest-image", "image")
+                             if row[1] in (image, tag)]
+                if missing:
+                    self.assertTrue(any(row[1:3] == (publisher, "intake") and arm64_archive in row[3]
+                                        for row in failures), failures)
+                    self.assertEqual(published, [])
+                else:
+                    self.assertEqual(published, [
+                        ("index-archives", image, amd64_archive, arm64_archive),
+                        ("index", image),
+                        ("attest-image", image, IMAGE_DIGEST),
+                        ("image", tag),
+                    ])
+
     def test_manual_images_use_selected_sources_and_trusted_judges(self):
         world = self.world("manual")
         workflow, selected = world.source_sha, world.base_sha
-        jobs = ("image_source", "daemon_rollback", "worker_image_test", "envoy_image_test", "merge_window_docker", "intake_receiver_docker",
-                "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
+        jobs = ("image_source", "daemon_rollback", "worker_image_test", "envoy_image_test", "merge_window_docker",
+                "intake_receiver_docker", "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
         required = {"worker-oci", "envoy-image-oci-amd64", "merge-window-image-oci-amd64", "intake-receiver-image-oci-amd64", "nats-hub-oci"}
         optional = {
             "bazel/images/postgres/BUILD.bazel": ("postgres-fixture-oci",),
@@ -99,6 +148,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 world.missing = {selected: (*missing, ".github/release-version-args.json", ".github/scripts/release-plan.sh")} if missing else {}
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
+                self.assert_probed_before_upload(run, "worker_image_test")
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
                 self.assertEqual(run.ledger("rollback-target"), [("rollback-target", "legion-v", workflow, selected, "")])
                 self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "10.1.2", selected, "")])
@@ -140,6 +190,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 self.assertEqual(order, sorted(order))
                 self.assertIn(("toolchain", "intake_receiver_docker", workflow), rows)
         world.missing = {}
+        self.assert_probe_changes_refused("worker_image_test", ("disabled", "after upload"), event="workflow_dispatch", source_commit=selected)
         run = WorkflowRun("rollback-target", world, event="workflow_dispatch", source_commit=selected, rollback_target="legion-v9.8.7")
         self.assertEqual(run.ledger("rollback-target"), [("rollback-target", "legion-v", workflow, selected, "legion-v9.8.7")])
         self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "9.8.7", selected, "")])
@@ -171,15 +222,86 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 run.assert_published()
                 self.assertEqual((reached(run), run.artifacts), ({"image_source": "failure"}, {}))
 
-    def test_a_dispatch_run_builds_its_two_images_alone(self):
-        world = self.world("manual-dispatch")
-        run = WorkflowRun("dispatch", world, event="workflow_dispatch", source_commit=world.base_sha, images="dispatch")
+    def test_a_run_of_dispatch_or_loadtest_builds_its_images_alone(self):
+        world = self.world("manual-alone")
+        selected = world.base_sha
+        for images, jobs, artifacts in (
+            ("dispatch", ("envoy_image_test", "merge_window_docker"), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"}),
+            ("loadtest", ("loadtest_image_build",), {"loadtest-oci-amd64"}),
+        ):
+            with self.subTest(images=images):
+                run = WorkflowRun(images, world, event="workflow_dispatch", source_commit=selected, images=images)
+                run.assert_published()
+                reached = {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
+                self.assertEqual(reached, dict.fromkeys(("image_source", *jobs), "success"))
+                self.assertEqual(set(run.artifacts), artifacts)
+                for row in run.ledger("image-input"):
+                    self.assertEqual(row[2:4], (selected, selected))
+
+    def test_a_loadtest_run_fails_for_a_commit_without_its_dockerfile(self):
+        world = self.world("manual-loadtest-absent")
+        dockerfile = "packages/envoy/docker/loadtest.Dockerfile"
+        world.missing = {world.base_sha: (dockerfile,)}
+        run = WorkflowRun("loadtest-absent", world, event="workflow_dispatch", source_commit=world.base_sha, images="loadtest")
         run.assert_published()
-        reached = {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
-        self.assertEqual(reached, dict.fromkeys(("image_source", "envoy_image_test", "merge_window_docker"), "success"))
-        self.assertEqual(set(run.artifacts), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"})
-        for row in run.ledger("image-input"):
-            self.assertEqual(row[2:4], (world.base_sha, world.base_sha))
+        self.assertEqual(run.results["loadtest_image_build"]["result"], "failure")
+        self.assertEqual(run.artifacts, {})
+        self.assertIn(f"the selected commit has no {dockerfile}.", str(run.ledger("failure")))
+
+    def test_a_job_that_compares_packed_plugins_has_bun(self):
+        planners = set()
+        for path in sorted(WORKFLOWS.glob("*.yaml")):
+            for name, job in load_workflow(path.name)["jobs"].items():
+                for index, step in enumerate(job.get("steps", [])):
+                    run = step.get("run", "")
+                    if "pi-envoy-v" not in run or not re.search(r"release-(plan|resolve-version)\.sh", run):
+                        continue
+                    planners.add((path.name, name))
+                    installs = {before.get("if") for before in job["steps"][:index] if before.get("uses") == "./.github/actions/setup-bun"}
+                    self.assertTrue(installs & {None, step.get("if")}, f"{path.name} {name}: no bun for {step['name']}")
+        self.assertEqual(planners, {("dispatch-grant-backfill.yaml", "plan_releases"), ("release.yaml", "worker_image"), ("release.yaml", "worker_image_test")})
+
+    def test_a_called_image_job_holds_no_more_than_its_caller_grants(self):
+        world = self.world("called-grant")
+
+        def setting(*path, value):
+            def plant(document):
+                node = document
+                for key in path[:-1]:
+                    node = node[key]
+                node[path[-1]] = value
+            return plant
+
+        def require_secret(document):
+            workflow_on(document)["workflow_call"]["secrets"] = {"KEY": {"required": True}}
+
+        def run(name, plants):
+            def load(filename):
+                document = copy.deepcopy(load_workflow(filename))
+                for plant in plants.get(filename, ()):
+                    plant(document)
+                return document
+            with mock.patch.object(release_workflows_test, "load_workflow", load):
+                return WorkflowRun(name, world, event="workflow_dispatch", source_commit=world.base_sha, images="dispatch")
+
+        with self.subTest(case="caller cache-mode write"):
+            writable = run("caller-cache-write", {"release.yaml": [setting("jobs", "envoy_image_test", "cache-mode", value="write")]})
+            self.assertEqual(writable.ledger("exposed"), [("exposed", "envoy_image_test/image", "writable cache")])
+        called = "release-envoy-image.yaml job image"
+        for case, plants, refusal in (
+            ("called job packages write", {"release-envoy-image.yaml": [setting("jobs", "image", "permissions", value={"contents": "read", "packages": "write"})]},
+             f"{called}: requests ['packages'] beyond its caller's permissions {{'contents': 'read'}}; GitHub refuses the run"),
+            ("called job cache-mode write", {"release-envoy-image.yaml": [setting("jobs", "image", "cache-mode", value="write")]},
+             f"{called}: cache-mode 'write' exceeds its caller's 'read'; GitHub refuses the run"),
+            ("call passes an undeclared secret", {"release.yaml": [setting("jobs", "envoy_image_test", "secrets", value={"KEY": "${{ secrets.DEPLOY_KEY }}"})]},
+             "envoy_image_test: passes secrets ['KEY'] that release-envoy-image.yaml does not declare; GitHub refuses the run"),
+            ("call omits a required secret", {"release-envoy-image.yaml": [require_secret]},
+             "envoy_image_test: omits the secrets ['KEY'] that release-envoy-image.yaml requires; GitHub refuses the run"),
+        ):
+            with self.subTest(case=case):
+                with self.assertRaises(AssertionError) as refused:
+                    run(case.replace(" ", "-"), plants)
+                self.assertIn(refusal, str(refused.exception))
 
     def test_a_dispatch_run_refuses_the_id_of_a_tag(self):
         repo = self.work / "tagged"
@@ -190,9 +312,8 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         git("commit", "-q", "--allow-empty", "-m", "source")
         git("tag", "-a", "-m", "tag", "annotated")
         commit, tag = git("rev-parse", "HEAD"), git("rev-parse", "annotated")
-        jobs = load_workflow("release.yaml")["jobs"]
-        for name in ("envoy_image_test", "merge_window_docker"):
-            step, = [step for step in jobs[name]["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
+        for name in ("envoy_image_test", "merge_window_docker", "loadtest_image_build"):
+            step, = [step for step in run_job("release.yaml", name)["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
             for selected, refused in ((commit, False), (tag, True)):
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=dict(os.environ, RELEASE_SHA=selected),
                                         capture_output=True, text=True)
@@ -201,7 +322,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_manual_publisher_requires_the_build_attempt_rollback_pass(self):
         job = load_workflow("release-envoy-listener.yaml")["jobs"]["publish_test_images"]
         step, = [step for step in job["steps"] if step.get("name") == "Require the build run's daemon rollback check"]
-        for images, required in (("all", True), ("", True), ("dispatch", False)):
+        for images, required in (("all", True), ("", True), ("dispatch", False), ("loadtest", False)):
             _, value = eval_expr(step["if"], {"steps": {"source": {"outputs": {"images": images}}}})
             self.assertEqual(truthy(value), required, images)
         bin_dir = self.work / "rollback-bin"
@@ -238,6 +359,28 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_listener_smoke_checks_the_selected_revision(self):
         check_listener_smoke_source(WORKFLOWS, self.work)
 
+    def test_listener_contract_generation_uses_the_selected_sources_script(self):
+        job = run_job("release.yaml", "envoy_image_build")
+        [step] = [s for s in job["steps"] if s.get("name") == "Generate Go contracts"]
+        old, web, fails = "printf 'old\\n' >> generated", "printf 'web\\n' >> generated", "; exit 23"
+        for name, scripts, status, generated in (
+            ("old", {"gen:go": old}, 0, "old\n"),
+            ("old-failure", {"gen:go": old + fails}, 23, "old\n"),
+            ("current", {"gen:go": old, "gen:go:envoy-web": web}, 0, "web\n"),
+            ("current-failure", {"gen:go": old, "gen:go:envoy-web": web + fails}, 23, "web\n"),
+        ):
+            with self.subTest(source=name):
+                source = self.work / name
+                contracts = source / "packages/contracts"
+                contracts.mkdir(parents=True)
+                (contracts / "package.json").write_text(json.dumps({"scripts": scripts}))
+                output = contracts / "generated"
+                output.touch()
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=source / step["working-directory"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, status, result)
+                self.assertEqual(output.read_text(), generated, result)
+
 
 class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_newer_bare_tags_do_not_supersede_but_public_releases_gate_each_family(self):
@@ -255,10 +398,10 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
             groups = () if public else (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra")
             run.assert_published(*groups, "nats", "postgres")
             if public:
-                before = len(run.ledger("npm", "release", "image", "index", "pin"))
+                before = len(run.ledger("npm", "release", "image", "index"))
                 for caller in ("envoy_publish", "infra_publish", "publish"):
                     run.rerun_call(caller)
-                self.assertEqual(run.ledger("npm", "release", "image", "index", "pin")[before:],
+                self.assertEqual(run.ledger("npm", "release", "image", "index")[before:],
                                  expected_effects(run.sha)["nats"] + expected_effects(run.sha)["postgres"])
         for family, stopped in (("legion", ("worker", *LEGION_GROUPS)), ("pi_envoy", ("pi_envoy", "worker", *LEGION_GROUPS)),
                                 ("pi_legion", ("pi_legion", "worker", *LEGION_GROUPS)), ("claude_envoy", (*CLAUDE_GROUPS, "worker", *LEGION_GROUPS))):
@@ -276,7 +419,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_checksums_and_local_worker_tags(self):
         for filename, job, step_name, directory, assets in (
             ("worker-image.yaml", "publish_worker", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and Dispatch grant", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and grants", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "envoy-follow-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"}),
             ("release-envoy-infra.yaml", "publish", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
         ):
             root = self.work / filename
@@ -317,6 +460,26 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
         step("worker_version", "true", "true")
         self.assertEqual(calls.read_text().splitlines(), [f"copy docker://{WORKER_IMAGE}@{IMAGE_DIGEST} docker://{WORKER_IMAGE}:{version}"])
 
+    def test_the_listener_release_is_not_created_without_each_grant(self):
+        [publish] = [step["run"] for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
+                     if step.get("name") == "Publish the Listener archives and grants"]
+        grants = ("dispatch-grant.json", "listener-grant.json")
+        for missing in grants:
+            with self.subTest(missing=missing):
+                root = self.work / missing
+                assets, create, created = root / "assets", root / ".github/scripts/release-create.sh", root / "created"
+                assets.mkdir(parents=True)
+                create.parent.mkdir(parents=True)
+                for name in {"legion-envoy-amd64.tar.gz", *grants} - {missing}:
+                    (assets / name).write_text(name)
+                create.write_text('#!/bin/sh\ntouch "$CREATED"\n')
+                create.chmod(0o755)
+                env = os.environ | {"GITHUB_WORKSPACE": str(root), "VERSION": "1.2.3", "CREATED": str(created)}
+                run = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", publish], cwd=root, env=env, capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(missing, run.stderr)
+                self.assertFalse(created.exists())
+
     def test_listener_latest_never_moves_backwards(self):
         [step] = [step for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"] if step.get("name") == "Advance the latest Listener image"]
         world = self.world("latest")
@@ -329,7 +492,13 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
         docker.write_text('''#!/bin/bash
 case "$3" in
   inspect)
-    if [ "$4" = --format ]; then printf '%s\\n' "$DIGEST"; exit; fi
+    if [ "$4" = --format ]; then
+      reads=$(( $(cat "$READS") + 1 ))
+      printf '%s' "$reads" > "$READS"
+      if [ "$reads" -le "$FAILED_READS" ]; then printf '%s\\n' "$DIAGNOSTIC" >&2; exit 1; fi
+      if [ "$reads" -le "$((FAILED_READS + STALE_READS))" ]; then printf '%s\\n' "$STALE"; else printf '%s\\n' "$DIGEST"; fi
+      exit
+    fi
     case "$HELD" in
       missing) printf 'ERROR: %s: not found' "$IMAGE:latest" >&2; exit 1 ;;
       offline) printf '%s' "$DIAGNOSTIC" >&2; exit 9 ;;
@@ -340,12 +509,18 @@ case "$3" in
 esac
 ''')
         docker.chmod(0o755)
-        writes = self.work / "tag-writes"
-        def latest(candidate, held, diagnostic=""):
+        (repo / "bin/sleep").write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$SLEEPS"\n')
+        (repo / "bin/sleep").chmod(0o755)
+        writes, reads, sleeps = self.work / "tag-writes", self.work / "tag-reads", self.work / "sleeps"
+        stale = "sha256:" + "7" * 64
+        def latest(candidate, held, diagnostic="", stale_reads=0, failed_reads=0):
             writes.write_text("")
+            reads.write_text("0")
+            sleeps.write_text("")
             env = os.environ | {"PATH": f"{docker.parent}:{os.environ['PATH']}", "IMAGE": LISTENER_IMAGE, "DIGEST": IMAGE_DIGEST,
                                 "RUNNER_TEMP": str(self.work), "GITHUB_SHA": candidate, "HELD": held, "TAG_WRITES": str(writes),
-                                "DIAGNOSTIC": diagnostic}
+                                "DIAGNOSTIC": diagnostic, "READS": str(reads), "STALE_READS": str(stale_reads), "STALE": stale,
+                                "FAILED_READS": str(failed_reads), "SLEEPS": str(sleeps)}
             return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True)
         manifest = lambda sha: json.dumps({"annotations": {"org.opencontainers.image.revision": sha}})
         for candidate, held in ((world.source_sha, manifest(newer)), (newer, manifest(newer))):
@@ -367,11 +542,44 @@ esac
         for held in ("missing", manifest(world.source_sha)):
             self.assertEqual(latest(newer, held).returncode, 0)
             self.assertEqual(len(writes.read_text().splitlines()), 1)
+            self.assertEqual((reads.read_text(), sleeps.read_text()), ("1", ""))
+        for stale_reads in (1, 11):
+            result = latest(newer, "missing", stale_reads=stale_reads)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(writes.read_text().splitlines()), 1)
+            self.assertEqual((reads.read_text(), sleeps.read_text()), (str(stale_reads + 1), "5\n" * stale_reads))
+        result = latest(newer, "missing", stale_reads=12)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((reads.read_text(), sleeps.read_text()), ("12", "5\n" * 11))
+        self.assertIn(f"{LISTENER_IMAGE}:latest holds digest {stale} after 12 reads; expected {IMAGE_DIGEST}.", result.stderr)
+        by_tag = f"ERROR: {LISTENER_IMAGE}:latest: not found"
+        manifest_url = f"https://ghcr.io/v2/{LISTENER_IMAGE.removeprefix('ghcr.io/')}/manifests/{IMAGE_DIGEST}"
+        by_url = f"ERROR: failed to copy: httpReadSeeker: failed open: content at {manifest_url} not found: not found"
+        held_stale = f"{LISTENER_IMAGE}:latest holds digest {stale} after 12 reads; expected {IMAGE_DIGEST}."
+        for name, error, failed_reads, stale_reads, code, count, message in (
+            ("late tag", by_tag, 2, 0, 0, 3, ""),
+            ("late manifest", by_url, 2, 0, 0, 3, ""),
+            ("late tag, then the old digest", by_tag, 2, 2, 0, 5, ""),
+            ("late tag, then the old digest until the last read", by_tag, 6, 6, 1, 12, held_stale),
+            ("absent", by_tag, 99, 0, 1, 12, by_tag),
+            ("refused", f"ERROR: unexpected status from HEAD request to {manifest_url}: 403 Forbidden", 1, 0, 1, 1, "403 Forbidden"),
+            ("another image", f"ERROR: {LISTENER_IMAGE}-merge-window:latest: not found", 1, 0, 1, 1, "-merge-window:latest: not found"),
+            ("another digest", "", 0, 99, 1, 12, held_stale),
+        ):
+            with self.subTest(name=name):
+                result = latest(newer, "missing", error, stale_reads, failed_reads)
+                self.assertEqual((result.returncode, reads.read_text(), sleeps.read_text()), (code, str(count), "5\n" * (count - 1)), result.stderr)
+                if code:
+                    self.assertTrue(result.stderr.endswith(f"{message}\n"), result.stderr)
+                self.assertEqual(len(writes.read_text().splitlines()), 1)
 
     def test_merge_bot_check_archives_execute_both_arches_and_publish_checked_bytes(self):
-        job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
+        job = run_job("release.yaml", "envoy_image_build")
         matrix = job["strategy"]["matrix"]["include"]
-        self.assertEqual(sorted(row["arch"] for row in matrix), ["amd64", "arm64"])
+        # packages/envoy/cmd/merge-bot-check/README.md: each legion-envoy release holds
+        # merge-bot-check-amd64.tar.gz and merge-bot-check-arm64.tar.gz (INFRA-7964).
+        listed = json.loads((WORKFLOWS.parent / "go-release-targets.json").read_text())["envoy"]
+        self.assertEqual(sorted(row["arch"] for row in matrix), sorted(listed))
         for row in matrix:
             self.assertEqual(row["runner"].endswith("-arm"), row["arch"] == "arm64")
         [build] = [step for step in job["steps"] if "./cmd/merge-bot-check" in step.get("run", "")]
@@ -380,7 +588,7 @@ esac
         listener = load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
         [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")
                       and step.get("with", {}).get("path") == "assets" and "pattern" in step["with"]]
-        [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and Dispatch grant"]
+        [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and grants"]
         root = self.work / "writer"
         envoy = root / build["working-directory"]
         envoy.mkdir(parents=True)
@@ -455,7 +663,7 @@ esac
             destination = assets if download["with"].get("merge-multiple") else assets / arch
             destination.mkdir(exist_ok=True)
             shutil.copy(archive, destination)
-        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
+        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"):
             (assets / name).write_text(name)
         create = published / ".github/scripts/release-create.sh"
         create.parent.mkdir(parents=True)

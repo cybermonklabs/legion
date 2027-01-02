@@ -1,0 +1,29 @@
+# highest-id-read-in-the-take: a highest id read as the take starts to wait, and not after it, violates nothingLost.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -208,14 +208,14 @@
+ 
+   // The hold.
+ 
+-  pure def taker(n: int): Process = { ...IDLE, take: n }
++  def taker(n: int): Process = { ...IDLE, take: n, through: highest(rows.committed) }
+ 
+   def waiting: Set[str] = PROCESSES.filter(p => process.get(p).waits)
+ 
+   /// A process asks for the hold: it takes it if nobody has it, and waits for its row otherwise.
+   action ask(p: str): bool = all {
+     not(process.get(p).busy), not(mine(p)), waiting == Set(),
+-    process' = process.set(p, if (hold.live) { ...IDLE, waits: true } else taker(hold.take + 1)),
++    process' = process.set(p, if (hold.live) { ...taker(0), waits: true } else taker(hold.take + 1)),
+     hold' = if (hold.live) hold else { take: hold.take + 1, live: true },
+     rows' = rows, same_stream, faults' = faults, stops' = stops,
+   }
+@@ -224,7 +224,7 @@
+   action runOut(cost: int): bool = all {
+     hold.live,
+     hold' = if (waiting == Set()) { ...hold, live: false } else { take: hold.take + 1, live: true },
+-    process' = PROCESSES.mapBy(p => if (waiting.contains(p)) taker(hold.take + 1) else process.get(p)),
++    process' = PROCESSES.mapBy(p => if (waiting.contains(p)) { ...process.get(p), take: hold.take + 1, waits: false } else process.get(p)),
+     faults' = faults - cost, stops' = stops, rows' = rows, same_stream,
+   }
+ 

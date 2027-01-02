@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: check-codex-shared.sh {listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process} [--no-trust] [--plugin-ref COMMIT]'
+  echo 'Usage: check-codex-shared.sh {listed|terminals|terminals-embedded|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process} [--no-trust] [--plugin-ref COMMIT]'
 }
 
 die() {
@@ -12,7 +12,7 @@ die() {
 
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
-  listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process) case_name=$1; shift ;;
+  listed|terminals|terminals-embedded|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process) case_name=$1; shift ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -29,7 +29,7 @@ while (( $# )); do
     *) usage >&2; exit 2 ;;
   esac
 done
-if (( no_trust )) && [[ $case_name == terminals || $case_name == own-process ]]; then
+if (( no_trust )) && [[ $case_name == terminals* || $case_name == own-process ]]; then
   die '--no-trust applies to cases driven through the shared app-server control socket'
 fi
 
@@ -38,7 +38,7 @@ export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 for tool in bun npm go git tar; do
   command -v "$tool" >/dev/null || die "$tool is missing from PATH"
 done
-if [[ $case_name == terminals || $case_name == own-process || $case_name == ended || $case_name == resumed ]]; then
+if [[ $case_name == terminals* || $case_name == own-process || $case_name == ended || $case_name == resumed ]]; then
   command -v tmux >/dev/null || die 'tmux is missing from PATH'
 fi
 [[ $(uname -sm) == 'Linux x86_64' ]] || die 'only the Linux x64 npm builds are pinned'
@@ -204,26 +204,17 @@ served_by() {
 }
 
 run_stopped() {
-  local test_name=$1 label=after-owner attempt=1 hangs=0 log why
+  local test_name=$1 label=after-owner attempt log
   if [[ $test_name == stopped-together* ]]; then label=together; fi
   if [[ $test_name == *-held ]]; then label+=', held'; fi
-  while :; do
+  for attempt in 1 2; do
     log=$scratch/$version-$test_name-$attempt.log
     run_shown "$log" "$test_name"
-    why=''
-    if (( result != 0 )) && ! grep -q CODEX_SHARED_VERSION_UNKNOWN "$log"; then
-      if grep -q CODEX_SHARED_STOP_HANG "$log"; then
-        hangs=$((hangs + 1))
-        if (( hangs < 2 )); then why="Codex's own daemon stop hung"; fi
-      elif grep -q CODEX_SHARED_ORDER_UNKNOWN "$log"; then
-        why='the attempt did not confirm the Together order'
-      elif grep -q CODEX_SHARED_HELD_UNKNOWN "$log"; then
-        why="every row had left before the app server's exit"
-      fi
+    if (( result == 0 )) || grep -q CODEX_SHARED_VERSION_UNKNOWN "$log" ||
+      ! grep -q CODEX_SHARED_STOP_HANG "$log"; then break; fi
+    if (( attempt == 1 )); then
+      echo "UNKNOWN Codex $version $label attempt 1: Codex's own daemon stop hung; making another attempt"
     fi
-    if [[ -z $why ]] || (( attempt == 4 )); then break; fi
-    echo "UNKNOWN Codex $version $label attempt $attempt: $why; making another attempt"
-    attempt=$((attempt + 1))
   done
   judge "$log" "$result"
   judged_logs+=("$log")

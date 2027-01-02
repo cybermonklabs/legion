@@ -21,10 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
@@ -196,15 +199,15 @@ func issueRowReadPath(key string) string {
 
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
-		core.IssueExternalLinksStatementForTest:  "issueExternalLinksStatement",
-		core.IssueArtifactsStatementForTest:      "issueArtifactsStatement",
-		issues.IssueBlocksStatementForTest:       "issueBlocksStatement",
-		issues.IssueGatedStepsStatementForTest:   "issueGatedStepsStatement",
-		issues.IssueChildrenStatementForTest:     "issueChildrenStatement",
-		core.ArtifactVersionsStatementForTest:    "artifactVersionsStatement",
-		issues.IssueCommentCountStatementForTest: "issueCommentCountStatement",
+		issuekit.IssueExternalLinksStatementForTest: "issueExternalLinksStatement",
+		documentkit.IssueArtifactsStatementForTest:  "issueArtifactsStatement",
+		issues.IssueBlocksStatementForTest:          "issueBlocksStatement",
+		issues.IssueGatedStepsStatementForTest:      "issueGatedStepsStatement",
+		issues.IssueChildrenStatementForTest:        "issueChildrenStatement",
+		core.ArtifactVersionsStatementForTest:       "artifactVersionsStatement",
+		issues.IssueCommentCountStatementForTest:    "issueCommentCountStatement",
 	}
-	known[core.IssueRowStatements[core.IssueRowForm{Progress: true}]] = "issueRowStatements"
+	known[issuekit.IssueRowStatements[issuekit.IssueRowForm{Progress: true}]] = "issueRowStatements"
 	names := make([]string, len(statements))
 	for index, statement := range statements {
 		name, held := known[statement]
@@ -233,7 +236,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 
 	row := apitest.DecodeBody[map[string]json.RawMessage](t, response)
-	issue, _, err := core.LoadIssueForm(context.Background(), rig.Deps.Store.Pool, fixture.Key, core.IssueRowForm{Progress: true, Eligibility: true})
+	issue, _, err := issuekit.LoadIssueForm(context.Background(), rig.Deps.Store.Pool, fixture.Key, issuekit.IssueRowForm{Progress: true, Eligibility: true})
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.Key, err)
 	}
@@ -302,14 +305,14 @@ func TestIssueReadDocumentsOnlyLeavesFilesAndImagesOut(t *testing.T) {
 	testserver.UploadIssueDocument(t, handler, fixture.Key, "Design notes.md", "# Design\n\nFourth.\n")
 	path := "/api/v1/issues/" + fixture.Key
 	all := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	if all.Code != http.StatusOK || len(apitest.DecodeBody[core.IssueDetailForTest](t, all).Artifacts) != 4 {
+	if all.Code != http.StatusOK || len(apitest.DecodeBody[issues.IssueDetailForTest](t, all).Artifacts) != 4 {
 		t.Fatalf("control: default issue read must include the three documents and file: %d %s", all.Code, all.Body)
 	}
 	narrow := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?artifacts=documents&versions=latest", nil, "alice")
 	if narrow.Code != http.StatusOK {
 		t.Fatalf("read documents and latest versions: %d %s", narrow.Code, narrow.Body)
 	}
-	got := apitest.DecodeBody[core.IssueDetailForTest](t, narrow)
+	got := apitest.DecodeBody[issues.IssueDetailForTest](t, narrow)
 	if len(got.Artifacts) != 3 || got.ArtifactCount == nil || *got.ArtifactCount != 4 {
 		t.Fatalf("want three documents, count of four artifacts; got %s", narrow.Body)
 	}
@@ -338,7 +341,7 @@ func TestArtifactListLatestVersions(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: %d %s", target, response.Code, response.Body)
 	}
-	artifacts := apitest.DecodeBody[[]core.ArtifactReadForTest](t, response)
+	artifacts := apitest.DecodeBody[[]documentkit.ArtifactReadForTest](t, response)
 	if len(artifacts) != 4 {
 		t.Fatalf("want four artifacts including the file; got %d", len(artifacts))
 	}
@@ -384,20 +387,20 @@ func TestIssueReadLatestSendsNoStatementPerVersion(t *testing.T) {
 			t.Fatalf("seed %d versions: %v", total, err)
 		}
 		control := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-		if all := apitest.DecodeBody[core.IssueDetailForTest](t, control).Artifacts; len(all) != 1 || len(all[0].Versions) != total {
+		if all := apitest.DecodeBody[issues.IssueDetailForTest](t, control).Artifacts; len(all) != 1 || len(all[0].Versions) != total {
 			t.Fatalf("control: default read did not find the %d seeded versions", total)
 		}
 		response := apitest.CountedGet(t, handler, path+"?versions=latest")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read %d versions: %d %s", total, response.Code, response.Body)
 		}
-		artifacts := apitest.DecodeBody[core.IssueDetailForTest](t, response).Artifacts
+		artifacts := apitest.DecodeBody[issues.IssueDetailForTest](t, response).Artifacts
 		if len(artifacts) != 1 {
 			t.Fatalf("want the spec, got %d artifacts", len(artifacts))
 		}
 		assertIssueVersionRows(t, artifacts[0], total, []int{total})
 		trips, batched := counter.TakeBatched()
-		if !slices.Contains(batched, core.LatestArtifactVersionsStatementForTest) || slices.Contains(batched, core.ArtifactVersionsStatementForTest) {
+		if !slices.Contains(batched, documentkit.LatestArtifactVersionsStatementForTest) || slices.Contains(batched, core.ArtifactVersionsStatementForTest) {
 			t.Fatalf("the read sent the wrong statement for %d versions: %v", total, issueReadStatementNames(batched))
 		}
 		if total == 10 {
@@ -408,7 +411,7 @@ func TestIssueReadLatestSendsNoStatementPerVersion(t *testing.T) {
 	}
 }
 
-func assertIssueVersionRows(t *testing.T, artifact core.ArtifactReadForTest, wantCount int, wantVersions []int) {
+func assertIssueVersionRows(t *testing.T, artifact documentkit.ArtifactReadForTest, wantCount int, wantVersions []int) {
 	t.Helper()
 	var numbers []int
 	for _, version := range artifact.Versions {
@@ -465,6 +468,41 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	}
 }
 
+func TestTheSettingOfTheIssueReadsWaitsEndsWithThem(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	fixture := testserver.BuildFullIssueRead(t, handler)
+	deps.Store = storetest.SingleConnection(t, database)
+	read, err := api.ServerReadIssueForTest(testserver.DirectServer(deps), t.Context(), model.Actor{}, fixture.Key, false, issues.EveryIssueReadPartForTest)
+	if err != nil {
+		t.Fatalf("read the issue: %v", err)
+	}
+	if len(read.Blocks) != 1 {
+		t.Fatalf("the read answers blocks %v, want one issue", read.Blocks)
+	}
+	for _, statement := range []struct {
+		name, sql string
+		kept      bool
+	}{
+		{"the issues and plans that wait on the issue", workflowstore.QualifiedNeedsIntoStatement, true},
+		{"the artifacts, which the batch reads next", documentkit.IssueArtifactsStatementForTest, false},
+	} {
+		var kept, anew int64
+		if err := deps.Store.Pool.QueryRow(t.Context(), `
+			select sum(generic_plans), sum(custom_plans) from pg_prepared_statements where strpos(statement, $1) > 0
+		`, statement.sql).Scan(&kept, &anew); err != nil {
+			t.Fatalf("read how %s ran: %v", statement.name, err)
+		}
+		if kept+anew != 1 || (kept == 1) != statement.kept {
+			t.Errorf("%s ran %d times with a plan for any value and %d times with one for its own, want once with the plan for any value: %t", statement.name, kept, anew, statement.kept)
+		}
+	}
+	var mode string
+	if err := deps.Store.Pool.QueryRow(t.Context(), `select current_setting('plan_cache_mode')`).Scan(&mode); err != nil || mode != "auto" {
+		t.Errorf("the read leaves plan_cache_mode = %s on its connection, %v, want auto", mode, err)
+	}
+}
+
 func preparedStatementNames(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select name from pg_prepared_statements order by name`)
@@ -481,7 +519,7 @@ func preparedStatementNames(t *testing.T, database *store.Store) []string {
 // If this test fails because it is brittle, delete it.
 func TestIssueDetailWritesThePullRequestBeforeTheArtifacts(t *testing.T) {
 	t.Parallel()
-	b, err := json.Marshal(core.IssueDetailForTest{PullRequest: &core.IssuePullRequestForTest{Repo: "acme/widgets", Number: 7}, Artifacts: []core.ArtifactReadForTest{}})
+	b, err := json.Marshal(issues.IssueDetailForTest{PullRequest: &issues.IssuePullRequestForTest{Repo: "acme/widgets", Number: 7}, Artifacts: []documentkit.ArtifactReadForTest{}})
 	if err != nil {
 		t.Fatalf("encode an issue's read: %v", err)
 	}

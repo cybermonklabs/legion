@@ -51,12 +51,18 @@ type MicroVM struct {
 	RuntimeClass               string
 	DefaultMemory              int
 	KeepVolume                 bool
+	KeepVolumeLimit            *int
 	BlockWork                  *BlockWork
 	Metadata                   *MetadataEndpoint
 }
 
 func (m MicroVM) retainingVolume() *MicroVM {
 	m.KeepVolume = true
+	return &m
+}
+
+func (m MicroVM) withoutKeptVolume() *MicroVM {
+	m.KeepVolume = false
 	return &m
 }
 
@@ -131,6 +137,7 @@ type Store interface {
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
 	IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error)
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
+	ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error)
 	ClaimLive(ctx context.Context, token claim.Token) (bool, error)
 	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
@@ -138,6 +145,7 @@ type Store interface {
 	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 	RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error)
+	OpenRetroClaims(ctx context.Context, issue string) ([]claim.Token, error)
 	GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error)
 	GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error)
 	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)
@@ -158,10 +166,11 @@ type Options struct {
 	DaemonURL, EnvoyURL, DispatchURL         string
 	Dispatch                                 DispatchCredential
 	ListenerBroker                           bool
-	NATSURLs                                 []string
+	NATSURLs, NativeNATSURLs                 []string
 	Tools                                    Tools
 	AgentSecrets                             *AgentSecrets
 	Pod                                      Pod
+	FreePlaces                               int
 	RoleApps                                 appauth.RoleApps
 	RoleConfigFiles                          map[claim.Role][]string
 	ExperimentVariants                       []runtime.Variant
@@ -193,8 +202,8 @@ type Options struct {
 	GitHubRepositoryCredential               appauth.RepositoryCredential
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
-	PrepushRepositories                      []string
 	Conns                                    runtime.Conns
+	LaunchersClosed                          <-chan struct{}
 	AgentRuns                                launcherconn.AgentRuns
 	RepositoryCache                          RepositoryCache
 	CacheRepositories                        func() []ghrepo.Repository
@@ -213,6 +222,7 @@ type Options struct {
 	LaunchTakes                              runtime.LaunchTakes
 	LaunchTook                               runtime.LaunchTook
 	LaunchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
+	PodFailed                                func(context.Context, runtime.PodFailure) error
 	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	LeakCheck                                LeakCheckReader
 	ProjectReleaseHolds                      func() bool

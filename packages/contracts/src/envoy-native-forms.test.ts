@@ -37,7 +37,7 @@ const flag = { name: "flag", go: "Flag", kind: "true", optional: true, doc: "d" 
 test("a table that presence and zero values would read apart is refused", () => {
   for (const [fields, why] of [
     [
-      [{ name: "since", go: "Since", kind: "ms", zero: "x", optional: true, doc: "d" }],
+      [{ name: "since", go: "Since", kind: "int", zero: "x", optional: true, doc: "d" }],
       "takes its zero value",
     ],
     [[{ ...count, zero: "x", optional: true }], "takes its zero value"],
@@ -50,16 +50,18 @@ test("a table that presence and zero values would read apart is refused", () => 
       ],
       "whose presence its zero value does not show",
     ],
+    [[count, { ...flag, beside: "count" }], "whose presence its zero value does not show"],
     [[{ ...flag, unless: "later" }, count], "does not stand before it"],
     [[flag, { ...count, when: "flag" }], "stands by flag, which is no uint"],
-    [[{ name: "id", go: "ID", kind: "store", zero: "x", doc: "d" }], "no lower bound"],
+    [[flag, { ...count, notAbove: "flag" }], "is bounded by flag"],
     [
       [
-        { name: "id", go: "ID", kind: "store", optional: true, doc: "d" },
-        { ...count, zero: "x", zeroUnless: "id" },
+        { ...count, optional: true },
+        { ...count, name: "other", notAbove: "count" },
       ],
-      "is 0 by id, which does not always stand",
+      "is bounded by count",
     ],
+    [[{ name: "id", go: "ID", kind: "store", zero: "x", doc: "d" }], "no lower bound"],
     [
       [count, { name: "id", go: "ID", kind: "store", absentWith: ["count", "none"], doc: "d" }],
       "stands by count none, which is no word of a word field",

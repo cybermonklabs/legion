@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -62,27 +63,45 @@ type ciCopy struct {
 	copyID, receiptID string
 }
 
+type ciPublishIDs struct{ copyID, receiptID string }
+
+func privateCIIDs(secret, delivery string) ciPublishIDs {
+	return ciPublishIDs{
+		copyID:    ciWebhookStoreKey(secret, contracts.GithubCICopyDedupeKey(delivery)),
+		receiptID: ciWebhookStoreKey(secret, contracts.GitHubCIReceiptDedupeKey(delivery)),
+	}
+}
+
 func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveries, publisher Publisher,
-	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID, secret string,
+	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID, secret string, ids ciPublishIDs,
 	published func(key string) func(topic string, duplicate, resent bool), publishedResult func(duplicate, resent bool)) (*ciCopy, *refusal) {
 	if !o.carriesCopy(input.Event, targetType, targetID) {
 		return nil, nil
 	}
-	input.EventID, input.TraceID = id.New(), id.New()
-	item, copied := contracts.GithubCICopy(input, raw)
+	// A delivery that GitHub sends again keeps its event id, so that a host knows its message also where only the first
+	// attempt stored the copy and only the second one its reference.
+	if ids.copyID == "" {
+		ids = privateCIIDs(secret, input.Delivery)
+	}
+	input.EventID, input.TraceID = id.Keyed(ids.copyID), id.New()
+	item, copied := contracts.GithubCICopy(input, nil)
 	if !copied {
 		return nil, nil
 	}
-	delivery := item
-	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	failed := func(err error, topic string) (*ciCopy, *refusal) {
 		return nil, failures.logFailure(githubPublishAction, err, failedOn{input.Delivery, input.Event, topic})
 	}
+	fields, projectErr := githubbody.ProjectCICopy(input.Event, raw)
+	if projectErr != nil {
+		return failed(fmt.Errorf("project the CI copy: %w", projectErr), item.Topic)
+	}
+	item.Payload = fields
+	delivery := item
+	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	store, ok := publisher.(storedCIPublisher)
 	if !ok || o.readCICopyEpoch == nil {
 		return failed(errors.New("CI copies require a stored publisher and a read of the copy stream's epoch"), item.Topic)
 	}
-	copyID := ciWebhookStoreKey(secret, item.DedupeKey)
 	observe := func(series *metrics.HistogramSeries) func(string, bool, bool, int) {
 		logPublish := published(item.DedupeKey)
 		return func(topic string, duplicate, resent bool, bytes int) {
@@ -111,10 +130,10 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		}
 		return failed(err, item.Topic)
 	}
-	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
+	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, ids.copyID, observe(sizes[0]))
 	if errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, bus.ErrUnacknowledged) {
 		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())
-		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
+		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, ids.copyID, observe(sizes[1]))
 	}
 	if err != nil {
 		// A failed publish can follow a replacement, so read the epoch again.
@@ -132,12 +151,11 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	if err != nil {
 		return failed(err, item.Topic)
 	}
-	receiptID := ciWebhookStoreKey(secret, receipt.DedupeKey)
 	dispatchReceipt := contracts.GitHubCIReceiptForDispatch(item, receipt)
-	if _, err = store.PublishStoredEachWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream, receiptID, resultOnly(publishedResult)); err != nil {
+	if _, err = store.PublishStoredEachWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream, ids.receiptID, resultOnly(publishedResult)); err != nil {
 		return failed(err, dispatchReceipt.Topic)
 	}
-	return &ciCopy{store: store, delivery: delivery, receipt: receipt, copyID: copyID, receiptID: receiptID}, nil
+	return &ciCopy{store: store, delivery: delivery, receipt: receipt, copyID: ids.copyID, receiptID: ids.receiptID}, nil
 }
 
 func resultOnly(publishedResult func(duplicate, resent bool)) func(string, bool, bool, int) {
@@ -157,13 +175,19 @@ func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWrite
 	if !followed {
 		return true
 	}
-	reference := contracts.GitHubCICopyReference(stored.delivery, stored.receipt)
-	if _, err = stored.store.PublishStoredEachWithin(ctx, reference, bus.Stream, stored.copyID, resultOnly(publishedResult)); err != nil {
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, reference.Topic})
+	// Once the copy's body is gone, a session that follows both is sent the receipt alone. So no reference may stand in the
+	// stream without its receipt. A delivery that GitHub sends again gets the place of its first receipt from the server.
+	place, err := stored.store.PublishStoredEachWithin(ctx, stored.receipt, bus.Stream, stored.receiptID, resultOnly(publishedResult))
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.receipt.Topic})
 		return false
 	}
-	if _, err = stored.store.PublishStoredEachWithin(ctx, stored.receipt, bus.Stream, stored.receiptID, resultOnly(publishedResult)); err != nil {
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.receipt.Topic})
+	reference, err := contracts.GitHubCICopyReference(stored.delivery, stored.receipt, place)
+	if err == nil {
+		_, err = stored.store.PublishStoredEachWithin(ctx, reference, bus.Stream, stored.copyID, resultOnly(publishedResult))
+	}
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.delivery.Topic})
 		return false
 	}
 	return true
@@ -198,7 +222,8 @@ func WithCICopySizeHistogram(histogram *metrics.Histogram) GitHubOption {
 			return
 		}
 		o.ciCopySizes = map[string][2]*metrics.HistogramSeries{}
-		for _, family := range []string{"workflow_job", "workflow_run", "check_run", "check_suite", "merge_group", "status", "pull_request"} {
+		for _, kind := range contracts.GitHubCICopyKinds() {
+			family := kind.Event
 			o.ciCopySizes[family] = [2]*metrics.HistogramSeries{
 				histogram.Series([2]string{"family", family}, [2]string{"kind", "copy"}),
 				histogram.Series([2]string{"family", family}, [2]string{"kind", "marker"}),

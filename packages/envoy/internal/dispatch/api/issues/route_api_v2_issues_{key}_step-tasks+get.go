@@ -4,13 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/steps"),
 		Description: "The tasks of the issue's workflow and the runs of their steps, one task an item. " +
 			"The tasks of the issue's newest plan come first, in the plan's order, " +
@@ -25,13 +27,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of its first run, with null document and needs and no planned. Each task's runs come in the order they ran, each " +
 			stepRecordText + "; plan_document is the plan's {artifact_id, version} in force when that run started, " +
 			"or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. " +
-			"A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 " +
+			hiddenRunText + continuedRunText + "A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 " +
 			"(default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueStepTasksV2,
-		Resource: "step-tasks", Kind: core.KindCollectionForAPI, Key: "{task}",
-		Query:       issueStepTasksV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepTask]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Resource: "step-tasks", Kind: routing.KindCollection, Key: "{task}",
+		Query:    issueStepTasksV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepTask]{}},
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

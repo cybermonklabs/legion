@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { SESSION } from "../../test/native/session-judge/context";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
 import { play } from "../../test/native/session-orders/events";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 import { changes } from "../../test/native/session-orders/host-side";
+import { observesLists } from "../../test/native/session-orders/list-stores";
 import { startAt } from "../../test/native/session-orders/starts";
 import { hasList, restores } from "../../test/native/session-orders/stored";
 import { NEXT_TOPIC } from "../../test/native/session-orders/topic-events";
@@ -120,8 +121,45 @@ test("a gap that the service notes before a move is still owed after it", () => 
   expect(world.judge.mailMissing(world, 0)).toContain(LOST);
 });
 
+const ENDS = "the old stay ends, and the session moves on its path";
+const READ = "heartbeat is answered → the newest list in both are restored";
+const UNREAD =
+  "fan-out stops reading → the host changes a topic → list is answered → the newest list in both are restored";
+
+test("the end of the old stay notes a lost list that fan-out has read, and that gap is owed after the move", () => {
+  const world = confirmedThenLost();
+  expect(world.service.gaps(SESSION)).toEqual([]);
+  expect(play(world, ENDS)).toBe(true);
+  expect(world.service.gaps(SESSION)).toHaveLength(1);
+  expect(world.judge.mailMissing(world, 0)).toContain(LOST);
+});
+
+test("the end of the old stay notes no lost list that fan-out has not read, and none is owed", () => {
+  const world = startAt("idle");
+  expect(play(world, "heartbeat is answered")).toBe(true);
+  expect(play(world, "fan-out stops reading")).toBe(true);
+  const { log, records } = world.service.moment();
+  expect(play(world, "the host changes a topic")).toBe(true);
+  expect(play(world, "list is answered")).toBe(true);
+  world.service.restore({ log, records });
+  observesLists(world);
+  expect(play(world, ENDS)).toBe(true);
+  expect(world.service.gaps(SESSION)).toEqual([]);
+  expect(world.judge.mailMissing(world, 0)).not.toContain(LOST);
+});
+
+for (const order of [READ, UNREAD])
+  test(`the host hears of what the end of the old stay has noted, and of nothing else: ${order}`, () => {
+    expect(faultsOfOrder("idle", `${order} → ${ENDS} → all is healed`)).toEqual([]);
+  });
+
 test("a gap that the service has not noted before a move is owed no more", () => {
   const world = confirmedThenLost();
   expect(play(world, "the session moves on its path")).toBe(true);
   expect(world.judge.mailMissing(world, 0)).not.toContain(LOST);
+});
+
+test("the first list after a move brings its gap where both stores have lost one of that stay under another log", () => {
+  const order = `${ENDS} → another program has stored a list → heartbeat is answered → the log and the records are restored`;
+  expect(faultsOfOrder("a marked whole-list retry", `${order} → all is healed`)).toEqual([]);
 });

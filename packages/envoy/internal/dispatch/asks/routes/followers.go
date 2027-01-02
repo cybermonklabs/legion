@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -20,13 +21,13 @@ type AskFollowersRead struct {
 	Followers []model.AskFollower `json:"followers"`
 }
 
-// ListFollowers lists the sessions that follow an ask, on /api/v1.
+// ListFollowers lists the sessions that follow an ask and that the caller may see, on /api/v1.
 func (h *Routes) ListFollowers(w http.ResponseWriter, r *http.Request) {
 	id, ok := h.askID(w, r)
 	if !ok {
 		return
 	}
-	followers, err := h.Asks.Reads.FollowersOfHeldUnchecked(r.Context(), id)
+	followers, err := h.Asks.Followers(r.Context(), id)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -46,7 +47,10 @@ func (h *Routes) changeFollower(w http.ResponseWriter, r *http.Request, follows 
 		return
 	}
 	session, who, ok := h.Follower(w, r, follows)
-	if ok && h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
+	if !ok || follows && !h.holds(w, r, id, asks.ErrNone) {
+		return
+	}
+	if h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -144,16 +148,27 @@ func FollowerSessionOf(sent string, follows bool) (string, error) {
 	if follows && !native.ValidSubjectToken(session) {
 		return "", apicode.Refuse(apicode.FollowerInput, "follower session id must be one literal notification address token")
 	}
+	if follows && !graphstore.AddressFits(session) {
+		return "", apicode.Refuse(apicode.FollowerInput,
+			"follower session id is %d bytes, past the %d bytes the id of a follower may hold",
+			len(session), graphstore.MaxAddressBytes)
+	}
 	return session, nil
 }
 
 func (h *Routes) writeFollower(w http.ResponseWriter, r *http.Request, who model.Actor, follow asking.Follow, read asking.ReadBack) bool {
-	events, err := h.Asks.Follow(r.Context(), follow, who, read)
+	if follow.Follows {
+		if err := h.Kit.MayFollow(r, follow.Session); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return false
+		}
+	}
+	events, committed, err := h.Asks.Follow(r.Context(), follow, who, read)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return false
 	}
-	h.Kit.Wrote(r.Context(), follow.AskID, nil, events...)
+	h.Kit.Wrote(r.Context(), follow.AskID, nil, committed, events...)
 	return true
 }
 

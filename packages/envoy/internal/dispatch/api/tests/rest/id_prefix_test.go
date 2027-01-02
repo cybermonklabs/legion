@@ -44,12 +44,12 @@ func newIDPrefixFixture(t *testing.T) idPrefixFixture {
 	for nth, id := range []string{apitest.ChosenID("c0000001", 1), apitest.ChosenID("c0000002", 1), apitest.ChosenID("c0000002", 2)} {
 		apitest.SeedExec(t, database, "a comment", `
 			insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
-		`, id, issue.Key, apitest.IdPrefixAuthor, fmt.Sprintf("A remark %d.", nth))
+		`, id, issue.Key, apitest.IdPrefixAuthor, fmt.Sprintf("A remark <!-- aside --> %d.", nth))
 	}
 	for nth, id := range []string{apitest.ChosenID("d0000001", 1), apitest.ChosenID("d0000002", 1), apitest.ChosenID("d0000002", 2)} {
 		apitest.SeedExec(t, database, "a message", `
 			insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
-		`, id, issue.Key, apitest.IdPrefixAuthor, fmt.Sprintf("A note %d.", nth))
+		`, id, issue.Key, apitest.IdPrefixAuthor, fmt.Sprintf("A note <!-- aside --> %d.", nth))
 	}
 	for nth, id := range []string{apitest.ChosenID("f0000001", 1), apitest.ChosenID("f0000002", 1), apitest.ChosenID("f0000002", 2)} {
 		slug := fmt.Sprintf("notes-%d-md", nth)
@@ -66,6 +66,7 @@ func newIDPrefixFixture(t *testing.T) idPrefixFixture {
 
 type idPrefixRoute struct {
 	kind         string
+	listed       string
 	path         func(id string) string
 	wholeID      func(t *testing.T, response *httptest.ResponseRecorder) string
 	shortStatus  int
@@ -76,8 +77,9 @@ type idPrefixRoute struct {
 func idPrefixRoutes() []idPrefixRoute {
 	return []idPrefixRoute{
 		{
-			kind: "ask",
-			path: func(id string) string { return "/api/v1/asks/" + id },
+			kind:   "ask",
+			listed: "ask",
+			path:   func(id string) string { return "/api/v1/asks/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return apitest.DecodeBody[struct {
 					Ask struct {
@@ -90,8 +92,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "comment",
-			path: func(id string) string { return "/api/v1/comments/" + id },
+			kind:   "comment",
+			listed: "comment",
+			path:   func(id string) string { return "/api/v1/comments/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return apitest.DecodeBody[struct {
 					Comment struct {
@@ -104,8 +107,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "message",
-			path: func(id string) string { return "/api/v1/messages/" + id },
+			kind:   "message",
+			listed: "comment",
+			path:   func(id string) string { return "/api/v1/messages/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return apitest.DecodeBody[conversations.MessageReadForTest](t, response).Message.ID
 			},
@@ -114,8 +118,9 @@ func idPrefixRoutes() []idPrefixRoute {
 			notFoundCode: "NOT_FOUND",
 		},
 		{
-			kind: "artifact",
-			path: func(id string) string { return "/api/v1/artifacts/" + id },
+			kind:   "artifact",
+			listed: "artifact",
+			path:   func(id string) string { return "/api/v1/artifacts/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
 				return apitest.DecodeBody[struct {
 					ID string `json:"id"`
@@ -172,10 +177,10 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 			}
 			for nth, candidate := range ambiguous.Candidates {
 				want := apitest.ChosenID(prefixes.two, nth+1)
-				if candidate.Kind != route.kind || candidate.ID != want {
-					t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.kind, want)
+				if candidate.Kind != route.listed || candidate.ID != want {
+					t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.listed, want)
 				}
-				wantRef := "dispatch://" + fixture.issue + "/" + route.kind + "/" + want
+				wantRef := "dispatch://" + fixture.issue + "/" + route.listed + "/" + want
 				if route.kind == "artifact" {
 					wantRef = fmt.Sprintf("dispatch://%s/artifact/notes-%d-md", fixture.issue, nth+1)
 				}
@@ -205,7 +210,7 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 					t.Fatalf("%s (%s): status=%d body=%s, want %d",
 						unresolved.name, unresolved.value, answer.Code, answer.Body.String(), unresolved.status)
 				}
-				if code := apitest.DecodeBody[apitest.RefusedAnswer](t, answer).Code; code != unresolved.code {
+				if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; code != unresolved.code {
 					t.Fatalf("%s (%s): code=%q, want %q", unresolved.name, unresolved.value, code, unresolved.code)
 				}
 			}
@@ -267,18 +272,16 @@ func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
 	if candidate.FirstLine == "" || candidate.FirstLineTree == nil {
 		t.Fatalf("candidate %+v, want a first line with its tree", candidate)
 	}
-	want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(candidate.FirstLine, pmdoc.DisplayLatest, nil))
+	mode := pmdoc.DisplayLatest
+	if candidate.Kind == "comment" || candidate.Kind == "message" {
+		mode = pmdoc.DisplayBody
+	}
+	want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(candidate.FirstLine, mode, nil))
 	if got := apitest.SameShape(t, json.RawMessage(candidate.FirstLineTree)); !bytes.Equal(got, want) {
 		t.Errorf("%s candidate %s: first_line_tree is\n\t%s\nwant the tree of %q\n\t%s", candidate.Kind, candidate.ID, got, candidate.FirstLine, want)
 	}
 }
 
-// TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader: the dashboard draws a
-// candidate's first line through the renderer, so a caller that sends `Dispatch-Trees: 1` is
-// given its tree beside it - the tree pmdoc.DisplayJSONWithout makes of exactly that line - for an
-// ask's question, a comment's body, a message's body and a block's text, and a caller that sends
-// none is given no tree. A document's first line is its file's name, drawn as the characters it
-// is, and carries no tree under the header either.
 func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	fixture := newIDPrefixFixture(t)
@@ -289,32 +292,117 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 		`, apitest.ChosenID("f0000001", 1), fmt.Sprintf("cd34ab12e%d", nth), fmt.Sprintf("Ship the **block** %d.", nth))
 	}
 	for _, route := range []struct {
-		kind, path string
-		tree       bool
+		kind       string
+		listed     string
+		ids        [2]string
+		firstLines [2]string
+		paths      []string
 	}{
-		{"ask", "/api/v1/asks/a0000002", true},
-		{"comment", "/api/v1/comments/c0000002", true},
-		{"message", "/api/v1/messages/d0000002", true},
-		{"block", "/api/v1/artifacts/f0000001/blocks/cd34ab12", true},
-		{"artifact", "/api/v1/artifacts/f0000002", false},
+		{
+			kind:       "ask",
+			listed:     "ask",
+			ids:        [2]string{apitest.ChosenID("a0000002", 1), apitest.ChosenID("a0000002", 2)},
+			firstLines: [2]string{"Which way 1?", "Which way 2?"},
+			paths: []string{
+				"/api/v1/asks/a0000002",
+				"/api/v1/asks/a0000002/followers",
+				"/api/v2/asks/a0000002",
+				"/api/v2/asks/a0000002/rewrite",
+				"/api/v2/asks/a0000002/rewrites/stream",
+				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
+				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
+				"/api/v1/references/questions?kind=ask&id=a0000002",
+				"/api/v2/asks?source=ask:a0000002",
+			},
+		},
+		{
+			kind:       "comment",
+			listed:     "comment",
+			ids:        [2]string{apitest.ChosenID("c0000002", 1), apitest.ChosenID("c0000002", 2)},
+			firstLines: [2]string{"A remark <!-- aside --> 1.", "A remark <!-- aside --> 2."},
+			paths: []string{
+				"/api/v1/comments/c0000002",
+				"/api/v1/comments/c0000002/blocks",
+				"/api/v1/comments/c0000002/history",
+				"/api/v1/comments/c0000002/followers",
+				"/api/v2/comments/c0000002",
+				"/api/v2/comments/c0000002/body",
+				"/api/v2/comments/c0000002/corrections",
+				"/api/v2/comments/c0000002/followers",
+				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/comment/c0000002"),
+				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/comment/c0000002"),
+				"/api/v1/references/questions?kind=comment&id=c0000002",
+				"/api/v2/asks?source=comment:c0000002",
+			},
+		},
+		{
+			kind:       "message",
+			listed:     "comment",
+			ids:        [2]string{apitest.ChosenID("d0000002", 1), apitest.ChosenID("d0000002", 2)},
+			firstLines: [2]string{"A note <!-- aside --> 1.", "A note <!-- aside --> 2."},
+			paths: []string{
+				"/api/v1/messages/d0000002",
+				"/api/v1/messages/d0000002/blocks",
+				"/api/v1/messages/d0000002/history",
+				"/api/v1/issues/" + fixture.issue + "/messages/d0000002",
+				"/api/v2/messages/d0000002",
+				"/api/v2/messages/d0000002/corrections",
+				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/message/d0000002"),
+				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/message/d0000002"),
+				"/api/v1/references/questions?kind=message&id=d0000002",
+				"/api/v2/asks?source=message:d0000002",
+			},
+		},
+		{
+			kind:       "block",
+			listed:     "block",
+			ids:        [2]string{"cd34ab12e1", "cd34ab12e2"},
+			firstLines: [2]string{"Ship the **block** 1.", "Ship the **block** 2."},
+			paths: []string{
+				"/api/v1/artifacts/f0000001/blocks/cd34ab12",
+				"/api/v2/artifacts/f0000001/blocks/cd34ab12",
+				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/artifact/notes-0-md#b-cd34ab12"),
+				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/artifact/notes-0-md#b-cd34ab12"),
+			},
+		},
+		{
+			kind:       "artifact",
+			listed:     "artifact",
+			ids:        [2]string{apitest.ChosenID("f0000002", 1), apitest.ChosenID("f0000002", 2)},
+			firstLines: [2]string{"notes-1.md", "notes-2.md"},
+			paths: []string{
+				"/api/v1/artifacts/f0000002",
+				"/api/v2/artifacts/f0000002",
+				"/api/v1/artifacts/f0000002/blocks/cd34ab12",
+				"/api/v2/artifacts/f0000002/blocks/cd34ab12",
+				"/api/v1/references/questions?kind=artifact&id=f0000002",
+				"/api/v2/asks?source=artifact:f0000002",
+			},
+		},
 	} {
 		t.Run(route.kind, func(t *testing.T) {
-			for _, candidate := range testserver.AmbiguousCandidates(t, fixture.handler, route.path, false, false) {
-				if candidate.FirstLine == "" || candidate.FirstLineTree != nil {
-					t.Errorf("without the header, candidate %+v, want its first line and no tree", candidate)
-				}
-			}
-			for _, candidate := range testserver.AmbiguousCandidates(t, fixture.handler, route.path, false, true) {
-				if candidate.Kind != route.kind {
-					t.Fatalf("candidate %+v, want a %s", candidate, route.kind)
-				}
-				if !route.tree {
-					if candidate.FirstLine == "" || candidate.FirstLineTree != nil {
-						t.Errorf("a document candidate under the header = %+v, want its name and no tree", candidate)
+			for _, path := range route.paths {
+				t.Run(path, func(t *testing.T) {
+					for _, trees := range []bool{false, true} {
+						t.Run(fmt.Sprintf("trees=%v", trees), func(t *testing.T) {
+							for nth, candidate := range testserver.AmbiguousCandidates(t, fixture.handler, path, false, trees) {
+								if candidate.Kind != route.listed || candidate.ID != route.ids[nth] {
+									t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.listed, route.ids[nth])
+								}
+								if candidate.FirstLine != route.firstLines[nth] {
+									t.Errorf("candidate %s: first_line = %q, want %q", candidate.ID, candidate.FirstLine, route.firstLines[nth])
+								}
+								if !trees || route.kind == "artifact" {
+									if candidate.FirstLineTree != nil {
+										t.Errorf("candidate %+v (trees=%v), want no first_line_tree", candidate, trees)
+									}
+									continue
+								}
+								requireFirstLineTree(t, candidate)
+							}
+						})
 					}
-					continue
-				}
-				requireFirstLineTree(t, candidate)
+				})
 			}
 		})
 	}
@@ -450,7 +538,7 @@ func TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem(t *testing.T) {
 
 // TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix: the project check runs behind the
 // prefix layer, so it judges the item the prefix named, and a credential scoped to one project
-// writes another project's ask as a credential that names no project does (INFRA-4799). It
+// writes another project's ask as a credential that names no project does. It
 // resolves one ask of another project by its whole id and another by its prefix, and each
 // request reaches the handler, which answers 200 with the ask the path named, resolved.
 func TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix(t *testing.T) {
@@ -497,7 +585,7 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 	for _, spelling := range []struct{ name, written string }{{"the whole id", apitest.ChosenID("e0000001", 1)}, {"its prefix", "e0000001"}} {
 		name, written := spelling.name, spelling.written
 		refused := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v1/messages/"+written+"?session=s2", nil)
-		if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusedAnswer](t, refused).Code != "THREAD_FORBIDDEN" {
+		if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != "THREAD_FORBIDDEN" {
 			t.Fatalf("s2 reading s1's conversation by %s: status=%d body=%s, want 403 THREAD_FORBIDDEN",
 				name, refused.Code, refused.Body.String())
 		}
@@ -747,21 +835,21 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	`, direct, apitest.IdPrefixAuthor)
 	missing := apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/references/questions?kind=message&id=be000001", nil, "alice")
-	if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusedAnswer](t, missing).Code != "NOT_FOUND" {
+	if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != "NOT_FOUND" {
 		t.Fatalf("a source whose text belongs to no document: status=%d body=%s, want 404 NOT_FOUND",
 			missing.Code, missing.Body.String())
 	}
 
 	wrongKind := apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/references/questions?kind=issue&id="+issue.PrimaryArtifactID, nil, "alice")
-	if wrongKind.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusedAnswer](t, wrongKind).Code != "INVALID_KIND" {
+	if wrongKind.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, wrongKind).Code != "INVALID_KIND" {
 		t.Fatalf("a kind that is no reference source: status=%d body=%s, want 400 INVALID_KIND",
 			wrongKind.Code, wrongKind.Body.String())
 	}
 }
 
 // The id the question map takes arrives in the query string, which the prefix layer never
-// touches: that layer rewrites path values alone (resolveIDPrefixes), so the canonical
+// touches: that layer rewrites path values alone (ResolveIDPrefixes), so the canonical
 // spelling of one written another of uuid.Parse's ways is the read's own to bind
 // (refs.ScopeOf, canonicalUUID), the one place it is canonicalized. Without it,
 // `urn:uuid:<uuid>` reaches a uuid column as written, Postgres refuses it ("invalid input
@@ -823,7 +911,7 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 	const unknown = "00000000-0000-4000-8000-000000000000"
 	for _, written := range []string{unknown, "urn:uuid:" + unknown, "{" + unknown + "}"} {
 		missing := questions("ask", written)
-		if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusedAnswer](t, missing).Code != "NOT_FOUND" {
+		if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != "NOT_FOUND" {
 			t.Fatalf("an ask nothing carries, written %q: status=%d body=%s, want 404 NOT_FOUND",
 				written, missing.Code, missing.Body.String())
 		}

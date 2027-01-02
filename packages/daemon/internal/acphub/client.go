@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,9 +35,12 @@ type client struct {
 	conn   net.Conn
 	joined bool
 	writes bool
+	copies []string
+	actor  string
 	next   int64
 	out    []answer
 	open   int
+	asking sync.WaitGroup
 }
 
 type answer struct {
@@ -53,11 +57,13 @@ type request struct {
 func (c *client) serve(ctx context.Context) {
 	ctx, end := context.WithCancel(ctx)
 	var reading sync.WaitGroup
+	defer c.endCopies()
 	defer reading.Wait()
 	defer end()
 	defer func() { _ = c.conn.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = c.conn.Close() })()
 	reading.Go(func() {
+		defer c.asking.Wait()
 		defer end()
 		c.read(ctx)
 	})
@@ -95,7 +101,7 @@ func (c *client) works(change int) {
 	c.hub.mu.Lock()
 	defer c.hub.mu.Unlock()
 	c.open += change
-	if c.hub.closed {
+	if change < 0 {
 		c.hub.notify()
 	}
 }
@@ -103,9 +109,9 @@ func (c *client) works(change int) {
 func (c *client) room(ctx context.Context, most int) bool {
 	for {
 		c.hub.mu.Lock()
-		waiting, changed := len(c.out), c.hub.changed
+		free, changed := len(c.out) < most && len(c.out)+c.open < mostAnswers, c.hub.changed
 		c.hub.mu.Unlock()
-		if waiting < most {
+		if free {
 			return true
 		}
 		select {
@@ -131,6 +137,25 @@ func (c *client) handle(ctx context.Context, asked request) {
 		c.history(asked)
 	case acp.AgentMethodSessionCancel:
 		c.cancel(asked)
+	case legionacp.MethodSteering, acp.AgentMethodSessionPrompt, legionacp.MethodShell, legionacp.MethodRewind,
+		acp.AgentMethodSessionSetConfigOption, acp.AgentMethodSessionSetMode:
+		c.works(1)
+		c.asking.Go(func() {
+			defer c.works(-1)
+			result, refusal := c.act(ctx, asked)
+			if refusal != nil {
+				result = nil
+			}
+			c.answer(asked, result, refusal)
+		})
+	case acp.AgentMethodSessionFork:
+		c.works(1)
+		c.asking.Go(func() {
+			defer c.works(-1)
+			if refusal := c.fork(ctx, asked); refusal != nil {
+				c.answer(asked, nil, refusal)
+			}
+		})
 	default:
 		c.answer(asked, nil, acp.NewMethodNotFound(asked.Method))
 	}
@@ -143,30 +168,31 @@ func (h *Hub) hello() acp.InitializeResponse {
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo:       h.program.AgentInfo,
 		AgentCapabilities: acp.AgentCapabilities{
-			PromptCapabilities: h.program.AgentCapabilities.PromptCapabilities,
+			PromptCapabilities:  h.program.AgentCapabilities.PromptCapabilities,
+			SessionCapabilities: acp.SessionCapabilities{Fork: h.program.AgentCapabilities.SessionCapabilities.Fork},
 			Meta: metaOf(legionacp.KeyExtensions, legionacp.ExtensionSet{
 				Version:  legionacp.Version,
-				Requests: []string{legionacp.KeyAccess},
-				Update:   []string{legionacp.KeyLine, legionacp.KeyAt, legionacp.KeyTurn},
-				Methods:  []string{legionacp.MethodAttach, legionacp.MethodSessionHistory},
-				Prompt:   []string{}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},
+				Requests: []string{legionacp.KeyActingFor, legionacp.KeyAccess, legionacp.KeyHeadSeq},
+				Update:   []string{legionacp.KeyLine, legionacp.KeyAt, legionacp.KeyTurn, legionacp.KeyActingFor, legionacp.KeyDeliveryID, legionacp.KeyFrom, legionacp.KeyDeliveryIDs},
+				Methods:  []string{legionacp.MethodAttach, legionacp.MethodSessionHistory, legionacp.MethodSteering, legionacp.MethodShell, legionacp.MethodRewind},
+				Prompt:   []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},
 			}),
 		},
+		Meta: metaOf(legionacp.SteeringKey, legionacp.SteeringSupported{Supported: true}),
 	}
 }
 
 func (c *client) attach(asked request) {
 	var params legionacp.AttachParams
-	var access string
-	if err := json.Unmarshal(asked.Params, &params); err != nil {
+	var access, actor string
+	err := json.Unmarshal(asked.Params, &params)
+	err = cmp.Or(err, text(params.Meta, legionacp.KeyAccess, &access), text(params.Meta, legionacp.KeyActingFor, &actor))
+	if err == nil && actor == legionacp.ActorLegion {
+		err = errors.New("no person is " + actor)
+	}
+	if err != nil {
 		c.answer(asked, nil, invalid(err))
 		return
-	}
-	if held, found := params.Meta[legionacp.KeyAccess]; found {
-		if err := json.Unmarshal(held, &access); err != nil {
-			c.answer(asked, nil, invalid(fmt.Errorf("%s: %w", legionacp.KeyAccess, err)))
-			return
-		}
 	}
 	h := c.hub
 	h.mu.Lock()
@@ -180,10 +206,11 @@ func (c *client) attach(asked request) {
 		return
 	}
 	last := h.lines.last()
-	c.joined, c.writes, c.next = true, access == legionacp.AccessWrite, last+1
+	c.joined, c.writes, c.actor, c.next = true, access == legionacp.AccessWrite, actor, last+1
 	meta := metaOf(
 		legionacp.KeyLog, h.name, legionacp.KeyLogStart, h.began.UnixMilli(),
 		legionacp.KeyFirst, h.lines.first(), legionacp.KeyLast, last, legionacp.KeyState, h.standing(),
+		legionacp.KeySources, h.sources,
 	)
 	if h.turn != "" {
 		maps.Copy(meta, metaOf(legionacp.KeyTurn, h.turn))
@@ -242,19 +269,151 @@ func (c *client) cancel(asked request) {
 		c.hub.log.Warn("a client's stop cannot be read", "error", err)
 		return
 	}
-	if held, found := params.Meta[legionacp.KeyTurn]; found {
-		if err := json.Unmarshal(held, &turn); err != nil {
-			c.hub.log.Warn("a client's stop names no turn that can be read", "error", err)
-			return
-		}
+	if err := text(params.Meta, legionacp.KeyTurn, &turn); err != nil {
+		c.hub.log.Warn("a client's stop names no turn that can be read", "error", err)
+		return
 	}
 	h := c.hub
+	if copied := string(params.SessionId); c.owns(copied) {
+		h.agent.StopCopy(copied)
+		return
+	}
 	h.mu.Lock()
 	may, turn := c.writes && string(params.SessionId) == h.session, cmp.Or(turn, h.turn)
 	h.mu.Unlock()
 	if may && turn != "" {
 		h.agent.Stop(turn)
 	}
+}
+
+func (c *client) act(ctx context.Context, asked request) (any, *acp.RequestError) {
+	switch asked.Method {
+	case legionacp.MethodShell:
+		return c.shell(ctx, asked)
+	case legionacp.MethodRewind:
+		return c.rewind(ctx, asked)
+	case acp.AgentMethodSessionSetConfigOption:
+		return c.setOption(ctx, asked)
+	case acp.AgentMethodSessionSetMode:
+		return c.setMode(ctx, asked)
+	default:
+		return c.message(ctx, asked)
+	}
+}
+
+func (c *client) message(ctx context.Context, asked request) (any, *acp.RequestError) {
+	var params legionacp.SteeringParams
+	if err := json.Unmarshal(asked.Params, &params); err != nil {
+		return nil, invalid(err)
+	}
+	if len(params.Prompt) == 0 {
+		return nil, invalid(errors.New("a message has a prompt"))
+	}
+	if asked.Method == acp.AgentMethodSessionPrompt && c.owns(params.SessionID) {
+		return c.hub.agent.PromptCopy(ctx, params.SessionID, params.Prompt)
+	}
+	id, actor, refusal := c.delivery(params.SessionID, params.Meta)
+	if refusal != nil {
+		return nil, refusal
+	}
+	message := Message{ID: id, Actor: actor, Blocks: params.Prompt}
+	if err := text(params.Meta, legionacp.KeyMessageKey, &message.Key); err != nil {
+		return nil, invalid(err)
+	}
+	if asked.Method == legionacp.MethodSteering {
+		return c.hub.agent.Steer(ctx, message)
+	}
+	reason, refusal := c.hub.agent.Prompt(ctx, message)
+	return acp.PromptResponse{StopReason: reason}, refusal
+}
+
+func (c *client) shell(ctx context.Context, asked request) (any, *acp.RequestError) {
+	var params legionacp.ShellParams
+	if err := json.Unmarshal(asked.Params, &params); err != nil {
+		return nil, invalid(err)
+	}
+	if strings.TrimSpace(params.Command) == "" {
+		return nil, invalid(errors.New("the command is empty"))
+	}
+	id, actor, refusal := c.delivery(params.SessionID, params.Meta)
+	if refusal != nil {
+		return nil, refusal
+	}
+	if !strings.HasPrefix(actor, "person:") {
+		return nil, invalid(errors.New("only a person runs a command"))
+	}
+	return c.hub.agent.Shell(ctx, Command{ID: id, Actor: actor, Line: params.Command})
+}
+
+func (c *client) setOption(ctx context.Context, asked request) (any, *acp.RequestError) {
+	var params acp.SetSessionConfigOptionRequest
+	if err := json.Unmarshal(asked.Params, &params); err != nil {
+		return nil, invalid(err)
+	}
+	var session acp.SessionId
+	var meta acp.Meta
+	switch {
+	case params.ValueId != nil:
+		session, meta, params.ValueId.Meta = params.ValueId.SessionId, params.ValueId.Meta, nil
+	case params.Boolean != nil:
+		session, meta, params.Boolean.Meta = params.Boolean.SessionId, params.Boolean.Meta, nil
+	}
+	if _, refusal := c.may(string(session), meta); refusal != nil {
+		return nil, refusal
+	}
+	options, refusal := c.hub.agent.SetOption(ctx, params)
+	return acp.SetSessionConfigOptionResponse{ConfigOptions: options}, refusal
+}
+
+func (c *client) setMode(ctx context.Context, asked request) (any, *acp.RequestError) {
+	var params acp.SetSessionModeRequest
+	if err := json.Unmarshal(asked.Params, &params); err != nil {
+		return nil, invalid(err)
+	}
+	if _, refusal := c.may(string(params.SessionId), params.Meta); refusal != nil {
+		return nil, refusal
+	}
+	return acp.SetSessionModeResponse{}, c.hub.agent.SetMode(ctx, params.ModeId)
+}
+
+func (c *client) delivery(session string, meta acp.Meta) (id, actor string, refusal *acp.RequestError) {
+	if err := text(meta, legionacp.KeyDeliveryID, &id); err != nil {
+		return "", "", invalid(err)
+	}
+	if id == "" {
+		return "", "", invalid(errors.New(legionacp.KeyDeliveryID + " is missing"))
+	}
+	actor, refusal = c.may(session, meta)
+	return id, actor, refusal
+}
+
+func (c *client) may(session string, meta acp.Meta) (actor string, refusal *acp.RequestError) {
+	if err := text(meta, legionacp.KeyActingFor, &actor); err != nil {
+		return "", invalid(err)
+	}
+	h := c.hub
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case session != h.session:
+		return "", noSession(session)
+	case !c.writes:
+		return "", acp.NewRequestError(legionacp.CodeNotAuthorized, "Not authorized", map[string]string{"reason": legionacp.ReasonWatchOnly, "error": "this connection only watches"})
+	case c.actor != "" && cmp.Or(actor, c.actor) != c.actor:
+		return "", invalid(errors.New("this connection is for " + c.actor))
+	}
+	return cmp.Or(actor, c.actor), nil
+}
+
+func text(meta acp.Meta, key string, value *string) error {
+	held, found := meta[key]
+	if !found {
+		return nil
+	}
+	if err := json.Unmarshal(held, value); err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	return nil
 }
 
 func (c *client) answer(asked request, result any, refusal *acp.RequestError) {
@@ -292,6 +451,13 @@ func invalid(err error) *acp.RequestError {
 
 func noSession(session string) *acp.RequestError {
 	return acp.NewRequestError(legionacp.CodeSessionNotFound, "Session not found", map[string]string{"sessionId": session})
+}
+
+// AdmissionClosed is the refusal of a message while turn admission is closed: Legion's daemon prepares a
+// suspend of the agent's actor. Nothing of the message is saved and no line comes for it, so the client
+// keeps the message, does not confirm it, and sends it again later with the same delivery ID.
+func AdmissionClosed() *acp.RequestError {
+	return acp.NewRequestError(legionacp.CodeAdmissionClosed, "Admission closed", map[string]string{"reason": legionacp.ReasonAdmissionClosed})
 }
 
 func (c *client) write(ctx context.Context) error {

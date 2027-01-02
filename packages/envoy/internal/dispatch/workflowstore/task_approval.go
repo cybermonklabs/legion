@@ -16,11 +16,14 @@ func (task PlanTask) RequiresSourceApproval() bool {
 	return task.ProducesWork()
 }
 
-// TaskDesignReadinessChanged advances the current slots that depend on a change to the issue's design gate.
-func TaskDesignReadinessChanged(ctx context.Context, tx pgx.Tx, issue string) error {
+// TaskDesignReadinessChanged advances the current slots that depend on a change to the issue's design gate: the
+// tasks whose start rests on that approval, and the generated merger and retro checks of those that merge
+// separately. It answers the id of each slot whose readiness it moved (TaskReadinessMoved), or none where
+// the issue has no task-form plan.
+func TaskDesignReadinessChanged(ctx context.Context, tx pgx.Tx, issue string) ([]string, error) {
 	selected, err := NewestPlan(ctx, tx, issue)
 	if err != nil || !selected.TaskForm() {
-		return err
+		return nil, err
 	}
 	plan := *selected
 	plan.Tasks = nil
@@ -31,7 +34,7 @@ func TaskDesignReadinessChanged(ctx context.Context, tx pgx.Tx, issue string) er
 			gated = append(gated, task.ID)
 		}
 	}
-	return TaskReadinessChanged(ctx, tx, &plan, gated)
+	return TaskReadinessMoved(ctx, tx, &plan, gated)
 }
 
 // ConfiguredTaskApprovalDocuments names, for each step the issue's project gates, the issue's
@@ -56,18 +59,6 @@ func ConfiguredTaskApprovalDocuments(ctx context.Context, q store.Queryer, issue
 		gates[step] = artifact
 	}
 	return gates, rows.Err()
-}
-
-// TaskApprovalDocumentLive reports whether artifact is a document of issue that is neither
-// retired nor deleted: only such a document's approval counts for the issue's tasks.
-func TaskApprovalDocumentLive(ctx context.Context, q store.Queryer, issue, artifact string) (bool, error) {
-	var live bool
-	err := q.QueryRow(ctx, `select exists (select 1 from artifacts a where a.issue_key = $1
-		and a.id::text = $2 and a.kind = 'doc'
-		and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
-		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null))`,
-		issue, artifact).Scan(&live)
-	return live, err
 }
 
 // TaskDesignReady answers design readiness for a pull request of issue from Dispatch's own
@@ -95,7 +86,7 @@ func TaskDesignReady(ctx context.Context, q store.Queryer, issue string) (taskFo
 		if artifact == "" {
 			return true, false, nil
 		}
-		live, err := TaskApprovalDocumentLive(ctx, q, issue, artifact)
+		live, err := docs.IssueDocumentLive(ctx, q, issue, artifact)
 		if err != nil || !live {
 			return true, false, err
 		}

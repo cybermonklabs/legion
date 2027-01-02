@@ -24,6 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// ListStalePullRequestHeads is the offer of a pass that starts now.
+func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
+	now := time.Now()
+	return StalePullRequestHeads(ctx, pool, limit, now, now.Add(-ReconcileInterval/2))
+}
+
 // recordPullRequestHead records payload as the listener's envelope, with GitHub's ids where the
 // payload names none (withTestIDs).
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
@@ -2412,14 +2418,11 @@ func TestAMergeRecordedUnderGitHubsSpellingIsAnsweredForTheLowercasedName(t *tes
 
 func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (restore func()) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, "drop table branch_commits"); err != nil {
-		t.Fatalf("drop branch_commits: %v", err)
+	if _, err := pool.Exec(ctx, "alter table branch_commits rename to branch_commits_taken_away"); err != nil {
+		t.Fatalf("take branch_commits away: %v", err)
 	}
 	return func() {
-		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitsMigration); err != nil {
-			t.Fatalf("forget the migration of branch_commits: %v", err)
-		}
-		if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(ctx); err != nil {
+		if _, err := pool.Exec(ctx, "alter table branch_commits_taken_away rename to branch_commits"); err != nil {
 			t.Fatalf("put branch_commits back: %v", err)
 		}
 	}
@@ -2823,4 +2826,12 @@ func TestAFirstEventWithoutATimeLeavesARowThatCanBeRead(t *testing.T) {
 	if err != nil || !found || stored.EventAt != nil {
 		t.Errorf("the row reads back as found %t with the time %v, %v; want a row with no time", found, stored.EventAt, err)
 	}
+}
+
+func (c *Branches) ApplyCommitOnBranch(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
+) BranchAnswer {
+	answer, _ := c.ObserveCommitOnBranch(ctx, nil, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	return answer
 }

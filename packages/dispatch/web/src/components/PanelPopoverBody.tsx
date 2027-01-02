@@ -6,7 +6,7 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { dialogOpenWithin } from "../features/shell/useDialog";
+import { dialogOpenWithin } from "../hooks/useDialog";
 import { firstFocusableIn, focusPanelOnPress } from "./focus-place";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";
@@ -26,6 +26,7 @@ export interface PanelPopoverProps
   readonly dialog?: boolean;
   readonly escapeAnywhere?: boolean;
   readonly focusOnOpen?: boolean;
+  readonly giveBack?: () => void;
   readonly heldFocus?: RefObject<boolean>;
   readonly label: string | undefined;
   readonly makesRoom?: boolean;
@@ -43,6 +44,7 @@ export function PanelPopoverBody({
   dialog = true,
   escapeAnywhere = false,
   focusOnOpen = true,
+  giveBack,
   heldFocus,
   label,
   makesRoom = true,
@@ -120,8 +122,10 @@ export function PanelPopoverBody({
       details.cancel();
       return;
     }
-    if (popup?.contains(document.activeElement) || (escaped && escapeAnywhere))
-      returnFocusRef.current?.focus();
+    if (popup?.contains(document.activeElement) || (escaped && escapeAnywhere)) {
+      if (giveBack === undefined) returnFocusRef.current?.focus();
+      else giveBack();
+    }
     onOpenChange(
       next,
       escaped ? "escape" : reason === "outside-press" ? "press" : anchorGone ? "gone" : "tab"

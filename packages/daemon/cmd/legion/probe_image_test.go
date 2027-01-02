@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
@@ -181,6 +182,20 @@ func probeImage(args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
+func TestProbeImageEscapesTheExecutablePathInItsResult(t *testing.T) {
+	dir := t.TempDir()
+	omp := filepath.Join(dir, "omp (wrapper)\r\nmore")
+	if err := os.Rename(imageOmp(t), omp); err != nil {
+		t.Fatal(err)
+	}
+	img := inImage(t, thisBinarysContract, omp)
+	code, stdout, stderr := probeImage(img.flags()...)
+	want := "\nprobe-image: OK (\"" + dir + `/omp (wrapper)\r\nmore") session-storage=probed extensions=discovered agent-models=resolved` + capabilityMarks + thisBinarysContract + "\n"
+	if code != 0 || !strings.HasSuffix(stdout, want) {
+		t.Fatalf("probe-image exit %d, stdout %q, stderr %q, want one record ending in %q", code, stdout, stderr, want)
+	}
+}
+
 func TestProbeImageRefusesWhenTheRoleNamespaceCheckFails(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -190,6 +205,25 @@ func TestProbeImageRefusesWhenTheRoleNamespaceCheckFails(t *testing.T) {
 	code, stdout, stderr := probeImage("--plugin-root", t.TempDir(), "--envoy-plugin-root", t.TempDir(), "--role-namespaces", file)
 	if code != 1 || !strings.Contains(stderr, "legion probe-image: role namespaces: make the probe's layout") || stdout != "" {
 		t.Errorf("probe-image with a failing role-namespace check = %d, stdout %q, stderr %q; want exit 1 naming the check", code, stdout, stderr)
+	}
+}
+
+func TestProbeImageRefusesAnImageWithoutTheModuleItsAgentsPreload(t *testing.T) {
+	dir := t.TempDir()
+	held, notADirectory := filepath.Join(dir, "held.ts"), filepath.Join(dir, "not-a-directory")
+	for _, file := range []string{held, notADirectory} {
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, module := range []string{held, filepath.Join(dir, "missing.ts")} {
+		var stdout, stderr bytes.Buffer
+		cmd := newProbeImageCommand(&stdout, &stderr, "", module)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		code := clicmd.Execute(t.Context(), cmd, []string{"--plugin-root", dir, "--envoy-plugin-root", dir, "--role-namespaces", notADirectory})
+		if named := strings.Contains(stderr.String(), module); code != 1 || named == (module == held) {
+			t.Errorf("probe-image with the preload module at %s = %d, stderr %q; want exit 1, and the module named only when it is missing", module, code, stderr.String())
+		}
 	}
 }
 
@@ -364,8 +398,9 @@ func TestProbeImageWithSkipBrowserPassesAnImageWithNoBrowser(t *testing.T) {
 	if row := "probe-image: capability browser: " + capabilities.StatusUnchecked + " (not checked (--skip-browser): "; !strings.Contains(stdout, row) {
 		t.Errorf("stdout = %q, want the browser row %q…", stdout, row)
 	}
-	if got := bootprobe.Capabilities(stdout); got != bootprobe.CapabilitiesBrowserSkipped {
-		t.Errorf("Capabilities(%q) = %q, want %q, which the daemon's probe refuses", stdout, got, bootprobe.CapabilitiesBrowserSkipped)
+	result, err := bootprobe.ParseResult(stdout)
+	if err != nil || result.Capabilities != bootprobe.CapabilitiesBrowserSkipped {
+		t.Errorf("ParseResult(%q) = %+v, %v, want capabilities %q, which the daemon's probe refuses", stdout, result, err, bootprobe.CapabilitiesBrowserSkipped)
 	}
 }
 

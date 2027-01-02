@@ -16,7 +16,25 @@ const FaultUndecided = "undecided"
 // FaultOverdue is the Fault of a role message that is past its hour and that the listener has decided nothing about.
 const FaultOverdue = "overdue"
 
-const undecidedBeforeSQL = `case when send_fault ? 'undecided_before' then '{"undecided_before": true}'::jsonb end`
+const (
+	undecidedBeforeKey     = "undecided_before"
+	hasUndecidedBeforeSQL  = `send_fault ? '` + undecidedBeforeKey + `'`
+	markUndecidedBeforeSQL = `'{"` + undecidedBeforeKey + `": true}'`
+	undecidedBeforeSQL     = `case when ` + hasUndecidedBeforeSQL + ` then ` + markUndecidedBeforeSQL + `::jsonb end`
+)
+
+// MarkOutboxUndecided keeps the uncertainty of a send across later retries.
+func MarkOutboxUndecided(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set send_fault = coalesce(send_fault, '{}'::jsonb) || `+markUndecidedBeforeSQL+`
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return fmt.Errorf("keep that an attempt of outbox row %d got no decision: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrOutboxLeaseLost
+	}
+	return nil
+}
 
 // SendFault is what a role message waits for since Since: a fault of the daemon's setup, FaultUndecided or
 // FaultOverdue. Answer is the last answer that decided nothing, and empty for a fault of the setup. NotBefore is the

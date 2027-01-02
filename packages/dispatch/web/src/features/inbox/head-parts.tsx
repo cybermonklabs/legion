@@ -1,14 +1,14 @@
+import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "@legion/contracts";
 import { useFittedTitle } from "@legion/design/compositions";
-import { KindGlyph } from "@legion/design/ui";
+import { Sign } from "@legion/design/forms";
 import { type ReactNode, type RefObject, useContext, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "../../api/types";
 import { dsHeight } from "../../components/design-controls";
 import { Timestamp } from "../../components/list/age";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
 import { UrgencyHeadWord } from "../../components/list/urgency";
+import { PinButton } from "../../components/PinButton";
 import { RefusalHost } from "../../components/refusal-host";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
@@ -20,10 +20,11 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
 import { DismissControl, RowDismissContext } from "./DismissControl";
-import { HeadActsContext } from "./head-acts";
+import { useHeadPin } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
+import { threadSign } from "./RowMarks";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isIndefinite } from "./snooze";
@@ -82,7 +83,6 @@ export interface HeadStatus {
   readonly issue?: string;
   readonly record?: {
     readonly state: Ask["state"];
-    readonly version: number | undefined;
     readonly word: string;
   };
 }
@@ -97,6 +97,7 @@ export interface HeadMore {
   readonly openPage: string | undefined;
   readonly reference: DispatchReferenceRoute | undefined;
   readonly reviews?: { readonly artifactId: string; readonly issueKey: string | null };
+  readonly sectionOf?: string | undefined;
   readonly sessionAuthor:
     | { readonly id: string; readonly title?: string; readonly tmux?: string }
     | undefined;
@@ -182,6 +183,7 @@ function useFocusThatMoves(
 const KIND_WORDS: Record<InboxThreadType, string> = {
   agent: "Agent message",
   approval: "Approval request",
+  "check-in": "Check-in",
   comment: "Comment",
   decision: "Decision",
   message: "Message",
@@ -215,7 +217,7 @@ function KindLabel({
         className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
         data-ask-glyph=""
       >
-        <KindGlyph kind={kind} />
+        <Sign sign={threadSign(kind)} />
       </span>
       <span
         className={
@@ -323,14 +325,8 @@ function Mark({ mark, moved }: { mark: HeadMark; moved: RefObject<MovedPart | nu
 }
 
 const GIVES_WAY = {
-  assign: {
-    inHead: "md:not-empty:@min-card-head-assign/askhead:flex",
-    inMenu: "md:@min-card-head-assign/askhead:hidden",
-  },
-  pin: {
-    inHead: "md:not-empty:not-ask-tight:flex",
-    inMenu: "md:not-ask-tight:hidden",
-  },
+  assign: "md:not-empty:@min-card-head-assign/askhead:flex",
+  pin: "md:not-empty:not-ask-tight:flex",
 } as const;
 
 function GivesWay({
@@ -343,7 +339,7 @@ function GivesWay({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the head's place of a control that gives way to More in a narrower head: when a narrower window moves the focused control into More, More takes the focus; the control inside is the interactive element
     <span
-      className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place].inHead}`}
+      className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place]}`}
       data-head-assign={place === "assign" ? "" : undefined}
       data-head-pin={place === "pin" ? "" : undefined}
       onBlur={({ currentTarget, relatedTarget, target }) => {
@@ -459,10 +455,9 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { actions, mark, replied, status, urgency } = head;
   const { assign, more, snooze } = actions;
   const dismiss = useContext(RowDismissContext) === undefined ? undefined : actions.dismiss;
-  const headActs = useContext(HeadActsContext);
   const phone = drawn.phone;
   const actsOf = actions.dismiss?.thread_id;
-  const pin = actsOf === undefined || phone ? null : headActs(actsOf);
+  const pin = useHeadPin(phone ? undefined : actsOf);
   const inLine = head.issue !== undefined && !stacked && head.issueHeld !== true;
   const wrap = head.flow === "wrap";
   const ofThread =
@@ -483,7 +478,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       {stacked || mark === undefined ? null : <Mark mark={mark} moved={drawn.moved} />}
       {urgency.priority === undefined ? null : (
         <span
-          className="inline-flex shrink-0 md:-mx-2 md:ask-tight:-mr-1 md:not-first:ask-tight:-ml-1"
+          className="inline-flex shrink-0 md:-ml-2 md:not-first:ask-tight:-ml-1 md:not-has-[[data-priority-source]]:-mr-2 md:not-has-[[data-priority-source]]:ask-tight:-mr-1"
           data-ask-head-priority=""
           data-ask-priority=""
         >
@@ -507,10 +502,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         >
           {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
           {status.record === undefined ? null : (
-            <span data-ask-state={status.record.state}>
-              {status.record.word}
-              {status.record.version === undefined ? null : ` v${status.record.version}`}
-            </span>
+            <span data-ask-state={status.record.state}>{status.record.word}</span>
           )}
         </span>
       )}
@@ -525,7 +517,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
             aria-hidden="true"
             className="hidden size-5 items-center justify-center md:@max-card-head-replied-word/askhead:inline-flex"
           >
-            <KindGlyph kind="agent" />
+            <Sign sign="agent" />
           </span>
         </span>
       )}
@@ -546,19 +538,17 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
         {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
-        {pin === null ? null : <GivesWay place="pin">{pin}</GivesWay>}
-        <AskMoreMenu
-          {...more}
-          acts={
-            actsOf === undefined
-              ? undefined
-              : { className: phone ? "" : GIVES_WAY.pin.inMenu, of: actsOf }
-          }
-          assign={
-            assign === undefined ? undefined : { className: GIVES_WAY.assign.inMenu, facts: assign }
-          }
-          refusalIn={refusalHost}
-        />
+        {pin === null ? null : (
+          <GivesWay place="pin">
+            <PinButton
+              inCard
+              label={pin.pinned ? "Unpin" : "Pin"}
+              onClick={pin.toggle}
+              pinned={pin.pinned}
+            />
+          </GivesWay>
+        )}
+        <AskMoreMenu {...more} acts={actsOf} assign={assign} refusalIn={refusalHost} />
       </span>
       {head.steps === undefined || stacked ? null : (
         <span className="flex shrink-0 items-center gap-2" data-ask-head-steps="" />
@@ -591,7 +581,7 @@ export function HeadKindPlace({
 export function HeadRefusalPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: the head's lasting notes hang from the head band's issue line (useHeadNote places them) and take the lines their words need over the card, never in flow, so nothing moves and no head row appears or hides with them; z-20 keeps them over the head's words and under the head's More menu (z-30), so the open menu paints over them and takes the presses
+      // biome-ignore lint/plugin/literal-style: the head's lasting notes hang from the head band's issue line (useHeadNote places them) and take the lines their words need over the card, never in flow, so nothing moves and no head row appears or hides with them; z-20 keeps them over the head's words and under the notes of its controls (z-30); the open More menu stands in the popup layer, over both
       className={`absolute z-20 flex flex-col overflow-y-auto rounded-md border px-2 py-1 *:my-auto empty:hidden ${pageHairBorder} ${pagePaperBg}`}
       data-ask-head-refusal=""
       ref={drawn.onRefusalHost}

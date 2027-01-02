@@ -25,7 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -165,6 +168,194 @@ func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARepeatReadsEachMemberOfAnIssuesAnswerThatNamesAnIssue(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	same := rig.Issue(t, apitest.BrokerTestProject, "An issue of the same project", nil)
+	other := rig.Issue(t, apitest.PrivateTestProject, "An issue of the other project", nil)
+	members := []struct {
+		path       []string
+		kept, want any
+	}{
+		{[]string{"parent"}, other, nil},
+		{[]string{"priority_from"}, other, nil},
+		{[]string{"components", "inherited_from"}, other, nil},
+		{[]string{"blocked_by"}, []any{other, same}, []any{same}},
+		{[]string{"needs"}, []any{other, same}, []any{same}},
+		{[]string{"unmet_blockers"}, []any{other, same}, []any{same}},
+		{[]string{"needs_change", "added"}, []any{other, same}, []any{same}},
+		{[]string{"needs_change", "removed"}, []any{same, other}, []any{same}},
+	}
+	type object = map[string]any
+	answered := func(answer object) map[string]object { return map[string]object{"the answer": answer} }
+	planned := func(answer object) map[string]object {
+		issue, _ := answer["issue"].(object)
+		changed, _ := answer["changed"].([]any)
+		if issue == nil || len(changed) != 1 {
+			t.Fatalf("a dry run answers %v, want the issue and one change", answer)
+		}
+		entry, _ := changed[0].(object)
+		inEntry, _ := entry["issue"].(object)
+		return map[string]object{"issue": issue, "changed[0].issue": inEntry}
+	}
+	created := object{"project": apitest.BrokerTestProject, "title": "A new issue", "force": true}
+	writes := []struct {
+		method, path string
+		body         object
+		status       int
+		issues       func(answer object) map[string]object
+	}{
+		{http.MethodPost, "/api/v1/issues", created, http.StatusCreated, answered},
+		{http.MethodPost, "/api/v2/issues", created, http.StatusCreated, answered},
+		{http.MethodPatch, "/api/v1/issues/{key}", object{"title": "Renamed"}, http.StatusOK, answered},
+		{http.MethodPatch, "/api/v2/issues/{key}", object{"title": "Renamed"}, http.StatusOK, answered},
+		{http.MethodPost, "/api/v1/issues/{key}/claim", object{}, http.StatusOK, answered},
+		{http.MethodPut, "/api/v2/issues/{key}/claim", object{}, http.StatusOK, answered},
+		{http.MethodPost, "/api/v1/issues/{key}/status-change", object{"status": "in_progress", "dry_run": true}, http.StatusOK, planned},
+		{http.MethodPatch, "/api/v2/issues/{key}", object{"status": "in_progress", "dry_run": true}, http.StatusOK, planned},
+		{http.MethodPut, "/api/v2/issues/{key}/state", object{"state": "in_progress", "dry_run": true}, http.StatusOK, planned},
+	}
+	repeats := make([]keyedByTwo, len(writes))
+	for index, write := range writes {
+		what, path := write.method+" "+write.path, write.path
+		if strings.Contains(path, "{key}") {
+			path = strings.Replace(path, "{key}", rig.Issue(t, apitest.BrokerTestProject, "For "+what, nil), 1)
+		}
+		repeats[index] = keyedByTwo{rig, write.method, path, write.body, uuid.NewString()}
+		first := repeats[index].asPerson(t)
+		apitest.RequireTaken(t, what, first, write.status)
+		answer := apitest.DecodeBody[object](t, first)
+		if changed, listed := answer["changed"].([]any); listed {
+			for _, entry := range changed {
+				entry.(object)["issue"] = object{}
+			}
+		}
+		for _, issue := range write.issues(answer) {
+			for _, member := range members {
+				setMemberAt(issue, member.path, member.kept)
+			}
+		}
+		kept, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apitest.SeedExec(t, rig.Database, "the kept answer names both issues in each member",
+			`update request_keys set response = $2 where idempotency_key = $1`, repeats[index].key, kept)
+	}
+	rig.MakePrivate(t)
+	for index, write := range writes {
+		for caller, repeat := range map[string]*httptest.ResponseRecorder{
+			"who sees both issues":    repeats[index].asPerson(t),
+			"who sees one issue only": repeats[index].withToken(t),
+		} {
+			what := fmt.Sprintf("the repeat of %s %s by a caller %s", write.method, write.path, caller)
+			apitest.RequireTaken(t, what, repeat, write.status)
+			if !apitest.Replayed(repeat) {
+				t.Fatalf("%s ran again: %s", what, repeat.Body)
+			}
+			for place, issue := range write.issues(apitest.DecodeBody[object](t, repeat)) {
+				for _, member := range members {
+					want := member.want
+					if caller == "who sees both issues" {
+						want = member.kept
+					}
+					if member.path[0] == "unmet_blockers" && strings.HasPrefix(write.path, "/api/v1/") {
+						want = noSuchMember
+					}
+					if got := memberAt(issue, member.path); !reflect.DeepEqual(got, want) {
+						t.Errorf("%s: %s of %s is %v, want %v", what, strings.Join(member.path, "."), place, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestARepeatReadsTheNeedsThatAnIssueWriteMovedAsItReadsTheNeeds(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+			file := func(project, title string) string { return rig.Issue(t, project, title, nil) }
+			added := file(apitest.BrokerTestProject, "A new need of the same project")
+			addedOther := file(apitest.PrivateTestProject, "A new need of the other project")
+			removed := file(apitest.BrokerTestProject, "An old need of the same project")
+			removedOther := file(apitest.PrivateTestProject, "An old need of the other project")
+			issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with needs", map[string]any{"blocked_by": []string{removed, removedOther}})
+			write := keyedByTwo{rig, http.MethodPatch, "/api/" + version + "/issues/" + issue, map[string]any{
+				"needs_add": []string{added, addedOther}, "needs_remove": []string{removed, removedOther},
+			}, uuid.NewString()}
+			require := func(what string, answer *httptest.ResponseRecorder, added, removed []string) {
+				t.Helper()
+				apitest.RequireTaken(t, what, answer, http.StatusOK)
+				got := apitest.DecodeBody[core.IssuePatchAnswer](t, answer)
+				if got.NeedsChange == nil || !sameKeys(got.NeedsChange.Added, added) || !sameKeys(got.NeedsChange.Removed, removed) || !sameKeys(got.BlockedBy, added) {
+					t.Errorf("%s: needs_change %+v and blocked_by %v, want %v added, %v removed, blocked by %v", what, got.NeedsChange, got.BlockedBy, added, removed, added)
+				}
+			}
+			first := write.asPerson(t)
+			require("the write", first, []string{added, addedOther}, []string{removed, removedOther})
+			rig.MakePrivate(t)
+			repeat := write.withToken(t)
+			require("the repeat by a caller who sees two of the four", repeat, []string{added}, []string{removed})
+			whole := write.asPerson(t)
+			require("the repeat by a caller who sees all four", whole, []string{added, addedOther}, []string{removed, removedOther})
+			if !apitest.Replayed(repeat) || !apitest.Replayed(whole) {
+				t.Error("a repeat ran again")
+			}
+		})
+	}
+}
+
+func sameKeys(got, want []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
+}
+
+type keyedByTwo struct {
+	rig          *testserver.PrivateProjectRig
+	method, path string
+	body         map[string]any
+	key          string
+}
+
+func (write keyedByTwo) asPerson(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.KeyedRequest(t, write.rig.Handler, write.method, write.path, write.body, apitest.BrokerTestPerson, write.key)
+}
+
+func (write keyedByTwo) withToken(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	request := write.rig.Caller.Presenting(t, write.method, write.path, apitest.ScopedToken, write.body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, write.key)
+	return write.rig.Serve(request)
+}
+
+const noSuchMember = "no such member"
+
+func setMemberAt(object map[string]any, path []string, value any) {
+	for _, name := range path[:len(path)-1] {
+		within, held := object[name].(map[string]any)
+		if !held {
+			within = map[string]any{}
+			object[name] = within
+		}
+		object = within
+	}
+	object[path[len(path)-1]] = value
+}
+
+func memberAt(object map[string]any, path []string) any {
+	for _, name := range path[:len(path)-1] {
+		object, _ = object[name].(map[string]any)
+	}
+	value, held := object[path[len(path)-1]]
+	if !held {
+		return noSuchMember
+	}
+	return value
 }
 
 func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
@@ -456,7 +647,7 @@ func TestARepeatedRefusalNamesItsStepsAsTheFormOfItsAnswerDoes(t *testing.T) {
 						response = convert_to(replace(convert_from(k.response, 'UTF8'), '"invocation_steps":', '"steps":'), 'UTF8'),
 						headers = (k.headers - $2::text[]) || '{"Content-Type":["application/json"]}'::jsonb
 					from request_invocation_steps s where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = $1`,
-					row.key, []string{api.StoredProblemRepresentationForTest, api.StoredOwnRefusalForTest})
+					row.key, []string{requestkit.StoredProblemRepresentationForTest, core.StoredOwnRefusalForTest})
 			}
 			for _, answer := range []struct {
 				name               string
@@ -546,7 +737,7 @@ func TestARepeatedRefusalOfOneOfSeveralBlockersDoesNotTellThatAnotherExists(t *t
 	rig.MakePrivate(t)
 	const public = "PUB"
 	apitest.RequireTaken(t, "create a public project whose issues sort after the private ones",
-		rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
+		rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
 	path := "/api/v2/issues/" + issue
 	for _, row := range []struct{ name, member, code, absent string }{
 		{"in the private project", "blocked_by", "BLOCKED_BY_INPUT", apitest.PrivateTestProject + "-9999"},
@@ -693,7 +884,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				if tc.code == "FOREIGN_CHILD_OPEN" {
 					visibleProject = "OPEN"
 					apitest.RequireTaken(t, "create the other public project",
-						rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
+						rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
 				}
 				parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
 				visible := rig.Issue(t, visibleProject, "Visible open child", map[string]any{"parent": parent})
@@ -799,7 +990,7 @@ func TestARepeatedOutageRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) 
 
 func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
 	rig.MakePrivate(t)
 	kept := map[string]string{
@@ -815,9 +1006,16 @@ func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T)
 			return field.Tag.Get("json") == member
 		})
 	}
+	namesIssues := func(route core.ApiRouteForTest) bool {
+		return usecases.KeyedMethodForTest(route) && slices.ContainsFunc(slices.Concat(route.Shape.Refusals, route.Shape.Also), func(refusal core.RouteAnswerForTest) bool {
+			return refusal.Status >= http.StatusBadRequest &&
+				slices.ContainsFunc(slices.Collect(maps.Keys(kept)), func(member string) bool { return namesIssuesIn(refusal.Body, member) })
+		})
+	}
+	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, namesIssues)
 	checked := map[string]int{}
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if !core.KeyedMethodForTest(route) {
+	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(rig.Served)) {
+		if !namesIssues(route) {
 			continue
 		}
 		mounted := core.NewMountForTest(core.MountFieldsForTest{Route: &route})
@@ -835,6 +1033,7 @@ func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T)
 				}
 			}
 		}
+		visits.Add(route)
 	}
 	if len(checked) != len(kept) {
 		t.Fatalf("the refusals that name issues, by member: %v, want some for each of %d members", checked, len(kept))

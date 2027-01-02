@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -32,7 +33,7 @@ func TestAMeaningArmFindsAnIssueWhoseVectorIsOnlyInEmbeddingsUntilTheFillIsDone(
 		query:                                   apitest.QueryVector(),
 		apitest.IssueEmbeddingText(title, spec): apitest.AngledVector(0.9, 2),
 	}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsOn})
 	apitest.SeedExec(t, database, "the meaning vector fill's record not done",
 		`update meaning_vectors_fill set done = false, paused = false, backup_ref = 'test'`)
 	issue := apitest.CreateInteractionIssue(t, handler, "FILL", title, spec)
@@ -62,7 +63,7 @@ func TestAMeaningArmFindsAnIssueWhoseVectorIsOnlyInEmbeddingsUntilTheFillIsDone(
 			if response.Degraded != "" {
 				t.Fatalf("GET /api/v1/search?%s: Degraded = %q, want empty", search, response.Degraded)
 			}
-			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, core.SearchShapeVectorsForTest) != filled {
+			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != filled {
 				t.Errorf("GET /api/v1/search?%s ran as %q; want an arm over meaning_vectors run: %t, as the fill's record reads done", search, shape, filled)
 			}
 			found := slices.ContainsFunc(response.Results, func(result displaymodel.SearchResult) bool {

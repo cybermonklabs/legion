@@ -3,12 +3,12 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import { placeInView } from "../doc/readers-place";
+import type { ViewportAnchor } from "../../components/ViewportAnchor";
+import { placeInView } from "../../lib/readers-place";
+import { ENTRY_CONTROLS } from "../../lib/roving";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { EVENT_FRESH } from "../refs/reference-target";
-import { ENTRY_CONTROLS } from "../shell/roving";
-import type { ViewportAnchor } from "../shell/ViewportAnchor";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { type HistoryDay, type HistoryInput, type HistoryTurn, threadOf } from "./history-model";
 import { type HeldLanding, LANDING_WAIT_MS, type LandingSight, newOwnNode } from "./outline-writer";
 import { scrollingAncestor } from "./scroll-box";

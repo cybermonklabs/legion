@@ -179,9 +179,9 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
 		}
-		if item.EventID != id.Keyed(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
-			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
-				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
+		if want := id.Keyed(key); item.EventID != want || item.DedupeKey != want || message.Header.Get(nats.MsgIdHdr) != want {
+			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want %q, which is made of %q",
+				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), want, key)
 		}
 		if report.Kind == wakeKindFollowed && (payload["topic"] != report.Topic || payload["session"] != report.Session) {
 			t.Errorf("followed-topic payload = %v, want topic %s and session %s", payload, report.Topic, report.Session)
@@ -338,6 +338,8 @@ var (
 		"notifications.legion.INFRA.wake",
 		"notifications.legion.*.wake",
 		"notifications.legion.>.wake",
+		"private.PRIV.notifications.legion.wake",
+		"private.*.notifications.legion.wake",
 	}
 	listedOtherSubjects = []string{
 		"notifications.legion.acme.state",
@@ -345,6 +347,10 @@ var (
 		"notifications.legion.acme.wake.more",
 		"notifications.legion.wake.more",
 		"notifications.team.acme.wake",
+		"private.PRIV.notifications.legion.wake.more",
+		"private.PRIV.PRIV.notifications.legion.wake",
+		"private.PRIV.notifications.legion.priv.wake",
+		"private.notifications.legion.wake",
 	}
 )
 
@@ -355,7 +361,7 @@ func TestIsLegionWakeSubjectNamesEveryWakeSubjectAndNoOther(t *testing.T) {
 			t.Errorf("IsLegionWakeSubject(%q) = false, want true: a Legion daemon acts on a wake it reads there", subject)
 		}
 	}
-	for _, subject := range append(slices.Clone(listedOtherSubjects), "notifications.legion..wake") {
+	for _, subject := range append(slices.Clone(listedOtherSubjects), "notifications.legion..wake", "private..notifications.legion.wake") {
 		if bus.IsLegionWakeSubject(subject) {
 			t.Errorf("IsLegionWakeSubject(%q) = true, want false: it is no wake subject", subject)
 		}
@@ -364,15 +370,17 @@ func TestIsLegionWakeSubjectNamesEveryWakeSubjectAndNoOther(t *testing.T) {
 
 func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 	t.Parallel()
-	heldUnderLegion := func(t *testing.T, client *bus.Client) []string {
+	heldWakes := func(t *testing.T, client *bus.Client) []string {
 		t.Helper()
-		held, err := readStored(testwait.Context(t), client, contracts.LegionNoticeTopicPrefix+">")
-		if err != nil {
-			t.Fatalf("read what the stream holds under %s: %v", contracts.LegionNoticeTopicPrefix, err)
-		}
-		subjects := make([]string, 0, len(held))
-		for _, message := range held {
-			subjects = append(subjects, message.Subject)
+		var subjects []string
+		for _, lane := range []string{contracts.LegionNoticeTopicPrefix + ">", bus.PrivateLegionWakeSubjects()} {
+			held, err := readStored(testwait.Context(t), client, lane)
+			if err != nil {
+				t.Fatalf("read what the stream holds under %s: %v", lane, err)
+			}
+			for _, message := range held {
+				subjects = append(subjects, message.Subject)
+			}
 		}
 		return subjects
 	}
@@ -395,12 +403,12 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 					what := fmt.Sprintf("a publish to %q under source %q", topic, source)
 					refused := publish(topic, source)
 					refusal := requireRefusalNaming(t, what, refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
-					notNotifications := strings.HasPrefix(topic, " ") && refusal.Error == "topic must begin with "+bus.NotificationTopicPrefix
+					notNotifications := !strings.HasPrefix(topic, bus.NotificationTopicPrefix) && refusal.Error == "topic must begin with "+bus.NotificationTopicPrefix
 					if !notNotifications && !strings.Contains(refusal.Error, "cannot publish to "+subject+";") {
 						t.Errorf("%s was refused %q, want the refusal to name %s", what, refusal.Error, subject)
 					}
 					awaitNoWakeInFlight(t, d.wakes)
-					if held := heldUnderLegion(t, client); len(held) != 0 {
+					if held := heldWakes(t, client); len(held) != 0 {
 						t.Fatalf("after %s the stream holds messages on %v, want nothing stored and no wake", what, held)
 					}
 				}
@@ -415,8 +423,8 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 			}
 		}
 		awaitNoWakeInFlight(t, d.wakes)
-		if held := heldUnderLegion(t, client); !slices.Equal(held, []string{stateLane, stateLane}) {
-			t.Fatalf("the stream holds messages on %v under %s, want the two publishes to %s alone and no wake", held, contracts.LegionNoticeTopicPrefix, stateLane)
+		if held := heldWakes(t, client); !slices.Equal(held, []string{stateLane, stateLane}) {
+			t.Fatalf("the stream holds messages on %v, want the two publishes to %s alone and no wake", held, stateLane)
 		}
 	})
 
@@ -430,6 +438,7 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 			"notifications.legion.acme.wake",
 			"notifications.legion.other.wake",
 			"notifications.legion.priv.wake",
+			"private.PRIV.notifications.legion.wake",
 		} {
 			for _, source := range []string{"agent", ""} {
 				fields := map[string]any{"topic": topic, "message": "a forged wake", "source_session": sender}
@@ -440,7 +449,7 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 					http.StatusForbidden, "topic_not_published", fmt.Sprintf("an edge publish to %s under source %q", topic, source))
 			}
 		}
-		if held := heldUnderLegion(t, rig.harness.client); len(held) != 0 {
+		if held := heldWakes(t, rig.harness.client); len(held) != 0 {
 			t.Fatalf("after the edge's refusals the stream holds messages on %v, want nothing stored", held)
 		}
 	})
@@ -468,7 +477,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 				reportRoleWake(rig.deps, rig.deps.delivery.logger, role, false)
 				awaitNoWakeInFlight(t, rig.deps.wakes)
 				requireOneWakeOnEachSubject(t, role, storedWakeCopies(t, client, wakeKindRole, role),
-					wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+					wakeRaised{kind: wakeKindRole, name: role}, wakeRowProjectSubject)
 			})
 		}
 	})
@@ -512,7 +521,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		reportClock.Set(retry)
 		awaitNoWakeInFlight(t, reporter)
 		requireOneWakeOnEachSubject(t, "the retried route report", storedWakeCopies(t, client, wakeKindRole, role),
-			wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+			wakeRaised{kind: wakeKindRole, name: role}, wakeRowProjectSubject)
 	})
 
 	sentBackUntilStored := func(t *testing.T, cfg listenerDeliveryHandlerConfig, consumerOf string, item contracts.Envelope, kind, name string) {
@@ -629,7 +638,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectsWakeSubjectIsRetainedByTheStream(t *testing.T) {
 	t.Parallel()
-	for _, subject := range []string{bus.LegionWakeTopic, wakeRowProjectSubject, wakeRowOtherSubject} {
+	for _, subject := range []string{bus.LegionWakeTopic, wakeRowProjectSubject, wakeRowOtherSubject, "private.PRIV.notifications.legion.wake"} {
 		if !slices.ContainsFunc(bus.StreamSubjects(), func(captured string) bool { return bus.SubjectContains(captured, subject) }) {
 			t.Errorf("no subject of %v captures %s, so a daemon's durable would never read a wake there", bus.StreamSubjects(), subject)
 		}

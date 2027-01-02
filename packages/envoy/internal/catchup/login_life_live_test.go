@@ -65,14 +65,21 @@ func startAuthService(t *testing.T, url string, keys testnats.CalloutKeys, servi
 	curve, err := nkeys.FromCurveSeed([]byte(keys.XKeySeed))
 	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
-		natsgrant.KindCatchupAnswer: natsgrant.CatchupAnswer(),
+		natsgrant.KindCatchupAnswer: askingForItsEnd(),
 		natsgrant.KindCatchupStore:  natsgrant.CatchupStore(),
 		string(sessionA):            sessionGrant(t, sessionA),
 	}
 	a := &authService{admitted: map[string]int{}}
 	conn, err := testnats.ConnectSeed(t, url, keys.ServiceSeed)
 	require.NoError(t, err)
-	t.Cleanup(conn.Close)
+	t.Cleanup(func() {
+		ended := make(chan struct{})
+		conn.SetClosedHandler(func(*natsgo.Conn) { close(ended) })
+		if err := conn.Drain(); err == nil {
+			testwait.Receive(t, "the login service to give its last answers", ended)
+		}
+		conn.Close()
+	})
 	admit := func(m *natsgo.Msg) error {
 		opened, err := curve.Open(m.Data, m.Header.Get("Nats-Server-Xkey"))
 		if err != nil {
@@ -106,12 +113,18 @@ func startAuthService(t *testing.T, url string, keys testnats.CalloutKeys, servi
 		}
 		return m.Respond(sealed)
 	}
-	_, err = conn.Subscribe("$SYS.REQ.USER.AUTH", func(m *natsgo.Msg) {
+	sub, err := conn.Subscribe("$SYS.REQ.USER.AUTH", func(m *natsgo.Msg) {
 		if err := admit(m); err != nil {
 			t.Errorf("admit a login: %v", err)
 		}
 	})
 	require.NoError(t, err)
+	closed := make(chan struct{})
+	sub.SetClosedHandler(func(string) { close(closed) })
+	t.Cleanup(func() {
+		require.NoError(t, sub.Unsubscribe())
+		testwait.ReceiveInCleanup(t, "the login in hand to be answered", closed)
+	})
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	return a
 }

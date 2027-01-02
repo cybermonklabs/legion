@@ -33,11 +33,13 @@ job() {
 }
 
 # pair <name> <ci steps> <main-cache steps> [<select steps>]: writes the pair under its own root, and
-# prints it. select's steps are its own ones and the checkout where none are given.
+# prints it. select's steps are its own ones and the checkout where none are given. ci's steps end
+# with its own wait for the Daemon rollback run, unless no_wait is set.
 pair() {
-  local root="$work/$1"
+  local root="$work/$1" ci_steps=$2
+  [[ -n ${no_wait:-} ]] || ci_steps+=$'\n'"$wait_step"
   mkdir -p "$root/.github/workflows"
-  job ci 100 "$2" > "$root/.github/workflows/ci.yaml"
+  job ci 100 "$ci_steps" > "$root/.github/workflows/ci.yaml"
   {
     job select 30 "${4:-$select_steps}"
     printf '\n'
@@ -63,6 +65,8 @@ setup_step() {
 
 base_step='      - name: Find the comparison base
         run: echo base'
+wait_step='      - name: Wait for the daemon rollback check
+        run: echo wait'
 divide_step='      - name: Divide the selection into parts
         run: echo divide'
 keep_step='      - name: Keep the selection for the parts
@@ -180,6 +184,10 @@ run_check "$(pair no-divide "$ci_steps" "$cache_steps" "$(steps "$checkout_step"
 check "a selection that is not divided fails" "$(is "$status" 1)"
 check "counts it" \
   "$(contains "$out" "::error::.github/workflows/main-cache.yaml: job select has 0 steps named 'Divide the selection into parts', not 1")"
+run_check "$(no_wait=1 pair no-wait "$ci_steps" "$cache_steps")"
+check "a ci job that waits for no Daemon rollback run fails" "$(is "$status" 1)"
+check "counts it" \
+  "$(contains "$out" "::error::.github/workflows/ci.yaml: job ci has 0 steps named 'Wait for the daemon rollback check', not 1")"
 
 echo "case: another setting of the setup-bazel step differing is refused"
 ci_setup_if=$(steps "$base_step" "$checkout_step" \
@@ -280,5 +288,33 @@ run_check "$root"
 check "a workflow env with it fails" "$(is "$status" 1)"
 check "names the workflow" "$(contains "$out" \
   "::error::.github/workflows/ci.yaml: the workflow names BUILD_SERVICE_TAILNET outside its jobs, which Bazel would publish")"
+
+echo "case: a step that reads BUILD_SERVICE passes with the comparison base's gate, and is refused without it"
+free_step="      - name: Free disk space
+        env:
+          LEGION_BUILD_SERVICE: \${{ secrets.BUILD_SERVICE != '' }}
+        run: echo free"
+gated_build_step="      - name: Build and test
+        env:
+          BUILD_SERVICE: \${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE || '' }}
+        run: echo test"
+ungated_build_step="      - name: Build and test
+        env:
+          BUILD_SERVICE: \${{ secrets.BUILD_SERVICE }}
+        run: echo test"
+ci_gated=$(steps "$base_step" "$free_step" "$checkout_step" \
+  "$(setup_step "$permitted_input" "$shared_input")" "$docker_step" "$read_step" "$gated_build_step")
+cache_gated=$(steps "$fetch_step" "$take_step" "$free_step" "$checkout_step" \
+  "$(setup_step "$shared_input")" "$docker_step" "$read_step" "$gated_build_step")
+run_check "$(pair base-gated "$ci_gated" "$cache_gated")"
+check "the gated step and Free disk space pass" "$(is "$status" 0)"
+run_check "$(pair base-ungated "${ci_gated/"$gated_build_step"/"$ungated_build_step"}" \
+  "${cache_gated/"$gated_build_step"/"$ungated_build_step"}")"
+check "the step without the gate fails" "$(is "$status" 1)"
+check "names ci.yaml's step" "$(contains "$out" \
+  "::error::.github/workflows/ci.yaml: job ci's step Build and test reads BUILD_SERVICE without env.LEGION_BASE_SIGNS_IN != 'false'")"
+check "names main-cache.yaml's step" "$(contains "$out" \
+  "::error::.github/workflows/main-cache.yaml: job main-cache's step Build and test reads BUILD_SERVICE without env.LEGION_BASE_SIGNS_IN != 'false'")"
+check "names no other step" "$(is "$(grep -c '^::error::' <<< "$out")" 2)"
 
 summary "check-ci-workflow-steps.sh"

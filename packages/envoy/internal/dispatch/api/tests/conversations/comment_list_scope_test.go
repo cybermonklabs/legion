@@ -19,10 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func readBuffers(t *testing.T, pool interface {
@@ -103,7 +105,10 @@ func (list *longCommentList) grow(t *testing.T, n int) {
 		from generate_series(1, $2) g`, list.world.Issue, third, list.held, list.notes); err != nil {
 		t.Fatalf("write %d comments more: %v", 3*third, err)
 	}
-	if _, err := list.database.Pool.Exec(ctx, `analyze comments; analyze comment_list_marks`); err != nil {
+	if _, err := list.database.Pool.Exec(ctx, `update comment_block_state set owed_at = null where owed_at is not null`); err != nil {
+		t.Fatalf("settle the index each comment owes: %v", err)
+	}
+	if _, err := list.database.Pool.Exec(ctx, `analyze comments; analyze comment_block_state; analyze comment_list_marks`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
 	list.held += 3 * third
@@ -111,9 +116,9 @@ func (list *longCommentList) grow(t *testing.T, n int) {
 }
 
 // A comment list's validator and the update of a kept list read as much of the database for a list
-// eight times as long. The validator reads the list's watermark alone, which every write a
-// comment's document is decided from raises (20261221224053_comment_list_scope_marks), and no
-// comment; the update reads the comments marked since the kept list and nothing of the others. So a
+// eight times as long. The validator reads the list's watermark, which every write a comment's
+// document is decided from raises (20261221224053_comment_list_scope_marks), and the comments that
+// owe their first block index, of which there are none here; the update reads the comments marked since the kept list and nothing of the others. So a
 // 304 and a read after one comment is posted each touch the same buffers, give or take a page of an
 // index grown deeper, whether the issue holds 60 comments or 480: what a reader polling a large issue
 // pays does not grow with it. Each read is counted on the statements it sends, each run again under
@@ -170,11 +175,12 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 func TestACommentListsWholeBuildReadsLittleMoreForEachComment(t *testing.T) {
 	t.Parallel()
 	list := newLongCommentList(t, "COSTB")
+	facts.LetRowsDiffer(t, list.database.Pool)
 	build := func(n int) int64 {
 		t.Helper()
 		list.grow(t, n)
 		(*api.ServerCommentListsForTest(list.served)) = conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
-		(*api.ServerListAnswersForTest(list.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
+		(*api.ServerListAnswersForTest(list.served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest)
 		list.recorder.Take()
 		what := fmt.Sprintf("GET %s of %d comments with no list kept", list.target, list.held)
 		built := testserver.ListRead(t, list.handler, list.target, apitest.ListReadOptions{Trees: true, Gzip: true, Counted: true})

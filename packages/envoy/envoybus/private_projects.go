@@ -42,19 +42,34 @@ type ForeignEntry struct {
 	Found string
 }
 
-// PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed
-// after that, whether another process wrote or deleted a key that it was about to, whether the bucket
-// carries the mark without which a listener that has just started takes every project for public, the
-// project keys it wrote and deleted, the entries that Dispatch did not write and that it replaced, and
-// the projects it left as they were because no switch explains them. A key that it wrote over such an
-// entry is in Put too, and a deletion of one is in Foreign alone.
+// PrivateProjectsSync is what a Sync did: whether it read both stores, also where a write failed after that,
+// whether another process wrote or deleted a key or the mark that it was about to, whether the bucket carries
+// a completion marker that counts, the project keys it wrote and deleted, the entries that Dispatch did not
+// write and that it replaced, and the projects it left as they were because no switch explains them. A key
+// that it wrote over such an entry is in Put too, and a deletion of one is in Foreign alone. Rewritten names
+// the keys that it wrote again as they stood, a deletion as a deletion, because the stream's leader listed
+// them and did not give them, or because somebody else than Dispatch deleted the key. Refused names the keys,
+// the mark among them, whose write the leader refused because it finds no number for them. Where another
+// process moved the mark, a Sync has not compared the two stores. Complete says that the mark stands for this
+// comparison, so the bucket holds each private project: Marked is true for an older mark too. NoProject names
+// the keys that it wrote again, and that are not in Put, because the key's deletion is not Dispatch's and the
+// database does not have the project.
+// Lost names the keys that another process wrote or deleted first, so what they name now is not known.
+// RewritesFailed says, beside an error, that only writes of keys that it writes again as they stood failed, so
+// each key that a switch changes was written, refused or lost.
 type PrivateProjectsSync struct {
-	Compared     bool
-	Overtaken    bool
-	Marked       bool
-	Put, Deleted []string
-	Foreign      []ForeignEntry
-	Unexplained  []UnexplainedProject
+	Compared       bool
+	Overtaken      bool
+	Marked         bool
+	Complete       bool
+	RewritesFailed bool
+	Put, Deleted   []string
+	NoProject      []string
+	Foreign        []ForeignEntry
+	Rewritten      []string
+	Refused        []string
+	Lost           []string
+	Unexplained    []UnexplainedProject
 }
 
 // ConnectPrivateProjects connects in the background. It still tries each server once before it
@@ -90,8 +105,8 @@ func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
 // read: that key, its delete marker or nothing. A key that the server refuses to write keeps no
 // other one from being written or deleted. A refusal by the grant ends the Sync, and so does a write
 // with no answer. All its writes have 2 seconds together, because the caller repairs the unexplained
-// projects after them. A project that no switch explains it leaves alone and answers, also beside the
-// error of a write that failed.
+// projects after them. A project that no switch explains it answers, also beside the error of a write that
+// failed, and it never deletes the key of one, but can write it again as it stood (Rewritten).
 //
 // Three forms of an entry do not count as written by Dispatch or by a person: one with the headers of a
 // message that the NATS server wrote, or with a header block in any other form than JetStream's own, one with
@@ -111,7 +126,10 @@ func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Contex
 		}
 		return says, nil
 	})
-	result := PrivateProjectsSync{Compared: synced.Compared, Overtaken: synced.Overtaken, Marked: synced.Marked, Put: synced.Put, Deleted: synced.Deleted}
+	result := PrivateProjectsSync{
+		Compared: synced.Compared, Overtaken: synced.Overtaken, Marked: synced.Marked, Complete: synced.Complete, RewritesFailed: synced.RewritesFailed,
+		Put: synced.Put, Deleted: synced.Deleted, NoProject: synced.NoProject, Rewritten: synced.Rewritten, Refused: synced.Refused, Lost: synced.Lost,
+	}
 	for _, entry := range synced.Foreign {
 		result.Foreign = append(result.Foreign, ForeignEntry(entry))
 	}

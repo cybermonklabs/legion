@@ -23,10 +23,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -113,6 +114,10 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		project := fmt.Sprintf("OR%03d", index)
 		issue := apitest.CreateInteractionIssue(t, handler, project, "Search source capture", "Source capture owner.")
 		var id string
+		found := fixture.Kind
+		if found == "message" {
+			found = "comment"
+		}
 		switch fixture.Kind {
 		case "document":
 			document := apitest.AsOfUpload(t, handler, "/api/v1/issues/"+issue.Key, fixture.Name+".md", "")
@@ -220,7 +225,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 				ID string `json:"id"`
 			}](t, written)
 			id = post.ID
-			if err := database.Pool.QueryRow(t.Context(), `select body from `+fixture.Kind+`s where id = $1`, id).Scan(&record.RawSource); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), `select body from comments where id = $1`, id).Scan(&record.RawSource); err != nil {
 				t.Fatal(err)
 			}
 		default:
@@ -237,7 +242,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 		if got := answer.Header().Get(contracts.DispatchAsOfHeader); got != record.AsOf {
 			t.Fatalf("%s: response cut %q, want %q", fixture.Name, got, record.AsOf)
 		}
-		hit := apitest.RawSearchHit(t, apitest.RawSearchResults(t, answer), fixture.Kind, id)
+		hit := apitest.RawSearchHit(t, apitest.RawSearchResults(t, answer), found, id)
 		record.AbsentFields = answer.Header().Get(contracts.DispatchAsOfAbsentHeader)
 		record.SnippetTree = hit["snippet_tree"]
 		if raw, held := hit["snippet_tree_task_comments"]; held {
@@ -275,7 +280,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			_, mode := arg.(pgx.QueryExecMode)
 			return mode
 		})
-		searchTaskOriginColumns(t, database, statement, fixture.Kind, id, &record)
+		searchTaskOriginColumns(t, database, statement, found, id, &record)
 		term, ok := statement.Args[3].(string)
 		if !ok {
 			t.Fatalf("%s: search's $4 term is %T", fixture.Name, statement.Args[3])
@@ -298,7 +303,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			source = ""
 		}
 		record.MarkedMarkdown = pmdoc.SearchSnippet(record.Headline, source, record.StartSel, record.StopSel, mode).Markdown
-		record.StatementSnippet = core.MarkSnippetForTest(record.MarkedMarkdown, record.StartSel, record.StopSel)
+		record.StatementSnippet = searchkit.MarkSnippetForTest(record.MarkedMarkdown, record.StartSel, record.StopSel)
 		if record.Snippet != nil && record.StatementSnippet != *record.Snippet {
 			t.Fatalf("%s: SearchSnippet differs from the real scanner's snippet", fixture.Name)
 		}
@@ -312,7 +317,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			t.Fatalf("%s: SearchSnippet tree differs from the real scanner's tree: %v", fixture.Name, err)
 		}
 		plain := apitest.TreesRequest(t, handler, target, false)
-		plainHit := apitest.RawSearchHit(t, apitest.RawSearchResults(t, plain), fixture.Kind, id)
+		plainHit := apitest.RawSearchHit(t, apitest.RawSearchResults(t, plain), found, id)
 		if _, held := plainHit["snippet_tree_task_comments"]; held {
 			t.Fatalf("%s: non-tree request returned task-comment metadata", fixture.Name)
 		}
@@ -403,7 +408,7 @@ func searchTaskOriginColumns(t *testing.T, database *store.Store, statement apit
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), time.Minute) {
+	for _, setting := range searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), time.Minute) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatal(err)
 		}

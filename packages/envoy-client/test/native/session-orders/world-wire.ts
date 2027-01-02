@@ -1,11 +1,15 @@
-import type { HeartbeatMailRequest, SessionMailPage } from "@legion/contracts/envoy-native";
-import { heartbeatFence, heartbeatMail, type SessionRequest } from "../../../src/native/session";
+import type {
+  HeartbeatMailRequest,
+  SessionListResult,
+  SessionMailPage,
+} from "@legion/contracts/envoy-native";
+import { heartbeatFence, heartbeatMail } from "../../../src/native/session";
 import { SESSION, sees } from "../session-judge/context";
 import { UNNAMED } from "../session-judge/dropped";
 import { withOne } from "../session-judge/host";
 import type { Copy } from "../session-judge/judge";
 import { isOfNoUse } from "../session-judge/page-place";
-import type { SessionAnswer } from "../session-judge/types";
+import type { SessionAnswer, SessionRequest } from "../session-judge/types";
 import type { Delivery } from "../session-mail/types";
 import { observesLists } from "./list-stores";
 import { kindOf } from "./open";
@@ -137,7 +141,6 @@ function hear(world: World, way: Way, frame: Delivery, isDamaged = false): void 
     world.take({
       kind: "heartbeat",
       fence: way.fence,
-      regular: true,
       ...(mail === undefined ? {} : { mail }),
     });
     return;
@@ -148,7 +151,10 @@ function hear(world: World, way: Way, frame: Delivery, isDamaged = false): void 
   hearAnswer(world, way, answer);
 }
 
-type Answer = Extract<SessionAnswer, { readonly refusal: unknown }>["refusal"] | "no list";
+type Answer =
+  | Extract<SessionAnswer, { readonly refusal: unknown }>["refusal"]
+  | SessionListResult
+  | "no list";
 
 /** @internal The library hears this answer to a call that reaches no store. */
 export function answersWith(world: World, i: number, answer: Answer): void {
@@ -158,10 +164,11 @@ export function answersWith(world: World, i: number, answer: Answer): void {
   if (way.kind !== "request" || way.verb === "heartbeat") throw new Error("no such call is out");
   const request_id = idOf(way.call);
   const noList = { status: "no_list", last_write: null } as const;
+  const heard = answer === "no list" ? noList : answer;
   hearAnswer(
     world,
     way,
-    answer === "no list" ? { request_id, result: noList } : { request_id, refusal: answer }
+    "status" in heard ? { request_id, result: heard } : { request_id, refusal: heard }
   );
   world.settle();
 }

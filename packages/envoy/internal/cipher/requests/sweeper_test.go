@@ -304,7 +304,7 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 		return len(got)
 	}
 
-	if driven := tick("the first tick over a store that fails", failed); driven < sweepsOfATick {
+	if driven := tick("the first tick over a store that fails", failed); driven != sweepsOfATick {
 		t.Fatalf("the first tick over a store that fails drove the failure lines of %d sweeps, want all %d", driven, sweepsOfATick)
 	}
 	tick("a second tick over the store that fails", nil)

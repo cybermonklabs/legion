@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -297,6 +298,37 @@ func TestAQuickStorageFailureIsDueAtTheNextPass(t *testing.T) {
 		h.verifyPass()
 		if requests := h.requests(); len(requests) != 0 {
 			t.Fatalf("the next pass kept the rewritten quick failure behind its predecessor's retry: %+v", requests)
+		}
+	})
+	t.Run("a failed head query keeps the job-list allowance", func(t *testing.T) {
+		t.Parallel()
+		h := newVerifyHarness(t, verdictAppID)
+		advance := h.clockAt(h.ciClock.Now())
+		h.listHead()
+		h.askRead(fakePull{number: 7, sha: headSHA})
+		h.rerunDelivered(rerunFirst())
+		h.rerunDelivered(rerunFailedJobs("success"))
+		h.rerunListed(rerunFailedJobs("success"))
+		h.github.answerStatus(rerunJobsPath, http.StatusBadGateway)
+		for attempt := 1; attempt <= 2; attempt++ {
+			h.verifyPass()
+			advance(verifyRetryAfter(attempt))
+		}
+		if calls := h.github.countPath(rerunJobsPath); calls != 2 {
+			t.Fatalf("before the storage failure the job list was read %d times, want two failed attempts", calls)
+		}
+		tracer := &slowThenDropped{bound: clocktest.New(time.Now()), failOn: 1, delay: time.Millisecond, calls: map[string]int{headSHA: 0}}
+		h.reconciler.passClock = tracer.bound
+		h.reconciler.Pool = storetest.Traced(t, h.pool, tracer, nil)
+		h.verifyPass()
+		if tracer.failed != 1 {
+			t.Fatalf("%d head-query failures, want one between the second and third job-list attempts", tracer.failed)
+		}
+		h.reconciler.Pool = h.pool
+		advance(VerifyInterval)
+		h.verifyPass()
+		if requests, calls := h.readRequests(), h.github.countPath(rerunJobsPath); len(requests) != 0 || calls != 3 {
+			t.Fatalf("after the third failed job list %d requests remain and the list was read %d times; want the request answered after three tries", len(requests), calls)
 		}
 	})
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
@@ -131,9 +131,7 @@ func TestDispatchStartsItsLogBeforeEachSubcommandThatConnectsToNATS(t *testing.T
 	} {
 		t.Run(row.args[0], func(t *testing.T) {
 			t.Parallel()
-			home := t.TempDir()
-			command := exec.Command(binary, row.args...)
-			command.Dir, command.Env = home, []string{"HOME=" + home}
+			command := dispatchCommand(t, binary, nil, row.args...)
 			var stdout, stderr bytes.Buffer
 			command.Stdout, command.Stderr = &stdout, &stderr
 			_ = command.Run()
@@ -233,7 +231,7 @@ func (r *eventLinesRig) skippedForItsMention(t *testing.T, name, role string) {
 	fact := routeFact{name: name, role: role, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
 	r.awaitEvent(t, eventID, "published with its route skipped, the role's topic not reached",
-		fmt.Sprintf("published_at is not null and not (%s = any(coalesce(published_destinations, '{}')))", quoteSQL(contracts.RoleTopicPrefix+role)))
+		fmt.Sprintf("published_at is not null and not (%s = any(coalesce(published_destinations, '{}')))", quoteSQL(subjectnamestest.RoleTopic(role))))
 	published := time.Now()
 	r.requireRoleSend(t, fact, "its event is published with its route skipped")
 	r.run.mark(name+" published", r.linesBefore(t, published))
@@ -247,7 +245,7 @@ func (r *eventLinesRig) behind(t *testing.T) {
 	seen := map[time.Time]struct{}{}
 	testwait.Until(t, "the batch to read the behind route's event three times, each leaving it unpublished (the reads seen)", func() (int, bool) {
 		var next *time.Time
-		if err := r.database.Pool.QueryRow(context.Background(), `select next_attempt_at from events where id = $1::bigint`, eventID).Scan(&next); err != nil {
+		if err := r.database.Pool.QueryRow(context.Background(), `select next_attempt_at from event_delivery where id = $1::bigint`, eventID).Scan(&next); err != nil {
 			t.Fatalf("read event %s: %v", eventID, err)
 		}
 		if next != nil {
@@ -273,7 +271,7 @@ func (r *eventLinesRig) twin(t *testing.T) {
 	fact := routeFact{name: "twin", role: twinRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
 	r.awaitEvent(t, eventID, "its role route reached while the event waits on its claimant's mention",
-		fmt.Sprintf("published_at is null and %s = any(published_destinations)", quoteSQL(contracts.RoleTopicPrefix+twinRole)))
+		fmt.Sprintf("published_at is null and %s = any(published_destinations)", quoteSQL(subjectnamestest.RoleTopic(twinRole))))
 	forwarded := time.Now()
 	r.requireRoleSend(t, fact, "its route is forwarded while its event waits on a mention")
 	if r.published(t, eventID) {
@@ -355,15 +353,12 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 			return fmt.Sprintf("%+v", info), info.AckFloor.Stream >= last && info.NumAckPending == 0
 		})
 	}
-	var failures []string
-	if !testwait.Holds(copyBound(t), testwait.Poll, func() bool {
+	untilWithin(t, copyBound(t), testwait.Poll, "the kept lines to hold no fault once every message was answered", func() (string, bool) {
 		r.run.mu.Lock()
 		defer r.run.mu.Unlock()
-		failures = r.run.checkAnswers(r.keptLines(t))
-		return len(failures) == 0
-	}) {
-		t.Fatalf("once every message was answered:\n%s", strings.Join(failures, "\n"))
-	}
+		failures := r.run.checkAnswers(r.keptLines(t))
+		return strings.Join(failures, "\n"), len(failures) == 0
+	})
 }
 
 func (r *eventLinesRig) notFoundLines(t *testing.T) {

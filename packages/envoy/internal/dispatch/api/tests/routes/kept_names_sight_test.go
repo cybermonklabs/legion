@@ -3,18 +3,25 @@
 package routes_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -55,6 +62,66 @@ func TestAKeptResultOfAHiddenCheckIsNotRepeated(t *testing.T) {
 			t.Errorf("%s repeats: %d %s, want the first answer %s", member.name, again.Code, again.Body.String(), first.Body.String())
 		}
 		requireWithheld(t, other, path, result, key, http.StatusCreated)
+	}
+}
+
+func TestAKeptCarryOrDryRunOfAHiddenCheckIsNotRepeated(t *testing.T) {
+	t.Parallel()
+	rig, parent, child := openChildOfAHiddenParent(t)
+	apitest.WriteHeadOf(t, rig.Database, apitest.MarksOwnRepo, 70, parent, apitest.PrEventOf("opened", apitest.FormerA, 0))
+	apitest.WriteHeadOf(t, rig.Database, apitest.MarksOwnRepo, 70, parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
+	requireWritten(t, "the pass to carry", person.send(t, "/api/v2/issues/"+child+"/results", apitest.ResultBody("k1", "pass", apitest.FormerA, nil), uuid.NewString()),
+		http.StatusCreated)
+	result := apitest.ResultBody("k1", "pass", apitest.FormerA, nil)
+	carry := map[string]any{"check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "Nothing that the check reads changed."}
+	type write struct {
+		path, key string
+		body      map[string]any
+		status    int
+		first     string
+	}
+	var writes []write
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		of := version + "/issues/" + child
+		writes = append(writes,
+			write{path: of + "/results/dry-run", body: result, status: http.StatusOK},
+			write{path: of + "/result-carries/dry-run", body: carry, status: http.StatusOK},
+			write{path: of + "/result-carries", body: carry, status: http.StatusCreated})
+	}
+	keeps := func(sender repeatSender, write write) {
+		t.Helper()
+		if again := sender.send(t, write.path, write.body, write.key); !isKeptAnswer(again, write.status) || again.Body.String() != write.first {
+			t.Errorf("%s: %s repeats: %d %s, want the first answer %s", write.path, sender.name, again.Code, again.Body.String(), write.first)
+		}
+	}
+	for at := range writes {
+		write := &writes[at]
+		write.key = uuid.NewString()
+		first := person.send(t, write.path, write.body, write.key)
+		requireWritten(t, write.path, first, write.status)
+		write.first = first.Body.String()
+		keeps(other, *write)
+	}
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
+	unlisted := agentOfThePerson(t, rig, "an agent whose token lists nothing")
+	for _, write := range writes {
+		keeps(person, write)
+		for _, agent := range []repeatSender{other, unlisted} {
+			requireWithheld(t, agent, write.path, write.body, write.key, write.status)
+			if again := agent.send(t, write.path, write.body, write.key); write.status == http.StatusOK && !strings.Contains(again.Body.String(), "the request wrote nothing") {
+				t.Errorf("%s: %s repeats a dry run: %s, want to read that it wrote nothing", write.path, agent.name, again.Body.String())
+			}
+		}
+	}
+	apitest.SeedExec(t, rig.Database, "the person leaves HIDDEN", `with gone as (delete from project_access where project_key = $1)
+		update projects set owner = 'stranger@example.com' where key = $1`, repeatsHidden)
+	limited := agentHolding(t, rig, "a token limited to the project that its person left", func(says *ciphertoken.Introspection) {
+		says.ProjectScope, says.Projects = cipheroauth.ProjectScopeNamed, []string{repeatsHidden}
+	})
+	for _, write := range writes {
+		requireWithheld(t, limited, write.path, write.body, write.key, write.status)
+		requireWithheld(t, person, write.path, write.body, write.key, write.status)
 	}
 }
 
@@ -241,19 +308,137 @@ func TestAKeptPlanNamesNoHiddenIssue(t *testing.T) {
 	}
 	route := tour.StepRoute(t, steps[at])
 	tour, request := steps[at].SetupMethod(t, tour)
+	hidden := tour.Issue(t).Key
+	const later, firstTask, noNeeds = `{"later_member":true,`, `"tasks":[{`, `"needs":null`
+	plants := []struct {
+		name, in, with, left string
+		key, held, want      string
+	}{
+		{name: "a child issue", in: firstTask, with: firstTask + `"child_issue":"` + hidden + `",`, left: firstTask},
+		{name: "a need", in: noNeeds, with: `"needs":["own","` + hidden + `#a"],"qualified_needs":[{"reference":"` + hidden + `#a","issue":"` + hidden + `","task":"a"}]`,
+			left: `"needs":["own"]`},
+	}
+	for at := range plants {
+		plant := &plants[at]
+		plant.key = uuid.NewString()
+		first := tour.Send(t, route, request, plant.key)
+		requireWritten(t, "a plan", first, http.StatusOK)
+		whole := later + first.Body.String()[1:]
+		if !strings.Contains(whole, plant.in) {
+			t.Fatalf("the plan has no place for %s: %s", plant.name, whole)
+		}
+		plant.held, plant.want = strings.Replace(whole, plant.in, plant.with, 1), strings.Replace(whole, plant.in, plant.left, 1)
+		apitest.SeedExec(t, tour.Database, "the kept plan holds "+plant.name+" of another project",
+			`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key = $1`, plant.key, plant.held)
+		if again := tour.Send(t, route, request, plant.key); !isKeptAnswer(again, http.StatusOK) || again.Body.String() != plant.held {
+			t.Fatalf("while every project is public, the repeat answers %d %s, want the kept plan with %s, %s", again.Code, again.Body.String(), plant.name, plant.held)
+		}
+	}
+	hideProjectOf(t, tour.Database, hidden)
+	for _, plant := range plants {
+		if again := tour.Send(t, route, request, plant.key); !isKeptAnswer(again, http.StatusOK) || again.Body.String() != plant.want {
+			t.Errorf("the repeat answers %d %q, want the kept plan without %s of %s and with every other byte, %q", again.Code, again.Body.String(), plant.name, hidden, plant.want)
+		}
+	}
+}
+
+func finalizedOn(t *testing.T, tour *testserver.RouteTour, issue string) string {
+	t.Helper()
+	tx, err := tour.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	event, err := api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(issue),
+		"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, model.PullRequestFinalizedEventPayload{
+			Repository: apitest.ProtectedDeliveryRepo, Number: 1, Head: apitest.DeliveryHeadSHA(1), Base: "main",
+			Merge: strings.Repeat("d", 40), State: "merged", Protected: true,
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return strconv.FormatInt(event.ID, 10)
+}
+
+func dependencyEvidence(t *testing.T, plan []byte) (evidence [][]string) {
+	t.Helper()
+	var read struct {
+		Tasks []struct {
+			DependencyInputs []struct {
+				Evidence string `json:"evidence"`
+			} `json:"dependency_inputs"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(plan, &read); err != nil {
+		t.Fatalf("read the dependency inputs of a plan: %v\n%s", err, plan)
+	}
+	for _, task := range read.Tasks {
+		named := []string{}
+		for _, input := range task.DependencyInputs {
+			named = append(named, input.Evidence)
+		}
+		evidence = append(evidence, named)
+	}
+	return evidence
+}
+
+// TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered keeps a plan whose task holds an input of its own issue, with
+// the evidence that a merge of another project's issue delivered it, as a pull request that lands in another issue's
+// does, and stores the plan with that input too. The task workflow's read leaves out such an input for a reader who
+// doesn't see that other issue, and so must the repeat.
+func TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	steps := testserver.TourSteps()
+	at := slices.IndexFunc(steps, func(step testserver.TourStep) bool { return step.NameMethod() == "PUT /api/v2/issues/{key}/plans/{id}" })
+	if at < 0 {
+		t.Fatal("the tour writes no plan")
+	}
+	route := tour.StepRoute(t, steps[at])
+	tour, request := steps[at].SetupMethod(t, tour)
 	hidden, key := tour.Issue(t).Key, uuid.NewString()
 	first := tour.Send(t, route, request, key)
 	requireWritten(t, "a plan", first, http.StatusOK)
-	whole := first.Body.String()
-	held := `{"later_member":true,` + strings.Replace(whole[1:], `"tasks":[{`, `"tasks":[{"child_issue":"`+hidden+`",`, 1)
-	apitest.SeedExec(t, tour.Database, "the kept plan holds a child issue of another project",
+	whole, evidence := first.Body.String(), finalizedOn(t, tour, hidden)
+	input := fmt.Sprintf(`{"issue":%q,"repository":%q,"revision":%q,"evidence":%q}`,
+		request.Path["key"], apitest.ProtectedDeliveryRepo, strings.Repeat("d", 40), evidence)
+	held := strings.Replace(whole, `"tasks":[{`, `"tasks":[{"dependency_inputs":[`+input+`],`, 1)
+	apitest.SeedExec(t, tour.Database, "the kept plan holds an input that the other project's merge delivered",
 		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key = $1`, key, held)
-	if again := tour.Send(t, route, request, key); !isKeptAnswer(again, http.StatusOK) || !strings.Contains(again.Body.String(), `"`+hidden+`"`) {
-		t.Fatalf("while every project is public, the repeat answers %d %s, want the kept plan with %s", again.Code, again.Body.String(), hidden)
+	stored, err := tour.Database.Pool.Exec(t.Context(), `update workflow_nodes
+		set attributes = jsonb_set(attributes, '{tasks,0,dependency_inputs}', jsonb_build_array($2::jsonb))
+		where kind = 'plan' and id = $1`, request.Path["id"], input)
+	if err != nil || stored.RowsAffected() != 1 {
+		t.Fatalf("store the plan with the input: %v, %d rows", err, stored.RowsAffected())
 	}
-	apitest.SeedExec(t, tour.Database, "the other project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
-		where key = split_part($1, '-', 1)`, hidden)
-	if again, want := tour.Send(t, route, request, key), `{"later_member":true,`+whole[1:]; !isKeptAnswer(again, http.StatusOK) || again.Body.String() != want {
-		t.Errorf("the repeat answers %d %q, want the kept plan without %s and with every other byte, %q", again.Code, again.Body.String(), hidden, want)
+	workflow := func() [][]string {
+		read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+request.Path["key"]+"/workflow", nil, "alice")
+		var answer struct {
+			Plan json.RawMessage `json:"plan"`
+		}
+		if err := json.Unmarshal(read.Body.Bytes(), &answer); err != nil || read.Code != http.StatusOK || answer.Plan == nil {
+			t.Fatalf("read the issue's workflow: %d %s (%v)", read.Code, read.Body.String(), err)
+		}
+		return dependencyEvidence(t, answer.Plan)
+	}
+	if read := workflow(); len(read) == 0 || !slices.Equal(read[0], []string{evidence}) {
+		t.Fatalf("while every project is public, the workflow read holds the inputs %q, want the input %s in the first task", read, input)
+	}
+	if again := tour.Send(t, route, request, key); !isKeptAnswer(again, http.StatusOK) || !strings.Contains(again.Body.String(), `"evidence":"`+evidence+`"`) {
+		t.Fatalf("while every project is public, the repeat answers %d %s, want the kept plan with the input %s", again.Code, again.Body.String(), input)
+	}
+	hideProjectOf(t, tour.Database, hidden)
+	again, read := tour.Send(t, route, request, key), workflow()
+	if !isKeptAnswer(again, http.StatusOK) {
+		t.Fatalf("the repeat answers %d %s, want the kept plan", again.Code, again.Body.String())
+	}
+	if got := dependencyEvidence(t, again.Body.Bytes()); !slices.EqualFunc(got, read, slices.Equal[[]string]) {
+		t.Errorf("the repeat's tasks hold inputs of the evidence %q, want the workflow read's %q", got, read)
+	}
+	if again.Body.String() != whole {
+		t.Errorf("the repeat answers %q, want the kept plan without the input whose evidence %s recorded, %q", again.Body.String(), hidden, whole)
 	}
 }

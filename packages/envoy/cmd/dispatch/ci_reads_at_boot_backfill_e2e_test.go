@@ -1,13 +1,12 @@
-//go:build e2e
-
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,9 +15,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -31,6 +33,21 @@ import (
 const bootReadsBackfillLimit = 15000
 
 const bootReadsBackfillOtherApp = 9101
+
+const (
+	bootReadsBackfillFirstActivation  = 25 * time.Minute
+	bootReadsBackfillSecondActivation = ciBackfillWait + 15*time.Second
+)
+
+var bootReadsVerifyPassLine = logLine("dispatch duty: leased pass ran", "lease", cireconcile.VerifyLease)
+
+func bootReadsBackfillTestSettings() map[string]string {
+	return map[string]string{
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "2s",
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "2s",
+		"DISPATCH_TEST_LEASE_INTERVAL":              "2s",
+	}
+}
 
 type bootReadsBackfillTimes struct {
 	before, preActivation, activation, window, early time.Time
@@ -294,15 +311,21 @@ func bootReadsBackfillStep(t *testing.T) {
 	lane := &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
 	at := bootReadsBackfillTimes{before: time.Now().UTC().Add(-time.Hour).Truncate(time.Second)}
 	github := newBootReadsBackfillGitHub(t)
+	listener := makeCIStateBucket(t, natsURL)
+	t.Cleanup(listener.StopWatch)
 	seed := func(i int) {
 		t.Helper()
-		state, mergedAt := "open", any(nil)
+		number, sha := 201+i, bootReadsBackfillSHA(i)
+		state, eventAt, mergedAt := "open", time.Now().Add(-2*cireconcile.UnreadGrace), any(nil)
 		if i == 4 {
-			state, mergedAt = "merged", time.Now().Add(-31*24*time.Hour)
+			eventAt = time.Now().Add(-31 * 24 * time.Hour)
+			state, mergedAt = "merged", eventAt
+		} else if err := recordLegacyActionsRun(t.Context(), listener, strconv.Itoa(number), sha, at.before); err != nil {
+			t.Fatalf("record B%d in the listener's CI store: %v", i+1, err)
 		}
 		if _, err := database.Pool.Exec(testwait.Context(t), `insert into pull_request_heads (repo, number, head_sha, state, event_at, merged_at,
-			checked_at, attribution_rule) values ($1, $2, $3, $4, coalesce($5, now()), $5, now(), $6)`,
-			bootReadsRepo, 201+i, bootReadsBackfillSHA(i), state, mergedAt, delivery.AttributionRuleVersion); err != nil {
+			checked_at, attribution_rule) values ($1, $2, $3, $4, $5, $6, now(), $7)`,
+			bootReadsRepo, number, sha, state, eventAt, mergedAt, delivery.AttributionRuleVersion); err != nil {
 			t.Fatalf("seed B%d's pull request: %v", i+1, err)
 		}
 	}
@@ -312,18 +335,22 @@ func bootReadsBackfillStep(t *testing.T) {
 	_, pemText := githubtest.Key(t)
 	app := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.boot-reads-backfill", "DISPATCH_APP_PEM_B64": pemText, "DISPATCH_GITHUB_API_BASE": github.counter.URL()}
 	binary := cmdtest.Build(t, "envoy-dispatch")
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: app, Binary: binary, ListedSettingsOnly: true})
-	logOutputOnFailureEvent(t, "envoy-dispatch, the production build of the backfill step", process)
+	settings := maps.Clone(app)
+	maps.Copy(settings, bootReadsBackfillTestSettings())
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: settings,
+		Binary: cmdtest.Build(t, "envoy-dispatch", serverTag), Without: hookSettingNames()})
+	if process.budget > 0 {
+		t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
+	}
+	logOutputOnFailureEvent(t, "envoy-dispatch, the test-hooks build of the backfill step", process)
 	process.waitHealthy(t)
+	process.awaitLoggedLine(t, logLine("dispatch architecture: marked each source no answer of GitHub reached for a day", "sources", "0"))
 	bootReadsAwaitBound(t, js, database.Pool)
-	at.preActivation = time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
 	seed(9)
 	seed(12)
-	testwait.Until(t, "the pre-activation facts to be in the past", func() (time.Time, bool) {
-		now := time.Now()
-		return now, !now.Before(at.preActivation.Add(2 * time.Second))
-	})
-	at.activation = bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneActivate, 1, "boot-reads-backfill-1")
+	bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneActivate, 1, "boot-reads-backfill-1")
+	at.activation = bootReadsMoveLaneControl(t, database.Pool, 1, bootReadsBackfillFirstActivation)
+	at.preActivation = at.activation.UTC().Truncate(time.Second).Add(-2 * time.Second)
 	if !at.activation.After(at.preActivation.Add(time.Second)) {
 		t.Fatalf("the activation is stored at %s, not after B10's and B13's facts of %s", at.activation, at.preActivation)
 	}
@@ -412,23 +439,32 @@ func bootReadsBackfillStep(t *testing.T) {
 		slices.Sort(pages)
 		return slices.Compact(pages)
 	}
-	run := func(args ...string) (string, []githubtest.Request, uint64) {
+	backfillEnv := maps.Clone(app)
+	maps.Copy(backfillEnv, map[string]string{"DATABASE_URL": databaseURL, "NATS_URLS": natsURL})
+	command := func(args ...string) (string, int) {
+		t.Helper()
+		cmd := dispatchCommand(t, binary, backfillEnv, append([]string{"ci-backfill"}, args...)...)
+		output, err := cmd.CombinedOutput()
+		return string(output), exitCode(t, cmd, err, string(output))
+	}
+	unpaced := func(args ...string) (string, int) {
+		t.Helper()
+		clk := clocktest.New(time.Now())
+		clk.MoveAtEachArm(t)
+		env := homeEnvironment(t.TempDir())
+		maps.Copy(env, backfillEnv)
+		var output bytes.Buffer
+		code := runCIBackfill(testwait.Context(t), args, envGetter(env), &output, &output, clk,
+			http.DefaultTransport.(*http.Transport).Clone(), envoybustest.Logger(t))
+		return output.String(), code
+	}
+	run := func(backfill func(...string) (string, int), args ...string) (string, []githubtest.Request, uint64) {
 		t.Helper()
 		from, seen := lastSeq(), len(github.counter.Requests())
-		home := t.TempDir()
-		cmd := exec.CommandContext(testwait.Context(t), binary, append(append([]string{"ci-backfill"}, args...), "--steady-hour", bootReadsOwner+"=5400")...)
-		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + databaseURL, "NATS_URLS=" + natsURL}
-		for name, value := range app {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
-		output, err := cmd.CombinedOutput()
-		if cmd.ProcessState == nil {
-			t.Fatalf("run envoy-dispatch ci-backfill %s: %v", strings.Join(args, " "), err)
-		}
-		t.Logf("envoy-dispatch ci-backfill %s --steady-hour %s=5400 exited %d:\n%s", strings.Join(args, " "), bootReadsOwner, cmd.ProcessState.ExitCode(), output)
-		if cmd.ProcessState.ExitCode() != 0 {
-			t.Fatalf("envoy-dispatch ci-backfill %s exited %d: %v", strings.Join(args, " "), cmd.ProcessState.ExitCode(), err)
+		output, code := backfill(append(args, "--no-event-store")...)
+		t.Logf("envoy-dispatch ci-backfill %s exited %d:\n%s", strings.Join(args, " "), code, output)
+		if code != 0 {
+			t.Fatalf("envoy-dispatch ci-backfill %s exited %d", strings.Join(args, " "), code)
 		}
 		copies, err := js.StreamInfo(cievidence.CopiesStream)
 		if err != nil {
@@ -462,15 +498,7 @@ func bootReadsBackfillStep(t *testing.T) {
 			}
 			return fmt.Sprintf("floor %d", info.AckFloor.Stream), info.AckFloor.Stream >= lastAnswer
 		})
-		return string(output), github.counter.Requests()[seen:], from
-	}
-	waitPast := func(activation time.Time) {
-		start := activation.Add(ciBackfillWait + 15*time.Second)
-		t.Logf("waiting until %s, more than %s after the latest activation's stored time %s, to start the next run", start.Format(time.RFC3339), ciBackfillWait, activation.Format(time.RFC3339Nano))
-		testwait.Until(t, "the activation to be old enough for backfill", func() (time.Time, bool) {
-			now := time.Now()
-			return now, !now.Before(start)
-		})
+		return output, github.counter.Requests()[seen:], from
 	}
 	open := func(names ...string) map[string]bool {
 		allowed := map[string]bool{}
@@ -508,9 +536,8 @@ func bootReadsBackfillStep(t *testing.T) {
 		}
 	}
 
-	waitPast(at.activation)
 	beforeStatuses := snapshot()
-	statusesOutput, statusesRequests, statusesFrom := run("--statuses-only")
+	statusesOutput, statusesRequests, statusesFrom := run(command, "--statuses-only")
 	statusesRead := readsOf(statusesRequests)
 	t.Run("--statuses-only reads no check run, suite or workflow run, B2's and B3's status lists, and no status list of B4, B5 or B6", func(t *testing.T) {
 		t.Logf("--statuses-only read %v", statusesRead)
@@ -563,16 +590,16 @@ func bootReadsBackfillStep(t *testing.T) {
 	lane.awaitApplied(lane.status(bootReadsStatusBody(b(6).sha, "ci/b6-late", "success", 86521, at.window, bootReadsTrustedSender())))
 
 	beforeFull := snapshot()
-	fullOutput, fullRequests, fullFrom := run()
+	fullOutput, fullRequests, fullFrom := run(unpaced)
 	fullRead := readsOf(fullRequests)
-	t.Run("the full run reads B1, B2, B3 and B7 to B13 and nothing of B4, B5 or B6", func(t *testing.T) {
-		for _, n := range []int{1, 2, 3, 7, 8, 9, 10, 11, 12, 13} {
+	t.Run("the full run reads B1 to B4 and B7 to B13 and nothing of B5 or B6", func(t *testing.T) {
+		for _, n := range []int{1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13} {
 			t.Logf("%s (%s): %s", b(n).name, b(n).sha, strings.Join(fullRead[b(n).name], "; "))
 			if len(fullRead[b(n).name]) == 0 {
 				t.Errorf("the full run read nothing of %s", b(n).name)
 			}
 		}
-		for _, n := range []int{4, 5, 6} {
+		for _, n := range []int{5, 6} {
 			if len(fullRead[b(n).name]) > 0 {
 				t.Errorf("the full run read %s: %v", b(n).name, fullRead[b(n).name])
 			}
@@ -614,22 +641,23 @@ func bootReadsBackfillStep(t *testing.T) {
 	})
 	bootReadsBackfillRows(t, "the full run", lane, database.Pool, heads, fullFrom, beforeFull,
 		map[string][]string{"B1": {"check_run 81001", "check_suite 81101", "workflow_run 81201/1"}, "B2": {"check_run 82002"}, "B7": {"status ci/b7"}},
-		open("B1", "B2", "B3", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
-	bootReadsBackfillLine(t, "the full run", fullOutput, fullRequests, 10, 1)
+		open("B1", "B2", "B3", "B4", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
+	bootReadsBackfillLine(t, "the full run", fullOutput, fullRequests, 11, 1)
 
-	t.Run("after both runs B6's first two contexts still read as incomplete reads, and neither run read B4, B5 or B6", func(t *testing.T) {
+	t.Run("after both runs B6's first two contexts still read as incomplete reads, and neither run read B5 or B6", func(t *testing.T) {
 		if !incompleteBy(b(6), "ci/b6", cievents.GapStatusBeforeLaneGap) || !slices.ContainsFunc(record(b(6)).Missing, func(gap cievents.Gap) bool { return gap.Name == "ci/b6-early" }) {
 			t.Errorf("B6's gaps after both runs are %+v, want ci/b6 and ci/b6-early incomplete reads", record(b(6)).Missing)
 		}
 		for _, r := range append(slices.Clone(statusesRequests), fullRequests...) {
-			if values := bootReadsValues(r); slices.Contains(values, b(4).sha) || slices.Contains(values, b(5).sha) || slices.Contains(values, b(6).sha) {
+			if values := bootReadsValues(r); slices.Contains(values, b(5).sha) || slices.Contains(values, b(6).sha) {
 				t.Errorf("the fake took %s from %s", bootReadsTarget(r), r.UserAgent)
 			}
 		}
 	})
 
 	bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneSuspend, 2, "boot-reads-backfill-rollback")
-	second := bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneActivate, 3, "boot-reads-backfill-roll-forward")
+	bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneActivate, 3, "boot-reads-backfill-roll-forward")
+	passes := newBootReadsBackfillPasses(t, database.Pool, process)
 	t.Run("after the second activation B6's third context reads as an incomplete read by the rule for a status made before the latest activation", func(t *testing.T) {
 		logGaps("after the second activation", b(6))
 		if !incompleteBy(b(6), "ci/b6-late", cievents.GapBeforeActivation) {
@@ -637,9 +665,10 @@ func bootReadsBackfillStep(t *testing.T) {
 		}
 	})
 
-	waitPast(second)
+	bootReadsMoveLaneControl(t, database.Pool, 2, bootReadsBackfillSecondActivation)
+	bootReadsMoveLaneControl(t, database.Pool, 3, bootReadsBackfillSecondActivation)
 	beforeThird := snapshot()
-	thirdOutput, thirdRequests, thirdFrom := run()
+	thirdOutput, thirdRequests, thirdFrom := run(unpaced)
 	thirdRead := readsOf(thirdRequests)
 	t.Run("the third run reads each open pull request's current head again, B4 among them, and neither B5 nor B6", func(t *testing.T) {
 		for _, n := range []int{1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13} {
@@ -658,13 +687,114 @@ func bootReadsBackfillStep(t *testing.T) {
 		open("B1", "B2", "B3", "B4", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
 	bootReadsBackfillLine(t, "the third run", thirdOutput, thirdRequests, 11, -1)
 
+	passes.awaitEachLoop(t)
+	t.Run("each periodic loop ended a pass after the second activation, and the CI reconcile took up every open head", func(t *testing.T) {
+		passes.assert(t, github.counter.Requests(), heads)
+	})
+	t.Run("the server of the backfill step runs its three test settings, and no other", func(t *testing.T) {
+		bootReadsOnlyTestSettings(t, process, bootReadsBackfillTestSettings())
+	})
+	// The merge window has no repository here: the production and with-approval-check steps run its reads per repository.
 	t.Run("the fake takes no check-run, suite, workflow-run or status request but the backfill's and the CI repair's", func(t *testing.T) {
 		for _, r := range github.counter.Requests() {
-			if (bootReadsCIKind(r.Kind) || r.Kind == githubtest.WorkflowRuns) && r.UserAgent != ciBackfillUserAgent && r.UserAgent != ciRepairUserAgent {
+			if (bootReadsCIKind(r.Kind) || r.Kind == githubtest.WorkflowRuns || r.Kind == githubtest.GraphQLCheckSuites) &&
+				r.UserAgent != ciBackfillUserAgent && r.UserAgent != ciRepairUserAgent {
 				t.Errorf("the fake took %s (%s) from %q", bootReadsTarget(r), r.Kind, r.UserAgent)
 			}
 		}
 	})
+}
+
+func bootReadsMoveLaneControl(t *testing.T, pool *store.Pool, generation int64, back time.Duration) time.Time {
+	t.Helper()
+	var moved time.Time
+	if err := pool.QueryRow(testwait.Context(t), `update ci_lane_controls set recorded_at = recorded_at - make_interval(secs => $2)
+		where generation = $1 returning recorded_at`, generation, back.Seconds()).Scan(&moved); err != nil {
+		t.Fatalf("move the lane's generation %d back %s: %v", generation, back, err)
+	}
+	t.Logf("the lane's generation %d now counts from %s", generation, moved.UTC().Format(time.RFC3339Nano))
+	return moved
+}
+
+type bootReadsBackfillPasses struct {
+	pool          *store.Pool
+	process       *dispatchProcess
+	from          time.Time
+	verifications int
+}
+
+func newBootReadsBackfillPasses(t *testing.T, pool *store.Pool, process *dispatchProcess) *bootReadsBackfillPasses {
+	t.Helper()
+	p := &bootReadsBackfillPasses{pool: pool, process: process, verifications: len(process.linesMatching(bootReadsVerifyPassLine))}
+	if err := pool.QueryRow(testwait.Context(t), `select clock_timestamp()`).Scan(&p.from); err != nil {
+		t.Fatalf("read the database's clock after the second activation: %v", err)
+	}
+	return p
+}
+
+func (p *bootReadsBackfillPasses) ended(ctx context.Context) (map[string]int, error) {
+	ended := map[string]int{cireconcile.VerifyLease: max(0, len(p.process.linesMatching(bootReadsVerifyPassLine))-p.verifications-1)}
+	var reconciles int
+	if err := p.pool.QueryRow(ctx, `select count(*) from ci_reconcile_passes
+		where started_at > $1 and ended_at is not null and outcome = 'complete' and owed_read_at is not null`, p.from).Scan(&reconciles); err != nil {
+		return nil, fmt.Errorf("count the CI reconcile's passes: %w", err)
+	}
+	ended[cireconcile.Lease] = reconciles
+	for _, lease := range []string{"delivery-reconcile", "merge-window-reconcile"} {
+		var passes int
+		if err := p.pool.QueryRow(ctx, `select count(*) from duty_passes where lease = $1 and boundary > $2`, lease, p.from).Scan(&passes); err != nil {
+			return nil, fmt.Errorf("count the passes of %s: %w", lease, err)
+		}
+		ended[lease] = passes
+	}
+	return ended, nil
+}
+
+func (p *bootReadsBackfillPasses) awaitEachLoop(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "each periodic loop to end a pass that began after the second activation", func() (string, bool) {
+		ended, err := p.ended(context.Background())
+		if err != nil {
+			return err.Error(), false
+		}
+		for _, passes := range ended {
+			if passes == 0 {
+				return fmt.Sprintf("passes ended: %v", ended), false
+			}
+		}
+		return fmt.Sprintf("passes ended: %v", ended), true
+	})
+}
+
+func (p *bootReadsBackfillPasses) assert(t *testing.T, requests []githubtest.Request, heads []bootReadsBackfillHead) {
+	t.Helper()
+	ended, err := p.ended(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("passes that began after the second activation and ended: %v", ended)
+	for lease, passes := range ended {
+		if passes == 0 {
+			t.Errorf("%s ended no pass after the second activation", lease)
+		}
+	}
+	for _, head := range heads {
+		if head.merged || head.number == 0 {
+			continue
+		}
+		var taken bool
+		if err := p.pool.QueryRow(testwait.Context(t), `select ci_read_sha is not distinct from head_sha from pull_request_heads where head_sha = $1`,
+			head.sha).Scan(&taken); err != nil {
+			t.Fatalf("read whether the CI reconcile took up %s: %v", head.name, err)
+		}
+		if !taken {
+			t.Errorf("the CI reconcile never took up %s, so it says nothing of whether it reads the head's CI", head.name)
+		}
+		pull := fmt.Sprintf("%s/pulls/%d", bootReadsRepoPath, head.number)
+		if !slices.ContainsFunc(requests, func(r githubtest.Request) bool { return r.Path == pull }) {
+			t.Errorf("the delivery reconcile never read %s, the pull request of %s", pull, head.name)
+		}
+	}
 }
 
 func bootReadsBackfillRows(t *testing.T, label string, lane *bootReadsLane, pool *store.Pool, heads []bootReadsBackfillHead, from uint64,
@@ -705,17 +835,17 @@ func bootReadsBackfillRows(t *testing.T, label string, lane *bootReadsLane, pool
 
 func bootReadsBackfillLine(t *testing.T, label, output string, requests []githubtest.Request, read, capped int) {
 	t.Helper()
-	t.Run(label+"'s last line counts its calls, its heads and its allowance", func(t *testing.T) {
+	t.Run(label+"'s last line counts its calls and its heads, and names the limit", func(t *testing.T) {
 		last := lastLine(t, output)
 		calls := 0
 		for _, r := range requests {
-			if r.UserAgent == ciBackfillUserAgent && r.Path != "/rate_limit" {
+			if r.UserAgent == ciBackfillUserAgent {
 				calls++
 			}
 		}
-		allowance := fmt.Sprintf("%s: reading 5400, limit %d, allowance 600", bootReadsOwner, bootReadsBackfillLimit)
-		if last.calls != calls || last.read != read || last.wholeBefore != 0 || !strings.Contains(last.installations, allowance) || capped != -1 && last.capped != capped {
-			t.Errorf("%s's last line reads %+v, want %d calls, %d heads read, 0 whole before read, %d capped (-1: unchecked) and %q", label, last, calls, read, capped, allowance)
+		limit := fmt.Sprintf("%s: limit %d", bootReadsOwner, bootReadsBackfillLimit)
+		if last.calls != calls || last.read != read || last.wholeBefore != 0 || !strings.Contains(last.installations, limit) || capped != -1 && last.capped != capped {
+			t.Errorf("%s's last line reads %+v, want %d calls, %d heads read, 0 whole before read, %d capped (-1: unchecked) and %q", label, last, calls, read, capped, limit)
 		}
 	})
 }

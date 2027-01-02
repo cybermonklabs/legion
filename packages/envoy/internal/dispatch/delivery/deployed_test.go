@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,9 +14,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -69,7 +72,7 @@ func seedDeployRunAttempt(t *testing.T, ctx context.Context, pool *store.Pool, r
 	}
 	if err := UpsertRunJobs(ctx, pool, repo, runID, attempt, []DeliveryRunJob{{
 		Repo: repo, RunID: runID, Name: "widgets-release / widgets-release", StartedAt: &created, CompletedAt: &done, Conclusion: &conclusion,
-	}}, ListedAfterEnd(attempt)); err != nil {
+	}}, listedAfterEndNaming(attempt)); err != nil {
 		t.Fatalf("seed run %d's jobs: %v", runID, err)
 	}
 }
@@ -176,8 +179,8 @@ func TestDeployedEventWaitsForAShippingRun(t *testing.T) {
 }
 
 // TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository: a pull request row keeps GitHub's
-// spelling of its repository, Acme/Widgets, and the settings hold acme/widgets: the waiting line,
-// a deploy's earlier pull requests and the issue.deployed pass all read it.
+// spelling of its repository, Acme/Widgets, and the settings hold acme/widgets: the issue.deployed
+// pass reads it.
 func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -185,16 +188,8 @@ func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) 
 	seedDeployedIssues(t, ctx, pool)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "Acme/Widgets", 501, merged, deployedIssue)
-	waiting, err := ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, merged.Add(30*time.Minute))
-	if err != nil || len(waiting) != 1 {
-		t.Errorf("the waiting line = %+v, %v; want Acme/Widgets#501", waiting, err)
-	}
 	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
 	attributeLinearHistory(t, ctx, pool, settings.DeployRepo, settings.Production())
-	deploys, err := ReadDeploys(ctx, pool, settings, merged.Add(30*time.Minute), merged.Add(3*time.Hour))
-	if err != nil || len(deploys.Earlier) != 1 {
-		t.Errorf("the deploy's earlier pull requests = %+v, %v; want Acme/Widgets#501", deploys.Earlier, err)
-	}
 	if written, err := RecordDeployedEvents(ctx, pool, settings, events.NewBroker()); err != nil || written != 1 {
 		t.Errorf("RecordDeployedEvents wrote %d events, %v; want 1", written, err)
 	}
@@ -250,6 +245,47 @@ func TestDeployedEventIsWrittenOncePerPullRequest(t *testing.T) {
 	if at := deployedEventAt(t, ctx, pool, "acme/widgets", 501); at == nil || !at.Equal(*marked) {
 		t.Fatalf("the second pass moved the marker to %v, want the first pass's %v", at, marked)
 	}
+}
+
+// A pass whose lease another process took over writes no issue.deployed and leaves the pull request
+// unmarked, and its successor's pass writes the event.
+func TestAFormerHolderWritesNoDeployedEvent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	seedDeployedIssues(t, ctx, pool)
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, merged, deployedIssue)
+	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+	attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
+	pass := func() func() (int, error) {
+		t.Helper()
+		fence, err := duty.AdvanceGeneration(ctx, pool, "deployed-event-test")
+		if err != nil {
+			t.Fatalf("take the lease: %v", err)
+		}
+		return func() (int, error) {
+			held, end := duty.WithFence(ctx, fence)
+			defer end()
+			return RecordDeployedEvents(held, pool, settings, events.NewBroker())
+		}
+	}
+	former := pass()
+	successor := pass()
+
+	if written, err := former(); !errors.Is(err, duty.ErrFenced) || written != 0 {
+		t.Errorf("the former holder's pass wrote %d events, %v; want none, %v", written, err, duty.ErrFenced)
+	}
+	if found := deployedEvents(t, ctx, pool, deployedIssue); len(found) != 0 {
+		t.Fatalf("the former holder left %d issue.deployed events, want none", len(found))
+	}
+	if at := deployedEventAt(t, ctx, pool, "acme/widgets", 501); at != nil {
+		t.Fatalf("the former holder set the marker to %v, want it unset", at)
+	}
+	if written, err := successor(); err != nil || written != 1 {
+		t.Fatalf("the successor's pass wrote %d events, %v; want 1", written, err)
+	}
+	requireDeployedEvent(t, ctx, pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:10:00Z")
 }
 
 func TestReconcileWritesTheDeployedEvent(t *testing.T) {
@@ -368,5 +404,55 @@ func shippedRunJobs() map[string]any {
 		"jobs": []map[string]any{
 			{"name": "widgets-release / widgets-release", "started_at": "2024-01-01T02:00:00Z", "completed_at": "2024-01-01T02:10:00Z", "conclusion": "success", "steps": []any{}},
 		},
+	}
+}
+
+func TestADeployedEventThatWaitedSaysWhatIsStoredAfterItsWait(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, meanwhile string
+		completedAt     string
+	}{
+		{"the deploy's time was corrected", `update deploys set deployed_at = '2024-01-01T02:25:00Z' where run_id = 900`, "2024-01-01T02:25:00Z"},
+		{"the pull request was taken off its deploy", `delete from pull_request_deploys where number = 501`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			seedDeployedIssues(t, ctx, pool)
+			merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+			seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, merged, deployedIssue)
+			seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+			attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
+			holder := holdIssueOwnerLock(t, ctx, pool, deployedIssue)
+			type passed struct {
+				written int
+				err     error
+			}
+			done := make(chan passed, 1)
+			go func() {
+				written, err := RecordDeployedEvents(ctx, pool, settings, events.NewBroker())
+				done <- passed{int(written), err}
+			}()
+			testwait.Eventually(t, "the pass to wait for the issue that the test holds", func() bool { return advisoryWaiter(t, ctx, pool) })
+			if tag, err := pool.Exec(ctx, row.meanwhile); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("change what is stored during the wait: %d rows, %v", tag.RowsAffected(), err)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := testwait.Receive(t, "the pass", done)
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			if row.completedAt != "" {
+				requireDeployedEvent(t, ctx, pool, deployedIssue, "acme/widgets", 501, 900, row.completedAt)
+				return
+			}
+			if found := deployedEvents(t, ctx, pool, deployedIssue); got.written != 0 || len(found) != 0 || deployedEventAt(t, ctx, pool, "acme/widgets", 501) != nil {
+				t.Errorf("the pass wrote %d events and left %d on the issue, want none and no mark: no deploy carries the pull request now", got.written, len(found))
+			}
+		})
 	}
 }

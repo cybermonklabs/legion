@@ -1,0 +1,41 @@
+{
+  "id": "20270101120000-dispatch-document-writes-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/docs/mutation.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/docs/ask_block_in_step.go",
+    "packages/envoy/internal/dispatch/docs/block_pointer_checks.go",
+    "packages/envoy/internal/dispatch/docs/document_reads.go",
+    "packages/envoy/internal/dispatch/docs/dropped_asks.go",
+    "packages/envoy/internal/dispatch/docs/edit_batches.go",
+    "packages/envoy/internal/dispatch/docs/edit_previews.go",
+    "packages/envoy/internal/dispatch/docs/version_authors.go",
+    "packages/envoy/internal/dispatch/docs/version_captures.go",
+    "packages/envoy/internal/dispatch/docs/version_reads.go",
+    "packages/envoy/internal/dispatch/docs/version_writes.go",
+    "packages/envoy/internal/dispatch/docs/whole_text_writes.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/docs/mutation.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/docs/mutation.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/docs/mutation.go",
+    "packages/envoy/internal/dispatch/docs/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/docs/mutation.go",
+    "packages/envoy/internal/dispatch/docs/ask_block_in_step.go",
+    "packages/envoy/internal/dispatch/docs/block_pointer_checks.go",
+    "packages/envoy/internal/dispatch/docs/document_reads.go",
+    "packages/envoy/internal/dispatch/docs/dropped_asks.go",
+    "packages/envoy/internal/dispatch/docs/edit_batches.go",
+    "packages/envoy/internal/dispatch/docs/edit_previews.go",
+    "packages/envoy/internal/dispatch/docs/version_authors.go",
+    "packages/envoy/internal/dispatch/docs/version_captures.go",
+    "packages/envoy/internal/dispatch/docs/version_reads.go",
+    "packages/envoy/internal/dispatch/docs/version_writes.go",
+    "packages/envoy/internal/dispatch/docs/whole_text_writes.go",
+    "packages/envoy/internal/dispatch/docs/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "3301b936ec109e3551916f60f03e79e838e6002f"
+}

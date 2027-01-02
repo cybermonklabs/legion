@@ -29,6 +29,10 @@ trap 'rm -rf "$work"' EXIT
 root="$work/root"
 dir=packages/daemon/internal/daemon
 pkg="//$dir"
+guest_dir=packages/daemon/internal/serviceguest
+guest="//$guest_dir:guest"
+mkdir -p "$root/$guest_dir"
+printf 'package serviceguest\n\nimport "testing"\n\nfunc TestGuest(t *testing.T) {}\n' > "$root/$guest_dir/guest_test.go"
 mkdir -p "$root/bazel/go" "$root/$dir"
 mkdir -p "$root/tests/models"
 printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
@@ -59,6 +63,28 @@ if [ -n "${STUB_FAIL:-}" ]; then
   echo "ERROR: $STUB_FAIL" >&2
   exit 7
 fi
+if [[ " $* " == *" --proto:flatten_selects=false "* ]]; then
+  if [ -n "${STUB_SELECTS_FAIL:-}" ]; then
+    echo "ERROR: $STUB_SELECTS_FAIL" >&2
+    exit 7
+  fi
+  attrs=
+  for arg in "$@"; do
+    case $arg in
+      --proto:output_rule_attrs=*) attrs=${arg#--proto:output_rule_attrs=} ;;
+    esac
+  done
+  cat "$STUB_QUERY" "${STUB_SELECTS:-/dev/null}" | STUB_ATTRS="$attrs" python3 -c '
+import json, os, sys
+wanted = set(os.environ["STUB_ATTRS"].split(","))
+for line in sys.stdin:
+    record = json.loads(line)
+    if record.get("type") == "RULE":
+        record["rule"]["attribute"] = [a for a in record["rule"].get("attribute", []) if a["name"] in wanted]
+    print(json.dumps(record))
+'
+  exit 0
+fi
 cat "$STUB_QUERY"
 STUB
 chmod +x "$work/bazel"
@@ -80,7 +106,7 @@ import go_build_tags
 listing_dir = Path(__file__).with_name("go-listings")
 listing_dir.mkdir(exist_ok=True)
 list_prefix = ["go", "list", "-e", "-find", f"-json=Dir,{','.join(go_build_tags.LISTED)}", "-tags"]
-bazel_stub_variables = {"STUB_LOG", "STUB_QUERY", "STUB_FAIL"}
+bazel_stub_variables = {"STUB_LOG", "STUB_QUERY", "STUB_FAIL", "STUB_SELECTS", "STUB_SELECTS_FAIL", "GO_COMMAND_LOG"}
 
 
 @cache
@@ -97,6 +123,9 @@ def fixture_module_inputs(module):
 
 
 def run_go(command, *, cwd, env, **kwargs):
+    if os.environ.get("GO_COMMAND_LOG"):
+        with open(os.environ["GO_COMMAND_LOG"], "a") as log:
+            log.write(" ".join(command[:2]) + "\n")
     local_listing = command[:6] == list_prefix and all(
         arg == "." or (arg.startswith("./") and ".." not in Path(arg).parts and "..." not in arg)
         for arg in command[7:]
@@ -175,8 +204,7 @@ check_names() {
 
 rule() {
   local IFS=$'\t' field
-  local -a fields=("${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
-    "${RULE_GOTAGS-}" "$@")
+  local -a fields=("${RULE_SRCS-}" "${RULE_EMBED-}" "${RULE_INPUTS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_GOTAGS-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
       printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
@@ -195,23 +223,28 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    env, test, service, binaries, gotags, label, kind, race, tags, data, *args = (
+    sources, embed, inputs, env, test, service, gotags, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
                   {"name": "data", "stringListValue": listed(data)}]
     if race != "-":
-        attributes.append({"name": "race", "stringValue": race})
+        attributes.append({"name": "race", "type": "STRING", "stringValue": race})
     if env:
         key, _, value = env.partition("=")
         attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
     for name, text in (("test", test), ("service", service)):
         if text:
             attributes.append({"name": name, "stringValue": text})
-    for name, text in (("binaries", binaries), ("gotags", gotags)):
+    for name, text in (("srcs", sources), ("embed", embed)):
         if text:
-            attributes.append({"name": name, "stringListValue": text.split(",")})
-    print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
+            attributes.append({"name": name, "type": "LABEL_LIST", "stringListValue": listed(text)})
+    if gotags:
+        attributes.append({"name": "gotags", "type": "STRING_LIST", "stringListValue": gotags.split(",")})
+    record = {"name": label, "ruleClass": kind, "attribute": attributes}
+    if inputs:
+        record["ruleInput"] = listed(inputs)
+    print(json.dumps({"type": "RULE", "rule": record}))
 PY
 }
 
@@ -236,6 +269,13 @@ defaults() {
   service_run='^(TestD)$$'
   timed_run='^(TestE)$$'
   service_runner="$pkg:daemon_service_test_run"
+  timed_launcher='$(rootpath :daemon_timed_test_service)'
+  timed_public_data="$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner,$guest"
+  timed_service_env=
+  timed_runner_data="$pkg:daemon_timed_test_inner,$guest"
+  timed_runner_src=//bazel/go:service-test-run.sh
+  guest_tags=ci-inner,manual
+  timed_inner='$(rootpath :daemon_timed_test_inner)'
   tagged_inner='$(rootpath :daemon_tagged_service_test_inner)'
 }
 
@@ -263,10 +303,11 @@ graph() {
     RULE_TEST="$service_runner" rule "$pkg:daemon_service_test" service_test - - "$pkg:daemon_service_test_inner" -test.run "$service_run"
     rule "$pkg:daemon_service_test_run" sh_test - manual "$pkg:daemon_service_test_inner"
     rule "$pkg:daemon_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$service_run"
-    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner" \
-      900 '$(rootpath :daemon_timed_test_service)' -test.run "$timed_run"
-    RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test_binary - ci-service-inner "$pkg:daemon_timed_test_inner" -test.run "$timed_run"
-    rule "$pkg:daemon_timed_test_run" sh_binary - ci-service-inner "$pkg:daemon_timed_test_inner"
+    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$timed_public_data" \
+      900 "$timed_launcher" "$timed_inner" -test.run "$timed_run" -- '$(rootpath //packages/daemon/internal/serviceguest:guest)' -test.run TestGuest '$(rootpath :daemon_timed_test_inner)'
+    RULE_ENV="$timed_service_env" RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test_binary - ci-service-inner "$pkg:daemon_timed_test_inner,$guest" -test.run "$timed_run"
+    RULE_SRCS="$timed_runner_src" rule "$pkg:daemon_timed_test_run" sh_binary - ci-service-inner "$timed_runner_data"
+    rule "$guest" go_test_binary auto "$guest_tags" "//$guest_dir:all_files"
     rule "$pkg:daemon_timed_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$timed_run"
     RULE_TEST="$pkg:daemon_tagged_service_test_run" rule "$pkg:daemon_tagged_service_test" service_test - - \
       "$pkg:daemon_tagged_service_test_inner" --tagged '$(rootpath //tools/tagged-tests)' \
@@ -282,6 +323,30 @@ run_check() {
   graph "$work/$1.jsonl"
   status=0
   out=$(BAZEL="$work/bazel" STUB_LOG="$work/$1.log" STUB_QUERY="$work/$1.jsonl" check_names 2>&1) || status=$?
+}
+
+problem_of() {
+  local found
+  found=$(grep -- "^$pkg:$1: " <<<"$out" || true)
+  if [ -n "$found" ] && [ "$(grep -c . <<<"$found")" = 1 ]; then
+    printf '%s\n' "$found"
+  fi
+}
+
+holds() {
+  local line=$1 field
+  shift
+  if [ -z "$line" ]; then
+    echo false
+    return
+  fi
+  for field in "$@"; do
+    if [[ $line != *"$field"* ]]; then
+      echo false
+      return
+    fi
+  done
+  echo true
 }
 
 if [[ $group == all || $group == query-graph ]]; then
@@ -1069,56 +1134,36 @@ extra=
 run_check pass
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
-check "asks one query, of every rule" "$(is "$(cat "$work/pass.log")" '//...')"
+first=$(sed -n 1p "$work/pass.log")
+scoped=$(sed -n '2{/^set(/p}' "$work/pass.log" | grep -c "\"$pkg:daemon_group1_test\"" || true)
+check "asks the query of every rule, then one query, with each select() kept, of the targets giving a selector" \
+  "$(is "$first:$(grep -c . "$work/pass.log"):$scoped" '//...:2:1')"
 
-echo "case: a rig's test, a test outside //packages and //tools and no Go test class are no targets"
+echo "case: a test outside //dispatch, //packages and //tools and a non-Go test class are no targets"
 defaults
 ghost=(go_test auto - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
-extra="$(RULE_BINARIES="$pkg:daemon_rig_test" rule "$pkg:daemon_rig" rig_binaries - - -)
-$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
-$(rule //docs/research:ghost_test "${ghost[@]}")
+extra="$(rule //docs/research:ghost_test "${ghost[@]}")
 $(rule "$pkg:daemon_py_test" py_test - - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
 "
 run_check outside
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
-extra="$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
-$(rule //tools/lint:ghost_test "${ghost[@]}")
+for inside in //tools/lint //dispatch/internal/lint; do
+  extra="$(rule "$inside:ghost_test" "${ghost[@]}")
 "
-run_check inside
-check "the rig's test without its collector is a target, which fails naming it" \
-  "$(contains "$out" "^$pkg:daemon_rig_test: its -test.run names TestGhostTarget")"
-check "a test under //tools is a target, which fails naming it" \
-  "$(contains "$out" "^//tools/lint:ghost_test: its -test.run names TestGhostTarget")"
+  run_check inside
+  check "a test under $inside is a target, which fails naming it" \
+    "$(contains "$out" "^$inside:ghost_test: its -test.run names TestGhostTarget")"
+done
 extra=
 
-echo "case: a service test a rig collector holds takes its runner out with it"
-defaults
-rig_service() {
-  RULE_BINARIES="$pkg:daemon_rig_service_test" rule "$pkg:daemon_rig" rig_binaries - - -
-  RULE_TEST="$pkg:daemon_rig_service_test_run" rule "$pkg:daemon_rig_service_test" service_test - manual \
-    "$pkg:daemon_rig_service_test_inner"
-  rule "$pkg:$1" sh_test - "manual,ci-service-inner" "$pkg:daemon_rig_service_test_inner"
-  rule "$pkg:daemon_rig_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
-}
-extra="$(rig_service daemon_rig_service_test_run)"$'\n'
-run_check rig_service
-check "exits 0" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-extra="$(rig_service daemon_rig_other_run)"$'\n'
-run_check rig_service_control
-check "the control: exits 1 with a runner the held service test does not name" "$(is "$status" 1)"
-check "the control names that runner as a wrapper that hides what it passes its inner" \
-  "$(contains "$out" "^$pkg:daemon_rig_other_run: its data holds the inner test $pkg:daemon_rig_service_test_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST")"
-check "the control names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-extra=
-
-echo "case: with --rules naming a file of the graph, the check asks Bazel nothing"
+echo "case: with --rules naming a file of the graph, the check asks Bazel only the query that keeps each select()"
 status=0
-out=$(BAZEL="$work/bazel" STUB_LOG="$work/shared.log" STUB_QUERY="$work/none.jsonl" \
+out=$(BAZEL="$work/bazel" STUB_LOG="$work/shared.log" STUB_QUERY="$work/pass.jsonl" \
   check_names --rules "$work/pass.jsonl" 2>&1) || status=$?
 check "exits 0" "$(is "$status" 0)"
-check "asks no query" "$(is "$([ -e "$work/shared.log" ] && echo asked || echo none)" none)"
+check "asks no query of every rule, and one query of the targets whose args give a selector" \
+  "$(is "$(grep -c '^//\.\.\.$' "$work/shared.log"):$(grep -c '^set(' "$work/shared.log")" '0:1')"
 
 echo "case: a failed query fails the check"
 status=0
@@ -1541,13 +1586,117 @@ check "names only the skipped test no part runs, under the public label" \
   "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_skip_service_test: its -test.skip takes TestB, which no other Go test target of $dir runs")" '1:true')"
 extra=
 
+echo "case: the deadline must launch the declared service"
+defaults
+timed_launcher='$(rootpath //packages/daemon/internal/serviceguest:guest)'
+run_check wrong_launcher
+check "rejects the guest in the launcher slot" "$(contains "$out" "^$pkg:daemon_timed_test: timed service arguments lack")"
+
+echo "case: the runner must hold the selected executable"
+defaults
+timed_runner_data="$guest"
+run_check missing_runner_data
+check "rejects a guest-only runner" "$(contains "$out" "^$pkg:daemon_timed_test: its service does not name a runner")"
+
+echo "case: a known Go runner needs a Go binary in the public target's direct data"
+defaults
+timed_public_data="$pkg:daemon_timed_test_service,$guest"
+guest_tags=manual
+run_check missing_public_go_data
+check "rejects the binary held only by the runner" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 0 inner Go tests, expected one named in its args")"
+
+echo "case: a timed service with a guest must identify its executable"
+defaults
+timed_inner=not-a-label
+run_check missing_timed_inner
+check "exits 1" "$(is "$status" 1)"
+check "names the ambiguous service" "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 2 inner Go tests, expected one named in its args")"
+
+echo "case: the Go runner requires its executable even with one tagged candidate"
+defaults
+guest_tags=manual
+timed_inner='--shard 0 2'
+run_check missing_single_timed_inner
+check "rejects the later reference to the single candidate" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 1 inner Go tests, expected one named in its args")"
+
+echo "case: only the Dispatch runner consumes --test and the option terminator"
+defaults
+timed_inner='--test TestE $(rootpath :daemon_timed_test_inner)'
+run_check foreign_wrapper_option
+check "refuses --test for the Go runner" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 2 inner Go tests, expected one named in its args")"
+timed_runner_src=//packages/envoy/scripts:dispatch-build-test.sh
+timed_inner='--wrapper $(rootpath //bazel/go:wrapper.sh) --test TestE -- $(rootpath :daemon_timed_test_inner)'
+run_check dispatch_timed_inner
+check "accepts --test and the terminator for the Dispatch runner" "$(is "$status:$out" '0:')"
+
+timed_inner='--wrapper $(rootpath //packages/daemon/internal/serviceguest:guest) --test TestE $(rootpath :daemon_timed_test_inner)'
+run_check dispatch_wrong_wrapper
+check "requires the actual Go wrapper in the --wrapper operand" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 2 inner Go tests, expected one named in its args")"
+
+echo "case: a custom script with tools runs its only inner Go test"
+defaults
+timed_runner_src=//bazel/tools:with-tools.sh
+timed_runner_data="$pkg:daemon_timed_test_inner,$pkg:issue-create.sh"
+timed_public_data="$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner"
+timed_service_env='LEGION_WRAPPED_TEST=$(rlocationpath :issue-create.sh)'
+timed_inner='$(rootpath :daemon_timed_test_inner)'
+run_check script_with_tools
+check "accepts a custom script with one directly held Go test" "$(is "$status:$out" '0:')"
+
+echo "case: a tools-wrapped Dispatch service uses the wrapped script named by the service"
+defaults
+timed_runner_src=//bazel/tools:with-tools.sh
+timed_runner_data="$timed_runner_data,//packages/envoy/scripts:dispatch-build-test.sh"
+timed_service_env='LEGION_WRAPPED_TEST=$(rlocationpath //packages/envoy/scripts:dispatch-build-test.sh)'
+timed_inner='--wrapper $(rootpath //bazel/go:wrapper.sh) --test TestE -- $(rootpath :daemon_timed_test_inner)'
+run_check dispatch_with_tools
+check "uses Dispatch options through with-tools" "$(is "$status:$out" '0:')"
+timed_service_env='LEGION_WRAPPED_TEST=$(rlocationpath :dispatch-build-test.sh)'
+run_check other_script_with_tools
+check "does not infer Dispatch from a basename or from runner data" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: its service runner does not identify")"
+
+echo "case: a dash separator consumed as a Go flag value does not end the selector scan"
+defaults
+timed_inner='$(rootpath :daemon_timed_test_inner) -test.run ^TestD$$ -test.outputdir --'
+run_check timed_delimiter_value
+check "reads TestE after the value and ignores the guest selector after the actual separator" \
+  "$(is "$status:$out" '0:')"
+
+echo "case: an unknown flag may consume -- before a Go selector"
+defaults
+norace_race=on
+timed_inner='$(rootpath :daemon_timed_test_inner) -profile --'
+run_check ambiguous_go_delimiter
+check "requests an explicit value for the unknown flag" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: Go cannot read its args: -profile is no flag")"
+check "does not count the ambiguous target as an unfiltered plain run" \
+  "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build .*no plain target runs it")"
+echo "case: two unknown flags may hide -- before a Go selector"
+defaults
+norace_race=on
+timed_inner='$(rootpath :daemon_timed_test_inner) -prefix -test.outputdir -profile --'
+run_check two_custom_flags
+check "requests an explicit value for the unknown flag" \
+  "$(contains "$out" "^$pkg:daemon_timed_test: Go cannot read its args: -prefix is no flag")"
+check "does not count the ambiguous target as an unfiltered plain run" \
+  "$(contains "$out" "^$pkg: TestPlainOnly runs only in a plain build .*no plain target runs it")"
+defaults
+timed_inner='$(rootpath :daemon_timed_test_inner) -profile=--'
+run_check explicit_go_delimiter_value
+check "reads the selector when the custom flag value is explicit" "$(is "$status:$out" '0:')"
+
 echo "case: a timed service wrapper's list is checked under the public label"
 defaults
-timed_run='^(TestGone)$$'
+timed_run='^(TestGuest)$$'
 run_check timed_run
 check "exits 1" "$(is "$status" 1)"
 check "names the public timed target" \
-  "$(contains "$out" "^$pkg:daemon_timed_test: its -test.run names TestGone, which no _test.go file of $dir")"
+  "$(contains "$out" "^$pkg:daemon_timed_test: its -test.run names TestGuest, which no _test.go file of $dir")"
 check "does not name its internal service or run" "$(is "$(contains "$out" 'daemon_timed_test_(service|run):')" false)"
 
 echo "case: a service wrapper whose test does not name its runner fails"
@@ -1560,11 +1709,17 @@ check "names the broken public chain" \
 
 echo "case: a tagged service wrapper must name its inner in its arguments"
 defaults
-tagged_inner='not-a-label'
+tagged_inner='not-a-label $(rootpath :daemon_tagged_service_test_inner)'
 run_check service_tagged_unnamed
 check "exits 1" "$(is "$status" 1)"
 check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
+
+echo "case: a legacy tagged service accepts a relative executable path with a main-repository label"
+defaults
+tagged_inner="./\$(rootpath @${pkg}:daemon_tagged_service_test_inner)"
+run_check legacy_tagged_main_repo_inner
+check "matches the inner and reads the wrapper tag" "$(is "$status:$out" '0:')"
 
 echo "case: a plain go_test's and a service test's args are tokenized as a wrapper's are"
 defaults
@@ -1630,8 +1785,25 @@ extra=$(
 run_check telemetry_reserved
 check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"
 check "the control says nothing" "$(is "$out" "")"
+
+echo "case: the telemetry container parts keep that rule in dispatch/internal"
+mkdir -p "$root/dispatch/internal"
+mv "$root/$telemetry_dir" "$root/dispatch/internal/"
+printf 'module example.com/dispatch\n\ngo 1.21\n' > "$root/dispatch/internal/go.mod"
+telemetry_dir=dispatch/internal/telemetry
+telemetry_pkg="//$telemetry_dir"
+extra="$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
+run_check telemetry_moved_no_parts
+check "an empty set of parts exits 1, and the error names the new place" "$(contains "$out" "$telemetry_pkg: no container parts were found")"
+extra=$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1499' '^(TestAnother)$$')$'\n'
+run_check telemetry_moved_small_memory
+check "the error names the part with the smaller reservation" \
+  "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
+extra=$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1500' '^(TestAnother)$$')$'\n'
+run_check telemetry_moved_reserved
+check "the control says nothing" "$(is "$out" "")"
 extra=
-rm -r "$root/packages/envoy"
+rm -r "$root/packages/envoy" "$root/dispatch"
 
 fi
 
@@ -1721,9 +1893,314 @@ extra="$(part daemon_bench_test auto '^$$')
 "
 run_check bench_none
 check "the control: exits 1 once the part gives no -test.bench" "$(is "$status" 1)"
-check "names the part, which runs nothing" \
-  "$(contains "$out" "^$pkg:daemon_bench_test: its -test.run ^\\\$ runs no test, and it gives no -test.bench, so it runs nothing")"
+check "names the part, which runs nothing" "$(holds "$(problem_of daemon_bench_test)" '-test.run ^$' -test.bench -test.fuzz)"
 check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
+extra=
+
+echo "case: a fuzz target fuzzes exactly one fuzz test its binary registers"
+defaults
+other=packages/daemon/internal/other
+mkdir -p "$root/$other"
+fuzz_file() {
+  local header=$1 name
+  shift
+  printf '%b\nimport "testing"\n' "$header"
+  for name in "$@"; do
+    printf '\nfunc %s(f *testing.F) {\n\tf.Add([]byte("seed"))\n\tf.Fuzz(func(t *testing.T, data []byte) {})\n}\n' "$name"
+  done
+}
+{
+  fuzz_file 'package daemon\n' FuzzReplay FuzzOther FuzzTwice $'Fuzz\xc3\x89clair' Fuzzy
+  printf '\nfunc FuzzHelper() {}\n'
+  printf '\n\tfunc FuzzIndented(f *testing.F) {\n\t\tf.Add([]byte("seed"))\n\t\tf.Fuzz(func(t *testing.T, data []byte) {})\n\t}\n'
+} > "$root/$dir/fuzz_test.go"
+fuzz_file 'package daemon_test\n' FuzzTwice > "$root/$dir/fuzz_external_test.go"
+fuzz_file '//go:build fuzzextra\n\npackage daemon\n' FuzzTagged > "$root/$dir/fuzz_tagged_test.go"
+fuzz_file '//go:build race\n\npackage daemon\n' FuzzRaced > "$root/$dir/fuzz_race_test.go"
+fuzz_file 'package daemon\n' FuzzLibrary > "$root/$dir/fuzz_lib.go"
+fuzz_file 'package daemon\n' FuzzReplay > "$root/$dir/fuzz_replay_lib.go"
+fuzz_file 'package daemon\n' FuzzElsewhere > "$root/$other/other_fuzz_test.go"
+sources="$pkg:fuzz_test.go,$pkg:fuzz_tagged_test.go"
+libraries="$(RULE_SRCS="$pkg:fuzz_library_control_sources_srcs,$pkg:fuzz_lib.go" \
+  RULE_INPUTS="$pkg:fuzz_library_control_enabled,$pkg:fuzz_library_control_sources_srcs,$pkg:fuzz_lib.go" \
+  rule "$pkg:fuzz_library" go_library - - -)
+$(rule "$pkg:fuzz_library_control_enabled" config_setting - - -)
+$(RULE_SRCS="$pkg:fuzz_library_control_sources" rule "$pkg:fuzz_library_control_sources_srcs" filegroup - - -)
+$(rule "$pkg:fuzz_library_control_sources" control_sources - - -)
+$(RULE_SRCS="$pkg:fuzz_replay_lib.go" rule "$pkg:fuzz_replay_library" go_library - - -)"
+quoted="$pkg:fuzz_\"quoted"
+unicode="$pkg:fuzz_caf"$'\xc3\xa9'
+both="$pkg:fuzz_both\"'"
+selects="$work/fuzz-selects.jsonl"
+cat > "$selects" <<EOF
+{"type":"RULE","rule":{"name":"$pkg:fuzz_library","ruleClass":"go_library","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"srcs","type":"SELECTOR_LIST","selectorList":{"type":"LABEL_LIST","elements":[{"entries":[{"label":"$pkg:fuzz_library_control_enabled","isDefaultValue":false,"stringListValue":["$pkg:fuzz_library_control_sources_srcs"]},{"label":"//conditions:default","isDefaultValue":false,"stringListValue":["$pkg:fuzz_lib.go"]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true}]}}
+{"type":"RULE","rule":{"name":"$pkg:daemon_fuzz_select_test_inner","ruleClass":"go_test","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"srcs","type":"SELECTOR_LIST","selectorList":{"type":"LABEL_LIST","elements":[{"entries":[{"label":"@platforms//cpu:arm64","isDefaultValue":false,"stringListValue":["$pkg:fuzz_test.go"]},{"label":"//conditions:default","isDefaultValue":false,"stringListValue":["$pkg:fuzz_tagged_test.go"]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_library_control_enabled","ruleClass":"config_setting","attribute":[{"name":"constraint_values","type":"LABEL_LIST","explicitlySpecified":false,"nodep":false},{"name":"define_values","type":"STRING_DICT","explicitlySpecified":false},{"name":"flag_values","type":"LABEL_KEYED_STRING_DICT","labelKeyedStringDictValue":[{"key":"//bazel/control:library","value":"$pkg:fuzz_library"}],"explicitlySpecified":true,"nodep":false},{"name":"values","type":"STRING_DICT","explicitlySpecified":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_library_control_sources_srcs","ruleClass":"filegroup","attribute":[{"name":"output_group","type":"STRING","stringValue":"srcs","explicitlySpecified":true},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_library_control_sources"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_empty_library","ruleClass":"go_library","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"srcs","type":"SELECTOR_LIST","selectorList":{"type":"LABEL_LIST","elements":[{"entries":[{"label":"$pkg:fuzz_empty_library_control_enabled","isDefaultValue":false},{"label":"//conditions:default","isDefaultValue":false,"stringListValue":["$pkg:fuzz_lib.go"]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_empty_library_control_enabled","ruleClass":"config_setting","attribute":[{"name":"constraint_values","type":"LABEL_LIST","explicitlySpecified":false,"nodep":false},{"name":"define_values","type":"STRING_DICT","explicitlySpecified":false},{"name":"flag_values","type":"LABEL_KEYED_STRING_DICT","labelKeyedStringDictValue":[{"key":"//bazel/control:library","value":""}],"explicitlySpecified":true,"nodep":false},{"name":"values","type":"STRING_DICT","explicitlySpecified":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_platform_library","ruleClass":"go_library","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"srcs","type":"SELECTOR_LIST","selectorList":{"type":"LABEL_LIST","elements":[{"entries":[{"label":"$pkg:fuzz_platform_library_control_enabled","isDefaultValue":false},{"label":"//conditions:default","isDefaultValue":false,"stringListValue":["$pkg:fuzz_lib.go"]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_platform_library_control_enabled","ruleClass":"config_setting","attribute":[{"name":"constraint_values","type":"LABEL_LIST","stringListValue":["@platforms//os:linux"],"explicitlySpecified":true,"nodep":false},{"name":"define_values","type":"STRING_DICT","explicitlySpecified":false},{"name":"flag_values","type":"LABEL_KEYED_STRING_DICT","labelKeyedStringDictValue":[{"key":"//bazel/control:library","value":"$pkg:fuzz_platform_library"}],"explicitlySpecified":true,"nodep":false},{"name":"values","type":"STRING_DICT","explicitlySpecified":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_output_group","ruleClass":"filegroup","attribute":[{"name":"output_group","type":"STRING","stringValue":"some_output","explicitlySpecified":true},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_test.go"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:fuzz_output_select","ruleClass":"filegroup","attribute":[{"name":"output_group","type":"SELECTOR_LIST","selectorList":{"type":"STRING","elements":[{"entries":[{"label":"@platforms//cpu:arm64","isDefaultValue":false,"stringValue":"some_output"},{"label":"//conditions:default","isDefaultValue":false,"stringValue":""}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_test.go"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:daemon_fuzz_tag_select_test_inner","ruleClass":"go_test","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"gotags","type":"SELECTOR_LIST","selectorList":{"type":"STRING_LIST","elements":[{"entries":[{"label":"$pkg:fuzz_tags_enabled","isDefaultValue":false,"stringListValue":["fuzzextra"]},{"label":"//conditions:default","isDefaultValue":false}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true},{"name":"race","type":"STRING","stringValue":"auto","explicitlySpecified":false},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_test.go","$pkg:fuzz_tagged_test.go"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:daemon_fuzz_race_select_test_inner","ruleClass":"go_test","attribute":[{"name":"gotags","type":"STRING_LIST","explicitlySpecified":false},{"name":"race","type":"SELECTOR_LIST","selectorList":{"type":"STRING","elements":[{"entries":[{"label":"$pkg:fuzz_tags_enabled","isDefaultValue":false,"stringValue":"off"},{"label":"//conditions:default","isDefaultValue":false,"stringValue":"on"}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_test.go","$pkg:fuzz_tagged_test.go"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:daemon_fuzz_pure_test_inner","ruleClass":"go_test","attribute":[{"name":"gotags","type":"STRING_LIST","explicitlySpecified":false},{"name":"pure","type":"STRING","stringValue":"on","explicitlySpecified":true},{"name":"race","type":"STRING","stringValue":"auto","explicitlySpecified":false},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_test.go","$pkg:fuzz_tagged_test.go"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:daemon_fuzz_default_only_test","ruleClass":"sh_test","attribute":[{"name":"args","type":"SELECTOR_LIST","selectorList":{"type":"STRING_LIST","elements":[{"entries":[{"label":"//conditions:default","isDefaultValue":false,"stringListValue":["\$(rootpath :daemon_fuzz_default_only_test_inner)","-test.run","^\$\$","-test.fuzz","^FuzzReplay\$\$"]}],"hasDefaultValue":true,"noMatchError":""},{"entries":[{"label":"//conditions:default","isDefaultValue":false,"stringListValue":[]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true},{"name":"data","type":"LABEL_LIST","stringListValue":["$pkg:daemon_fuzz_default_only_test_inner"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:daemon_fuzz_default_only_test_inner","ruleClass":"go_test","attribute":[{"name":"embed","type":"LABEL_LIST","explicitlySpecified":false},{"name":"gotags","type":"SELECTOR_LIST","selectorList":{"type":"STRING_LIST","elements":[{"entries":[{"label":"//conditions:default","isDefaultValue":false,"stringListValue":[]}],"hasDefaultValue":true,"noMatchError":""}]},"explicitlySpecified":true},{"name":"race","type":"STRING","stringValue":"auto","explicitlySpecified":false},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_test.go","$pkg:fuzz_tagged_test.go"],"explicitlySpecified":true,"nodep":false}]}}
+{"type":"RULE","rule":{"name":"$pkg:daemon_fuzz_local_tags_test_inner","ruleClass":"go_test","attribute":[{"name":"gotags","type":"STRING_LIST","explicitlySpecified":false},{"name":"local_test_tags","type":"STRING_LIST","stringListValue":["fuzzextra"],"explicitlySpecified":true},{"name":"race","type":"STRING","stringValue":"auto","explicitlySpecified":false},{"name":"srcs","type":"LABEL_LIST","stringListValue":["$pkg:fuzz_test.go","$pkg:fuzz_tagged_test.go"],"explicitlySpecified":true,"nodep":false}]}}
+EOF
+extra="$(part daemon_fuzz_missing_test auto '^$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_wrong_test auto '^$$' -test.fuzz '^FuzzGone$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_not_fuzz_test auto '^$$' -test.fuzz '^TestA$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_lower_test auto '^$$' -test.fuzz '^Fuzzy$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_superscript_test auto '^$$' $'-test.fuzz=^Fuzz\xc2\xb2$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_many_test auto '^$$' -test.fuzz '^Fuzz')
+$(RULE_SRCS="$sources" part daemon_fuzz_suffix_test auto '^$$' -test.fuzz '^FuzzReplay$$/seed')
+$(RULE_SRCS="$sources" part daemon_fuzz_skipped_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip '^FuzzReplay$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_skip_other_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip '^TestA$$')
+$(RULE_SRCS="$pkg:daemon_test.go" part daemon_fuzz_source_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_tag_test auto '^$$' -test.fuzz '^FuzzTagged$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_helper_test auto '^$$' -test.fuzz '^FuzzHelper$$')
+$(RULE_SRCS="$sources,$pkg:fuzz_external_test.go" part daemon_fuzz_twice_test auto '^$$' -test.fuzz '^FuzzTwice$$')
+$(RULE_SRCS="$sources" RULE_EMBED="$pkg:fuzz_replay_library" part daemon_fuzz_embed_twice_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_select_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_generated" part daemon_fuzz_generated_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(rule "$pkg:fuzz_generated" genrule - - -)
+$(RULE_SRCS="$sources" RULE_EMBED="$pkg:fuzz_empty_library" part daemon_fuzz_control_empty_test auto '^$$' -test.fuzz '^FuzzLibrary$$')
+$(RULE_SRCS="$pkg:fuzz_lib.go" RULE_INPUTS="$pkg:fuzz_empty_library_control_enabled,$pkg:fuzz_lib.go" rule "$pkg:fuzz_empty_library" go_library - - -)
+$(rule "$pkg:fuzz_empty_library_control_enabled" config_setting - - -)
+$(RULE_SRCS="$sources" RULE_EMBED="$pkg:fuzz_platform_library" part daemon_fuzz_control_platform_test auto '^$$' -test.fuzz '^FuzzLibrary$$')
+$(RULE_SRCS="$pkg:fuzz_lib.go" RULE_INPUTS="$pkg:fuzz_platform_library_control_enabled,$pkg:fuzz_lib.go" rule "$pkg:fuzz_platform_library" go_library - - -)
+$(rule "$pkg:fuzz_platform_library_control_enabled" config_setting - - -)
+$(RULE_SRCS="$pkg:fuzz_output_group" part daemon_fuzz_output_group_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$pkg:fuzz_output_group" filegroup - - -)
+$(RULE_SRCS="$pkg:fuzz_output_select" part daemon_fuzz_output_select_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$pkg:fuzz_output_select" filegroup - - -)
+$(RULE_SRCS="$both" part daemon_fuzz_both_quotes_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$both" filegroup - - -)
+$(RULE_SRCS="$sources" RULE_GOTAGS=fuzzextra part daemon_fuzz_tag_select_test auto '^$$' -test.fuzz '^FuzzTagged$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_race_select_test - '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_pure_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$libraries
+$(RULE_SRCS="$sources" part daemon_fuzz_list_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.list=.)
+$(part daemon_list_test auto '^(TestA)$$' -test.list=.)
+$(part daemon_fuzz_seed_test auto '^(FuzzReplay)$$')
+"
+STUB_SELECTS="$selects" run_check fuzz_broken
+check "exits 1" "$(is "$status" 1)"
+check "names the part with no selector and no fuzz test" \
+  "$(holds "$(problem_of daemon_fuzz_missing_test)" '-test.run ^$' -test.bench -test.fuzz)"
+check "names a fuzz test no source declares, by its count" \
+  "$(holds "$(problem_of daemon_fuzz_wrong_test)" '^FuzzGone$' 'registers 0 ')"
+check "names a test's name, which is no fuzz test's" "$(holds "$(problem_of daemon_fuzz_not_fuzz_test)" '^TestA$' 'TestA is no fuzz test')"
+check "names a lower-case rune after Fuzz" "$(holds "$(problem_of daemon_fuzz_lower_test)" '^Fuzzy$' 'Fuzzy is no fuzz test')"
+check "names a rune after Fuzz that is no letter or decimal digit" \
+  "$(holds "$(problem_of daemon_fuzz_superscript_test)" $'Fuzz\xc2\xb2 is no fuzz test')"
+check "names a pattern that matches several fuzz tests" "$(holds "$(problem_of daemon_fuzz_many_test)" "'^Fuzz'" '^Name$')"
+check "names a level below the fuzz test" "$(holds "$(problem_of daemon_fuzz_suffix_test)" '^FuzzReplay$/seed' '^Name$')"
+check "names a skip of the fuzz test, which this check does not judge" \
+  "$(holds "$(problem_of daemon_fuzz_skipped_test)" "'^FuzzReplay\$'" 'does not judge a -test.skip')"
+check "names a skip of another test, which this check does not judge either" \
+  "$(holds "$(problem_of daemon_fuzz_skip_other_test)" "'^TestA\$'" 'does not judge a -test.skip')"
+check "names a fuzz test its srcs leave out" "$(holds "$(problem_of daemon_fuzz_source_test)" '^FuzzReplay$' 'registers 0 ')"
+check "names a fuzz test its gotags leave out" "$(holds "$(problem_of daemon_fuzz_tag_test)" '^FuzzTagged$' 'registers 0 ')"
+check "names gotags whose tag the fuzz test needs only in a select() branch" \
+  "$(holds "$(problem_of daemon_fuzz_tag_select_test)" 'cannot read' "the gotags of $pkg:daemon_fuzz_tag_select_test_inner holds a select()")"
+check "names a race that a select() decides" \
+  "$(holds "$(problem_of daemon_fuzz_race_select_test)" 'cannot read' "the race of $pkg:daemon_fuzz_race_select_test_inner holds a select()")"
+check "names a binary built without cgo, which the listing does not take" \
+  "$(holds "$(problem_of daemon_fuzz_pure_test)" 'cannot read' "the pure of $pkg:daemon_fuzz_pure_test_inner is 'on'")"
+check "names a Fuzz function rules_go does not register" "$(holds "$(problem_of daemon_fuzz_helper_test)" '^FuzzHelper$' 'registers 0 ')"
+check "names a fuzz test the internal and external packages both register, with both files" \
+  "$(holds "$(problem_of daemon_fuzz_twice_test)" '^FuzzTwice$' 'registers 2 ' "$dir/fuzz_test.go" "$dir/fuzz_external_test.go")"
+check "names a fuzz test its srcs and its embedded library both declare, with both files" \
+  "$(holds "$(problem_of daemon_fuzz_embed_twice_test)" '^FuzzReplay$' 'registers 2 ' "$dir/fuzz_test.go" "$dir/fuzz_replay_lib.go")"
+check "names srcs that a select() decides" \
+  "$(holds "$(problem_of daemon_fuzz_select_test)" 'cannot read' "srcs of $pkg:daemon_fuzz_select_test_inner holds a select()")"
+check "names a srcs this check cannot read without a build" \
+  "$(holds "$(problem_of daemon_fuzz_generated_test)" '^FuzzReplay$' 'cannot read' "$pkg:fuzz_generated, in the srcs" 'is a genrule')"
+check "names a select() on a condition named as the control one that matches every build" \
+  "$(holds "$(problem_of daemon_fuzz_control_empty_test)" 'cannot read' \
+    "holds a select() on $pkg:fuzz_empty_library_control_enabled, which is no config_setting whose only setting is //bazel/control:library = $pkg:fuzz_empty_library")"
+check "names a select() on a condition named as the control one that also sets a platform" \
+  "$(holds "$(problem_of daemon_fuzz_control_platform_test)" 'cannot read' \
+    "holds a select() on $pkg:fuzz_platform_library_control_enabled, which is no config_setting whose only setting is //bazel/control:library = $pkg:fuzz_platform_library")"
+check "names a filegroup that gives an output group of its srcs" \
+  "$(holds "$(problem_of daemon_fuzz_output_group_test)" 'cannot read' "$pkg:fuzz_output_group gives the output group 'some_output'")"
+check "names a filegroup whose output group a select() decides" \
+  "$(holds "$(problem_of daemon_fuzz_output_select_test)" 'cannot read' "the output_group of $pkg:fuzz_output_select holds a select()")"
+check "names a label that holds both quote characters" \
+  "$(holds "$(problem_of daemon_fuzz_both_quotes_test)" 'cannot read' "$both holds both quote characters, so no query can name it")"
+check "names the listing fuzz part" "$(holds "$(problem_of daemon_fuzz_list_test)" "-test.list '.'")"
+check "names a listing part that runs tests" "$(holds "$(problem_of daemon_list_test)" "-test.list '.'")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 26)"
+extra="$(RULE_SRCS="$sources" part daemon_fuzz_part_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip=)
+$(RULE_SRCS="$sources" RULE_GOTAGS=fuzzextra part daemon_fuzz_tagged_test auto '^$$' '-test.fuzz=^(FuzzTagged)$$' -test.list=)
+$(RULE_SRCS="$sources" part daemon_fuzz_local_tags_test auto '^$$' -test.fuzz '^FuzzTagged$$')
+$(RULE_SRCS="$sources,$pkg:fuzz_race_test.go" part daemon_fuzz_race_test on '^$$' -test.fuzz '^FuzzRaced$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_other_test auto '^$$' '-test.fuzz=^FuzzOther$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_unicode_test auto '^$$' $'-test.fuzz=^Fuzz\xc3\x89clair$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_indented_test auto '^$$' -test.fuzz '^FuzzIndented$$')
+$(RULE_SRCS="$pkg:fuzz_sources" part daemon_fuzz_filegroup_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$pkg:fuzz_sources" filegroup - - -)
+$(RULE_SRCS="$quoted" part daemon_fuzz_quoted_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$quoted" filegroup - - -)
+$(RULE_SRCS="$unicode" part daemon_fuzz_unicode_label_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:fuzz_test.go" rule "$unicode" filegroup - - -)
+$(RULE_SRCS="//$other:other_fuzz_test.go" part daemon_fuzz_elsewhere_test auto '^$$' -test.fuzz '^FuzzElsewhere$$')
+$(RULE_SRCS="$sources" RULE_EMBED="$pkg:fuzz_library" part daemon_fuzz_embed_test auto '^$$' -test.fuzz '^FuzzLibrary$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_default_only_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$libraries
+$(part daemon_fuzz_seed_test auto '^(FuzzOther|FuzzReplay)$$')
+"
+STUB_SELECTS="$selects" run_check fuzz_valid
+check "accepts fuzz parts whose fuzz test the binary registers once, through a filegroup, another package's file, a label with a quote or a non-ASCII letter, the control-selected srcs of an embedded library, a tag of plain gotags or local_test_tags or a race build too, and seed replays" \
+  "$(is "$status:$out" '0:')"
+check "accepts a select() of //conditions:default alone in a fuzz target's args and in its binary's gotags" \
+  "$(is "$(problem_of daemon_fuzz_default_only_test)" "")"
+query=$(grep '^set(' "$work/fuzz_valid.log" || true)
+check "asks one query of the fuzz binaries and the rules they reach, with each select() kept" \
+  "$(is "$(grep -c . <<<"$query"):$(holds "$query" "\"$pkg:daemon_fuzz_embed_test_inner\"" "\"$pkg:fuzz_library\"")" '1:true')"
+check "asks in that query for the config_setting of the control select()" \
+  "$(holds "$query" "\"$pkg:fuzz_library_control_enabled\"")"
+check "asks in that query for each fuzz target, whose args, data and env it reads" \
+  "$(holds "$query" "\"$pkg:daemon_fuzz_embed_test\"" "\"$pkg:daemon_fuzz_local_tags_test\"")"
+check "names each label in that query between quotes it does not hold, with its letters as they are" \
+  "$(holds "$query" "'$quoted'" "\"$unicode\"")"
+extra="$(RULE_SRCS="$sources" part daemon_fuzz_part_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+"
+STUB_SELECTS_FAIL="no such target" run_check fuzz_query_failed
+check "refuses the fuzz part when the query of its sources fails, and does not raise" \
+  "$(is "$status:$(contains "$out" Traceback)" '1:false')"
+check "names the failed query" \
+  "$(holds "$(problem_of daemon_fuzz_part_test)" 'cannot read' 'gave no answer' 'ERROR: no such target')"
+failed_query=$(grep '^the query of the Go test targets' <<<"$out" || true)
+check "names the failed query once for the run, as it cannot tell whether a select() decides what the targets run" \
+  "$(holds "$failed_query" 'whose args give a selector, with each select() kept' \
+    'cannot tell whether a select() decides what they run: bazel query set(' 'failed: ERROR: no such target')"
+extra="$(RULE_SRCS="$sources" part daemon_fuzz_bad_skip_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip '^FuzzReplay$$/[')
+"
+run_check fuzz_bad_skip
+check "refuses a skip with a level that is no regular expression, and does not raise" \
+  "$(is "$status:$(contains "$out" Traceback)" '1:false')"
+check "names the skip it cannot read" \
+  "$(holds "$(problem_of daemon_fuzz_bad_skip_test)" "-test.skip '^FuzzReplay\$/['" 'cannot read' "of the level '['")"
+empty_runs=()
+for words in '-test.fuzz= -test.list=' '-test.fuzz=^FuzzGone$$ -test.fuzz=' '-test.fuzz=^FuzzReplay$$ -test.list='; do
+  read -ra given <<<"$words"
+  RULE_SRCS="$sources" rule "$pkg:daemon_empty_test" go_test on - - "${given[@]}" | encode_graph > "$work/empty.jsonl"
+  rm -f "$work/empty.log" "$work/empty-go.log"
+  out=$(BAZEL="$work/bazel" STUB_LOG="$work/empty.log" STUB_QUERY="$work/empty.jsonl" GO_COMMAND_LOG="$work/empty-go.log" \
+    check_names --rules "$work/empty.jsonl" 2>&1) || true
+  queries=$(grep -c '^set(' "$work/empty.log" 2>/dev/null || true)
+  lists=$(grep -c '^go list' "$work/empty-go.log" 2>/dev/null || true)
+  named=$(grep -c "^$pkg:daemon_empty_test: " <<<"$out" || true)
+  empty_runs+=("${queries:-0}:$([ "${lists:-0}" -gt 0 ] && echo lists || echo none):${named:-0}")
+done
+check "an empty -test.fuzz and -test.list ask the query of its args, list no package and name nothing" \
+  "$(is "${empty_runs[0]}" 1:none:0)"
+check "a plain args list whose empty -test.fuzz follows a nonempty one is asked of, and passes with no listing" \
+  "$(is "${empty_runs[1]}" 1:none:0)"
+check "the control: a nonempty -test.fuzz asks one query and lists its package" "$(is "${empty_runs[2]}" 1:lists:0)"
+rm -r "$root/$dir/"fuzz{,_external,_tagged,_race}_test.go "$root/$dir/"fuzz{,_replay}_lib.go "${root:?}/$other"
+extra=
+
+echo "case: a select() the build decides in what a target runs by refuses its package, whatever selector it hides"
+defaults
+selected() {
+  python3 -c '
+import json, sys
+label, kind, name, kept, hidden, shown = sys.argv[1:]
+dictionary = name == "env"
+def entry(condition, words):
+    if dictionary:
+        return {"label": condition, "isDefaultValue": False,
+                "stringDictValue": [dict(zip(("key", "value"), word.split("=", 1))) for word in words.split()]}
+    return {"label": condition, "isDefaultValue": False, "stringListValue": words.split()}
+elements = [{"entries": [entry("//conditions:default", kept)]}] if kept else []
+elements.append({"entries": [entry("//bazel/go:tags_fuzzextra", hidden), entry("//conditions:default", shown)]})
+kind_of = {"args": "STRING_LIST", "env": "STRING_DICT", "test": "LABEL", "service": "LABEL"}.get(name, "LABEL_LIST")
+if kind_of == "LABEL":
+    for element in elements:
+        for held in element["entries"]:
+            held["stringValue"] = " ".join(held.pop("stringListValue"))
+print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": [
+    {"name": name, "type": "SELECTOR_LIST", "selectorList": {"type": kind_of, "elements": elements}}]}}))
+' "$@"
+}
+route_selects="$work/route-selects.jsonl"
+{
+  selected "$pkg:daemon_route_run_test" sh_test args '$(rootpath :daemon_route_run_test_inner)' \
+    '-test.run ^(TestGone)$$' '-test.run ^(TestA)$$'
+  selected "$pkg:daemon_route_skip_test" sh_test args '$(rootpath :daemon_route_skip_test_inner) -test.run ^(TestA)$$' \
+    '-test.skip ^(TestGone)$$' '-test.skip='
+  selected "$pkg:daemon_route_bench_test" sh_test args '$(rootpath :daemon_route_bench_test_inner) -test.run ^$$' \
+    '-test.bench ^(BenchmarkGone)$$' '-test.bench ^(BenchmarkKeystroke)$$'
+  selected "$pkg:daemon_route_list_test" sh_test args '$(rootpath :daemon_route_list_test_inner) -test.run ^(TestA)$$' \
+    '-test.list .' '-test.list='
+  selected "$pkg:daemon_route_fuzz_test" sh_test args '$(rootpath :daemon_route_fuzz_test_inner) -test.run ^(TestA)$$' \
+    '-test.fuzz ^FuzzGone$$' '-test.fuzz='
+  selected "$pkg:daemon_route_dashes_test" sh_test args '$(rootpath :daemon_route_dashes_test_inner)' \
+    '--test.skip ^(TestGone)$$' '--test.skip='
+  selected "$pkg:daemon_route_named_test" sh_test args '' '--test TestGone' '--test TestA'
+  selected "$pkg:daemon_route_data_test" sh_test data '' "$pkg:daemon_route_data_test_inner" \
+    "$pkg:daemon_route_data_test_inner $pkg:daemon_test_inner"
+  selected "$pkg:daemon_route_env_test" sh_test env '' 'GOTRACEBACK=all' 'GOTRACEBACK=single'
+  selected "$pkg:daemon_timed_test_run" sh_binary srcs '' //bazel/go:service-test-run.sh //bazel/go:other-run.sh
+  selected "$pkg:daemon_service_test" service_test test '' "$service_runner" "$service_runner"
+} > "$route_selects"
+extra="$(part daemon_route_run_test auto '^(TestGone)$$' -test.run '^(TestA)$$')
+$(part daemon_route_skip_test auto '^(TestA)$$' -test.skip '^(TestGone)$$' -test.skip=)
+$(part daemon_route_bench_test auto '^$$' -test.bench '^(BenchmarkGone)$$' -test.bench '^(BenchmarkKeystroke)$$')
+$(part daemon_route_list_test auto '^(TestA)$$' -test.list . -test.list=)
+$(part daemon_route_fuzz_test auto '^(TestA)$$' -test.fuzz '^FuzzGone$$' -test.fuzz=)
+$(rule "$pkg:daemon_route_dashes_test" sh_test - - "$pkg:daemon_route_dashes_test_inner" \
+  '$(rootpath :daemon_route_dashes_test_inner)' --test.skip '^(TestGone)$$' --test.skip=)
+$(rule "$pkg:daemon_route_dashes_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files")
+$(rule "$pkg:daemon_route_named_test" sh_test - - "$pkg:daemon_route_named_test_inner" \
+  --test TestGone --test TestA '$(rootpath :daemon_route_named_test_inner)')
+$(rule "$pkg:daemon_route_named_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files")
+$(part daemon_route_data_test auto '^(TestA)$$')
+$(part daemon_route_env_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(part daemon_route_gone_test auto '^(TestGone)$$')
+"
+STUB_SELECTS="$route_selects" run_check route_selects
+select_reason() {
+  printf '%s' "this check cannot tell what it runs in each build, as $1 has a select() that the build's settings" \
+    " decide in its $2, so it checks no target of $dir"
+}
+check "exits 1" "$(is "$status" 1)"
+for name in run skip bench list fuzz dashes named; do
+  check "names daemon_route_${name}_test, whose args hide one branch's selector behind a later branch's" \
+    "$(holds "$(problem_of "daemon_route_${name}_test")" "$(select_reason "$pkg:daemon_route_${name}_test" args)")"
+done
+check "names a wrapper whose data a select() decides" \
+  "$(holds "$(problem_of daemon_route_data_test)" "$(select_reason "$pkg:daemon_route_data_test" data)")"
+check "names a fuzz wrapper whose env a select() decides" \
+  "$(holds "$(problem_of daemon_route_env_test)" "$(select_reason "$pkg:daemon_route_env_test" env)")"
+check "names a timed service whose runner's srcs a select() decides" \
+  "$(holds "$(problem_of daemon_timed_test)" "$(select_reason "$pkg:daemon_timed_test_run" srcs)")"
+check "names a service whose test, its runner, a select() decides, though each branch names the same one" \
+  "$(holds "$(problem_of daemon_service_test)" "$(select_reason "$pkg:daemon_service_test" test)")"
+check "names no fault of a target of the refused package, as a -test.run of a test no file declares" \
+  "$(is "$(problem_of daemon_route_gone_test)" "")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 11)"
+query=$(grep '^set(' "$work/route_selects.log" || true)
+asked=$(holds "$query" "\"$pkg:daemon_route_named_test\"" "\"$pkg:daemon_timed_test_service\"" \
+  "\"$pkg:daemon_timed_test_run\"" "\"$pkg:daemon_route_gone_test\"")
+check "asks one query, of each target whose args give a selector and of what it runs by" \
+  "$(is "$(grep -c . <<<"$query"):$asked" '1:true')"
+extra="$(part daemon_route_variable_test auto '^(TestA)$$' '$(GO_TEST_FLAGS)')
+$(part daemon_route_gone_test auto '^(TestGone)$$')
+"
+run_check route_variable
+check "names a Make variable in a target's args" \
+  "$(holds "$(problem_of daemon_route_variable_test)" 'its args hold $(GO_TEST_FLAGS), which Bazel expands' \
+    "cannot tell what it runs, and it checks no target of $dir")"
+check "names no fault of a target of the package a Make variable refuses" \
+  "$(is "$(problem_of daemon_route_gone_test)" "")"
+check "names nothing else there" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
 echo "case: rule 1 fails naming a name of a part's -test.bench no benchmark of its package has"

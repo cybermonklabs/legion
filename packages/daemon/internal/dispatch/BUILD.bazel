@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _API_DOCUMENT = [
     "TestEachCallMatchesDispatchsDocument",
-    "TestEachCallUnderV1StillGoesThere",
     "TestEachMethodOfTheClientIsComparedWithDispatchsDocument",
     "TestEachPathOutsideTheClientIsNamed",
     "TestEachRefusalCodeTheDaemonReadsIsInDispatchsDocument",
@@ -16,6 +15,7 @@ go_library(
     srcs = [
         "client.go",
         "close.go",
+        "goal_plan.go",
         "keyed.go",
         "keyed_generated.go",
         "lists.go",
@@ -24,10 +24,12 @@ go_library(
         "read_failure.go",
         "replies.go",
         "report.go",
+        "role_failures.go",
         "task_launch_end.go",
         "task_wait.go",
         "task_workflow.go",
         "task_workflow_import.go",
+        "tree_waits.go",
         "types.go",
         "wire.go",
     ],
@@ -39,8 +41,12 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/github",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/posts",
+        "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
@@ -63,7 +69,6 @@ go_test(
         "broker_test.go",
         "client_issue_test.go",
         "client_plan_test.go",
-        "client_step_test.go",
         "client_test.go",
         "credential_tail_test.go",
         "export_test.go",
@@ -98,6 +103,7 @@ go_test(
     ],
     embed = [":dispatch"],
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "x86_64",
@@ -115,7 +121,10 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/steprecord",
     ],
 )
@@ -134,12 +143,15 @@ go_test_part(
         "//packages/contracts:api_documents",
         "//packages/daemon:go_files_tree",
         "//packages/envoy/dispatchwire:go_files",
+        "//packages/envoy/dispatchwire/documents:go_files",
         "//packages/envoy/dispatchwire/events:go_files",
         "//packages/envoy/dispatchwire/github:go_files",
         "//packages/envoy/dispatchwire/invocations:go_files",
         "//packages/envoy/dispatchwire/issues:go_files",
+        "//packages/envoy/dispatchwire/legion:go_files",
         "//packages/envoy/dispatchwire/live:go_files",
         "//packages/envoy/dispatchwire/posts:go_files",
+        "//packages/envoy/dispatchwire/projects:go_files",
         "//packages/envoy/dispatchwire/report:go_files",
         "//packages/envoy/internal/contracts:go_files",
         "//packages/envoy/steprecord:go_files",
@@ -147,6 +159,12 @@ go_test_part(
     deadline = 55,
     services = [],
     shared = True,
+)
+
+# keep
+exports_files(
+    ["api_calls_test.go"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/legion:__pkg__"],
 )
 
 # keep

@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -231,7 +231,6 @@
+ 		c.endStart(s)
+ 		return
+ 	}
+-	s.row.FromChange, s.row.FromListLogSeq = st.list.Entry.Change, st.list.Entry.Seq
+ 	c.rowOwed(s, due{then: func() { c.endStart(s) }})
+ 	c.send(s)
+ }

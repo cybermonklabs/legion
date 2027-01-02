@@ -251,11 +251,11 @@ func TestTheJudge(t *testing.T) {
 }
 
 // A case's expectations take each harm of Envoy's code that the declared list names for its row, by
-// label and writer both, its owner and its shape, beside its own controls' expectations, and give
+// label and writer both, its issue and its shape, beside its own controls' expectations, and give
 // the faulted read the reason of a case whose second writer makes no read, so the judge passes
-// that trial where no read met it. They refuse a case that names no shape, no outcome of its
-// owner's or no source for it, or no writer of the hub, a case whose own Expect names Envoy's code
-// or no trial of the case, a declared trial the case does not run, a trial declared twice, a
+// that trial where no read met it. They refuse a case that names no shape, no outcome or no source
+// for it, or no writer of the hub, a case whose own Expect names Envoy's code or no trial of the
+// case, a declared trial the case does not run, a trial declared twice, a
 // declared writer that is none of the four, a harm that is none of the three, and a varying
 // declaration with harms of its own or no file of recorded runs. They refuse a case whose reads
 // leave out its record's subject, a planted control that states neither the kind of harm its
@@ -266,13 +266,13 @@ func TestTheExpectationsOfACase(t *testing.T) {
 	const ask = "dispatch://EXAMPLE-1/ask/a"
 	const named, source = "a value lost", "dispatch://EXAMPLE-1/spec#b-a9"
 	declare := func(row, shape string, fault Fault, placement Placement) asks.Declaration {
-		return asks.Declaration{Row: row, Owner: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: shape, Fault: string(fault), Placement: string(placement), Harms: []string{"lost"}, Ask: ask}
+		return asks.Declaration{Row: row, Issue: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: shape, Fault: string(fault), Placement: string(placement), Harms: []string{"lost"}, Ask: ask}
 	}
 	control := Trial{Fault: Transient, Variant: PlantedNoGate}
 	planted := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: PlantedSuccess}
 	controls := statedControls(AfterLanding, "lost")
 	controls[control] = Expectation{None: "nothing to act on"}
-	c := Case{Row: "A9", Writer: asks.WriterCatchUp, Owner: "EXAMPLE-1", NamedOutcome: named, NamedOutcomeSource: source, ControlsShow: "lost",
+	c := Case{Row: "A9", Writer: asks.WriterCatchUp, Issue: "EXAMPLE-1", NamedOutcome: named, NamedOutcomeSource: source, ControlsShow: "lost",
 		Subject: plantedSubject, Reads: []string{plantedSubject}, Shape: AfterLanding, Expect: controls}
 	lasting := declare("A9", "after-landing", LeaderCopy, BeforeReads)
 	with := func(change func(*Case)) Case {
@@ -319,7 +319,7 @@ func TestTheExpectationsOfACase(t *testing.T) {
 	// keyed on the label alone would give the listener's case that declaration as a listener row,
 	// which needs no rule, and pass it.
 	trial := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
-	roleServiceA4 := asks.Declaration{Row: "A4", Owner: "EXAMPLE-1", Writer: asks.WriterRoleService, Shape: "after-landing", Fault: string(LeaderCopy), Placement: string(BeforeReads), Harms: []string{"lost"}, Ask: ask}
+	roleServiceA4 := asks.Declaration{Row: "A4", Issue: "EXAMPLE-1", Writer: asks.WriterRoleService, Shape: "after-landing", Fault: string(LeaderCopy), Placement: string(BeforeReads), Harms: []string{"lost"}, Ask: ask}
 	records := map[string]asks.Ask{ask: {Answer: asks.AnswerPatch, Kinds: []string{"lost"}}}
 	listenerCase := with(func(c *Case) { c.Row, c.Writer = "A4", asks.WriterListener })
 	if got, err := listenerCase.expectations([]asks.Declaration{roleServiceA4}); err != nil {
@@ -345,8 +345,8 @@ func TestTheExpectationsOfACase(t *testing.T) {
 		err      string
 	}{
 		{"a case that names no shape", with(func(c *Case) { c.Shape = "" }), nil, "names no shape"},
-		{"a case that names no outcome of its owner's", with(func(c *Case) { c.NamedOutcome = "" }), nil, "names no outcome of its owner's"},
-		{"a case that names no source for its owner's outcome", with(func(c *Case) { c.NamedOutcomeSource = "" }), nil, "no source for it"},
+		{"a case that names no outcome", with(func(c *Case) { c.NamedOutcome = "" }), nil, "names no outcome or no source for it"},
+		{"a case that names no source for its outcome", with(func(c *Case) { c.NamedOutcomeSource = "" }), nil, "no source for it"},
 		{"a case that names no writer of the hub", noWriter, nil, "names the writer \"\""},
 		{"a control's expectation of no trial of the case", with(func(c *Case) {
 			c.Expect = map[Trial]Expectation{{Fault: Transient, Placement: AfterReads, Variant: PlantedNoGate}: {None: "nothing to act on"}}
@@ -357,9 +357,9 @@ func TestTheExpectationsOfACase(t *testing.T) {
 		{"Envoy's code in the case's own Expect", ownEnvoy, nil, "harm of Envoy's code is declared in asks.Declared"},
 		{"a declared trial the case does not run", c, []asks.Declaration{declare("A9", "after-landing", Transient, BeforeReads)}, "which is no trial of it"},
 		{"a trial declared twice", c, []asks.Declaration{lasting, lasting}, "twice"},
-		{"a writer that is none of the four", c, []asks.Declaration{{Row: "A9", Owner: "EXAMPLE-1", Writer: "dispatch", Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Ask: ask}}, "with the writer \"dispatch\""},
-		{"a varying declaration with no file of recorded runs", c, []asks.Declaration{{Row: "A9", Owner: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Varies: []string{"lost"}, Ask: ask}}, "no file of recorded runs"},
-		{"a varying declaration with harms of its own", c, []asks.Declaration{{Row: "A9", Owner: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Varies: []string{"lost"}, SeenIn: "a9.jsonl", Ask: ask}}, "as varying with harms of its own"},
+		{"a writer that is none of the four", c, []asks.Declaration{{Row: "A9", Issue: "EXAMPLE-1", Writer: "dispatch", Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Ask: ask}}, "with the writer \"dispatch\""},
+		{"a varying declaration with no file of recorded runs", c, []asks.Declaration{{Row: "A9", Issue: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Varies: []string{"lost"}, Ask: ask}}, "no file of recorded runs"},
+		{"a varying declaration with harms of its own", c, []asks.Declaration{{Row: "A9", Issue: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: "after-landing", Fault: "leader-copy", Placement: "before-reads", Harms: []string{"lost"}, Varies: []string{"lost"}, SeenIn: "a9.jsonl", Ask: ask}}, "as varying with harms of its own"},
 		{"a case whose reads leave out its record's subject", with(func(c *Case) { c.Reads = []string{"$KV.example.other"} }), nil, "among the subjects its second writer reads"},
 		{"a planted control that states no kind of harm", with(func(c *Case) { delete(c.Expect, planted) }), nil, "states no kind of harm"},
 		{"a control marked to show no harm on every build that gives no None", with(func(c *Case) {
@@ -387,7 +387,7 @@ func TestTheExpectationsOfACase(t *testing.T) {
 func TestRecordsTheLinkedBuild(t *testing.T) {
 	const ask = "dispatch://EXAMPLE-1/ask/a"
 	trial := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
-	c := Case{Row: "A9", Writer: asks.WriterListener, Owner: "EXAMPLE-1", Shape: AfterLanding, Subject: plantedSubject, Reads: []string{plantedSubject}}
+	c := Case{Row: "A9", Writer: asks.WriterListener, Issue: "EXAMPLE-1", Shape: AfterLanding, Subject: plantedSubject, Reads: []string{plantedSubject}}
 	want := Expectation{Harms: []string{"lost"}, Ask: ask, Writer: asks.WriterListener}
 	records := map[string]asks.Ask{ask: {Answer: asks.AnswerDecline, Kinds: []string{"lost"}}}
 	rule := natsversion.HubRule{Patched: []natsversion.HubBuild{{Version: natsserver.VERSION, GitCommit: "0123456"}}}
@@ -761,7 +761,7 @@ func TestTheControlsShowTheirKinds(t *testing.T) {
 	successAfter := Trial{Fault: EveryCopy, Placement: AfterReads, Variant: PlantedSuccess}
 	noGate := Trial{Fault: Transient, Variant: PlantedNoGate}
 	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
-	a4 := Case{Row: "A4", Writer: asks.WriterListener, Owner: "EXAMPLE-1", NamedOutcome: "two sessions acting as one role's holder", NamedOutcomeSource: "dispatch://EXAMPLE-1/spec",
+	a4 := Case{Row: "A4", Writer: asks.WriterListener, Issue: "EXAMPLE-1", NamedOutcome: "two sessions acting as one role's holder", NamedOutcomeSource: "dispatch://EXAMPLE-1/spec",
 		ControlsShow: "two_holders", Subject: plantedSubject, Reads: []string{plantedSubject}, Shape: AfterLanding, Expect: statedControls(AfterLanding, "two_holders", "lost")}
 	trialOf := func(run Trial, out Outcome) Outcome {
 		out.Fault, out.Placement, out.Variant = run.Fault, string(run.Placement), string(run.Variant)
@@ -1087,7 +1087,7 @@ func ruleRows() map[rule]ruleRow {
 		return judged(run, want, out, records, hub)
 	}
 
-	base := Case{Row: "A9", Writer: asks.WriterCatchUp, Owner: "EXAMPLE-1", NamedOutcome: "a value lost", NamedOutcomeSource: "dispatch://EXAMPLE-1/spec#b-a9",
+	base := Case{Row: "A9", Writer: asks.WriterCatchUp, Issue: "EXAMPLE-1", NamedOutcome: "a value lost", NamedOutcomeSource: "dispatch://EXAMPLE-1/spec#b-a9",
 		ControlsShow: "lost", Subject: plantedSubject, Reads: []string{plantedSubject}, Shape: AfterLanding, Expect: statedControls(AfterLanding, "lost")}
 	with := func(change func(*Case)) Case {
 		c := base
@@ -1106,7 +1106,7 @@ func ruleRows() map[rule]ruleRow {
 	}
 	linked, withoutFix := window.BuildLinked, window.BuildWithoutFix
 	declaration := func(change func(*asks.Declaration)) asks.Declaration {
-		d := asks.Declaration{Row: "A9", Owner: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: string(AfterLanding), Fault: string(LeaderCopy), Placement: string(BeforeReads), Harms: []string{"lost"}, Ask: declined}
+		d := asks.Declaration{Row: "A9", Issue: "EXAMPLE-1", Writer: asks.WriterCatchUp, Shape: string(AfterLanding), Fault: string(LeaderCopy), Placement: string(BeforeReads), Harms: []string{"lost"}, Ask: declined}
 		change(&d)
 		return d
 	}

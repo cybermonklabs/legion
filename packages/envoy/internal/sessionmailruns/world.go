@@ -118,10 +118,11 @@ type world struct {
 	slowUntil                                                                                             time.Time
 	savesSlowUntil                                                                                        time.Time
 	savesTake                                                                                             time.Duration
-	slowFor, lateFor                                                                                      time.Duration
+	slowFor, lateFor, listWait                                                                            time.Duration
 	lateUntil                                                                                             time.Time
+	unknownWait                                                                                           time.Duration
 	awayUntil, unknownUntil, changesFindNone, noListUntil, mailWaitsUntil, listWaitsUntil, listEndedUntil time.Time
-	longWait                                                                                              bool
+	longWait                                                                                              time.Duration
 
 	running
 	judge
@@ -332,6 +333,10 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 		f.deaf = true
 		return
 	}
+	if !f.can(f.due) {
+		// A client whose pauses are random can make another call here than in the play that the fault was planned by.
+		f.due = ""
+	}
 	w.takes(f)
 	first := true
 	reply := func(raw []byte, after time.Duration) {
@@ -375,6 +380,9 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	}
 	nothing, answered := func([]byte) {}, func(raw []byte) { reply(raw, rest) }
 	late, twice := w.data.World.Late.d(), w.data.World.TwiceAfter.d()
+	if c.list != nil {
+		late = w.data.World.LateList.d()
+	}
 	switch f.due {
 	case "request_lost":
 	case "request_late":

@@ -3,6 +3,7 @@
 package delivery
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -13,16 +14,18 @@ func setBeforeCommit(_ testing.TB, tuning *ciIntakeTuning, hook *func() error) {
 	tuning.beforeCommit.Store(hook)
 }
 
-func setBeforeCreate(_ testing.TB, tuning *ciIntakeTuning, hook *func() error) {
-	tuning.beforeCreate.Store(hook)
+func setClockOffset(_ testing.TB, tuning *ciIntakeTuning, offset time.Duration) {
+	tuning.offset.Store(int64(offset))
 }
 
-func setBeforePublish(_ testing.TB, tuning *ciIntakeTuning, hook *func() error) {
-	tuning.beforePublish.Store(hook)
-}
+func clockOffset(tuning *ciIntakeTuning) time.Duration { return time.Duration(tuning.offset.Load()) }
 
 func setFetched(_ testing.TB, tuning *ciIntakeTuning, hook *func(int)) {
 	tuning.fetched.Store(hook)
+}
+
+func setAfterFetch(_ testing.TB, tuning *ciIntakeTuning, hook *func(context.Context, int, error)) {
+	tuning.afterFetch.Store(hook)
 }
 
 func setWatched(_ testing.TB, tuning *ciIntakeTuning, hook *func()) {
@@ -111,4 +114,5 @@ func copyHooks(to, from *intakeTuning) {
 	to.checked.Store(from.checked.Load())
 	to.awaitingSettings.Store(from.awaitingSettings.Load())
 	to.settingsWaiting.Store(from.settingsWaiting.Load())
+	to.takeDeadline = from.takeDeadline
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const uncertainCreateSuffix = ", unless another client created it at the same moment\n"
@@ -40,16 +41,12 @@ func noProof(t *testing.T) (Runner, *http.Client) {
 		t.Errorf("the writer proof ran %s %s", name, strings.Join(args, " "))
 		return nil, errors.New("no proof may run")
 	}
-	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 		t.Errorf("the writer proof read %s", request.URL)
 		return nil, errors.New("no proof may run")
 	})}
 	return run, client
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
 func runCreate(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()

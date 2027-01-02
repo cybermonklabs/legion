@@ -37,10 +37,14 @@ With neither setting it checks nothing and logs `dispatch: no connection budget 
 It never compares the budget with the `max_connections` of Postgres.
 Before you raise a budget, make sure that Postgres has room for the budgets of all role entries and for everything else that connects to it.
 
-The product leaves out four kinds of connection:
+The product leaves out five kinds of connection:
 
 - The [lock watch](#migration-bounds-and-the-lock-watch) of a migration.
   In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
+
+- The session that a migration run holds on a key that all runs share, so that no `bm25` index build starts between its attempts.
+  The run keeps it through its retry pauses.
+  In a budget that you set by hand, leave one more connection for each migration run that can go at one time.
 
 - A connection that the server takes out of its pool to close it, because it could not release a session-level advisory lock on it, or could not roll back a room append.
   It closes within 15 seconds.
@@ -55,19 +59,20 @@ The product leaves out four kinds of connection:
   The `health` pool can too, while no other of its connections is still closing, but the product counts that one.
 
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
-Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch.
+Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch and the runs' shared-key sessions.
 
 ## Connection lifetime
 
 The server keeps a database connection for 8 hours, and for up to 2 more that it picks at random for each connection, so that the connections of one start do not all end together.
 It closes the connection once its holder has given it back.
-A connection that nobody uses for 30 minutes closes before that.
+A connection that nobody uses for 30 minutes closes before that, except those of the delivery relay, which stay open for their whole time.
 The first saves on a new connection are slower, because its Postgres session has nothing cached yet.
 
 `pool_max_conn_lifetime` in `DATABASE_URL` replaces the 8 hours, and then the random part is only what `pool_max_conn_lifetime_jitter` gives.
 
 Postgres gives a session the settings of its role and its database when the session starts.
-So a change by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` reaches a pooled connection of a running server up to 10 hours later, and a connection that listens for notifications only when it ends.
+So a change by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` reaches a pooled connection of a running server up to 10 hours later.
+A process also holds connections outside its pools, to listen for notifications and to send those of the document rooms; no lifetime ends them, so a change reaches them only when they end.
 Restart the server's processes to apply it at once.
 
 A process reads the password in `DATABASE_URL` only at its start.
@@ -76,7 +81,7 @@ After a change of the password, its open connections go on, and Postgres refuses
 ## Default statement timeout
 
 A session that the server's database role opens in Dispatch's database starts with a `statement_timeout` of 30 seconds.
-Migration `20261224031500_role_statement_timeout` sets it on the role in that database, so it reaches every process that connects as that role, and an operator's `psql` session too.
+A migration sets it on the role in that database, so it reaches every process that connects as that role, and an operator's `psql` session too.
 A statement that runs or waits past it ends with SQLSTATE `57014`, and its caller fails.
 
 A statement that is known to need longer sets a bound of its own; any other ends at 30 seconds.
@@ -86,9 +91,8 @@ Most [lock waits](#lock-waits) of the server pass the default.
 The setting reaches only the sessions that start after it.
 A connection that a server opened before the migration ran keeps no default until it closes at the end of its [lifetime](#connection-lifetime).
 
-To remove the default, run the migration's `.down.sql` by hand, as the same role in the same database.
-It also deletes the migration's version row, so the next migration run sets the default again.
-Every release that the [rollback floor](/legion/dispatch/server/processes/) permits carries the migration, so no image that you can run leaves the default out.
+To remove the default, run `alter role <role> in database <database> reset statement_timeout` as that role.
+Leave the migration's row in `schema_migrations`: no later run sets the default again while it stands, and a release without the migration's file refuses a database without it.
 A session that is open when you run it keeps the 30 seconds until it ends.
 A rollback of the image alone keeps the default.
 
@@ -97,8 +101,11 @@ A rollback of the image alone keeps the default.
 Dispatch charges the database time of a request to one caller as the request ends.
 It builds the request's access-log line at the same time.
 If the log's queue is full and drops that line, the charge stays.
-Requests for which Dispatch builds no line, such as checks on `/healthz`, scrapes of `/metrics` and the dashboard's pages and files, are charged to no one.
+Requests for which Dispatch builds no line, such as checks on `/healthz`, scrapes of `/metrics`, the dashboard's pages and the dashboard files of the process's own build, are charged to no one.
 It only measures: it refuses no request for the time its caller spent.
+A request under `/assets/` for a file that this build does not have has a line when Dispatch looks for the file among those of other builds, which the database keeps.
+It is charged to its `address`, since Dispatch reads no sign-in for it.
+A read of a script's source map has a line too, and is charged to its caller as a request of the API is.
 The caller is the first of these that applies:
 
 - `person`: a signed-in person, by login.
@@ -117,6 +124,7 @@ The caller is the first of these that applies:
 
 A session that the server does not accept as the one that makes the request, or that the route does not read, changes nothing: the request is charged as if it did not name that session.
 An unchanged answer or decline checks an unproved body's session before charging it.
+A write that Dispatch runs again after a conflict is charged once, for the time of all its runs, to the caller of its last run.
 
 Dispatch can answer a repeated keyed request without running it, for example with the result of its first run, with `KEY_COMMITTED` if that run's write was committed and its result was lost, or with `KEY_IN_FLIGHT` if that run has not stored its result.
 When a run of the request commits a write or stores its result, Dispatch stores with the key the session that the request names and that this run accepted, or none, in place of what the key held.
@@ -149,7 +157,7 @@ The server's background work is charged to no one, so a low `process_db_ms` does
 ## Lock waits
 
 When a statement of the server does nothing but take a lock, it waits past the 30-second default, because the lock's holder can rightly hold it longer.
-For example, the block index of a large document holds its owner's lock for tens of seconds.
+For example, the write of a whole document version has a longer limit of its own, and it holds its owner's lock until it commits.
 
 The wait still ends in these cases:
 
@@ -171,7 +179,6 @@ A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`, or through the registry of its advisory locks, `advisorystore`.
-The move of the delivery changes (`delivery.DrainPending`) queues its lock wait itself: it sends the lift of the default, the lock, the restore of the bound that was in force and the move together.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch
@@ -217,7 +224,7 @@ Let the holder finish or end it, then start that run again.
 The lock watch reads what a migration's statement waits for while the statement runs.
 It dials a connection of its own, outside every pool, and closes it when the statement returns.
 The watch of a background build of an owed or search index takes a connection of the index builds' own pool instead.
-The watch of a meaning graph build, or of the drop of a retired index, takes one of the shared pool.
+The watch of a meaning graph build, or of the drop of a retired index, takes one of the system pool, the larger part of the shared pool.
 Where that pool is too small for the watch of a graph build, the build has none.
 When an attempt runs past what is left of the run's 3 minutes, the watch cancels the migration's own statement if that statement waits for an `ACCESS EXCLUSIVE` lock on a table or index, or waits for any lock while the migration holds an `ACCESS EXCLUSIVE` lock on a table or index that existed before the attempt.
 The reads that queue behind such a lock then go on.

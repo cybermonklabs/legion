@@ -899,6 +899,7 @@ func TestTheContinuationJudgeHoldsIssueListTimesToOneRowForEachIssue(t *testing.
 func scriptedQuietGate(start time.Time, bound time.Duration, reads [][]string, out io.Writer) *quietGate {
 	clock, n := start, 0
 	return &quietGate{
+		command: "continuation-cost",
 		read: func(context.Context) ([]string, error) {
 			r := reads[min(n, len(reads)-1)]
 			n++

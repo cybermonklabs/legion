@@ -161,7 +161,7 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 	}
 	setStreamAllowsBatches(t, listener.Conn, true)
 	batched := contracts.AgentSendEnvelope(holder, "batched", contracts.Message{Source: "dispatch", Text: "batched"})
-	batch := testwait.Receive(t, "the fast batch that repeats the queued send", dispatch.WindowUntil(nil).PublishBatchAsync(ctx, []contracts.Envelope{queued, batched}).Outcome)
+	batch := testwait.Receive(t, "the fast batch that repeats the queued send", dispatch.WindowUntil(nil).PublishBatchAsync(ctx, AsPublished([]contracts.Envelope{queued, batched})).Outcome)
 	if batch.Err != nil || batch.Stored != 2 {
 		t.Fatalf("the fast batch that repeats the queued send = %+v, want both items covered", batch)
 	}

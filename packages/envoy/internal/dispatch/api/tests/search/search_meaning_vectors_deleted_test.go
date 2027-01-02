@@ -12,14 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"issue", "ask", "message", "comment", "document"} {
+	for _, kind := range []string{"issue", "ask", "comment", "document"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			const project = "LEFT"
@@ -34,9 +35,6 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 			case "ask":
 				id = apitest.CreateSearchAsk(t, w.handler, w.issue, "Which signal do we use?", "Blue", "Red")
 				windowKind, owner, hide = "ask_part", "ask/"+id, `delete from asks where id = '`+id+`'`
-			case "message":
-				id = w.Message(t, "A message about a signal.")
-				windowKind, owner, hide = "message_block", "message/"+id, `update messages set deleted_at = now() where id = '`+id+`'`
 			case "comment":
 				id, windowKind, owner = w.comment, "comment_block", "comment/"+w.comment
 				hide = `update comments set deleted_at = now() where id = '` + id + `'`
@@ -54,14 +52,13 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 			query := url.Values{"q": {searchAtCutQuery}, "project": {project}, "kind": {kind}}
 			target := "/api/v1/search/results?" + query.Encode()
 			before := searchUnindexedKinds(t, w.handler, target)
-			if !slices.Contains(before.hits[kind], id) || !strings.HasSuffix(w.recordedShape(t, before), core.SearchShapeVectorsForTest) {
+			if !slices.Contains(before.hits[kind], id) || !strings.HasSuffix(w.recordedShape(t, before), searchkit.SearchShapeVectorsForTest) {
 				t.Fatalf("before the delete the vector search found %v with shape %q, want %s", before.hits, w.recordedShape(t, before), id)
 			}
 			w.Fill(t, w.Cut(t))
 			storetest.StopMeaningVectorSync(t, w.database)
 			apitest.SeedExec(t, w.database, "disable hiding triggers to leave an old repair's copy", `alter table issues disable trigger meaning_vectors_issue_hidden_delete;
 				alter table asks disable trigger meaning_vectors_ask_hidden_delete;
-				alter table messages disable trigger meaning_vectors_message_hidden;
 				alter table comments disable trigger meaning_vectors_comment_hidden;
 				alter table artifact_deletions disable trigger meaning_vectors_document_marked`)
 			apitest.SeedExec(t, w.database, "hide the source owner while leaving its copy", hide)
@@ -70,7 +67,7 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 				t.Fatalf("leftover copies %d, error %v; want at least one", copies, err)
 			}
 			for _, form := range countForms(t) {
-				read, err := core.ServerSearchReadForTest(w.served.Server, t.Context(), w.database.Pool)
+				read, err := searchkit.ServerSearchReadForTest(w.served.Server, t.Context(), w.database.Pool)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -81,12 +78,12 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 					t.Errorf("%s: deleted %s counted or answered: hits %v, total %d, reachable %d", form.name, kind, answer.hits, answer.total, answer.reachable)
 				}
 			}
-			if kind == "issue" || kind == "ask" || kind == "message" {
+			if kind == "issue" || kind == "ask" {
 				cut := w.Cut(t)
 				w.Fill(t, cut)
 				answer := w.searchAt(t, query, cut)
-				if shape := searchShapeOf(t, w.served, w.database, answer.SearchID); !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
-					t.Errorf("past-time search ran as %q, without vector arms", shape)
+				if shape := searchShapeOf(t, w.served, w.database, answer.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
+					t.Errorf("past-time search ran as %q, with vector arms", shape)
 				}
 				if answer.hit(kind, id) != nil || answer.Total != before.total-1 || answer.Reachable != before.reachable-1 {
 					t.Errorf("past time after delete: deleted %s counted or answered: %+v", kind, answer.SearchResponse)

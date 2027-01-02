@@ -12,9 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,12 +41,11 @@ func postHistoryOwner(kind refs.ItemKind) (items, column string, err error) {
 	if kind != refs.ItemComment && kind != refs.ItemMessage {
 		return "", "", fmt.Errorf("read the body history of a %q: only a comment and a message keep one", string(kind))
 	}
-	return kind.ItemTable()
+	return refs.ItemComment.ItemTable()
 }
 
 func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Actor) (writequeue.Step, error) {
-	_, column, err := postHistoryOwner(kind)
-	if err != nil {
+	if _, _, err := postHistoryOwner(kind); err != nil {
 		return nil, err
 	}
 	editedBy, err := core.EncodeJSON(actor)
@@ -53,7 +54,7 @@ func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Ac
 	}
 	return func(b *store.WriteBatch) error {
 		b.Queue(fmt.Sprintf("keep the replaced body of %s %s", kind, itemID), `
-			insert into post_body_history (`+column+`, body, edited_by) values ($1, $2, $3)
+			insert into post_body_history (comment_id, body, edited_by) values ($1, $2, $3)
 		`, itemID, body, editedBy)
 		return nil
 	}, nil
@@ -85,13 +86,13 @@ func (s *Server) clearDeletedPostBody(
 	author, actor model.Actor,
 	deletedAt time.Time,
 ) (model.ReferenceChanges, writequeue.Step, error) {
-	statement := `update messages set body = '', deleted_at = $3, deleted_by = $2 where id = $1`
-	if kind == refs.ItemComment {
-		statement = `update comments set body = '', suggestion = null, deleted_at = $3, deleted_by = $2 where id = $1`
-		if quoteIsBody {
-			statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor, '{quote}', to_jsonb(''::text)),
-				deleted_at = $3, deleted_by = $2 where id = $1`
-		}
+	if kind != refs.ItemComment {
+		return model.ReferenceChanges{}, nil, fmt.Errorf("clear the body of a deleted %q: only a comment is deleted", string(kind))
+	}
+	statement := `update comments set body = '', suggestion = null, deleted_at = $3, deleted_by = $2 where id = $1`
+	if quoteIsBody {
+		statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor - 'torn_parts', '{quote}', to_jsonb(''::text)),
+			deleted_at = $3, deleted_by = $2 where id = $1`
 	}
 	history, err := postBodyHistoryStep(kind, itemID, previousBody, actor)
 	if err != nil {
@@ -118,108 +119,39 @@ func (s *Server) clearDeletedPostBody(
 }
 
 type pendingAttemptsRead struct {
-	table, owner, laterRelease, matches string
-	args                                []any
-	pending                             int
+	table, owner string
+	matches      string
+	args         []any
+	pending      int
 }
 
-type pendingAttemptKey struct {
-	target  string
-	attempt int
-}
-
-type postAttempts[A any] struct {
-	table, owner, target, laterRelease, matches string
-	key                                         func(A) pendingAttemptKey
-	args                                        func([]A) []any
-}
-
-var (
-	CommentPostAttempts = postAttempts[model.CommentDelivery]{
-		table:        "comment_deliveries",
-		owner:        "comment_id",
-		target:       "d.target",
-		laterRelease: model.LaterReleaseCommentAttemptSQL("d"),
+func commentAttemptsRead(pending []model.CommentDelivery) pendingAttemptsRead {
+	targets := make([]string, len(pending))
+	attempts := make([]int32, len(pending))
+	modes := make([]string, len(pending))
+	sessions := make([]*string, len(pending))
+	resolveErrors := make([]*string, len(pending))
+	for i, attempt := range pending {
+		targets[i], attempts[i], modes[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery
+		sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
+	}
+	return pendingAttemptsRead{
+		table: "comment_deliveries", owner: "comment_id",
 		matches: `exists (
 			select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
 				as seen(target, attempt, delivery, session_id, resolve_error)
 			where (seen.target, seen.attempt, seen.delivery, seen.session_id, seen.resolve_error)
 				is not distinct from (d.target, d.attempt, d.delivery, d.session_id, d.resolve_error)
 		)`,
-		key: func(attempt model.CommentDelivery) pendingAttemptKey {
-			return pendingAttemptKey{attempt.Target, attempt.Attempt}
-		},
-		args: func(pending []model.CommentDelivery) []any {
-			targets := make([]string, len(pending))
-			attempts := make([]int32, len(pending))
-			modes := make([]string, len(pending))
-			sessions := make([]*string, len(pending))
-			resolveErrors := make([]*string, len(pending))
-			for i, attempt := range pending {
-				targets[i], attempts[i], modes[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery
-				sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
-			}
-			return []any{targets, attempts, modes, sessions, resolveErrors}
-		},
-	}
-	MessagePostAttempts = postAttempts[model.MessageDelivery]{
-		table:        "message_deliveries",
-		owner:        "message_id",
-		target:       "''",
-		laterRelease: model.LaterReleaseMessageAttemptSQL("d"),
-		matches: `exists (
-			select from unnest($3::int[], $4::text[], $5::text[]) as seen(attempt, delivery, session_id)
-			where (seen.attempt, seen.delivery, seen.session_id)
-				is not distinct from (d.attempt, d.delivery, d.session_id)
-		)`,
-		key: func(attempt model.MessageDelivery) pendingAttemptKey {
-			return pendingAttemptKey{"", attempt.Attempt}
-		},
-		args: func(pending []model.MessageDelivery) []any {
-			attempts := make([]int32, len(pending))
-			modes := make([]string, len(pending))
-			sessions := make([]string, len(pending))
-			for i, attempt := range pending {
-				attempts[i], modes[i], sessions[i] = int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
-			}
-			return []any{attempts, modes, sessions}
-		},
-	}
-)
-
-func (kind postAttempts[A]) laterReleasePending(ctx context.Context, q core.Queryer, id string) (func(A) bool, error) {
-	rows, err := q.Query(ctx, `
-		select `+kind.target+`, d.attempt from `+kind.table+` d
-		where d.`+kind.owner+` = $1 and d.state = 'pending' and `+kind.laterRelease, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	held := map[pendingAttemptKey]bool{}
-	for rows.Next() {
-		var key pendingAttemptKey
-		if err := rows.Scan(&key.target, &key.attempt); err != nil {
-			return nil, err
-		}
-		held[key] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return func(attempt A) bool { return held[kind.key(attempt)] }, nil
-}
-
-func (kind postAttempts[A]) Read(pending []A) pendingAttemptsRead {
-	return pendingAttemptsRead{
-		table: kind.table, owner: kind.owner, laterRelease: kind.laterRelease, matches: kind.matches,
-		args: kind.args(pending), pending: len(pending),
+		args:    []any{targets, attempts, modes, sessions, resolveErrors},
+		pending: len(pending),
 	}
 }
 
 func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pendingAttemptsRead) {
 	b.Queue("", `
 		update `+read.table+` d set state = 'failed', error = $2, claimed_at = now()
-		where d.`+read.owner+` = $1 and d.state = 'pending' and not `+read.laterRelease+`
+		where d.`+read.owner+` = $1 and d.state = 'pending'
 		returning `+read.matches,
 		append([]any{itemID, deletedPostDeliveryError}, read.args...)...,
 	).Query(func(rows pgx.Rows) error {
@@ -248,26 +180,47 @@ func (s *Server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	s.writePostHistory(w, r, refs.ItemComment)
+	window, ok := historyWindow(w, r)
+	if !ok || !s.AdmitsDirectPostRead(w, r) {
+		return
+	}
+	if err := s.refuseUnreadOpening(r, core.Errorf(apicode.NotFound, "message not found")); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.writePostHistory(w, r, refs.ItemComment, window)
 }
 
 func (s *Server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.readableMessageThread(w, r); !ok {
-		return
-	}
-	s.writePostHistory(w, r, refs.ItemMessage)
+	s.getCommentHistory(w, conversationkit.AsMessageRoute(r, true))
 }
 
-func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
+func (s *Server) refuseUnreadOpening(r *http.Request, missing error) error {
+	ctx := r.Context()
+	if !conversationkit.OnMessageRoute(ctx) || !core.ViewerHidesRows(ctx) {
+		return nil
+	}
+	direct, _, opening, _, err := core.DirectPostOwner(ctx, s.Database(), r.PathValue("id"))
+	if err != nil || !direct {
+		return err
+	}
+	return s.RefuseUnreadDirectPost(ctx, s.Deps.Store.Pool, opening, missing)
+}
+
+func historyWindow(w http.ResponseWriter, r *http.Request) (postHistoryWindow, bool) {
 	before, err := core.ParseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, err.Error())
-		return
+		return postHistoryWindow{}, false
 	}
 	window := postHistoryWindow{limit: contracts.PostHistoryPageLimit}
 	if !before.IsZero() {
 		window.before = &postHistoryPosition{at: before}
 	}
+	return window, true
+}
+
+func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, window postHistoryWindow) {
 	read, _, err := s.postHistory(r.Context(), kind, r.PathValue("id"), window)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -278,7 +231,7 @@ func (s *Server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 		reader.Body(&read.Entries[index].BodyTree, read.Entries[index].Body)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type postHistoryWindow struct {
@@ -325,10 +278,6 @@ func (s *Server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 	tallyRows := `post_body_history
 			where ` + column + ` = p.id`
 	if cut, atCut := asof.CutFrom(ctx); atCut {
-		rowsAtCut := asof.CommentHistoryRowsAtCut
-		if kind == refs.ItemMessage {
-			rowsAtCut = asof.MessageHistoryRowsAtCut
-		}
 		kept := `(
 				select id, body, edited_by, edited_at
 				from (
@@ -336,7 +285,7 @@ func (s *Server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 					from post_body_history
 					where ` + column + ` = p.id
 				) numbered
-				where numbered.place <= ` + rowsAtCut(cut.Literal()) + `
+				where numbered.place <= ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + `
 			) kept`
 		page = `
 			select id, body, edited_by, edited_at

@@ -145,9 +145,10 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   "How a message reaches the model"): the prompt of a turn that an idle session starts
   (`$.prompt.submit`), a person's message that entered the running turn, or a row
   (`$.session.append`), each once a request carried it. A prompt whose row the mod does not see
-  within 2 seconds counts as carried then. A row that an Escape left standing waits for the next
-  request. Only in a session without host records is it `done` at once where a request had carried it
-  and the model had answered in that turn. Claude Code writes
+  within 2 seconds goes back and comes once more, with a last line that says that it may be a
+  repeat; in a session without host records it counts as carried then. A row that an Escape left
+  standing waits for the next request. Only in a session without host records is it `done` at once
+  where a request had carried it and the model had answered in that turn. Claude Code writes
   a prompt or a row to the transcript up to about 0.1 seconds after the request, so `done` also waits
   until it stands there: for a person's message in a session without host records 30 seconds at most
   (`SENT_ROW_MS`), and not at all where the mod did not see its row. A Stop that withdraws the
@@ -183,11 +184,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   A connection nats.js closes for good is replaced too. nats.js gives up after a repeated
   authorization refusal under an nkey seed or no credential, and when the session's broker token
   cannot sign the hub's greeting (a hub that sends no nonce). The server dials a new connection
-  as it dialed at start, warning of each redial on stderr, subscribes the relay subject on it and
-  registers a new epoch, so the listener restarts the relay at the ack floor. Until then the
-  session is told once that it receives nothing, naming why, and once that it receives again. A
-  dial that fails for good (an authorization refusal under a seed) is dialed again at the next
-  heartbeat, and a `/clear` made meanwhile completes on the new connection.
+  as it dialed at start, subscribes the relay subject and registers a new epoch.
+  The listener then resumes delivery at the last acknowledged message.
+  The server logs failed attempts and recovery on stderr.
+  After an authorization refusal under a seed, the next heartbeat tries again.
+  A `/clear` made meanwhile completes on the new connection.
   What the consumer does not hold: anything older than 72 hours, anything from before the session
   followed the topic, and anything from before it first registered; a `/clear` starts afresh, as a
   new session does. A session with host records keeps what it was delivered, and where it read to,
@@ -200,36 +201,19 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   replaced by one notice naming it. A person's message that waits for Dispatch has not failed: it
   comes again until Dispatch answers. In Codex, a message that arrives while the server still
   reads the session's transcript is no failure: it comes again until the read has ended.
-  A registration the listener can give no consumer is refused by name, and the server
-  says once, on stderr and as a notice to the session, that Envoy inbound is unavailable, and asks
-  again at every heartbeat. When a registration is accepted after that, it says once on stderr that
-  the session receives again, and tells the session once, as a notice, that Envoy inbound is
-  restored and that what the stream stored meanwhile arrives now. A registration the listener
-  answers with the bus-outage 503 (its message bus did not answer) is held for two minutes from
-  the first such answer, also where its retry got no answer or a 5xx that names no reason; after
-  that the server says once that the registration is not recorded for certain, since the retry
-  may have landed, and, when one is accepted, that the listener recorded one. A retry the
-  listener refuses with a reason, such as `consumer_limit`, is told at once as Envoy inbound
-  unavailable. A refusal or a lost relay subject after that notice is told once more, as Envoy
-  inbound unavailable, and the accepted registration after it says that Envoy inbound is
-  restored. An edge listener's 503 `repositories_unknown` (it could not read the repositories of
-  the session's projects) is told at once as Envoy GitHub topics withheld: the listener withholds
-  the messages of the session's GitHub topics. If the listener already held the session's
-  registration, it kept that registration and the session's consumer, so the session receives its
-  other messages; if it held none, the session receives nothing until a registration is accepted.
-  The notice and the stderr line say both. The accepted registration after it says that the
-  listener follows those topics again. A refusal or a lost relay subject after that notice is told
-  once more, as Envoy inbound unavailable. A session whose shutdown has begun registers nothing,
-  and is told neither that Envoy inbound is unavailable nor that it is restored.
-  The notices that Envoy inbound is unavailable or restored, and that a registration is not
-  recorded for certain, are status lines: they ask nothing of the model, since the stream keeps
-  the session's messages and the session registers again on its own, so none starts a turn. In a
-  terminal session the mod appends each as a row, idle or not, and quotes none at a turn's end;
-  the first request of the next turn reads it. A line that is still not written as its session ends
-  does not show in the next session, and stderr says so. After a `/clear` or a `/resume`, the next
-  session is told of an outage that still lasts only where its own registration is refused too, and
-  of its end only then. The GitHub-topics notices start a turn as any notice does, since a withheld
-  GitHub message may be lost.
+  If the listener cannot provide a consumer, the server logs the refusal and tries again at each heartbeat.
+  If the listener's message bus does not answer, the registration may still have succeeded.
+  After two minutes without confirmation, the log records that uncertainty.
+  The next accepted registration ends the interruption.
+  These retries and their recovery add no transcript rows or model input.
+
+  If the listener cannot read the repositories for the session's projects, it refuses registration with `repositories_unknown` and withholds GitHub events.
+  A previous registration continues to deliver other topics.
+  Without one, the session receives nothing until a registration succeeds.
+  Because Envoy cannot replay the withheld events, it tells the affected session once per interruption to check GitHub.
+  In Claude Code the next user prompt carries the warning.
+  In Codex the next prompt or tool hook in that thread carries it.
+  Neither warning starts a turn.
 - No receipt is published. A role message reaches this session as a forward the listener stored on
   the session's own subject, which its consumer relays and whose `done` answers for it; the
   listener waits only for the stream's acknowledgement that it stored the forward. A frame's reply
@@ -247,6 +231,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   nothing can reach. A plain `envoy_send` names no mode, so the listener stores it, and it
   answers `no_receiver` with no `recipient_state`: the sender reads that the session runs but
   takes no message into its conversation now, and never that it is `live`.
+- Two terminals can have one session open. After a `/clear` or a `/resume` in one of them, each shows
+  the messages of the session that it has open. One case is not covered: a SessionStart hook holds
+  the next session's id back for as long as it runs, and until the first terminal's mod has that id,
+  it can take the second terminal's server. A message for the older session then shows in the first
+  terminal. This needs a hook of more than about 10 seconds, and ends once the mod has the id.
 - A targeted Dispatch delivery the shared renderer rejects is never shown to the model: when it
   names a message, the server posts `Invalid Dispatch targeted delivery frame` to
   `POST /api/v1/messages/{id}/reply` so the attempt fails visibly; otherwise it is logged and dropped.
@@ -358,7 +347,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   different message under the same key, and where its `ENVOY_URL` is not a plain http(s) URL (one
   with user info of any length, say) the URL is never printed; either way only the key is printed,
   with how to resend the original. A resend under a key exits 75 on any failure, since the send
-  before it may have arrived. A send whose idempotency key another sender's message already holds
+  before it may have arrived. A send whose idempotency key another message already holds
   stored nothing: it prints `Claude Envoy send not delivered: …`, naming that message's event id,
   and exits 1; run again without the key, it goes under a new one. Any other refusal, one for the
   sender's rate among them, prints the listener's own sentence after `Claude Envoy send failed: `,
@@ -457,7 +446,7 @@ codex plugin add codex-envoy@legion-plugins
 ```
 
 The package's `bin/dispatch` is the `dispatch` command for a terminal of your own, and its npm `bin`.
-Run there what the plugin's `dispatch` tool does not run: the tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle, and it refuses `dispatch proxy`, which starts a command of the caller's on the host, and `dispatch login`, which replaces the sign-in every session of the machine trades; the device login of a machine with no identity of its own, `dispatch login --device --person <address>`, also waits until that person approves its code.
+Run there what the plugin's `dispatch` tool does not run: the tool ends a command after 13 min 35 s, room for a write Dispatch is still running to settle, and it refuses `dispatch proxy`, which starts a command of the caller's on the host, and `dispatch login`, which replaces the sign-in every session of the machine trades; the device login of a machine with no identity of its own, `dispatch login --device --person <address>`, also waits until that person approves its code.
 Run it from the installed plugin, or from npm:
 
 ```bash
@@ -647,9 +636,9 @@ its log names the file.
   source in it, and mail from another session also by its sender and words.
   The notice that Dispatch did not store an answer comes the same way, so it starts a turn in an idle
   Codex session. While the session's transcript is unread it is tried again each second.
-  A status line (an Envoy inbound outage, or its end) is never queued: it goes into the inbox at
-  once, before messages that still wait to be placed, idle or not, for the hook of the next prompt
-  or tool call, whichever comes first, so it starts no turn.
+  Codex keeps a warning about missed GitHub events in the affected thread's inbox until a hook shows it.
+  Session changes and server restarts preserve an unread warning.
+  Automatic connection retries and recovery never enter the inbox.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
@@ -696,14 +685,15 @@ its log names the file.
   [Envoy tool approvals](codex/README.md#envoy-tool-approvals) explains how to allow them for
   selected sessions and what a refusal under `approval_policy = "never"` means.
   A Legion worker has nobody to ask, so the configuration Legion writes for it approves the Envoy
-  tools its role uses (`docs/deployment.md`, "Implementer on Codex").
+  tools its role uses.
   The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
   `DISPATCH_TOOL_COMMANDS` in `src/codex/codex-server.ts` names, each classed by whether it starts
   a host process the caller names, changes the machine's shared sign-in, or writes a host file at
   a path the caller names; an unknown subcommand is refused. It refuses `proxy` and
-  `login`, `api --method` (a write whose body can name another session as its actor) and
+  `login`, `issue close`, `plan register` and `task take` (an agent that Legion started runs them
+  in its shell), `api --method` (a write whose body can name another session as its actor) and
   `result --project` (a CI job's record, as no session). A refusal runs nothing and answers a tool
   error, `isError`, with `[exit 2]`. `tests/codex-dispatch-tool.test.ts` fails when the bundled
   `dispatch.js` gains a subcommand that list does not class.
@@ -779,7 +769,7 @@ LEGION_TEST_CODEX=/path/to/codex bun test --parallel=2 --timeout=150000 --preloa
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
-In CI, `bun_test_codex_shared_<case>` runs four of them, `delivered`, `isolated`, `listed` and `stopped`, on the version in `.codex-pin`. The script alone runs the others.
+In CI, `bun_test_codex_shared_<case>` runs each of them on the version in `.codex-pin`, except four that only the script runs: `single-mcp` and `concurrent-start` need Codex 0.172.0 or later, `own-process` needs Codex 0.154.0 beside the pinned version, and `ephemeral-first` took 54 s in CI, too close to a target's limit of 60 s.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
 Before the first case it builds natsd, fixturebuckets, the listener and the Dispatch server from this checkout, and the plugin from the plugin source, and hands their directories to each case's `bun test` as `LEGION_ENVOY_STACK_BIN` and `LEGION_TEST_CODEX_SHARED_PLUGIN`, so no case's 60 s setup bound counts a build.
@@ -788,7 +778,7 @@ A case run without `LEGION_TEST_CODEX_SHARED_PLUGIN` builds the plugin itself.
 The check exits 1 if the plugin build or any version fails, even if another version is unknown.
 With no failures, it exits 2 (`UNKNOWN`) for a missing prerequisite, a failed stack build, a skipped case, or a version that a `CODEX_SHARED_VERSION_UNKNOWN` marker (below) makes UNKNOWN.
 It exits 0 only when all versions pass.
-The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
+The cases `listed`, `terminals`, `terminals-embedded`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0, 0.173.0 and 0.174.0.
 The `ended` case starts B only after A's first turn ends and an owner entry is published.
 It requires A's plugin server to be the owner before A unloads.
@@ -821,17 +811,19 @@ It reads both rosters the moment it reads the app server's exit and prints wheth
 For each DELETE of a thread's session, it prints when, relative to the stop and the exit, and the plugin process that sent it: a plugin server, or a standby (`--codex-standby`), named as the waiting standby when it had published its entry before the stop and as the late standby when it started after the exit.
 A Together run confirms its order when the live entries of each thread's own plugin server were in place before the first thread record was written.
 A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
-A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
+A Together run that passes its checks but cannot confirm its order is UNKNOWN, and plays again in a new home.
 A thread counts as listed at the exit when it is in the listener's `GET /v1/sessions` then, because Dispatch's list is a copy that lags it.
-On every version, a Held attempt that passes its checks with no thread listed at the exit is UNKNOWN, and the run makes another attempt.
+On every version, a Held run that passes its checks with no thread listed at the exit is UNKNOWN, and plays again in a new home.
+A run plays three times at most, in CI too, and is UNKNOWN only where the last play is.
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.
-A run makes at most four attempts, and only its last attempt is judged.
+The check makes that one further attempt alone, and judges the last one.
 A version fails if any run fails; otherwise a run that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
-The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
-and checks the other three launches.
-Each `terminals` row prints `<row> served by <version>`.
+The `terminals` case opens plain `codex` twice and `codex agents` once in one Codex home, and requires all three to share one app server.
+The `terminals-embedded` case opens `codex agents --no-daemon`.
+On 0.164.0 it requires only that this command exits 1 with Codex's refusal: no plugin server starts, so its verdict line ends with `(served by unknown)`.
+Each terminal that these two cases open prints `<row> served by <version>`.
 For plain `codex` and `codex agents`, this is the shared app server's version.
 For `codex agents --no-daemon`, it is that process's own version.
 The `own-process` case also checks interactive Codex 0.154.0.
@@ -858,7 +850,7 @@ Cleanup reports `CODEX_SHARED_UPDATER <value> in CODEX_HOME <path>`.
 A PID means cleanup stopped a verified updater.
 An invalid record fails cleanup instead of producing a state line.
 
-Every case but `terminals` and `own-process` starts its app server with `codex app-server daemon start`, under `RUST_LOG=error,codex_core::hook_runtime=trace,codex_hooks::engine::command_runner=trace` and `LOG_FORMAT=json`.
+Every case but `terminals`, `terminals-embedded` and `own-process` starts its app server with `codex app-server daemon start`, under `RUST_LOG=error,codex_core::hook_runtime=trace,codex_hooks::engine::command_runner=trace` and `LOG_FORMAT=json`.
 Its `app-server-daemon/daemon.stderr.log` then holds the new and close lines of each `run_session_end_hooks` span and each `SessionEnd` hook, with the hook's outcome and timeout, beside the lines Codex writes there with no `RUST_LOG`, now as JSON.
 When a wait for a thread's `SessionEnd` hook times out, its error gives Codex's records of that close (`tests/codex-daemon-records.ts`), read only then: the logs database's row of the thread's unload, the spans and hooks of the trace in that window with their start, end, outcome, duration and timeout, which of them are this close's, and the thread's logs rows inside `run_session_end_hooks`.
 Each record names its logs row or trace line, a record neither source holds is named as not found or not recorded, and a source that cannot be read is named with the reason.
@@ -872,7 +864,7 @@ An unreadable version is `unreadable`.
 Each version's verdict line, and each run's line in `stopped`, ends with `(served by <versions>)`, or `(served by unknown)` when the run printed none.
 The case's final `PASS` line lists the versions it ran on, with no such suffix.
 A run that another version, or a version that could not be read, served prints a `CODEX_SHARED_VERSION_UNKNOWN` marker, which makes it UNKNOWN whether its assertions passed or failed.
-A shared case with no plugin server prints that marker only when its assertions passed, so it is UNKNOWN when they passed and stays FAIL when they failed, since no other version is in evidence.
+A shared case with no plugin server, other than `terminals-embedded` on 0.164.0, prints that marker only when its assertions passed, so it is UNKNOWN when they passed and stays FAIL when they failed, since no other version is in evidence.
 The grouped `own-process` check allows both binaries' versions, but each row must use its own binary's version.
 In `stopped`, a version marker does not permit another attempt.
 
@@ -895,7 +887,7 @@ The missing-record and invalid-JSON assertions still run independently.
 Use `--no-trust` as a negative control: registration-dependent cases must fail when Codex does not trust the hooks.
 Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.
 The check requires Linux x64, Bun, npm, Go, Git and tar.
-The `terminals`, `own-process`, `ended` and `resumed` cases also require tmux.
+The `terminals`, `terminals-embedded`, `own-process`, `ended` and `resumed` cases also require tmux.
 
 Native case cleanup first runs `codex app-server daemon stop` normally.
 If the managed server remains alive after ten seconds, cleanup prints the elapsed time, server PID and observed live plugin PIDs and commands.
@@ -925,7 +917,15 @@ The smoke accepts six environment inputs:
 - `CODEX_SMOKE_MISROUTE_SECOND`: default `0`. Set `1` to send the second nonce to the first thread. This negative control must fail.
 - `CODEX_SMOKE_NO_HOLD`: default `0`. Set `1` to leave Codex's automatic app-server updates on. This negative control, run past the updater's switch to a newer release, must read UNKNOWN at the next row and name the new version. Any other value reads UNKNOWN.
 
-The smoke copies the supplied config into its fresh `CODEX_HOME` before plugin installation, without changing the source file.
+Before plugin installation, the smoke copies the supplied config into a private folder in `/dev/shm`, without changing the source file.
+The Codex login lies in that folder too, so no disk holds either.
+In the fresh `CODEX_HOME`, `auth.json`, `config.toml`, `.credentials.json` (logins of MCP servers), `secrets` (logins of providers) and `shell_snapshots` (the terminal's environment variables) are links to it.
+Codex does not write through the link `.credentials.json`, so a login to an MCP server fails in the smoke.
+Put no key in a provider's address (`query_params`), since Codex logs the address of each request in `CODEX_HOME`.
+The smoke runs `codex login` with that folder as `CODEX_HOME`, because the command first deletes `auth.json`, which in the real home would delete the link.
+When the smoke cannot make that folder, it stops before any login.
+It deletes the folder when it ends, also when its cleanup fails.
+A smoke that is killed leaves its folder, `codex-smoke.<process namespace>.<PID>.<start time>.<random>`, and the next smoke in the same process namespace deletes each such folder whose process has ended.
 With a supplied config, it runs no `codex login` command, including `login status`.
 An unreadable or invalid config stops the smoke without a login attempt.
 Without this input, the smoke retains its interactive Codex login behavior.
@@ -967,13 +967,13 @@ The command center can start that task in the directory of the task selected in 
 It takes the one thread that has an answer in its rollout and had no rollout before the window opened.
 No such thread, or more than one, reads UNKNOWN.
 
-The smoke requires Linux with readable `/proc` process files, plus `codex`, `dispatch`, `jq` and `tmux`.
+The smoke requires Linux with readable `/proc` process files and a writable `/dev/shm`, plus `codex`, `dispatch`, `jq` and `tmux`.
 Installing a specific plugin release also requires `npm` and `tar`.
 On exit, it stops its tmux server and runs native daemon stop.
 It then reads the native updater's PID record and verifies its command, exact `CODEX_HOME` and process start time through `/proc`.
 Only that verified updater receives SIGTERM, followed by SIGKILL if it remains alive after five seconds.
 Both waits are bounded to five seconds. An exited updater, including a zombie, needs no signal.
-If ownership cannot be verified or the updater does not stop, cleanup reports failure and retains the temporary home.
+If ownership cannot be verified or the updater does not stop, cleanup reports failure, and retains and names the temporary home, which then holds no login.
 Cleanup failure changes a successful smoke's exit status to 1 and preserves an existing failure or unknown status.
 
 ```bash
@@ -1012,7 +1012,7 @@ Link another root skill here only when a standalone Claude Code session needs it
 
 A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
 Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
-under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
+under either runtime. The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
@@ -1039,6 +1039,10 @@ skill table (`packages/pi-shared/src/role-skills.json`) and nothing of another r
 Legion's own skills from the repository's `skills/`, `@sjawhar/pi-legion`'s task agents
 (`packages/pi-legion/agents/`) in Claude Code's
 agent format and the phase reminder's hooks (`legion/roles/<role>/legion/hooks/hooks.json`).
+`legion/roles/<role>/agents` holds the same task agents once more, for a Claude Code that loads none of these
+plugins: a `skills:` line there names the role's skills without a prefix.
+Claude Code loads no skill into an agent if only a person may start that skill. For such a skill, both
+copies hold the skill's whole text in place of its name.
 `superpowers` and `compound-engineering` each hold the row's skills of that community package,
 copied whole from the release this package pins in its `devDependencies`, with its LICENSE, under
 the plugin name the package gives itself: a community skill calls its siblings by that name
@@ -1103,11 +1107,8 @@ every third-party package they inline, written from Bun's metafile by
   checked tar with `release-push.sh extract-built`. This means a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
-  release on main. The `//packages/claude-envoy:pack` target (`tests/pack-check.sh`) runs the
-  private-name check of the build public-only, over
-  `dist/` and `legion/` of the tarball that target packs, less the community packages' skills; the release runs it with the deployment's term list in
-  the `claude_names` step of `worker-image.yaml`'s `publish` job, after the pack, since no job that
-  runs dependency code holds that list.
+  release on main. The `//packages/claude-envoy:pack` target checks that the Claude Code tarball
+  carries the build and daemon API version and that the Codex tarball carries its skills.
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two
@@ -1211,9 +1212,10 @@ the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
 together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
 whose every base passes the bound gets no link, with the reason on stderr, never a base other
 users share. One link serves one mod: the first mod instance to name itself holds it, and a
-second Claude Code process on the same session id is refused and does not ask there again while
-it stays in that session, so one conversation is in the live view and a person's Send has one
-place to go.
+second Claude Code process on the same session id is refused, so a server shows its messages in one
+terminal. That process's own server finds the socket in use, says so once on stderr, and tries
+again every 5 s. The refused mod keeps looking there too, so the second terminal gets its
+messages once the first one has gone on to another session.
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
@@ -1229,34 +1231,90 @@ The line of a message from Dispatch or Envoy waits until the server answers that
 After about half a minute without a server a fixed text enters in place of its words, and the mod or the next server brings the message again (`UNSAVED_ROW`).
 For a guarded Send that text says that the session could not take the message (`UNTAKEN_ROW`).
 In a terminal the mod then looks for a server every 5 s (`AWAY_PROBE_MS`), since a person can start the plugin's server again at any time.
-Its events wait for that server in order, the newest 2,048 of them (`EVENT_QUEUE_MAX`).
+Its events wait for that server in order, the newest 2,048 of them (`MOD_EVENT_QUEUE_MAX`).
 While no server is there, a new snapshot of a step takes the place of the one queued just before it, so a long answer pushes nothing else out.
 It takes a server that it finds twice in a row, so a server of another Claude Code process on the same session goes to the mod of that process first.
-A server binds the socket of the session in which Claude Code is when the server starts, and it stays there when Claude Code goes on to another session.
-So the mod looks at the socket of each session that it has been in.
-The server's answer to that look names the session in which its own Claude Code is now (`sessionId`), read each time from the `session-id` file that the SessionStart hook writes.
+A server binds the socket of the session in which Claude Code is when the server starts (`take` in `src/mod-link.ts`).
+After a `/clear` or a resume a server that has a mod stays at that socket, and its mod goes on with it there, until another server asks for the socket.
+A server without a mod goes to the socket of its present session at its next look, if that one is free.
+That is for a new mod beside the running server, which knows only the socket of its present session.
+Claude Code starts one after `/reload-plugins` where `hooks/mod.ts` has changed.
+The server refuses it until it has given the old one up, so the new mod gets its messages after about 20 s, and after about 30 s at most.
+Only a server without a socket asks for one, every 5 s: it posts the session that it wants to `/leave` (`MOD_ROUTE_LEAVE`) at that session's socket.
+The server there leaves if its socket is that session's and its own Claude Code is in another session by then.
+An older server answers 404 and stays until it ends.
+A socket is free only where its file is missing or a connection to it is refused, by either name that Bun gives a refusal (`reachedNothing`), so a server that is slow or stopped keeps its socket.
+The question waits 1 s for its answer (`MOD_LEAVE_TIMEOUT_MS`), and a server that gives none keeps its socket too.
+A server reads its present session from the `session-id` file, which the SessionStart hook writes.
+It reads that file every 5 s, at each poll and each question, before it hands out a request, and when its mod names another session.
+It also reads it for the answer to a question for its health, which moves nothing.
+A server that leaves binds the socket of its present session first, and answers each poll at the older one at once, with no request and the new path (`socketPath`).
+The mod goes there if the path is the one of its own session, and asks again after 250 ms where it is not.
+It sends everything after that to the new path, but polls there only once each request that it began at the older path has its answer or ran out of time, a save of a line aside, which it sends again where it fails.
+That poll tells the server that nothing is on its way to the older socket, and the server closes it.
+Without that poll the server closes the older socket 10 s after it moved, and at once where it has no mod when it moves or turns its mod away.
+A server that has a socket and would go to the next one only looks whether that one is in use, with a question for its health, which moves nobody.
+Where it is in use, the server keeps the socket that it has and says so once on stderr.
+So a second terminal waits for as long as another server has the socket of the session to which the first one went.
+Two servers at each other's sockets both stay there, and each mod finds its own server at the older socket.
+A server that shares its session's socket hands out requests only while the session that its mod named last is the one in its file.
+It knows that it shares once another server has asked for its socket or had the one that it wanted, or another mod has posted to it while it had one; before that it compares nothing, so a terminal that is alone with its session gets its messages whatever its mod names.
+While a request waits for the two sessions to be the same, the server reads the file every 250 ms (`MOD_APART_READ_MS`), so the request goes out soon after a slow start hook has written it.
+After 10 s in two sessions it answers the mod's next poll with 409 (`MOD_STATUS_TAKEN`) and takes another mod (`src/mod-holder.ts`).
+A request that still waits then goes out when the mod connects again or at the next of the reads every 5 s, so up to a few seconds after a start hook that ran longer than that.
+Only a post that names a session gives a mod the server: while no mod has it, every other post gets 428 (`MOD_STATUS_UNNAMED`), a result and a save of a line aside, and the mod then connects again and names its session.
+A server gives a mod up that two looks in a row find gone, which is 15 to 20 s after its last request, as where a terminal was closed.
+One such look is not enough, and each request of the mod starts the count again, so a mod keeps its server after the computer slept.
+The requests that a mod took end once it is given up in this way, and so does a person's message or a card that waits for the mod's next request to the model, also one for a session that the terminal has left since.
+Such a message goes back to Envoy's relay, which sends it again.
+A person's message then says that it may be a repeat where its line was already allowed and is not in the conversation.
+In a session with host records, a mod that lives and did not answer within 30 s is asked whether it still has the message.
+A message that it still has stays with it until Claude Code answers, and the messages behind it go on.
+Any other goes back, and its repeat says that it may be one.
+A command and a side question do not run again, and their sender is told that the answer did not come.
+A mod that lost the server for its session is not gone: the poll that waits from it is answered with no request, and its answers to earlier requests still count.
+A mod sends the result of a request to the server that asked, at the socket where that server is now, and only where that fails to the server that it has.
+Where that server is at the socket that the mod uses and the link to it is lost, the mod first connects again and posts the events that it kept, so the server hears them before the answer.
+A server takes a result from any mod, since it names the request's random id.
+A server that can read no session from its file compares nothing and hands out its requests.
+A mod can find its server at an older socket, so it looks at the socket of each session that it has been in.
+A session that ended before the mod had read its id counts too, since the end event names it.
+The server's answer to that look names the session in which its own Claude Code is now (`sessionId`).
+While Claude Code still names the older session after a `/clear` or a resume, as while a SessionStart hook runs, the mod asks for the id again, every 30 ms for 5 s and then about once a second.
+A message for the session that the terminal just left waits 5 s at most for the new id, since a resume of the same session never changes it.
+A message for a session that the terminal left earlier waits until the id changes, the session is over or the next change of session begins.
+The mod remembers a message by the session that the message names, not by the one that it knows at that moment, so a copy that comes after the new id is not written again.
 On the socket of its present session the mod takes any server, also one of another terminal in the same session.
 On each other socket it takes only a server that names the mod's present session, since a server of another terminal can be there.
+A server that it finds in that way goes before one at the socket of its present session, since it is the mod's own and could not move.
 A server that cannot read that file names no session.
 Where the session changes during a look, the mod keeps no server from that look and looks again.
-A mod that a server refuses leaves that socket out of its search, and with no other socket left it waits for the next session.
+A mod never forgets a socket: one that refused it goes behind all others, also behind the one of its present session, and is looked at again.
+Only the socket of its present session is left out after a refusal there, until the session changes or the looks of the first half minute are over, which is at once where the mod knows no other socket.
+A terminal then looks there again every 5 s, and that refusal ends the count of two finds in a row.
 A wait that is cut off does not end the search: the mod looks and waits again, and after two such waits in a row it looks again only at the session's next event.
 Each new connection begins with a `session-id` event that names the session of the oldest waiting event, or the current session where none waits, since the server can be new and the event of a `/clear` can be gone.
 A server leaves out a `session-id` that names the session it already has.
 Then the mod posts the events that it kept, and only after them takes the server's requests, so the server hears of a running turn before it asks what runs.
 A `session-end` among those events does not touch a message that the server handed out after it, even where the server reads the event later (`takeQueued` in `src/mod-link.ts`).
 A headless session stops looking and drops its queued events, since a wait of the mod could hold its exit.
+So a new mod in a headless session stops at its first refusal, and that session gets no message until it is started again.
 The end of a session stops the search and its wait at once; a `/clear` or a resume goes on with it.
 What the mod gives back names the token of each delivery (`tokens`), so a server that started since then does not take it for its own delivery of the same message.
 Where that server has sent the message again, the mod names that delivery.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
+A poll without an answer after 15 s (`MOD_POLL_ANSWER_MS`) goes again under its number, and the server hands out that number's open requests again.
+The requests of a late answer still run, each once.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
 Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits.
 So the end of a turn answers the held poll at once, and for 1 s after it each poll is held for 50 ms: a message that comes just after a turn starts the next one without waiting for a whole hold.
 An exit at any other moment still waits for up to one hold.
 `CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
+The server reads its `session-id` file at the same pace.
 A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
-A failed event batch is dropped rather than replayed.
+An event batch that a server refuses with 409 or 428 goes back to the front of the queue.
+One without an answer after 10 s (`MOD_ANSWER_MS`) goes again under its number, and the server counts each number of a mod once.
+One that fails in another way is dropped rather than replayed, since the server can have it.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
 
@@ -1404,6 +1462,22 @@ Claude Code records neither. When a result's record reaches the view only after 
 sent, as when Claude Code writes a later row first, the result carries no view, a denied one
 reads failed, and its end time is the one the stream itself saw, until the page is built again.
 
+A call whose work runs on in the background reads running until that work ends: a Bash call with
+a `backgroundTaskId` in its `toolUseResult`, a Monitor watch with a `taskId` and a `timeoutMs`,
+and an Agent or Task call that Claude Code launched in the background (`async_launched`). Its end
+comes from a notice of that task (completed, failed, or incomplete when it was killed or stopped),
+from a TaskStop result (incomplete), and for an Agent call from its row on the Agents page, so
+the call and the row say the same. A call older than the start of the Claude Code process, with
+no end, reads incomplete at that start, as its work ended with that process: a Bash call or a
+watch by that rule itself, an Agent call from its row, which a subagent older than that start
+with no end shows with the same end. When the session ends, a call whose work still runs reads
+incomplete at that time, but an end of that run that is recorded, before or after, wins over it.
+A `/clear` or a `/resume` ends no work: Claude Code runs the work on and writes its notice in the
+session that is current when the work ends. So a session shown again takes an end that the plugin
+read in another session while that one was shown, and otherwise reads the call as running. A
+plugin that restarts alone stops its view the same way, and the next one reads such a call as
+running again. A subagent's page shows its calls as Claude Code answered them.
+
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id
 of word characters and hyphens, at most 128 of them, becomes that path, the rule the record's meta
@@ -1417,6 +1491,50 @@ yet, as with a foreground Agent call, the `toolUseId` in the record's `agent-<ag
 joins the subagent to its call; the plugin reads the meta files it does not hold already when it
 finds the session's transcript and on each watch or replay message. It writes nothing in a
 subagent record.
+
+A subagent's own Agent or Task call adds a row to the same list, read from that subagent's record.
+The plugin keeps what the records tell of the row, each fact with its timestamp: the launch, a
+resume by SendMessage, the rows of the row's own record, the result of the call, the notices of
+its end, and each stop of all the session's agents. Copies of one notice count once, at the
+earliest time of the copies it keeps. The facts join by the call's tool use id and by the agent
+id, which comes from the `agentId:` line of the launch result, the meta file, a notice that names
+both ids, or the resume.
+The latest fact gives the state. After the launch, a resume or a row of its own record the row
+runs; after a result or a notice it shows that end; a stop of all agents ends a running row as
+incomplete. At equal times an end wins. After a stop, or a notice that it was killed, only a
+resume runs the row again. A row whose launch or last activity is older than the start of the
+process, with no end, shows incomplete, ended at that start. The row is listed while the row of
+the subagent that launched it is listed, if its latest fact is not older than the start of that
+row; that row can itself be such a row. It stands among the other rows at the time of its launch.
+So the list is the same in whatever order the plugin reads the records, live or after a restart.
+When the subagent that launched the row leaves the list, the row leaves with it, also while it
+runs. Where the list is full, the session's own subagents come first; a nested row takes a place
+only together with each row above it, rows that run before rows that ended, and the latest end
+first.
+
+A notice counts only where Claude Code wrote it (`taskNotificationText` in
+`src/claude-transcript-events.ts`, the reader that also shows the notice on the page): a queue
+operation in the session's record whose whole text is one notice in the form Claude Code writes
+(the fields in their order, then only whole elements, with no other words between them), a
+`queued_command` attachment of a task notification, a prompt with `promptSource`
+`system` that has the origin and the `turnOrigin` of a task notification or no named origin and a
+notice with a summary, and in a subagent's record also a prompt with the origin of a task
+notification. Words in a prompt that only quote a notice end nothing. This holds for the session's
+own subagents too: before, a person's prompt that quoted a notice ended one. A queue operation
+does not say who wrote it, so a prompt that is only a copy of one notice, also with other words
+inside one of its elements, still ends its subagent or its background call. A notice that a task
+was stopped, which Claude Code also writes at a resume for the work of the process before, ends a
+row only while it runs, the session's own row and a nested row alike, as a stop of all agents
+does; so it does not move the end of a row older than the start of the process. A notice
+names its work only in the fields above its status. Claude Code escapes the summary and the
+result, so an ID or a tag in them is no field of the notice. It writes the path of a kept worktree
+as it is; an opening tag in that path changes nothing.
+
+The plugin keeps the 256 latest launches of nested rows, the 256 latest facts under each id and
+the 256 latest stops of all agents, latest by timestamp, so what it keeps does not depend on the
+order in which it reads the records. It keeps one entry for each id it meets, with no limit: the
+joins of ids, the records it read and the SendMessage calls that wait for a result. While it reads
+a subagent's record for the first time, it computes the nested rows once, when that read ends.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
@@ -1453,22 +1571,25 @@ with the `dispatch` section of a `<cwd>/.envoy/envoy.json` merged over it: its s
 token beside it, and its token only beside its own server. An `envoy` section in that checkout's
 file is not read, which the channel server's notice says, and a checkout's file that is not valid
 refuses Dispatch alone, only while `DISPATCH_URL` is unset. The chosen file's `dispatch` section
-(`enabled`, `serverUrl`, `token`) and `envoy` section (`enabled`, `url`, `natsUrls`, `token`,
-`natsSeed`, `natsAuth`, `inbound`) are resolved each on its own; `enabled: false` turns one off, a
-missing file contributes nothing (each section is then on only when its variables name it), and a
-`token` or `natsSeed` starting with `!` is a command whose trimmed output is the value.
+(`enabled`, `serverUrl`, `token`) and `envoy` section (`enabled`, `url`, `natsUrls`,
+`nativeNatsUrls`, `token`, `natsSeed`, `natsAuth`, `inbound`) are resolved each on its own;
+`enabled: false` turns one off, a missing file contributes nothing (each section is then on only
+when its variables name it), and a `token` or `natsSeed` starting with `!` is a command whose
+trimmed output is the value.
 `DISPATCH_URL`, `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN`, `ENVOY_URL`, `ENVOY_NATS_URL`,
-`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`, `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_AUTH` and
-`ENVOY_INBOUND` each override their own field; a file's token or seed goes with a variable's server
-only when it is the file's own. A `wss://` NATS URL uses TLS WebSocket; see
-`packages/envoy-client/README.md`, "NATS connection", for certificate trust and reconnects. With
+`ENVOY_NATIVE_NATS_URL`, `ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`, `NATS_NKEY_SEED_FILE`,
+`NATS_NKEY_SEED`, `NATS_AUTH` and `ENVOY_INBOUND` each override their own field; a file's token or
+seed goes with a variable's server only when it is the file's own. A `wss://` NATS URL uses TLS
+WebSocket; see
+`packages/envoy-client/README.md`, "NATS connection", for certificate trust, reconnects and the
+servers of Envoy's native path (`envoy.nativeNatsUrls`, `ENVOY_NATIVE_NATS_URL`). With
 `NATS_AUTH=broker` and no seed the NATS connection presents the session's own broker token, which
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
 new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=listener` (or
 `"inbound": "listener"`), a Claude Code or Codex session takes its inbound messages through the
 listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`, over HTTPS alone, with the session's
 own broker token, rather than over NATS, and a `/clear` or `/new` opens the socket again for the
-new id; it is refused beside `ENVOY_NATS_URL` or `envoy.natsUrls`, naming both, with a bearer for
+new id; it is refused beside a NATS server of either path, naming both settings, with a bearer for
 the listener, with no broker route, and for a process that names no session. With the setting, a
 listener at a plain http address of another machine turns Envoy off as a whole, its tools
 included, a NATS server named or not (the token would cross the network unencrypted; a conflict

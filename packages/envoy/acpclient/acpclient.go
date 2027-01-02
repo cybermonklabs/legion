@@ -21,9 +21,8 @@
 //     client_gen.go, which answers invalid params and never calls the client), and Codex's wake
 //     after a background command rests on such kinds. An update of any kind therefore reaches the
 //     handler, with the agent's own bytes in Update.Raw.
-//   - Nothing it sends is a Legion rule: New is the only call that opens a session, Resume and
-//     Load each send one request and nothing else, and a failure of either is an error. A failed
-//     resume never becomes a new session.
+//   - Nothing it sends is a Legion rule: New is the only call that opens a new session. Load sends
+//     one request and nothing else, and a failed load is an error and never becomes a new session.
 //   - An error that the agent answered reads with errors.As as *acp.RequestError, with its Data as
 //     the agent sent it, also through the errors this package names. A lost connection (ErrLost)
 //     and a call that the caller stopped never read as one.
@@ -65,6 +64,9 @@ type Options struct {
 	// one gets a method-not-found answer for the agent's call, because Handler has no method for
 	// it.
 	Capabilities acp.ClientCapabilities
+	// Cursors asks the agent for cursor_update (session.cursors), which acp-go-sdk v0.20.0 has no
+	// capability for.
+	Cursors bool
 	// Handler gets what the agent sends. Connect refuses a nil Handler.
 	Handler Handler
 	// Log takes the connection's own diagnostics. A nil Log keeps them.
@@ -123,7 +125,7 @@ type Update struct {
 // Handler gets what the agent sends. Update, and Extension for a notification, are called one at a
 // time, in the order in which the agent sent them.
 //
-// A handler never calls Prompt, Resume, Load or Session.Close. Each of them waits until the
+// A handler never calls Prompt, Steer, Load or Session.Close. Each of them waits until the
 // handler has had what came before its answer, so it would wait for itself.
 type Handler interface {
 	// Update gets each session/update.
@@ -191,7 +193,7 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 	// The agent's lines reach the SDK through this pipe, without the notifications that split
 	// takes.
 	toSDK, fromSplit := io.Pipe()
-	c.csc = acp.NewClientSideConnection(c, agentInput{c}, toSDK)
+	c.csc = acp.NewClientSideConnection(c, agentInput{c, o.Cursors}, toSDK)
 	c.csc.SetLogger(log)
 
 	go c.split(rw, fromSplit)
@@ -228,6 +230,9 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 // Agent is the agent's name, version and capabilities, as the agent stated them.
 func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
 
+// Steers reports whether the agent offers steering, without which Steer fails with ErrNoSteering.
+func (c *Conn) Steers() bool { return c.steering }
+
 // Done closes when the connection ends. What the agent wrote before still comes, until its output ends
 // or the caller calls Close.
 func (c *Conn) Done() <-chan struct{} { return c.ended }
@@ -248,6 +253,18 @@ func (c *Conn) Err() error {
 func (c *Conn) Close() error {
 	c.end(errClosedByCaller)
 	return c.rw.Close()
+}
+
+// CancelTurn stops one turn of a session that Attach joined. The agent does nothing where another turn
+// runs, and gives no answer: the end of the turn shows the stop.
+func (c *Conn) CancelTurn(ctx context.Context, sessionID, turn string) error {
+	meta, err := metaOf(map[string]any{legionacp.KeyTurn: turn})
+	if err != nil {
+		return err
+	}
+	return c.tell(ctx, func(ctx context.Context) error {
+		return c.csc.Cancel(ctx, acp.CancelNotification{SessionId: acp.SessionId(sessionID), Meta: meta})
+	})
 }
 
 // Authenticate is called after Connect and before a session is used, where the agent asks for it.
@@ -563,16 +580,48 @@ const attachCall = "_" + legionacp.MethodAttach
 
 // agentInput is what the SDK writes to, one whole message in each call. A failed write ends the
 // connection with its own cause.
-type agentInput struct{ c *Conn }
+type agentInput struct {
+	c       *Conn
+	cursors bool
+}
 
 func (w agentInput) Write(p []byte) (int, error) {
-	sent := bytes.Replace(p, []byte(`"method":"`+attachCall+`"`), []byte(`"method":"`+legionacp.MethodAttach+`"`), 1)
-	n, err := w.c.rw.Write(sent)
-	if err != nil {
+	line := bytes.Replace(p, []byte(`"method":"`+attachCall+`"`), []byte(`"method":"`+legionacp.MethodAttach+`"`), 1)
+	if w.cursors {
+		line = askForCursors(line)
+	}
+	if _, err := w.c.rw.Write(line); err != nil {
 		w.c.end(fmt.Errorf("acpclient: writing to the agent: %w", err))
-		return n, err
+		return 0, err
 	}
 	return len(p), nil
+}
+
+func askForCursors(line []byte) []byte {
+	if !bytes.Contains(line, []byte(`"method":"`+acp.AgentMethodInitialize+`"`)) {
+		return line
+	}
+	var message map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.UseNumber()
+	if decoder.Decode(&message) != nil || message["method"] != acp.AgentMethodInitialize {
+		return line
+	}
+	params, _ := message["params"].(map[string]any)
+	capabilities, _ := params["clientCapabilities"].(map[string]any)
+	session, _ := capabilities["session"].(map[string]any)
+	if capabilities == nil {
+		return line
+	}
+	if session == nil {
+		session = make(map[string]any)
+	}
+	session["cursors"], capabilities["session"] = struct{}{}, session
+	asking, err := json.Marshal(message)
+	if err != nil {
+		return line
+	}
+	return append(asking, '\n')
 }
 
 // readCause is why the agent's output ended, and nil for an ordinary end of input, which Close and

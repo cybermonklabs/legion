@@ -55,7 +55,7 @@ func (p *completionWork) consumeReport(ctx context.Context, launch record.Report
 	case reportApplied:
 		return report.Applied, "", nil
 	case reportReturned:
-		return report.Returned, result.refusal.Message, nil
+		return report.Returned, claim.CommandWords(result.refusal.Message), nil
 	case reportObsolete:
 		return "", "", nil
 	default:
@@ -148,36 +148,18 @@ func KeepForwardReportRefusal(ctx context.Context, pool store.TxPool, records re
 		return err
 	}
 	return KeepReportNotice(ctx, pool, records, issue, key,
-		"Dispatch refused a forwarded task report. "+storetext.FarSideError(refusal.Message), at)
-}
-
-const savedReportNoticeSource = "dispatch-saved-report-notice"
-
-// SavedReportNoticeProcessed reports whether the daemon already queued this saved report notice.
-func SavedReportNoticeProcessed(ctx context.Context, pool store.TxPool, records record.Store, key string) (bool, error) {
-	return store.ReadOnly(ctx, pool, "read the saved report notice marker", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return records.Processed(ctx, tx, savedReportNoticeSource, key)
-	})
-}
-
-// KeepSavedReportNotice queues an architect notice once for a saved report and its notice reason.
-func KeepSavedReportNotice(ctx context.Context, pool store.TxPool, records record.Store, issue, key, reason string, at time.Time) error {
-	return keepReportNotice(ctx, pool, records, savedReportNoticeSource, issue, key, reason, at)
+		"Dispatch refused a forwarded task report. "+storetext.FarSideError(refusal.Message), "", at)
 }
 
 // KeepReportNotice queues a notice about a report, or about a launch that Dispatch refuses, for the architect
 // of the issue, one for each key.
-func KeepReportNotice(ctx context.Context, pool store.TxPool, records record.Store, issue, key, reason string, at time.Time) error {
-	return keepReportNotice(ctx, pool, records, "dispatch-report-refused", issue, key, reason, at)
-}
-
-func keepReportNotice(ctx context.Context, pool store.TxPool, records record.Store, source, issue, key, reason string, at time.Time) error {
+func KeepReportNotice(ctx context.Context, pool store.TxPool, records record.Store, issue, key, reason string, worker claim.Token, at time.Time) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := records.MarkProcessed(ctx, tx, source, key)
+		fresh, err := records.MarkProcessed(ctx, tx, "dispatch-report-refused", key)
 		if err != nil || !fresh {
 			return err
 		}
-		row, err := record.NewOutboxRow(issue, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason}, at.UTC())
+		row, err := record.NewWorkerWarningRow(ctx, tx, records, worker, issue, reason, at.UTC())
 		if err != nil {
 			return err
 		}

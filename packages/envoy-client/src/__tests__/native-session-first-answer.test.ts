@@ -13,6 +13,7 @@ import {
   saveAll,
   session,
   textOf,
+  under,
 } from "../../test/native/session-bench";
 import {
   heartbeatFence,
@@ -66,7 +67,7 @@ for (const refusal of ["unavailable", "bad_request", "malformed"] as const) {
     saveAll(rig);
     rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
     const older = rig.last("list");
-    rig.advance(5000);
+    rig.advance(10_000);
     const newer = rig.last("list");
     const event: SessionEvent =
       refusal === "malformed"
@@ -106,9 +107,9 @@ for (const refusal of ["unavailable", "bad_request", "malformed"] as const) {
     if (refusal === "unavailable") {
       rig.event({ kind: "changes", changes: [{ id: "b", topic: "B", kind: "follow" }] }).run();
       const count = rig.calls("list").length;
-      rig.advance(34999);
+      rig.advance(39_999);
       expect(rig.calls("list")).toHaveLength(count);
-      rig.advance(35000);
+      rig.advance(40_000);
       expect(rig.calls("list")).toHaveLength(count + 1);
     }
   });
@@ -116,11 +117,13 @@ for (const refusal of ["unavailable", "bad_request", "malformed"] as const) {
 
 for (const verb of ["list", "mail"] as const)
   test.each([
-    { named: 1_000, next: 15_000, what: "leaves the pause of the newer try as it is" },
-    { named: 60_000, next: 65_000, what: "holds back the try after the newer one" },
+    { named: 1_000, pauses: 3, what: "leaves the pause of the newer try as it is" },
+    { named: 60_000, pauses: 1, what: "holds back the try after the newer one" },
   ])(
     `rule 11: a wait of $named ms that an older try of the same ${verb} hears $what`,
-    ({ named, next }) => {
+    ({ named, pauses }) => {
+      const pause = verb === "list" ? 10_000 : 5_000;
+      const next = pauses * pause + (pauses === 1 ? named : 0);
       const rig = idle();
       saveAll(rig);
       rig
@@ -131,7 +134,7 @@ for (const verb of ["list", "mail"] as const)
         )
         .run();
       const { call } = rig.last(verb);
-      rig.advance(5_000);
+      expect(rig.advance(pause).last(verb).call).toBeGreaterThan(call);
       const refusal = { code: "unavailable", retry_after_ms: named } as const;
       rig.event({ kind: "answer", call, answer: { request_id: "older", refusal } }).run();
       const tries = rig.calls(verb).length;
@@ -143,6 +146,7 @@ for (const verb of ["list", "mail"] as const)
   );
 
 for (const verb of ["list", "mail"] as const) {
+  const pause = verb === "list" ? 10_000 : 5_000;
   const asks = (rig: Rig, seq: number): SessionEvent =>
     verb === "list"
       ? { kind: "changes", changes: [{ id: `c${seq}`, topic: `T${seq}`, kind: "follow" }] }
@@ -156,7 +160,8 @@ for (const verb of ["list", "mail"] as const) {
     saveAll(rig);
     rig.event(asks(rig, 1)).run();
     const { call } = rig.last(verb);
-    return refused(rig.advance(5_000), call, named);
+    expect(rig.advance(pause).last(verb).call).toBeGreaterThan(call);
+    return refused(rig, call, named);
   };
   const expectNext = (rig: Rig, at: number): void => {
     const tries = rig.calls(verb).length;
@@ -167,7 +172,7 @@ for (const verb of ["list", "mail"] as const) {
   };
 
   test(`rule 11: a shorter wait that an older try of the same ${verb} hears holds after a new connection`, () => {
-    expectNext(reconnect(twoTries(3_000)), 8_000);
+    expectNext(reconnect(twoTries(3_000)), pause + 3_000);
   });
 
   test(`rule 11: so it does after the answer to the newer try of the ${verb}, and the newer try's pause is over`, () => {
@@ -176,7 +181,7 @@ for (const verb of ["list", "mail"] as const) {
     else rig.answer("list", { ...STORED, list: { ...list, list_seq: 2n, topics: ["T1"] } });
     saveAll(rig);
     rig.event(asks(rig, 2)).run();
-    expectNext(rig, 8_000);
+    expectNext(rig, pause + 3_000);
   });
 
   test.each([1_000, 60_000])(
@@ -186,7 +191,8 @@ for (const verb of ["list", "mail"] as const) {
       saveAll(rig);
       rig.event(asks(rig, 1)).run();
       const { call } = rig.last(verb);
-      const newer = rig.advance(5_000).last(verb).call;
+      const newer = rig.advance(pause).last(verb).call;
+      expect(newer).toBeGreaterThan(call);
       const refusal = { code: "bad_request" } as const;
       rig.event({ kind: "answer", call: newer, answer: { request_id: "newer", refusal } }).run();
       refused(rig, call, named);
@@ -200,7 +206,7 @@ for (const verb of ["list", "mail"] as const) {
 
   test(`rule 11: a shorter wait that the newer try of the ${verb} hears takes nothing off the longer one`, () => {
     const rig = twoTries(60_000);
-    expectNext(refused(rig, rig.last(verb).call, 1_000), 65_000);
+    expectNext(refused(rig, rig.last(verb).call, 1_000), pause + 60_000);
   });
 }
 
@@ -210,8 +216,9 @@ test("a definite size refusal retires all tries without settling a later wish", 
   rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
   const older = rig.last("list");
   rig.event({ kind: "changes", changes: [{ id: "b", topic: "B", kind: "follow" }] });
-  rig.advance(5000);
+  rig.advance(10_000);
   const newer = rig.last("list");
+  expect(newer.call).toBeGreaterThan(older.call);
   rig
     .event({
       kind: "answer",
@@ -234,7 +241,7 @@ test("rule 14: the end names the newest list that the service has stored, also o
   const older = beat({ replaces_wanted: true });
   expect(older.request).toMatchObject({ request: { start: true } });
   beat({ log_id: "l2" });
-  rig.advance(5_000);
+  rig.advance(10_000);
   expect(rig.last("list").call).toBeGreaterThan(older.call);
   rig.answer("list", { status: "no_list" });
   const stored = { ...STORED, list: { ...list, log_id: "l2", list_id: "stored" } };
@@ -242,6 +249,56 @@ test("rule 14: the end names the newest list that the service has stored, also o
   rig.event({ kind: "answer", call: older.call, answer }).run();
   rig.event({ kind: "end", withinMs: 1_000 }).run();
   expect(rig.last("list").request).toMatchObject({ request: { end: true, list_id: "stored" } });
+});
+
+test("rule 14: a list that a start has overtaken says nothing once that start is answered, also of the list that the end names", () => {
+  const rig = idle();
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+  const older = rig.last("list");
+  expect(older.request).toMatchObject({ request: { start: false, add: ["A"] } });
+  const mail = { ...known(), log_id: "l2" };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
+  rig.advance(10_000);
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
+  rig.answer("list", { status: "no_list" });
+  const before = textOf(rig.state);
+  const late = { ...STORED, list: { ...list, list_seq: 2n, list_id: "late", topics: ["A"] } };
+  const answer = { request_id: "older", result: late };
+  rig.event({ kind: "answer", call: older.call, answer }).run();
+  expect(textOf(rig.state)).toBe(before);
+  rig.event({ kind: "end", withinMs: 1_000 }).run();
+  expect(rig.last("list").request).toMatchObject({ request: { end: true, list_id: "list1" } });
+});
+
+test("rule 11: the pause of a list that was overtaken twice cuts no longer wait that the service has named", () => {
+  const rig = idle();
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+  const other = (seq: bigint) => ({
+    status: "changed",
+    context_id: under.context_id,
+    list: { ...list, list_seq: seq },
+  });
+  rig.answer("list", other(2n));
+  saveAll(rig);
+  const older = rig.last("list");
+  const newer = rig.advance(10_000).last("list");
+  expect(newer.call).toBeGreaterThan(older.call);
+  const refusal = { code: "unavailable", retry_after_ms: 60_000 } as const;
+  const wait = { request_id: "newer", refusal };
+  rig.event({ kind: "answer", call: newer.call, answer: wait }).run();
+  const answer = { request_id: "older", result: other(3n) } as SessionAnswer;
+  rig.event({ kind: "answer", call: older.call, answer }).run();
+  saveAll(rig);
+  const tries = rig.calls("list").length;
+  rig.advance(69_999);
+  expect(rig.calls("list")).toHaveLength(tries);
+  rig.advance(70_000);
+  expect(rig.calls("list")).toHaveLength(tries + 1);
+  expect(rig.last("list").request).toMatchObject({
+    request: { base: { list_seq: 3n }, add: ["A"] },
+  });
 });
 
 test("a second answer to a list says nothing, also of the list that the end names", () => {

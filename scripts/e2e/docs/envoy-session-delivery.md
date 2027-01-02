@@ -3,11 +3,11 @@
 - `envoy-session-delivery.sh`
 
   every Envoy event reaches a real Oh My Pi session and a real Claude Code session under `legion claude-bridge` exactly once
-  — agent sends and Dispatch messages, comments on a followed Dispatch issue (in their publish order), role publishes through the listener, core role publishes through the role lane, and a publish to the team topic both sessions follow
+  — agent sends and Dispatch mentions, comments on a followed Dispatch issue (in their publish order), role publishes through the listener, core role publishes through the role lane, and a publish to the team topic both sessions follow
   — also when it was published while the session was killed and resumed, its NATS connection was cut, either of two listeners was killed, or Dispatch was SIGKILLed right after its writes, all built from the checkout and run in an issue pod;
   and a message stored on a session's own agent subject before that session first registers reaches it once;
   with `--build-from` an earlier revision's listener and plugins show the losses under a session restart.
-  The listener Dispatch sends through names Dispatch's principal and Dispatch presents its identity there, so every Dispatch message must arrive once in every window but d, whose killed listener Dispatch cannot reach.
+  The listener Dispatch sends through names Dispatch's principal and Dispatch presents its identity there, so every Dispatch mention must arrive once in every window but d, whose killed listener Dispatch cannot reach.
   Manual, never CI.
 
   `--serve` runs the same stack and leaves it up instead of driving the windows, which is how a check that drives a browser gets a live stack to open.
@@ -106,7 +106,7 @@ Its one line names npm's log under `logs/` for a failed install or a missing bin
 The model preflight uses the same base URL and client credential the session will use: the loopback proxy in projected mode and `SESSION_DELIVERY_CODEX_BASE_URL` directly with an explicit static credential file.
 `GET <base>/models` must answer 200 and list the model.
 Then one non-streaming `POST <base>/responses` of `{"model": <model>, "input": "Reply with the one word: ready.", "stream": false}` must answer 200 with `status` `completed`, no `error`, and an assistant message whose `output_text` is not empty.
-The key reaches curl in a 0600 header file in a private directory under `/tmp`, which the preflight removes when it returns.
+The key reaches curl in a 0600 header file in a private directory under `/dev/shm`, which the preflight removes when it returns.
 Any other answer fails the run before any session starts, naming the method, the URL, the HTTP status and the file that keeps the answer; the answer itself is never printed, since an endpoint may quote the key in it, and no other key is tried.
 
 codex-envoy is built and packed from the tree the other plugins come from, as `release.yaml` packs it (`scripts/build.ts --codex-out`, then `bun pm pack`), by [`lib/codex-host.sh`](./lib/codex-host.md#libcodex-hostsh)'s `codex_build_market`.
@@ -167,7 +167,7 @@ Everything is built from the checkout, by the script itself unless a prebuilt in
 Each session reads an `envoy.json` naming listener `shared` and, as its only NATS server, a `socat` proxy of its own, which the script can cut, with Dispatch off.
 Dispatch reaches NATS through a proxy of its own too.
 
-Listener `dispatch` names Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:e2e:dispatch`) and verifies the issuer's tokens (`ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`), and Dispatch presents its token (`ENVOY_ACCOUNT_TOKEN_FILE`), as a deployment gives Dispatch its identity: the listener takes a send's source `dispatch` from that principal alone, and Dispatch makes every send on its identity, so a send it makes on no identity or one the listener refuses is a Dispatch message that never arrives.
+Listener `dispatch` names Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:e2e:dispatch`) and verifies the issuer's tokens (`ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`), and Dispatch presents its token (`ENVOY_ACCOUNT_TOKEN_FILE`), as a deployment gives Dispatch its identity: the listener takes a send's source `dispatch` from that principal alone, and Dispatch makes every send on its identity, so a send it makes on no identity or one the listener refuses is a Dispatch mention that never arrives.
 A listener that verifies identity tokens takes a bearer on every `/v1` call, so listener `dispatch` also takes a shared token of the run's own (`ENVOY_API_TOKEN`), which the script's own sends and publishes through it carry on curl's standard input; listener `shared` takes no credential.
 Its restart in window d keeps the same settings.
 The notes quote listener `dispatch`'s start line (`listener role marks: …`), which names the principal, at each of its starts, the token's length at each start of Dispatch, and, before the table, listener `dispatch`'s request lines of sends with source `dispatch` by status.
@@ -176,7 +176,7 @@ Cleanup removes the token file with the issuer.
 Each session gets one setup prompt, which makes it follow `notifications.dispatch.issue.<KEY>.>` and the run's own team topic `notifications.team.live-delivery-<run>`, and hold a role of its own;
 the listener's registry is then read to show them, and `GET /v1/sessions` to show each session's `delivery` reading `consumer` — read again with the table, and a failure either time
 — so every count below is a count of what a session's own consumer carried.
-Then eight windows run, each with one disruption, and every event of the window is published while the disruption holds:
+Then nine windows run, each with one disruption, and every event of the window is published while the disruption holds:
 
 | window | disruption |
 | :--- | :--- |
@@ -187,6 +187,7 @@ Then eight windows run, each with one disruption, and every event of the window 
 | e | Dispatch's own NATS connection cut at its proxy, so its outbox cannot publish what the writes commit; Dispatch's writes made and Dispatch SIGKILLed right after they return; the proxy restored and Dispatch restarted, so events committed before the kill are published after the restart; the run prints the stream's stored time of each comment of the window beside the restart time |
 | f | none (the control) |
 | g | the Oh My Pi session stopped as a clean shutdown stops it, its stdin closed with no signal, so its plugin deregisters and the listener deletes its session consumer, and then resumed under the same id; the Claude Code session stays up |
+| i | the record of an open move to the new path written for both sessions with the `move` command of `lib/nats-stream.ts`, until listener `shared` logs both relays stopped for it, then the record of a move that ended with the session still on the old path |
 | h | the Claude Code session SIGKILLed and replaced by one whose id has never registered, with the window's one envelope published on that id's own agent subject, and stored, before it starts |
 
 Every server takes its port from [`lib/held-port.py`](./lib/held-port.md#libheld-portpy), never a port picked free a moment earlier.
@@ -199,8 +200,10 @@ each listener through `ENVOY_LISTEN_FD`, Dispatch through `DISPATCH_LISTEN_FD`, 
 The keepers use Unix sockets in a short, private directory under `/tmp`, separate from the evidence path.
 The script removes that directory after the keepers stop.
 A restart serves the same port, and nothing else can take it while the server is down.
-A kept port with no server still listens: the kernel queues a connection and nothing answers it.
-A client of a server a window has stopped therefore waits rather than being refused, and the script polls every kept port with a timeout (`curl --max-time`, and for a proxy a read of natsd's `INFO` line within 2 s).
+Until a kept port's first server starts, the kernel queues a connection to it and that server answers it.
+Once a window has stopped the server, its keeper resets each connection until the server starts again, so a client of the stopped server gets a reset right after it connects rather than waiting.
+A reset is not a refusal: Envoy's clients count a refused connection as a request that reached nothing, and a reset as one that got no answer.
+The script polls every kept port with a timeout (`curl --max-time`, and for a proxy a read of natsd's `INFO` line within 2 s), which also ends a poll made before the server first starts.
 Only a listener of a `--build-from` revision that takes no `ENVOY_LISTEN_FD` (`c3d09eec` and `926040d9` take none) binds a number:
 it can bind only the `PORT` it is given, so it gets a port picked free below the kernel's ephemeral range, and its restart binds the same number again.
 
@@ -210,12 +213,14 @@ The bridge uses the same directory as its `TMPDIR` for `legion-claude-*/inbox.so
 Claude Code and its children still use `sessions/cc/tmp` under the evidence directory as their `TMPDIR`.
 The script stops its processes and removes the private directory and both sockets, leaving the evidence in place.
 
-Windows a to g publish these events.
+Window i runs before window h, whose new session follows neither the issue nor the team topic.
+
+Windows a to g and window i publish these events.
 Each event carries a marker of its own in its text:
 
 | kind | events |
 | :--- | :--- |
-| agent | `POST /v1/messages/send` to each session; a Dispatch message to each session (an aside from a session actor, on a second issue the sessions do not follow) |
+| agent | `POST /v1/messages/send` to each session; a Dispatch comment mentioning each session (an aside from a session actor, on a second issue the sessions do not follow) |
 | issue | two Dispatch comments on the followed issue |
 | role | `POST /v1/messages/publish` to each session's role; a core NATS publish of an Envoy envelope on `notifications.role.<role>`, which the role lane forwards; each is expected once in every window, since a holder that is not live (window g's cleanly stopped session, whose claim stands) gets a `202` kept copy that its registration hands over when it comes back, and only a `404` publish, which kept nothing, is expected 0 times |
 | team | `POST /v1/messages/publish` to the team topic both sessions follow, one event counted in both of them; `notifications.team.>` is a stream subject, so the publish is stored and each session's own consumer holds it until that session is back: in window a, which SIGKILLs both sessions, the row must still read 1 for each |
@@ -227,11 +232,16 @@ the stream captures `notifications.agent.>`, so the envelope is stored while no 
 An agent subject is one session's alone, so that start is never older than the session itself.
 This is what sjawhar/legion#2720's deleted replay sweep did for a brand-new session.
 
+In window i, the listener may show a session nothing while its move is open.
+The script waits `SESSION_DELIVERY_HOLD_S` after the window's last event and fails the run if a transcript holds one of them.
+After the record says that the session stayed on the old path, each event is expected once, as in the other windows.
+So a client that the listener refused during the move must register again by itself.
+
 The listener sends go to listener `dispatch`, and to listener `shared` in window d.
-Every Dispatch message is expected once, whatever Dispatch answered, in every window but d: Dispatch sends it through listener `dispatch` on its own identity, so one it records failed, a send the listener refused among them, fails the run.
+Every Dispatch mention is expected once, whatever Dispatch answered, in every window but d: Dispatch sends it through listener `dispatch` on its own identity, so one it records failed, a send the listener refused among them, fails the run.
 Window d alone kills that listener, by the rig's design, so there Dispatch cannot reach it:
-its listener calls wait on the killed listener's kept port (a picked port refuses the connection), so its answer comes after the script's 20 s or records the attempt failed with no envelope.
-Nothing was published for such a message, and window d expects it 0 times (`/0` in the table).
+its listener calls get a reset from the killed listener's kept port (a picked port refuses the connection), so its mention's attempt, read again from `GET /api/v1/comments/{id}` until it leaves `pending`, is failed with no envelope; an answer that misses the script's 20 s counts the same.
+Nothing was published for such a mention, and window d expects it 0 times (`/0` in the table).
 
 After each window, the script waits up to `SESSION_DELIVERY_SETTLE_S` for every marker to reach its session, then `SESSION_DELIVERY_HOLD_S` more for a repeat.
 At the end it counts each marker in every transcript the session the event was meant for has had.
@@ -267,7 +277,8 @@ the mixed rollout, a hub already updated serving a session that still runs the p
 The listener this checkout builds refuses a registration it can give no session consumer before it writes anything, by the reason the canonical list holds (`ErrorWireSchema.reason`, `packages/envoy-client/src/transport.ts`), so `--plugins-from` names a tree whose plugins ask for one;
 a tree from before they did is run with `--build-from`, which serves it the listener of its own revision.
 
-`--disruptions a,c` runs only the windows named, any subset of `a` to `h`.
+`--disruptions a,c` runs only the windows named, any subset of `a` to `i`, in the order given.
+Without it, a `--build-from` run leaves out window i, since the listener of an older revision reads no record of a move.
 A subset that publishes no comment of the followed issue (`h` alone) has no comment order to compare, and the run says so rather than judging it.
 It says so only on the evidence of its own `events.jsonl`, read back and holding no issue event: a record the run cannot read is named and fails the run, since it tells nothing about what was published.
 

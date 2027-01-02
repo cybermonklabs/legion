@@ -16,10 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // All Dispatch boot settings that name projects use the same whole-key pattern.
@@ -46,6 +48,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
+	var err error
+	boot.RecipientsByLookup, err = recipientsByLookup(env)
+	problems.invalid(recipientsAtCommitSetting, err)
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)
@@ -63,8 +68,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootProjectsFeatures(env, boot, issuersJudged, problems)
 
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
+	collectDeliveries(env, &boot, problems)
 	collectResultsGitHub(env, &boot, problems)
-	var err error
 	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
 	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
 	boot = collectBootInvocationsFeatures(env, boot, problems)
@@ -93,6 +98,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot = collectBootAPIFeatures(env, boot, problems)
+	boot = collectBootSearchReranker(env, boot, problems)
 	signInHasNoReader(env, boot.Embedder.Place, problems)
 	collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
 	boot = collectBootIdentityDevSignIn(env, boot, devSignIn, problems)
@@ -117,15 +123,41 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	return collectBootAgentsFeatures(env, boot, problems)
 }
 
-func strictOnOffSetting(env settingValues, name string) (bool, error) {
-	switch value := env.get(name); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
+func collectDeliveries(env settingValues, boot *bootConfig, problems *settingProblems) {
+	var calls bool
+	if boot.RoleDelivery, calls = deliveryValue(env, roleDeliverySetting, roleDeliveryService, *boot, problems); calls {
+		boot.RoleCaller = callerAt(roleDeliverySetting+"="+roleDeliveryService, "the role service", *boot, problems)
 	}
+	if boot.SessionDelivery, calls = deliveryValue(env, sessionDeliverySetting, sessionDeliveryEnvoy, *boot, problems); calls {
+		callerAt(sessionDeliverySetting+"="+sessionDeliveryEnvoy, "Envoy's endpoints for sessions", *boot, problems)
+	}
+}
+
+func deliveryValue(env settingValues, setting, native string, boot bootConfig, problems *settingProblems) (value string, calls bool) {
+	value, err := roleresolution.Delivery(env.lookup, setting, native)
+	switch {
+	case err != nil:
+		problems.invalid(setting, err)
+		return value, false
+	case value == deliveryListener:
+		return value, false
+	case boot.NATSDisabled:
+		problems.invalid(setting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", setting, native))
+		return value, false
+	}
+	return value, true
+}
+
+func callerAt(choice, asked string, boot bootConfig, problems *settingProblems) dispatchenvoy.RoleCaller {
+	if boot.MachineID == "" {
+		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s: Dispatch asks %s under that id", machineIDSetting, choice, asked))
+		return dispatchenvoy.RoleCaller{}
+	}
+	caller, err := dispatchenvoy.NewRoleCaller(boot.MachineID)
+	if err != nil {
+		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s, where it is one word with no dot: %w", machineIDSetting, choice, err))
+	}
+	return caller
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
@@ -143,16 +175,15 @@ var rumIntakeHosts = map[string]string{
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
 // Neither a refusal nor a warning includes setting values. The override, dispatchd-test's
-// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by rumIntakeOverride; the production build's twin reads
+// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by aroundRUMConfig; the production build's twin reads
 // none, since refuseTestSettings has refused the setting by then.
 func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
-	var config routes.RUMConfig
-	override, err := rumIntakeOverride(env, localFixture)
-	if err != nil {
-		return nil, err
-	}
-	config.IntakeOrigin = override
+	return aroundRUMConfig(env, localFixture, readRUMConfig(env))
+}
+
+func readRUMConfig(env settingValues) *routes.RUMConfig {
 	const siteSetting = "DISPATCH_RUM_SITE"
+	var config routes.RUMConfig
 	missing := make([]string, 0, 4)
 	for _, setting := range []struct {
 		name   string
@@ -169,7 +200,7 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 		}
 	}
 	if config == (routes.RUMConfig{}) {
-		return nil, nil
+		return nil
 	}
 	host := rumIntakeHosts[config.Site]
 	if len(missing) != 0 || host == "" {
@@ -181,12 +212,10 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 			attrs = append(attrs, slog.String("unsupported", siteSetting))
 		}
 		slog.LogAttrs(context.Background(), slog.LevelWarn, "dispatch: browser RUM disabled", attrs...)
-		return nil, nil
+		return nil
 	}
-	if config.IntakeOrigin.Host == "" {
-		config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
-	}
-	return &config, nil
+	config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
+	return &config
 }
 
 // devSignInFence is the dev sign-in fence over the environment; devSignInLoadedFence covers what

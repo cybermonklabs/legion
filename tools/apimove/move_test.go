@@ -340,7 +340,8 @@ func present(p Panel) (string, int) {
 	if err != nil {
 		t.Fatalf("plan rewrites: %v", err)
 	}
-	root := filepath.Join(t.TempDir(), "internal", "dispatch", "api")
+	root := censusFixtureRoot(t)
+	writeCensusFixture(t, root, censusFixtureFile, "")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)
@@ -497,6 +498,7 @@ func (s *server) limit() int {
 	}
 	l.ctx.BuildTags = []string{"testhooks"}
 	rw.ctx = l.ctx
+	writeCensusFixture(t, root, censusFixtureFile, "")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)
@@ -733,6 +735,7 @@ func Boot(c *core.Server) (*server, int) {
 		t.Fatalf("plan rewrites: %v", err)
 	}
 	rw.ctx = l.ctx
+	writeCensusFixture(t, root, censusFixtureFile, "")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)
@@ -775,6 +778,12 @@ type read struct{ n int }
 func (s *server) readPart(p part) read { return read{n: p.n + s.N} }
 
 var reader = (*server).readPart
+
+func (s *server) count(rows map[*part]*[2]read, each func(...part) []read, out chan read) int {
+	return len(rows) + s.N
+}
+
+var counter = (*server).count
 
 func route(s *server, n int) int { return n + s.N }
 
@@ -832,6 +841,8 @@ var _ *server = started
 		moveFixtureDecl(t, p, "read"):            "issues",
 		moveFixtureDecl(t, p, "server.readPart"): "issues",
 		moveFixtureDecl(t, p, "reader"):          "api",
+		moveFixtureDecl(t, p, "server.count"):    "issues",
+		moveFixtureDecl(t, p, "counter"):         "api",
 		moveFixtureDecl(t, p, "route"):           "core",
 		moveFixtureDecl(t, p, "pick"):            "issues",
 		moveFixtureDecl(t, p, "holder"):          "issues",
@@ -848,6 +859,7 @@ var _ *server = started
 		t.Fatalf("plan rewrites: %v", err)
 	}
 	rw.ctx = l.ctx
+	writeCensusFixture(t, root, censusFixtureFile, "")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)

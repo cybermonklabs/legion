@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -19,12 +18,12 @@ import (
 )
 
 var decisionCensusKinds = []string{
-	refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleFollowedBy,
+	graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleFollowedBy,
 	"reading_parent", "ask_parent", "ask_anchor", "ask_answer",
 }
 
 var decisionEdgeCensusKinds = []string{
-	refs.TupleShaped + "_edge", refs.TupleFromAsk + "_edge", graphstore.TupleDecidedBy + "_edge",
+	graphstore.TupleShaped + "_edge", graphstore.TupleFromAsk + "_edge", graphstore.TupleDecidedBy + "_edge",
 	graphstore.TupleFollowedBy + "_edge", "ask_parent_edge", "ask_anchor_edge",
 }
 
@@ -93,7 +92,7 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	const question = "Which transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n"
 	askBlock := "::::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\"" + pointer("r1") + "\"}\n" + question
 	upload(asUser(dispatchTestLogin), "asks.md", askBlock+"::::\n", nil)
-	askID := awaitBlockAsk(t, process, issue, "a1")
+	askID := blockAskOf(t, process, issue, "a1")
 	if answer := process.send(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		`{"selected":["REST"],"text":"Plain HTTP for now.","expected_edited_at":null}`, asUser("bob")); answer.status != http.StatusOK {
 		t.Fatalf("bob answers the ask: %s", answer)
@@ -151,7 +150,7 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	if code != 1 {
 		t.Fatalf("census --store once a shaped tuple reaches the wrong node exited %d, want 1", code)
 	}
-	requireCensusLine(t, printed, refs.TupleShaped, false)
+	requireCensusLine(t, printed, graphstore.TupleShaped, false)
 	for _, want := range []string{
 		"census: store kind=shaped tuples=3 rows=3 table=block_refs rows_without_a_tuple=1 tuples_without_a_row=1 ",
 		"census: store kind=shaped difference at block_ref " + decision + " shaped -> block " + issue + "/spec#r2: a row no tuple states\n",
@@ -207,27 +206,6 @@ func requireCensusLine(t *testing.T, printed, name string, agrees bool) {
 		return
 	}
 	t.Errorf("the census printed no line for kind %s", name)
-}
-
-func awaitBlockAsk(t *testing.T, process *dispatchProcess, issue, blockID string) string {
-	t.Helper()
-	var opened string
-	testwait.Until(t, fmt.Sprintf("a settlement to open the ask of block %s on %s", blockID, issue), func() (withOutput[string], bool) {
-		var asks []struct {
-			ID      string  `json:"id"`
-			BlockID *string `json:"block_id"`
-		}
-		if err := json.Unmarshal(process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/asks?state=all", "", http.StatusOK), &asks); err != nil {
-			t.Fatalf("read the asks of %s: %v", issue, err)
-		}
-		for _, ask := range asks {
-			if ask.BlockID != nil && *ask.BlockID == blockID {
-				opened = ask.ID
-			}
-		}
-		return readWith(fmt.Sprintf("%d asks", len(asks)), process.Output), opened != ""
-	})
-	return opened
 }
 
 func awaitSettledCopy(t *testing.T, database *store.Store, askID string) {

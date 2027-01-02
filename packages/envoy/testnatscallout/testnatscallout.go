@@ -37,6 +37,19 @@ const (
 	googleAccountKind     identity.Kind = "google"
 )
 
+// What StartDeciding's decide takes and answers.
+type (
+	Deps     = natscallout.Deps
+	Service  = config.NATSService
+	Request  = natscallout.Request
+	Decision = natscallout.Decision
+)
+
+// Decide is the decision of the hub that Start makes.
+func Decide(ctx context.Context, deps Deps, services []Service, request Request) (Decision, error) {
+	return natscallout.Decide(ctx, deps, services, request)
+}
+
 type Hub struct {
 	url                  string
 	server               *testnats.Server
@@ -178,10 +191,10 @@ func Held() Option {
 
 func (h *Hub) URL() string { return h.url }
 
-func (h *Hub) Admin(t testing.TB) *nats.Conn {
+func (h *Hub) Admin(t testing.TB, options ...nats.Option) *nats.Conn {
 	t.Helper()
-	conn, err := nats.Connect(h.url, nats.Nkey(h.adminKey, h.adminSign), nats.Name(adminName),
-		nats.Timeout(adminConnectTimeout), nats.MaxReconnects(-1), nats.ReconnectWait(adminReconnectWait))
+	conn, err := nats.Connect(h.url, append([]nats.Option{nats.Nkey(h.adminKey, h.adminSign), nats.Name(adminName),
+		nats.Timeout(adminConnectTimeout), nats.MaxReconnects(-1), nats.ReconnectWait(adminReconnectWait)}, options...)...)
 	if err != nil {
 		t.Fatalf("testnatscallout: connect to the hub at %s as its admin: %v", h.url, err)
 	}

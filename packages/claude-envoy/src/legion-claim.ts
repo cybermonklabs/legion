@@ -51,21 +51,59 @@ export function paneDaemonClient(daemonUrl: string): LegionDaemonClient {
   return createLegionDaemonClient(daemonUrl, { pluginContract: PLUGIN_CONTRACT })
 }
 
+function controllerDaemon(daemon: LegionDaemonClient): LegionDaemonClient {
+  return {
+    ...daemon,
+    register: async (input, signal) => ({
+      ...(await daemon.registerController(input, signal)),
+      role: "controller",
+      tree: "",
+      issue: "",
+      promptAgents: [],
+    }),
+  }
+}
+
 export function logLegion(line: string): void {
   process.stderr.write(`[legion] ${line}\n`)
 }
 
-export function endPane(): void {
-  process.kill(process.ppid, "SIGTERM")
+const PANE_PARENT = process.ppid
+
+export function endPane(
+  log: (line: string) => void = logLegion,
+  { recorded, current }: { readonly recorded: number; readonly current: number } = {
+    recorded: PANE_PARENT,
+    current: process.ppid,
+  },
+): void {
+  if (current === recorded && recorded > 1) {
+    process.kill(recorded, "SIGTERM")
+    return
+  }
+  log(
+    `not sending SIGTERM: the pane's parent was process ${recorded} at this server's start and is process ${current} now, and only an unchanged parent above process 1 is the pane; this server stops when its input closes`,
+  )
+}
+
+function launcherRuns(env: NodeJS.ProcessEnv): boolean {
+  return configuredValue(env[LAUNCHER_SOCKET_VARIABLE]) !== undefined
+}
+
+function whatStops(env: NodeJS.ProcessEnv): string {
+  return launcherRuns(env)
+    ? "the agent goes on, because its launcher decides when it ends"
+    : "stopping the pane so the daemon launches it again"
 }
 
 export function stopPane(
   why: string,
   server: { readonly stopping: () => boolean; readonly log: (line: string) => void },
+  env: NodeJS.ProcessEnv = process.env,
 ): void {
   if (server.stopping()) return
-  server.log(`${why}; stopping the pane so the daemon launches it again`)
-  endPane()
+  server.log(`${why}; ${whatStops(env)}`)
+  if (!launcherRuns(env)) endPane(server.log)
 }
 
 export type Delay = (ms: number, signal: AbortSignal) => Promise<void>
@@ -140,11 +178,10 @@ export function startLegionClaim(deps: {
   let capability: ClaimCapability | undefined
   const { sessionID } = deps
   const env = deps.env ?? process.env
-  const launcherRuns = configuredValue(env[LAUNCHER_SOCKET_VARIABLE]) !== undefined
 
   const boot = async (): Promise<LegionClaimBoot> => {
     let transcript: string | undefined
-    if (!launcherRuns) {
+    if (!launcherRuns(env)) {
       transcript = await waitForTranscript(
         deps.pane.configDir,
         sessionID,
@@ -157,7 +194,7 @@ export function startLegionClaim(deps: {
       }
     }
     return await bootLegionClaim({
-      daemon: deps.daemon,
+      daemon: env["LEGION_CONTROLLER"] === "1" ? controllerDaemon(deps.daemon) : deps.daemon,
       registration: {
         bootToken: deps.pane.bootToken,
         sessionId: sessionID,
@@ -191,9 +228,9 @@ export function startLegionClaim(deps: {
       },
       log: deps.log,
       signal: deps.signal,
-      stopping: "stopping the pane so the daemon launches it again",
+      stopping: whatStops(env),
       stop: () => {
-        if (!deps.signal.aborted) deps.stop()
+        if (!launcherRuns(env) && !deps.signal.aborted) deps.stop()
       },
     })
   }

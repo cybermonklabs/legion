@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -23,7 +24,7 @@ import (
 )
 
 func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor); !ok {
+	if _, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor); !ok {
 		return
 	}
 	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
@@ -64,7 +65,7 @@ func lockRemovedDocument(ctx context.Context, tx pgx.Tx, artifactID string) erro
 	return store.ExecLockWait(ctx, tx, `select from artifacts where id = $1 for update`, artifactID)
 }
 
-// 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
+// 404 ARTIFACT_NOT_FOUND before any lock is taken (WithinSeenDocument, through beginRemovalWrite's
 // its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
@@ -144,7 +145,7 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		retractions := make([]graphstore.Tuple, len(marks))
 		for index, mark := range marks {
 			retractions[index] = graphstore.Tuple{
-				FromKind: mark.FromKind, FromID: mark.FromID, Kind: mark.Kind, ToKind: mark.ToKind, ToID: mark.ToID,
+				FromKind: mark.FromKind, FromID: mark.FromID, Kind: graphstore.LinkChangedByRun, ToKind: mark.ToKind, ToID: mark.ToID,
 				At: removedAt, Who: actor, Asserted: false,
 			}
 		}
@@ -327,11 +328,11 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}
 	return []artifactClear{
 		{what: "versions", statement: versions.DeleteVersionsOf, args: id},
-		{what: "stored updates", statement: `delete from doc_updates where artifact_id = $1`, args: id},
-		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
-		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
+		{what: "stored updates", statement: docs.DeleteUpdatesStatement, args: id},
+		{what: "snapshots", statement: docs.DeleteSnapshotsStatement, args: id},
+		{what: "checkpoints", statement: docs.DeleteCheckpointStatement, args: id},
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
-		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
+		{what: "compaction owed", statement: docs.DeleteCompactionOwedStatement, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
 		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},
 		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},

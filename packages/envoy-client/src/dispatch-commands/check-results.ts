@@ -41,6 +41,10 @@ const COMPARISON_REASONS: Readonly<
   no_pull_request_or_branch: () => "the issue has no pull request and no branch to compare with",
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES,
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
+  no_github_reader: (repo) =>
+    repo === undefined
+      ? "Dispatch has no GitHub reader configured, so it read no repository"
+      : `Dispatch has no GitHub reader configured, so it could not read ${repo}`,
   read_failed: (repo) =>
     repo === undefined
       ? "a read Dispatch made did not answer"
@@ -177,7 +181,7 @@ function branchPassStandsText(
         ? undefined
         : `A pass stands: no, as the newest result is fail ${failed.id} at ${pass.commit ?? failed.commit_sha}`;
     case "no_result":
-      return "A pass stands: no, as no result counts at a commit that holds the merge";
+      return "A pass stands: no, as no result qualifies for this check";
     case "pass_and_fail":
       return passed === undefined || failed === undefined
         ? undefined
@@ -193,7 +197,7 @@ function branchPassStandsText(
     case "deploy_not_merged":
       return deploy === undefined
         ? undefined
-        : `A pass stands: not known, as ${program} runs ${deploy.commit} since ${deploy.deployed_at}, which does not hold the merge`;
+        : `A pass stands: not known, as ${program} has run ${deploy.commit} since ${deploy.deployed_at}, and Dispatch did not place that commit at what the check is compared with`;
     case "no_result_from_deploy":
       return deploy === undefined
         ? undefined
@@ -243,7 +247,9 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
     case "pass_and_fail":
       return "A pass stands: not known, as a pass and a fail count at one commit";
     case "read_failed":
-      return `A pass stands: not known, as ${reasonText("read_failed")}`;
+      return check.compared_nothing === "no_github_reader"
+        ? "A pass stands: not known, as Dispatch has no GitHub reader configured"
+        : `A pass stands: not known, as ${reasonText("read_failed")}`;
     default:
       return "A pass stands: not known";
   }

@@ -1,9 +1,7 @@
+import { Kbd } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import { kbdHint, textMutedOnSurface } from "../../theme/shell-classes";
-import { keyTokens } from "./keymap";
-
-const kbdClass = `rounded px-1.5 py-0.5 font-mono text-xs font-medium ${kbdHint}`;
+import { keyTokens } from "../../hooks/keymap";
+import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 
 export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
   const first = keys[0];
@@ -18,9 +16,9 @@ export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
   if (consecutive) {
     return (
       <span className="flex shrink-0 items-center gap-1">
-        <kbd className={kbdClass}>{first}</kbd>
-        <span className={`text-xs ${textMutedOnSurface}`}>–</span>
-        <kbd className={kbdClass}>{last}</kbd>
+        <Kbd>{first}</Kbd>
+        <span className={`text-xs ${textMutedOnSurfaceMuted}`}>–</span>
+        <Kbd>{last}</Kbd>
       </span>
     );
   }
@@ -28,15 +26,16 @@ export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
     <span className="flex shrink-0 items-center gap-2">
       {keys.map((chord, alternative) => (
         <span className="flex items-center gap-1" key={chord}>
-          {alternative === 0 ? null : <span className={`text-xs ${textMutedOnSurface}`}>or</span>}
+          {alternative === 0 ? null : (
+            <span className={`text-xs ${textMutedOnSurfaceMuted}`}>or</span>
+          )}
           {keyTokens(chord).map((token, position) => (
-            <kbd
-              className={kbdClass}
+            <Kbd
               // biome-ignore lint/suspicious/noArrayIndexKey: a chord can repeat a key (g g), and its place tells the two apart.
               key={`${position}:${token}`}
             >
               {token}
-            </kbd>
+            </Kbd>
           ))}
         </span>
       ))}

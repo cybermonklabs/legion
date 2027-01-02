@@ -7,9 +7,16 @@ import { ROUTES } from "../web/src/route-data";
 import { baseUrl, createIssue, createProject, sessionCookieName, uploadAgentPicture } from "./api";
 import { holdFirstRequest } from "./editor";
 import { typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
+import { openView } from "./issue-views";
 import { reviewedRoutes } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
-import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
+import {
+  failBuildScript,
+  missEntryChunk,
+  openSignOut,
+  recordTabReloads,
+  tabReloads,
+} from "./shell";
 import { expect, type Page, test } from "./test";
 import { asUser, withAlice } from "./users";
 import { reviewSessions } from "./workspace";
@@ -101,7 +108,7 @@ test("signing out revokes the session on the server and returns to the sign-in p
     });
   expect((await whoami()).status).toBe(200);
 
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await (await openSignOut(page)).click();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
 
   expect((await whoami()).status).toBe(401);
@@ -501,7 +508,7 @@ test("the document editor renders headings and ordered lists with real typograph
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
 
   await expect(page.getByRole("heading", { level: 1, name: "Title" })).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: "Section" })).toBeVisible();
@@ -589,7 +596,8 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
     expect(interNotice(text.replace(/^Inter@4\.1\nLicense: OFL-1\.1$/gm, ""))).toBe(false);
     expect(interNotice(text)).toBe(true);
     for (const route of ROUTES) {
-      const reviewed = reviewedRoutes.find((r) => route.paths.some((p) => p === r.pattern));
+      const ofRoute = reviewedRoutes.filter((r) => route.paths.some((p) => p === r.pattern));
+      const reviewed = ofRoute.find((r) => r.name === route.id) ?? ofRoute[0];
       let url: string | undefined = reviewed?.path(seed) ?? route.paths[0];
       if (!url) throw new Error(`missing path for ${route.id}`);
       if (route.id === "agent-artifact") url = `/agents/${session}/artifacts/${slug}`;
@@ -602,10 +610,10 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
         for (const located of ready)
           await expect(located, route.id).toBeVisible({ timeout: 15000 });
       } else if ("redirectTo" in route) {
-        await expect.poll(() => new URL(page.url()).pathname, { message: route.id }).toBe("/");
-        await expect(
-          page.getByRole("heading", { level: 1, name: /^(Inbox|Done|Answered by you)/ })
-        ).toBeVisible();
+        const { pathname } = new URL(route.redirectTo, page.url());
+        await expect.poll(() => new URL(page.url()).pathname, { message: route.id }).toBe(pathname);
+        const name = pathname === "/agents" ? "Agents" : /^(Inbox|Done|Answered by you)/;
+        await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
       } else if (route.id === "agent-artifact") {
         await expect(page.getByRole("img", { name: "shot.png version 1" })).toBeVisible();
       } else if (route.id === "unsent-edits") {

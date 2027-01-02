@@ -17,7 +17,7 @@ var FinalizedEventActor = model.Actor{Kind: "system", ID: "pull-request-finalize
 
 const creditedFinishedPullRequest = `h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')`
 
-const finalizedRowsQuery = `
+var finalizedRowsQuery = `
 	select h.repo, h.number, h.issue_key, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, coalesce(h.base_ref, ''),
 		judged.protected
 	from pull_request_heads h
@@ -37,10 +37,10 @@ const finalizedRowsQuery = `
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
-const finalizedWrittenHeads = finalizedRowsQuery + `
+var finalizedWrittenHeads = finalizedRowsQuery + `
 	and (h.repo, h.number) in (select * from unnest($1::text[], $2::int[]))` + finalizedOrder
 
-const finalizedCorrections = finalizedRowsQuery + `
+var finalizedCorrections = finalizedRowsQuery + `
 		and lower(h.repo) = lower($1) and h.number > $2 and h.number <= $3 and previous.protected is not null
 	order by h.number`
 
@@ -85,10 +85,10 @@ func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []mode
 	rows, err := tx.Query(ctx, `
 		select distinct h.issue_key
 		from jsonb_to_recordset($1::jsonb) as changed(issue text, repository text, number int, head text, merge text, base text)
-		join pull_request_heads h on lower(h.repo) = lower(changed.repository) and h.base_ref = changed.base
+		`+store.AttributedPullRequestMergeSourcesJoin("changed.repository", "changed.number")+`
 		`+store.AttributedPullRequestMergeTargetJoin+`
 		where landed.issue_key = changed.issue and landed.repo = changed.repository and landed.number = changed.number
-		  and h.issue_key <> landed.issue_key
+		  and h.base_ref = changed.base and h.issue_key <> landed.issue_key
 		  and landed.head_sha = changed.head and landed.merge_commit_sha = changed.merge
 		  and exists (select from issue_links l where l.kind = 'blocked_by' and l.target_key = h.issue_key)
 		order by h.issue_key`, merges)

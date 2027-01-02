@@ -18,7 +18,7 @@ Between them sits [`lib/recording-proxy.ts`](../lib/recording-proxy.ts), Dispatc
 `POST /__record/on` and `POST /__record/off` switch the recording, and `GET /__record/in-flight` answers how many forwarded requests are still unanswered; the proxy forwards none of the three.
 
 The run makes project `SUBS`, an issue in it and a project document, and registers one session with the listener, as a plugin's heartbeat does, following the issue's topic and the document's.
-Once Dispatch lists the session as the issue's subscriber and no request through the proxy is in flight, it turns the recording on, reads `GET /api/v1/issues/{key}/subscribers`, `GET /api/v2/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers`, each of which must list the session, removes the session from the issue with `DELETE /api/v1/issues/{key}/subscribers/{session_id}`, which must answer 202, and turns the recording off.
+Once Dispatch lists the session as the issue's subscriber and no request through the proxy is in flight, it turns the recording on, reads `GET /api/v1/issues/{key}/subscribers`, `GET /api/v2/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers`, each of which must list the session, removes the session from the issue with `DELETE /api/v2/issues/{key}/subscribers/{session_id}`, which must answer 202, and turns the recording off.
 
 ## How it fails
 
@@ -42,7 +42,7 @@ Each item below names an input and its default, then what it means.
 
   a loopback PostgreSQL with `pgvector` and `pg_textsearch` preloaded, as Dispatch's migrations need;
   the run creates a database of its own there and drops it on any exit;
-  a DSN with an `sslpassword` is refused, since `psql` would get it as an argument
+  a DSN with an `sslpassword` is refused, since the run passes it through `pg-url.sh` to `psql`, and `pg-url.sh` takes none
 
 - `LISTENER_BIN` — unset
 

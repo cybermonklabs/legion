@@ -9,9 +9,10 @@ import {
   useState,
 } from "react";
 
+import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
 import { useFollowing } from "./slots/following";
 
-export type MarginFill = (content: ReactNode) => ReactNode;
+export type MarginFill = (content: ReactNode, recoveredReply: boolean) => ReactNode;
 
 const MarginFillContext = createContext<MarginFill | undefined>(undefined);
 
@@ -79,6 +80,8 @@ const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
 export const DETAILS_ATTRIBUTE = "data-details";
 
+export const DETAILS_OR_PHONE_THREAD = `[${DETAILS_ATTRIBUTE}], [${PHONE_THREAD_ATTRIBUTE}]`;
+
 export function MarginSlotProvider({
   children,
   drawer,
@@ -128,5 +131,5 @@ export function FilledMarginSlot({
   children: ReactNode;
   fill: MarginFill | undefined;
 }): ReactNode {
-  return <>{fill === undefined ? children : fill(children)}</>;
+  return <>{fill === undefined ? children : fill(children, false)}</>;
 }

@@ -1,17 +1,20 @@
+import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import { type ArtifactOwner, apiErrorMessage, type WriteMethod } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
-import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
+import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { textPrimaryOnSurface, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
@@ -23,12 +26,11 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { useDraftUpload } from "../artifacts/ArtifactUpload";
-import { AskAvatar } from "../ask-body/ask-agent";
+import { useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import {
   HeldFoot,
+  HeldFootBox,
   ReplySent,
-  useInHeldFoot,
   usePaneHoldsFoot,
   useReplySent,
 } from "../ask-body/held-foot";
@@ -37,9 +39,7 @@ import {
   type MentionFieldHandle,
   sharedDraftKey,
 } from "../conversation/MentionField";
-import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
-import { resetTextareaHistory } from "../conversation/textarea-history";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, Avatar } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -49,6 +49,8 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
+import { FootConversation } from "../threads/FootConversation";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import {
   type QuoteRef,
   useFieldTextarea,
@@ -58,13 +60,19 @@ import {
 import { RepliesHead } from "../threads/RepliesHead";
 import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
+import { emptyDraftRefusal } from "../writes/draft-store";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
+import { useReadWait } from "../writes/read-hold";
+import { useAskSubmitGuard, useHeldPress } from "../writes/second-press";
+import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { REPLY_SEND_WORDS } from "../writes/write-words";
 import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
-import { emptyDraftRefusal } from "./draft-store";
+import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
+import { heldPressWords } from "./held-press-words";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
 import {
   AskReplyWritesContext,
@@ -72,12 +80,7 @@ import {
   type OutstandingAnswerWriteOptions,
   useInboxAnswerWrite,
 } from "./outstanding-answers";
-import {
-  askSendReadKey,
-  useInboxAskForm,
-  useInboxSendHold,
-  useSendFormRef,
-} from "./own-send-landing";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-forms";
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
@@ -86,25 +89,30 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
-import { useAskSubmitGuard } from "./second-press";
+import { useSendFormRef } from "./send-form-landing";
+import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { UnreadDot } from "./UnreadDot";
 import { UnsentText } from "./UnsentText";
 
 const AskReply = memo(function AskReply({
+  askId,
   comment,
   current = false,
   framed = false,
   markRef,
   owner,
+  replies,
   threadOn,
   unread = false,
 }: {
+  askId: string;
   comment: CommentWithTrees;
   current?: boolean;
   framed?: boolean;
   markRef?: DwellRef;
   owner?: DocumentOwner;
+  replies: readonly CommentWithTrees[];
   threadOn?: OpenAskOwner | null;
   unread?: boolean;
 }): ReactNode {
@@ -115,25 +123,36 @@ const AskReply = memo(function AskReply({
       taskComments={WHOLE_TEXT}
       deleted={postDeletion(comment)}
       markdown={comment.body}
-      source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
+      source={textSourceOf(
+        "comment",
+        comment.id,
+        comment.issue_key,
+        comment.question_document,
+        comment.author.kind
+      )}
       surface="ask-thread-reply"
       tree={comment.body_tree}
       wholeText
     />
   );
+  const failures = threadMentionFailures(comment, {
+    reads: [askThreadQuery(askId).queryKey],
+    thread: replies,
+  });
   if (framed) {
     return (
       <li
         aria-current={current ? "true" : undefined}
         className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
         data-reply=""
+        data-reply-unread={unread ? "" : undefined}
         ref={markRef}
       >
         <p
           className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : pageQuietText}`}
           data-quote-skip=""
         >
-          <AskAvatar actor={comment.author} />
+          <Avatar actor={comment.author} size="small" />
           <span className="min-w-0 whitespace-nowrap [&_a]:whitespace-normal" data-reply-byline="">
             <AgentName actor={comment.author} inline />
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
@@ -144,6 +163,7 @@ const AskReply = memo(function AskReply({
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
           {words}
+          {failures}
         </div>
       </li>
     );
@@ -156,9 +176,8 @@ const AskReply = memo(function AskReply({
       ref={markRef}
     >
       <div className={textPrimaryOnSurfaceMuted}>{words}</div>
-      <p
-        className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
-      >
+      {failures}
+      <p className={`mt-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
         {}
         <span>
           <AgentName actor={comment.author} inline />
@@ -215,13 +234,12 @@ export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
 const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
-const REPLY_WORDS = {
+export const REPLY_WORDS = {
+  ...REPLY_SEND_WORDS,
   failed: "Could not post your reply.",
-  made: "posted",
-  what: "your reply",
 } as const;
 
-function replySubject(askId: string): string {
+export function replySubject(askId: string): string {
   return `reply:${askId}`;
 }
 
@@ -248,7 +266,7 @@ export function UnsentBox({
   }
   return (
     <div
-      className={`rounded-xl border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
+      className={`rounded-lg border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
       data-testid={testId}
     >
       <p className={`text-xs ${ON_PAGE.quiet}`}>{why}</p>
@@ -301,17 +319,22 @@ export function AskReplyComposer({
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
   const fieldHandle = useRef<MentionFieldHandle | null>(null);
-  const upload = useDraftUpload(
-    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) => {
-      const field = askId === ask.id ? (fieldHandle.current?.textarea() ?? null) : null;
-      appendUploadText(field, draft.text, text, () =>
-        setReplyDraft(askId, (current) => ({
-          text: appendToDraft(current.text, text),
-          writtenSettled: pastedSettled,
-        }))
-      );
-    }
-  );
+  const upload = useDraftUploadWithCounter<ReplyUploadDraft>({
+    add: (count, { askId }) => startDraftUploads(`reply:${askId}`, count),
+    pending: useDraftUploads(`reply:${ask.id}`),
+    settle: (text, { askId, settled: pastedSettled }) => {
+      if (text !== undefined) {
+        const field = askId === ask.id ? (fieldHandle.current?.textarea() ?? null) : null;
+        appendUploadText(field, draft.text, text, () =>
+          setReplyDraft(askId, (current) => ({
+            text: appendToDraft(current.text, text),
+            writtenSettled: pastedSettled,
+          }))
+        );
+      }
+      settleDraftUpload(`reply:${askId}`);
+    },
+  });
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
   const mutationKey = ["ask-reply", ask.id];
@@ -335,11 +358,11 @@ export function AskReplyComposer({
     drawnFor: replySubject(ask.id),
     label: (press) => `Reply on “${press.questionWords}”`,
     made: REPLY_WORDS.made,
-    onKeptSuccess: (comment, _write, retriedHere) => {
+    onKeptSuccess: (comment, _write, { pressedHere }) => {
       if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
         resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
       }
-      if (retriedHere !== undefined && replyDraft(ask.id) === "") onSent?.();
+      if (pressedHere && replyDraft(ask.id) === "") onSent?.();
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     },
     refreshesUnanswered: (press) => press.inboxSend,
@@ -386,17 +409,20 @@ export function AskReplyComposer({
   const held = useHeldThroughAnswer(sending);
   const replyHeld = () => held || sendingNow();
   const { press } = useAskSubmitGuard(ask.id);
+  const heldPress = heldPressWords(useHeldPress(ask.id), {
+    changes: false,
+    documents: [],
+    kind: ask.kind === "approval" ? "request" : "question",
+  });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
-  const refusal = emptyDraftRefusal(draft.text);
-  const replySent = useReplySent(
-    draft.text,
-    submit.isSuccess ? submit.submittedAt : 0,
-    useInHeldFoot()
-  );
+  const readWait = useReadWait();
+  const refusal = emptyDraftRefusal(draft.text) ?? readWait;
+  const inFoot = useInHeldFoot();
+  const replySent = useReplySent(draft.text, submit.isSuccess ? submit.submittedAt : 0, inFoot);
 
   const sendReply = () => {
     if (refusal !== null || replyHeld() || uploading) return;
-    press(() =>
+    press("reply", () =>
       submit.mutate({
         ask,
         inboxSend: inInbox,
@@ -405,6 +431,8 @@ export function AskReplyComposer({
       })
     );
   };
+
+  const retryKept = submit.kept?.retry;
 
   return (
     <form
@@ -419,6 +447,7 @@ export function AskReplyComposer({
       {question.reads}
       <AskAnswerArea
         draft={draft.text}
+        heldPress={heldPress}
         keySends="reply"
         onDraftChange={setDraft}
         readOnly={held}
@@ -433,7 +462,7 @@ export function AskReplyComposer({
               busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
               className={reaches === undefined ? "self-start" : "ml-auto"}
               held={held}
-              look="secondary-compact"
+              look={inFoot ? "card-action" : "secondary-compact"}
               onRefusedPress={refusedPress.reply}
               refusal={refusal}
               refusalShownBy={reasonId.reply}
@@ -454,6 +483,7 @@ export function AskReplyComposer({
                 labelClassName={
                   tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
                 }
+                labelHidden={inFoot}
                 onDrop={(event) => {
                   if (replyHeld()) event.preventDefault();
                   else field.onDrop?.(event);
@@ -462,6 +492,8 @@ export function AskReplyComposer({
                   if (replyHeld()) event.preventDefault();
                   else field.onPaste?.(event);
                 }}
+                placeholder={inFoot ? "Reply" : undefined}
+                start={inFoot ? "line" : field.start}
                 sharedDraft={{ askId: ask.id, store: "reply" }}
                 writing={dispatchWritingBox("ask-thread-reply", "comment")}
               />
@@ -494,24 +526,28 @@ export function AskReplyComposer({
             alert={submit.kept.alert}
             message={keptNote(submit.kept, REPLY_WORDS.what, REPLY_WORDS.made)}
             onDiscard={submit.kept.discard}
-            onRetry={() => {
-              const kept = submit.kept;
-              if (kept !== undefined) press(kept.retry);
-            }}
+            onRetry={retryKept && (() => press("reply", retryKept))}
           />
         )
       ) : (
         <QueryError
           message={replyRefusal(submit)}
-          onRetry={() => {
-            if (!replyHeld()) press(submit.retry);
-          }}
+          onRetry={
+            retryCanHelp(submit.error)
+              ? () => {
+                  if (!replyHeld()) press("reply", submit.retry);
+                }
+              : undefined
+          }
           retrying={sending}
         />
       )}
     </form>
   );
 }
+
+export const AFTER_RULED_THREAD =
+  "before:hidden before:border-t before:border-line before:pb-4 [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:before:block";
 
 export interface AskThreadProps {
   ask: Ask;
@@ -546,6 +582,7 @@ export function AskThread({
 }: AskThreadProps): ReactNode {
   const [, setOrder] = useThreadOrder();
   const held = usePaneHoldsFoot() && framed;
+  const inFoot = useInHeldFoot();
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, ask.id, {
@@ -562,12 +599,14 @@ export function AskThread({
       <ul className={framed ? "space-y-4" : "space-y-2"}>
         {shown.map((comment) => (
           <AskReply
+            askId={ask.id}
             comment={comment}
             current={comment.id === currentReplyId}
             framed={framed}
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            replies={replies}
             threadOn={threadOn}
             unread={unread?.has(comment.id) === true}
           />
@@ -580,22 +619,25 @@ export function AskThread({
       framed={framed}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
-      replies={(id) => (
+    >
+      {(id) => (
         <ul className={framed ? "space-y-4" : "space-y-2"} id={id}>
           {folded.map((comment) => (
             <AskReply
+              askId={ask.id}
               comment={comment}
               current={comment.id === currentReplyId}
               framed={framed}
               key={comment.id}
               owner={owner}
+              replies={replies}
               threadOn={threadOn}
               unread={unread?.has(comment.id) === true}
             />
           ))}
         </ul>
       )}
-    />
+    </EarlierReplies>
   );
   const unsentReply = useUnsentReply(ask);
   const composer = !showComposer ? null : takesReply(ask) ? (
@@ -608,28 +650,65 @@ export function AskThread({
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
   );
-  const bare = replies.length === 0 && (held || composer === null);
-  const inFlow = held ? null : composer;
+
+  if (held) {
+    const conversation = (
+      <section
+        aria-label="Replies"
+        data-ask-thread=""
+        data-testid={`thread-${ask.id}`}
+        ref={quote?.ref}
+      >
+        {newestReply === undefined ? null : (
+          <FootConversation
+            count={replies.length}
+            key={ask.id}
+            newest={{
+              author: newestReply.author,
+              body: newestReply.body,
+              created_at: newestReply.created_at,
+              deleted: postDeletion(newestReply),
+              id: newestReply.id,
+              tree: newestReply.body_tree,
+            }}
+            order={order}
+            threadId={ask.id}
+            unread={unread?.has(newestReply.id) === true}
+          >
+            {composerFirst ? replyList : fold}
+            {composerFirst ? fold : replyList}
+          </FootConversation>
+        )}
+        {inFoot ? composer : null}
+      </section>
+    );
+    return inFoot ? (
+      conversation
+    ) : (
+      <HeldFoot held>
+        {conversation}
+        <HeldFootBox>{composer}</HeldFootBox>
+      </HeldFoot>
+    );
+  }
+  const bare = replies.length === 0 && composer === null;
+  const ruled = !((embedded && !framed) || bare);
 
   return (
     <section
       aria-label="Replies"
-      className={
-        (embedded && !framed) || bare
-          ? "space-y-3"
-          : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`
-      }
+      className={ruled ? `mt-4 space-y-3 border-t pt-4 ${borderDefault}` : "space-y-3"}
       data-ask-thread=""
+      data-ask-thread-ruled={ruled ? "" : undefined}
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
       {framed ? (
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
       ) : null}
-      {composerFirst ? inFlow : fold}
+      {composerFirst ? composer : fold}
       {replyList}
-      {composerFirst ? fold : inFlow}
-      {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
+      {composerFirst ? fold : composer}
     </section>
   );
 }

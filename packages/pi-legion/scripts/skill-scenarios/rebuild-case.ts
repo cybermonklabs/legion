@@ -1,8 +1,16 @@
 import { LEGION_PHASES } from "@legion/contracts/legion-api";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
+import { capturedAtV1, overridesAtV1, withheldPaths } from "./captured-v2";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
-import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
+import { ClassificationReply } from "./forward-classification";
+import {
+  CaseBase,
+  CaseClassification,
+  CaseEvidence,
+  namedCase,
+  pullBaseProblem,
+} from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
@@ -37,7 +45,6 @@ export const CASE_MOMENTS = [
   "reviewing",
   "retro-closed",
   "retro-merged",
-  "child-status",
   "planning",
 ] as const;
 
@@ -76,6 +83,7 @@ const WORLD_MEMBERS = {
     .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
       message: "Dispatch override paths must be unique",
     })
+    .superRefine(overridesAtV1)
     .optional(),
   input: z
     .discriminatedUnion("kind", [
@@ -154,6 +162,7 @@ const PullWorld = z.strictObject(
     ...WORLD_MEMBERS,
     ...PULL_MEMBERS,
     moment: CaseMoment.exclude(["planning", "notice"]),
+    classification: CaseClassification.extend({ reply: ClassificationReply }).optional(),
   },
   { error: memberRefusal }
 );
@@ -318,7 +327,10 @@ export const RebuildCase = z
     patch: nonEmpty.optional(),
     at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
     session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1).optional() }),
-    dispatchReads: z.array(ReadPath).default([]),
+    dispatchReads: z
+      .array(ReadPath)
+      .default([])
+      .transform((reads, context) => reads.flatMap((read) => capturedAtV1(read, context))),
     world: CaseWorld,
   })
   .refine(({ issue, world }) => world.plans === undefined || world.plans.includes(issue.key), {
@@ -514,7 +526,7 @@ export const StagedCase = z
     task: z.string().min(1).optional(),
     catchUp: CatchUpRecord.optional(),
     dispatch: z.array(CapturedRead),
-    withheld: z.array(ReadPath).default([]),
+    withheld: z.array(ReadPath).default([]).transform(withheldPaths),
     world: CaseWorld,
   })
   .superRefine(refineCaseBase)

@@ -32,6 +32,7 @@ type Read struct {
 	Stream     time.Time
 	LastSeq    uint64
 	lostFences bool
+	unread     *unreadKeys
 }
 
 type Watcher struct {
@@ -83,6 +84,7 @@ type Watcher struct {
 	epoch           uint64
 	bound           time.Duration
 	applied         uint64
+	missed          uint64
 	appliedChanged  chan struct{}
 	waitSince       time.Time
 	waitOwed        bool
@@ -90,6 +92,7 @@ type Watcher struct {
 	incompleteSince time.Time
 	incompleteRuns  int
 	incompleteErr   error
+	unreadKeys      *unreadKeys
 
 	completedOnce   bool
 	following       bool
@@ -320,7 +323,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if recreated {
 		w.epoch++
 	}
-	w.applied = 0
+	w.applied, w.missed = 0, 0
 	w.wakeApplied()
 	w.generation++
 	generation := w.generation
@@ -342,7 +345,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	idleSince := w.now()
 	w.armIdle(w.scanIdle, idle)
 	w.waitSince = time.Time{}
-	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, lostFences: recreated || w.fenceDrops != fenceDrops}
+	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, lostFences: recreated || w.fenceDrops != fenceDrops, unread: &unreadKeys{}}
 	w.mu.Unlock()
 	w.cache.BeginRead(read)
 	if recreated {
@@ -374,7 +377,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 	var scan KeyScan
 	scanning := true
 	waits := false
-	got := newDeliveries(since)
+	got := newDeliveries(since, read.unread)
 	updates := sub.watcher.Updates()
 	for {
 		var delivered jetstream.KeyValueEntry
@@ -432,13 +435,14 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 	if current {
 		w.logWarmUp(scan, time.Since(started), timedOut)
 	}
-	if timedOut {
+	switch {
+	case !timedOut:
+		w.tellScanEnded(generation, read)
+		waits = w.completeRead(generation, read, idle, got)
+	case !w.endsAtUnread(generation, read, got):
 		w.mu.Lock()
 		w.readAgainLater(generation, w.rereadDelay(false), timedOutCause)
 		w.mu.Unlock()
-	} else {
-		w.tellScanEnded(generation, read)
-		waits = w.completeRead(generation, read, idle, got)
 	}
 	if !waits {
 		w.readEnded(generation, got)
@@ -547,6 +551,7 @@ func (w *Watcher) applyCurrent(entry Entry, generation uint64, read Read) {
 	w.cache.Apply(entry, read)
 	w.mu.Lock()
 	w.advanceApplied(read.Epoch, entry.Revision)
+	w.unreadKeys.forget(entry.Key)
 	w.mu.Unlock()
 }
 

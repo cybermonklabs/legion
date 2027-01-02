@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "generate",
+    srcs = [
+        "generate.go",
+        "generate_body.go",
+        "generate_declared.go",
+        "generate_query.go",
+        "guards.go",
+        "names.go",
+        "servers.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/sidebyside",
+        "//packages/envoy/internal/logging",
+    ],
+)
+
+go_test(
+    name = "generate_test",
+    size = "small",
+    srcs = [
+        "generate_test.go",
+        "guards_test.go",
+        "names_test.go",
+        "servers_test.go",
+    ],
+    embed = [":generate"],
+    deps = ["//packages/envoy/internal/dispatch/sidebyside"],
+)

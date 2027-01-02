@@ -1,3 +1,4 @@
+import type { CredentialPendingRow } from "@legion/contracts";
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import {
@@ -9,7 +10,12 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useContext, useSyncExternalStore } from "react";
 import { UNSAFE_LocationContext } from "react-router-dom";
-
+import {
+  type CredentialRequests,
+  credentialPendingQuery,
+  credentialRequestsOf,
+} from "../../api/credential-pending";
+import { INBOX_WAITING_ON_ANYONE } from "../../api/inbox-one-read";
 import {
   inboxKey,
   inboxQuery,
@@ -18,15 +24,8 @@ import {
   sessionAskCountsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { CredentialPendingRow } from "../../api/types";
 import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
-import {
-  type CredentialRequests,
-  credentialPendingQuery,
-  credentialRequestsOf,
-} from "../credentials/pending";
 import { routeIsInbox } from "../refs/page-routes";
-import { INBOX_WAITING_ON_ANYONE } from "./one-read";
 
 const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 

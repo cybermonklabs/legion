@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -29,7 +31,7 @@ func TestAnEditsLineShowsTheWaitOfATryInLineThatGetsNoTransaction(t *testing.T) 
 		want        map[string]string
 	}{
 		{
-			name: "its limit ends its wait for two locks of one call", limit: 2 * time.Second,
+			name: "its limit ends its wait for two locks of one call", limit: time.Hour,
 			opening: func(owners ...Owner) func(context.Context, pgx.Tx) error {
 				return func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, owners...) }
 			},
@@ -64,6 +66,12 @@ func TestAnEditsLineShowsTheWaitOfATryInLineThatGetsNoTransaction(t *testing.T) 
 			}()
 			awaitBackendsAtAnAdvisoryLock(t, database, process.name, 1)
 			requests.Advance(stood)
+			if test.limit > 0 {
+				turnRequestOf(request.Context()).noteWait(test.limit)
+				if _, cancelled := process.cancelWait(database, time.Time{}); !cancelled {
+					t.Fatal("the edit no longer stood in line when its limit was used up")
+				}
+			}
 			if test.furtherBusy {
 				holder := process.begin(turnRequestContext(t), "the holder of the second issue", issues[1])
 				release()

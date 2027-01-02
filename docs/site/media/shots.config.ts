@@ -38,7 +38,7 @@ async function seedPendingMachineLogin(): Promise<void> {
 }
 
 async function machineLoginReady(page: Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: "Enter machine login code" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Machine logins" })).toBeVisible();
 }
 
 async function lookUp(page: Page, code: string): Promise<void> {
@@ -48,7 +48,6 @@ async function lookUp(page: Page, code: string): Promise<void> {
 
 async function settingsReady(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
 }
 
 const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) =>
@@ -145,15 +144,18 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
   const id = (name: string) => (desktop ? name : `${name}-${at.suffix}`);
   const shots: Omit<Shot<DispatchWorkspace>, "theme" | "viewport">[] = [
     {
-      alt: at.viewport === "phone"
-        ? "The phone's project table with Key and Status selected in Columns."
-        : `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
+      alt:
+        at.viewport === "phone"
+          ? "The phone's project table with Key and Status selected in Columns."
+          : `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
       id: id("issues-list"),
       ready: issuesTableReady,
       route: "/projects/CORE/issues",
       steps: async (page) => {
-        const row = page.getByRole("table", { name: "Project issues table" })
-          .locator('[data-list-part="status"] svg[data-status-glyph]').first();
+        const row = page
+          .getByRole("table", { name: "Project issues table" })
+          .locator('[data-list-part="status"] svg[data-status-glyph]')
+          .first();
         await expect(row).toBeVisible();
         if (at.viewport === "phone") {
           await showStatusColumns(page);

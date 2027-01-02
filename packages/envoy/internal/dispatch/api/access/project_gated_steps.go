@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type projectGatedSteps struct {
@@ -44,7 +44,7 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 
 	project := model.Project{Key: r.PathValue("key")}
 
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginProjectWrite(r.Context(), project.Key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -56,7 +56,7 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if event == nil {
-		core.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: steps})
+		routing.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: steps})
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -64,7 +64,7 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(r.Context(), *event)
-	core.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps})
+	routing.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps})
 }
 
 func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent *[]string) ([]string, bool) {
@@ -97,9 +97,6 @@ func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent
 }
 
 func (s *Server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor model.Actor, project *model.Project, steps []string) (*model.Event, error) {
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project.Key)); err != nil {
-		return nil, err
-	}
 	read, err := s.LoadProject(ctx, tx, project.Key)
 	if err != nil {
 		return nil, err

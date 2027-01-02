@@ -120,6 +120,35 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 	}
 }
 
+// A text is read under its document's lock and its length is not, so a read beside a page's update
+// may not ask a text for its length. No lock orders the two where the update comes behind the read
+// of the text, which is so in nearly each round. Only the race detector sees it.
+func TestAnEmptiedLineIsReadBesideAPageThatTypesIntoIt(t *testing.T) {
+	t.Parallel()
+	page := crdt.New()
+	fragment, line := page.GetXmlFragment(fragmentName), crdt.NewYXmlText()
+	page.Transact(func(txn *crdt.Transaction) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		fragment.InsertElement(txn, 0, paragraph)
+		paragraph.InsertText(txn, 0, line)
+	})
+	emptied, before := crdt.EncodeStateAsUpdateV1(page, nil), page.StateVector()
+	page.Transact(func(txn *crdt.Transaction) { line.Insert(txn, 0, "Typed.", nil) })
+	typed := crdt.EncodeStateAsUpdateV1(page, before)
+	for range 100 {
+		room := crdt.New()
+		if err := crdt.ApplyUpdateV1(room, emptied, nil); err != nil {
+			t.Fatal(err)
+		}
+		written := make(chan error, 1)
+		go func() { written <- crdt.ApplyUpdateV1(room, typed, nil) }()
+		_, readErr := treeOf(room)
+		if err := <-written; readErr != nil || err != nil {
+			t.Fatalf("read the line: %v; write the page's update: %v", readErr, err)
+		}
+	}
+}
+
 func overlapping(t *testing.T, read func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(testwait.Remaining(t, overlapMargin))
@@ -172,6 +201,19 @@ func firstBlockID(t *testing.T, service *Service, artifactID string) string {
 
 var typists sync.Map
 
+func registerTypist(artifactID string) func() bool {
+	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
+	typing := value.(*atomic.Int64)
+	typing.Add(1)
+	return func() bool {
+		if typing.Add(-1) > 0 {
+			return false
+		}
+		typists.Delete(artifactID)
+		return true
+	}
+}
+
 func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID string) crdt.ClientID {
 	t.Helper()
 	return runPeerRounds(t, service, serverURL, artifactID, "update", func(fragment *crdt.YXmlFragment) []func(*crdt.Transaction) {
@@ -205,9 +247,7 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 	first, ended := make(chan struct{}), make(chan struct{})
 	var wrote sync.Once
 	var done sync.WaitGroup
-	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
-	typing := value.(*atomic.Int64)
-	typing.Add(1)
+	stoppedTyping := registerTypist(artifactID)
 	done.Go(func() {
 		defer close(ended)
 		for {
@@ -235,10 +275,9 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 		close(stopped)
 		done.Wait()
 		awaitPeerApplied(t, service, artifactID, peer)
-		if typing.Add(-1) > 0 {
+		if !stoppedTyping() {
 			return
 		}
-		typists.Delete(artifactID)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {

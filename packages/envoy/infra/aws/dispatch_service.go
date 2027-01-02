@@ -292,6 +292,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment(core.EnvNATSURLs, strings.ReplaceAll(str("natsUrl"), ",", "%2C")),
 			environment("ENVOY_URL", str("envoyUrl")),
 			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
+		if s.nativeNATSURLs != "" {
+			env = append(env, environment(core.EnvDispatchNativeNATSURLs, s.nativeNATSURLs))
+		}
 		if args.OwnReplyInbox {
 			env = append(env, environment("ENVOY_MACHINE_ID", s.name))
 		}
@@ -514,7 +517,7 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	dimensions := pulumi.StringMap{"TargetGroup": b.targetGroup.arnSuffix, "LoadBalancer": l.LoadBalancerArnSuffix}
 	if err := b.alarm("unhealthy-targets", &cloudwatch.MetricAlarmArgs{
 		Name: pulumi.String(s.physical("unhealthy-targets")),
-		AlarmDescription: pulumi.String("The Dispatch target is failing its health check, `/healthz`, which answers 503 when the database is unreachable (`\"db\":false`) or when the NATS server refuses a starting task the outbox's inbox (`outbox_inbox_refused`: Dispatch's NATS grant lacks its reply-prefix row, and the outbox sends nothing), or the task is not serving; read " +
+		AlarmDescription: pulumi.String("The Dispatch target is failing its health check, `/healthz`, which answers 503 when the database is unreachable (`\"db\":false`), while the NATS server has not answered a starting task's subscription to the outbox's inbox (`\"outbox_inbox\":\"pending\"`), or when it refuses that subscription (`outbox_inbox_refused`: Dispatch's NATS grant lacks its reply-prefix row, and the outbox sends nothing), or the task is not serving; read " +
 			logGroup + " and the service events."),
 		Namespace: pulumi.String("AWS/ApplicationELB"), MetricName: pulumi.String("UnHealthyHostCount"), Dimensions: dimensions,
 		Statistic: pulumi.String("Maximum"), Period: pulumi.Int(60), EvaluationPeriods: pulumi.Int(2), DatapointsToAlarm: pulumi.Int(1),

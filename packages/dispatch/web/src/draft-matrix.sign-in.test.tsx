@@ -3,6 +3,7 @@ import { type MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
+import { signOutItem } from "./__tests__/account-menu";
 import { commentThreadPage } from "./__tests__/comment-fixture";
 import {
   commentA,
@@ -36,7 +37,7 @@ const named = (login: string): SignedInUser => ({ event_head: "0", kind: "user",
 function answerAgentReads(): () => void {
   const reads = [
     spyOn(api, "listAgents").mockResolvedValue([planner]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   answerAgentStates().mockImplementation(async () => ({ unread_replies: 0 }));
@@ -57,7 +58,7 @@ async function typeIntoPlanner(user: UserEvent, words: string) {
   return { field, row };
 }
 
-const SIGNED_IN_LINE = /^Signed in as$/;
+const SIGNED_IN_LINE = /^Signed in as \S+$/;
 
 function shellsDrawn() {
   const logins: string[] = [];
@@ -128,10 +129,9 @@ function answerIssueReads(): () => void {
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentA, commentB])),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
   ];
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
@@ -340,7 +340,7 @@ async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown
       await user.paste(typed);
 
       if (signer === undefined) {
-        await user.click(screen.getByRole("button", { name: "Sign out" }));
+        await user.click(await signOutItem(user));
       } else {
         login = undefined;
         act(() => signer.say({ signedOut: "alice" }));

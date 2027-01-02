@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +14,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -30,17 +34,18 @@ import (
 )
 
 type acceptedTaskWaits struct {
-	t        *testing.T
-	d        *daemon
-	client   *dispatch.HTTPClient
-	pool     *store.Pool
-	project  string
-	issue    string
-	held     outboxHold
-	now      func() time.Time
-	listener *noticeListener
-	sent     chan acceptedWaitDelivery
-	workers  map[string]waitWorker
+	t          *testing.T
+	d          *daemon
+	client     *dispatch.HTTPClient
+	pool       *store.Pool
+	project    string
+	issue      string
+	dispatchDB string
+	held       outboxHold
+	now        func() time.Time
+	listener   *noticeListener
+	sent       chan acceptedWaitDelivery
+	workers    map[string]waitWorker
 }
 
 type acceptedWaitDelivery struct {
@@ -94,6 +99,7 @@ func newAcceptedTaskWaitsWithClock(t *testing.T, now func() time.Time, ids ...st
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": cfg.Project, "title": "Independent checks with deadlines", "labels": []string{"legion"}}, &issue)
 	walk.issue = issue.Key
+	walk.dispatchDB = board.database
 	walk.held.hold(walk.issue, record.OutboxKindWaitDue)
 	identity := sharedScratchBroker().withDaemonIdentity(nil)
 	transport, err := settledDispatch(ctx, cfg, func(key string) string {
@@ -250,13 +256,22 @@ func (w *acceptedTaskWaits) standing(wait report.TaskWait) {
 	}
 }
 
-func (w *acceptedTaskWaits) ended(wait report.TaskWait) {
+func (w *acceptedTaskWaits) ended(wait report.TaskWait, reason report.WaitEndReason) {
 	w.t.Helper()
-	testwait.Eventually(w.t, "Dispatch to end exact wait "+wait.ID, func() bool {
+	testwait.Eventually(w.t, fmt.Sprintf("Dispatch to end exact wait %s as %q", wait.ID, reason), func() bool {
 		got := w.read(wait.ID)
 		return !got.Current && got.EndedAt != nil && got.Task == wait.Task && got.Attempt == wait.Attempt &&
-			got.Launch == wait.Launch && got.Session == wait.Session && got.WakeAt.Equal(wait.WakeAt)
+			got.Launch == wait.Launch && got.Session == wait.Session && got.WakeAt.Equal(wait.WakeAt) && got.EndReason == reason
 	})
+}
+
+func (w *acceptedTaskWaits) endedByNews(wait report.TaskWait) {
+	w.t.Helper()
+	if got := w.read(wait.ID); got.EndedAt != nil && !got.EndedAt.Before(wait.WakeAt) {
+		w.ended(wait, "deadline")
+		return
+	}
+	w.ended(wait, "interrupted")
 }
 
 func (w *acceptedTaskWaits) noDelivery() {
@@ -279,7 +294,7 @@ func (w *acceptedTaskWaits) applyTimer(wait report.TaskWait) {
 		!strings.Contains(message.Message, wait.WaitingOn) || message.IdempotencyKey == "" || message.Handoff == nil || *message.Handoff {
 		t.Fatalf("deadline delivery = %+v at %v, want wait %s directly to %s at or after %v", message, deadline.at, wait.ID, wait.Session, wait.WakeAt)
 	}
-	w.ended(wait)
+	w.ended(wait, "deadline")
 	w.timerFinished(wait)
 }
 
@@ -329,6 +344,93 @@ func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	requireNoReportHolds(t, w.pool, w.project, wait.WaitingOn, w.listener.acceptedOn)
 }
 
+func TestADelayedTaskWaitCommitIsInterruptedBeforeItsDeadline(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+	defer cancel()
+	clock := new(hourClock)
+	w := newAcceptedTaskWaitsWithClock(t, clock.Now, "ci")
+	launch := w.workers["ci"].launch
+	dispatchDB := openGuardedPool(t, w.dispatchDB)
+	lock, err := dispatchDB.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background())
+	// Hold writers at the actual Dispatch transaction while its readers can still see the previous state.
+	if _, err := lock.Exec(ctx, `lock table workflow_task_waits in share mode`); err != nil {
+		t.Fatal(err)
+	}
+	var holder int32
+	if err := lock.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+
+	id := uuid.NewString()
+	deadline := clock.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	declaration := report.TaskWaitDeclaration{TaskWaitProof: launch.TaskWaitProof(), WaitingOn: "a check result", WakeAt: deadline}
+	type answer struct {
+		wait report.TaskWait
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		wait, err := w.client.DeclareTaskWait(ctx, w.issue, id, declaration)
+		answered <- answer{wait, err}
+	}()
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the declaration to reach the Dispatch write barrier", func() bool {
+		var blocked bool
+		if err := dispatchDB.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and $1 = any(pg_blocking_pids(pid))
+			  and query like 'update workflow_task_waits set ended_at%')`, holder).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	})
+	daemonDB := w.d.storePool()
+	finishTurn := func(number uint64, turn string, saved ...string) {
+		t.Helper()
+		end := shimwire.LauncherTurnEnded{ID: turn, Generation: launch.ProcessGeneration, Session: launch.Session,
+			End: shimwire.LauncherTurnEnd{Turn: turn, Number: number, Reason: launcherwire.EndReasonCompleted, At: clock.Now(), Saved: saved}}
+		if fresh, err := w.d.st.SaveTurnEnd(ctx, launch.Claim, end, clock.Now()); !fresh || err != nil {
+			t.Fatalf("persist turn %s = %t, %v", turn, fresh, err)
+		}
+	}
+	finishTurn(1, "declaring-turn", id)
+	finishTurn(2, "next-turn")
+	if interrupted, err := store.TurnStartedAfterRequest(ctx, daemonDB, launch.Session, id, ""); err != nil || !interrupted {
+		t.Fatalf("read interruption of wait %s while its declaration is held = %t, %v", id, interrupted, err)
+	}
+	snapshot, err := w.client.WorkflowSnapshot(ctx, w.issue)
+	if err != nil || slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool { return wait.ID == id }) {
+		t.Fatalf("read Dispatch while declaration %s is held = %v, %v, want it absent", id, snapshot.TaskWaits(), err)
+	}
+
+	if err := lock.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	committed := testwait.ReceiveWithin(t, 5*time.Second, "the declaration's response", "the Dispatch lock was released", answered)
+	if committed.err != nil || committed.wait.ID != id || !committed.wait.Current {
+		t.Fatalf("the delayed declaration = %+v, want Dispatch to accept the exact wait", committed)
+	}
+	var observed report.TaskWait
+	if !testwait.Holds(8*time.Second, testwait.Poll, func() bool {
+		observed = w.read(id)
+		return !observed.Current && observed.EndedAt != nil && observed.EndReason == report.WaitEndInterrupted &&
+			observed.Session == launch.Session && observed.Attempt == launch.Attempt && observed.Launch == launch.Launch && observed.WakeAt.Equal(deadline)
+	}) {
+		t.Fatalf("after the late commit Dispatch shows wait %+v, want it ended as interrupted by the next turn", observed)
+	}
+	clock.pass(time.Hour)
+	w.held.release(w.issue)
+	w.timerFinished(committed.wait)
+	replayed, err := w.client.DeclareTaskWait(ctx, w.issue, id, declaration)
+	if err != nil || replayed.ID != id || replayed.Current || replayed.EndReason != report.WaitEndInterrupted {
+		t.Fatalf("the replay after the deadline returned %+v, %v, want the same interrupted wait", replayed, err)
+	}
+	w.noDelivery()
+}
+
 func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T) {
 	t.Parallel()
 	w := newAcceptedTaskWaits(t, "news", "timer")
@@ -341,7 +443,7 @@ func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T)
 		w.standing(timer)
 	}
 	w.news("news", news.ID, true)
-	w.ended(news)
+	w.endedByNews(news)
 	w.standing(timer)
 	w.noDelivery()
 	w.applyTimer(timer)
@@ -366,7 +468,7 @@ func TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConf
 	w.news("ci", first.ID, false)
 	w.standing(second)
 	w.news("other", second.ID, true)
-	w.ended(second)
+	w.endedByNews(second)
 	w.timerFinished(second)
 	w.noDelivery()
 }

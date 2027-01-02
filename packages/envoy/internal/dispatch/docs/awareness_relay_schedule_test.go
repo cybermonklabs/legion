@@ -85,18 +85,17 @@ func (p *relayProcess) injectAwareness(_ context.Context, room string, update []
 	return p.sched.applies(p, update, "the other process's relay")
 }
 
-func (p *relayProcess) notifyAwareness(_ context.Context, _ string, payloads ...string) error {
-	for _, payload := range payloads {
-		for _, peer := range p.peers {
-			peer.hears(payload)
-		}
+func (p *relayProcess) publishAwareness(_, payload string) {
+	for _, peer := range p.peers {
+		peer.hears(payload)
 	}
-	return nil
 }
+
+func (p *relayProcess) notifyPostgresAwareness(context.Context, string) error { return nil }
 
 func (p *relayProcess) roomBusDown() bool { return false }
 
-func (p *relayProcess) roomsWithReaders() []string { return []string{scheduleRoom} }
+func (p *relayProcess) roomNames() []string { return []string{scheduleRoom} }
 
 func (p *relayProcess) relayClock() clock.Clock { return clock.Real() }
 
@@ -106,6 +105,10 @@ func (p *relayProcess) hasLocalConnection(room string) bool {
 	return room == scheduleRoom && !p.noReader
 }
 
+func (p *relayProcess) tryLocalConnection(room string) (connected, free bool) {
+	return p.hasLocalConnection(room), true
+}
+
 func (p *relayProcess) coalesceAwareness(flush func()) { p.flushes = append(p.flushes, flush) }
 
 func (p *relayProcess) awarenessWindows() awarenessWindows { return p.windows }
@@ -113,6 +116,10 @@ func (p *relayProcess) awarenessWindows() awarenessWindows { return p.windows }
 func (p *relayProcess) log() *slog.Logger { return logTo(nil) }
 
 func (p *relayProcess) countAwarenessChange(string, uint64, awarenessChange) {}
+
+func (*relayProcess) dropRoomSync(string, int) {}
+
+func (*relayProcess) awaitRoomBusRenewal(context.Context) {}
 
 func (p *relayProcess) holds(client uint64) (awareness.ClientState, bool) {
 	state, held := p.aw.GetStates()[client]
@@ -127,7 +134,7 @@ func (p *relayProcess) browses(client uint64) (awareness.ClientState, bool) {
 func (p *relayProcess) lists(client uint64) (uint64, bool) {
 	p.relay.mu.Lock()
 	defer p.relay.mu.Unlock()
-	clock, listed := p.relay.local[scheduleRoom][client]
+	clock, listed := p.relay.roomIn(scheduleRoom).local[client]
 	return clock, listed
 }
 
@@ -288,8 +295,7 @@ func (p *relayProcess) appliesOtherPath(payload string) bool {
 	}
 	p.relay.mu.Lock()
 	defer p.relay.mu.Unlock()
-	_, taken := p.relay.turns[scheduleRoom]
-	return taken
+	return p.relay.roomIn(scheduleRoom).turn.users > 0
 }
 
 func (s *relaySchedule) play() {
@@ -573,10 +579,10 @@ func (s *relaySchedule) check() {
 	}
 	for _, process := range s.procs {
 		process.relay.mu.Lock()
-		counted := len(process.relay.inbound)
+		counted := len(process.relay.roomIn(scheduleRoom).inbound)
 		process.relay.mu.Unlock()
 		if counted > 0 {
-			s.fail(fmt.Sprintf("%s still counts an inbound apply of %d rooms (I5)", process.name, counted))
+			s.fail(fmt.Sprintf("%s still counts an inbound apply of %d clients (I5)", process.name, counted))
 		}
 	}
 }
@@ -611,7 +617,7 @@ func (s *relaySchedule) report() string {
 	}
 	for _, process := range s.procs {
 		process.relay.mu.Lock()
-		listed := fmt.Sprint(process.relay.local[scheduleRoom])
+		listed := fmt.Sprint(process.relay.roomIn(scheduleRoom).local)
 		process.relay.mu.Unlock()
 		fmt.Fprintf(&out, "  %s's room holds [%s]; its relay lists %s; the browser connected to it holds [%s]\n",
 			process.name, relayHeld(process.aw), listed, relayHeld(process.browser))

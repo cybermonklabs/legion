@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -36,8 +37,7 @@ var v1CodeExceptions = map[string]string{
 	"NOTHING_TO_AGE 404":          "the GitHub timestamp test hook found no durable record",
 	"WEB_BUILD_REQUIRED 400":      "the live socket's new pre-upgrade refusal of a signed-in page without a build",
 
-	"STATUS_WRITE_INPUT 400": bothVersionRowCode,
-	"WRITE_ID_TAKEN 409":     bothVersionRowCode,
+	"STATUS_WRITE_INPUT 400": "PATCH /api/v1/issues/{key} answers it for a check_admission it cannot take",
 
 	"ISSUE_CREATE_SCOPE_REQUIRED 403": "new default-off issue-creation permission refusal",
 }
@@ -270,7 +270,7 @@ func writeUnder(t *testing.T, version core.ApiVersionForTest, write http.Handler
 	}
 	response := httptest.NewRecorder()
 	handler(response, httptest.NewRequest(http.MethodPost, "/api/scratch", nil))
-	var body core.ErrorBodyForTest
+	var body apitest.RefusalAnswer
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode %s: %v", response.Body.String(), err)
 	}

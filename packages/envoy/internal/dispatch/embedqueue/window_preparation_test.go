@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -34,7 +35,7 @@ func seedPreparedWindowDocument(t *testing.T, database *store.Store, projectKey,
 			if err := store.LockOwner(ctx, tx, store.ArtifactOwner(owner)); err != nil {
 				return err
 			}
-			return refs.WriteDocumentWindows(ctx, tx, owner, markdown, blocks)
+			return refsindex.WriteDocumentWindows(ctx, tx, owner, markdown, blocks)
 		}); err != nil {
 			t.Fatalf("write the document windows through refs: %v", err)
 		}

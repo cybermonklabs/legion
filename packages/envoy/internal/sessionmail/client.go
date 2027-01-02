@@ -65,7 +65,7 @@ func Open(hub Hub) (*Client, error) {
 		return nil, errors.New("--token-file names an operator token that could not be read")
 	}
 	denied, deny := context.WithCancel(context.Background())
-	nc, err := natsconn.Connect(strings.Join(hub.Servers, ","), nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-admin"), nats.CustomInboxPrefix(natsgrant.OperatorInbox+"."+native.CatchupReplyToken), nats.IgnoreDiscoveredServers(), nats.Timeout(requestWait), nats.NoReconnect(), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+	nc, err := natsconn.Connect(strings.Join(hub.Servers, ","), nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-admin"), nats.CustomInboxPrefix(natsgrant.CatchupOperatorInbox), nats.IgnoreDiscoveredServers(), nats.Timeout(requestWait), nats.NoReconnect(), nats.ReconnectBufSize(-1), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			deny()
 		}
@@ -179,6 +179,31 @@ func (c *Client) mark(ctx context.Context, request GiveRequest) (Given, error) {
 	return result, nil
 }
 
+// SetPlace asks the read service to repair a wrong place. A repeat needs no pending request id: a place that is right by
+// then stays as it is.
+func (c *Client) SetPlace(ctx context.Context, requestID, session string) (PlaceSet, error) {
+	var result PlaceSet
+	if !ValidRequestID(requestID) || !native.ValidNativeSessionID(session) {
+		return result, &Failure{Kind: NotSent}
+	}
+	if err := c.ask(ctx, native.CatchupOperatorSetPlaceSubject, requestID, struct {
+		RequestID string `json:"request_id"`
+		Session   string `json:"session"`
+	}{requestID, session}, &result); err != nil {
+		return PlaceSet{}, err
+	}
+	switch result.Status {
+	case "set", "right":
+		if result.Place == nil || result.Place.Seq == nil || result.Place.LogSeq == nil {
+			return PlaceSet{}, &Failure{Kind: Invalid}
+		}
+	case "not_there", "not_known_here":
+	default:
+		return PlaceSet{}, &Failure{Kind: Later, Code: result.Status}
+	}
+	return result, nil
+}
+
 // ValidRequestID accepts the wire's 32 lowercase hexadecimal digits.
 func ValidRequestID(id string) bool { return noticePattern.MatchString(id) }
 
@@ -235,7 +260,7 @@ func (c *Client) ask(ctx context.Context, subject, requestID string, request, re
 }
 
 func validReport(report Report) bool {
-	if len(report.Mailboxes) > 64 || len(report.AtHost) > 256 {
+	if len(report.Mailboxes) > native.SessionMaxMailboxes || len(report.AtHost) > 256 {
 		return false
 	}
 	for _, reason := range report.Reasons {

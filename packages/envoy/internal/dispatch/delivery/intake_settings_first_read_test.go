@@ -96,7 +96,7 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 		case strings.Contains(trace, "delivery.(*heldDurable).run("):
 			t.Fatalf("the intake's Run went on to its run loop (heldDurable.run) while the settings cache's first read waited on the lock (Intake.Run):\n%s", trace)
 		}
-		return trace, parkedInSelectOf(trace, "/internal/dispatch/delivery.(*Intake).Run(")
+		return trace, goroutinetest.ParkedAt(trace, "select", "/internal/dispatch/delivery.(*Intake).Run(")
 	})
 	if cache.Load() != nil {
 		t.Fatalf("control: the settings cache holds %+v while its first read waits on the lock", cache.Load())

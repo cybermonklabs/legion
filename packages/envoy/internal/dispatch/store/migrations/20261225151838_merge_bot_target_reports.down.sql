@@ -1,0 +1,2 @@
+alter table merge_bot_stagings drop column landing_target_checks;
+drop table merge_bot_target_report_chunks;

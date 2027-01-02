@@ -546,7 +546,7 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 func (l *Loop) postOnDispatch(ctx context.Context, q store.AnswerQuestion, origin Origin, body string) error {
 	switch origin.Kind {
 	case KindMessage:
-		return l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
+		return l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Target, origin.Attempt, q.Session, body)
 	case KindMention:
 		if origin.Direct {
 			return l.cfg.Dispatch.ReplyToDirectPost(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
@@ -775,10 +775,6 @@ func (l *Loop) forward(ctx context.Context, q store.AnswerQuestion, origin Origi
 const supersededForwardLine = "answers: superseded: the answer to the forward names an earlier holder of the role than one the daemon has seen, so whom the question reached is not recorded"
 
 func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
-	if !l.cfg.Gate.Running(q.Token, q.Session) {
-		l.cfg.Log.Info("answers: the agent stopped before the forwarded question reached it; the loop answers it", "question", q.ID)
-		return l.move(ctx, &q, store.QuestionReceived, store.QuestionForwarded)
-	}
 	calls, err := l.cfg.Store.AnswerToolCalls(ctx, q.ID)
 	if err != nil {
 		return err
@@ -802,12 +798,14 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	summary := fmt.Sprintf("A question for the %s of %s from %s", q.Role, q.Issue, origin.Asker)
 	taken, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(record.AnswerKeyPrefix+q.ID, q.ForwardRefusals))
 	if errors.Is(err, notify.ErrPublishRefused) {
-		if noted := l.cfg.Store.NoteForwardRefusal(ctx, q.ID); noted != nil {
+		if noted := l.cfg.Store.NoteForwardRefusal(ctx, q.ID, l.cfg.Now().UTC()); noted != nil {
 			return fmt.Errorf("forward the question to %s: %w; counting the refusal did not confirm its commit: %w", q.Token, err, noted)
 		}
+		q.State = store.QuestionReceived
+		l.logState(q, Reason(q.PassReason))
 	}
 	if errors.Is(err, notify.ErrNoHolder) {
-		l.cfg.Log.Info("answers: the forwarded question waits until the agent holds its role", "question", q.ID, "token", q.Token)
+		l.cfg.Log.Info("answers: no live session holds the agent's role; the loop has the question back and tries again at its next sweep", "question", q.ID, "token", q.Token)
 		return nil
 	}
 	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {

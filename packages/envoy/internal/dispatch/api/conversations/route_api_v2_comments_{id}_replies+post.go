@@ -5,13 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.ReplyForbidden}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "The mentioned session's answer to one delivery attempt of a comment, " +
 			"under a bearer credential: the session names itself in actor, and the " +
 			"attempt, of the mention target names (required where the comment has several mentions, 400 " +
@@ -24,29 +26,36 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"refusal. A body is stored as a reply in " +
 			"the comment's thread, its reply_to_block naming one block of the comment it answers, and marks the attempt " +
 			"sent; answers 201 the reply with ask_waiting_on, and appends comment.answered. An attempt already answered " +
-			"posts nothing and answers 200 the stored reply. An error marks the attempt failed and answers 200 the " +
-			"attempt. 404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
+			"posts nothing and answers 200 the stored reply, marked duplicate; with follow_up=true it posts the body " +
+			"as the session's follow-up under that reply. command_outcome is taken from the session that took an " +
+			"accepted command post. An error marks the attempt failed and answers 200 the " +
+			"attempt. An answer to a post of a direct conversation goes to that conversation alone: one that names " +
+			"mentions is 400 MENTION_INPUT and stores nothing. " +
+			"404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
+			definitionAnswerDescription + " " +
 			core.CommentQuoteDescription(),
 		Handler:  (&Server{Server: s}).replyCommentV2,
 		Resource: "replies", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: commentReplyInput{}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: CommentReplyInput{}},
+		Query: commentRepliesV2Query{},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: core.CommentWriteResponse{},
 			Also: []core.RouteAnswer{
-				{Status: http.StatusOK, Body: model.Comment{}},
+				{Status: http.StatusOK, Body: core.CommentReplyRead{}},
 				{Status: http.StatusOK, Body: model.CommentDelivery{}},
+				{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 			},
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment,
 		IDs: V2CommentIDs(),
-		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-			(&Server{Server: apiMoveServer}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
+		Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&Server{Server: s}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, core.AnchorDocumentMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
-			core.MentionInvalidRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
-			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
+			conversationkit.MentionInvalidRefusal, conversationkit.CommentInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
+			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, definitionLateRefusal,
 		},
-		Delegation: core.DelegationCommentReplyForAPI,
+		Delegation: routing.DelegationCommentReply,
 	}
 })

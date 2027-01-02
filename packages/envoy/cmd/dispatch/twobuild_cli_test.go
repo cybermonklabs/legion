@@ -170,10 +170,10 @@ func (c cliBuild) exec(ctx context.Context, program string, server *dispatchProc
 	run := cliRun{code: 0, stdout: stdout.String(), stderr: stderr.String(), pid: cmd.Process.Pid}
 	var exit *exec.ExitError
 	switch {
-	case errors.As(err, &exit):
+	case errors.As(err, &exit) && exit.ExitCode() >= 0:
 		run.code = exit.ExitCode()
 	case err != nil:
-		return run, fmt.Errorf("run %s %v: %w", c.name, args, err)
+		return run, fmt.Errorf("run %s %v: %w\nstdout:\n%s\nstderr:\n%s", c.name, args, err, run.stdout, run.stderr)
 	}
 	return run, nil
 }
@@ -291,7 +291,7 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 
 	messageBody := "A message " + word
 	run("message", "--issue", issueKey, "--body", messageBody)
-	readBack("dispatch message", "/api/v1/issues/"+issueKey+"/messages", messageBody)
+	readBack("dispatch message", "/api/v1/issues/"+issueKey+"/comments", messageBody)
 
 	question := "Which wave goes first for " + word + "? Recommendation: the quiet one, since it carries the least risk."
 	asked := run("ask", "--issue", issueKey, "--question", question, "--option", "Quiet: The quiet region first.", "--option", "Busy: The busy region first.")
@@ -395,7 +395,7 @@ func TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed(t *testing.
 	}
 	reasonPosted := func(key, reason string) bool {
 		t.Helper()
-		return strings.Contains(string(getJSON(t, current, "/api/v1/issues/"+key+"/messages", nil)), reason)
+		return strings.Contains(string(getJSON(t, current, "/api/v1/issues/"+key+"/comments", nil)), reason)
 	}
 	closeWithChildren := func(cli cliBuild, server *dispatchProcess) bool {
 		t.Helper()

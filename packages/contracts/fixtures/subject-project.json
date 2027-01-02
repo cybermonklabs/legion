@@ -41,6 +41,30 @@
       "type": "step.recorded"
     },
     {
+      "subject": "notifications.dispatch.record.PRIV.PRIV-7.milestone.recorded",
+      "project": "PRIV",
+      "issue": "PRIV-7",
+      "type": "milestone.recorded"
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.milestone.recorded",
+      "project": "PRIV",
+      "issue": "PRIV-7",
+      "type": "milestone.recorded"
+    },
+    {
+      "subject": "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.milestone.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.milestone.changed",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
       "subject": "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.step.recorded",
       "project": "",
       "issue": "",
@@ -251,6 +275,14 @@
   "issueProject": [
     { "key": "INFRA-12", "project": "INFRA", "ok": true },
     { "key": "PRIV-1", "project": "PRIV", "ok": true },
+    { "key": "CORE-0", "project": "CORE", "ok": true },
+    { "key": "INFRA-007", "project": "INFRA", "ok": true },
+    { "key": "A1-00", "project": "A1", "ok": true },
+    { "key": "A1A1A1A1A1-010101010101010101010", "project": "A1A1A1A1A1", "ok": true },
+    { "key": "A1A1A1A1A1A-1", "project": "", "ok": false },
+    { "key": "INFRA-", "project": "", "ok": false },
+    { "key": "INFRA-\u0660", "project": "", "ok": false },
+    { "key": "INFRA--1", "project": "", "ok": false },
     { "key": "INFRA", "project": "", "ok": false },
     { "key": "infra-12", "project": "", "ok": false },
     { "key": "A-1", "project": "", "ok": false },

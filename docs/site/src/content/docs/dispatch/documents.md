@@ -5,9 +5,8 @@ sidebar:
   order: 3
 ---
 
-Every issue has one main document, its **spec**, on the Spec tab. An issue can hold other documents
-too, listed on its Artifacts tab, and a project can hold documents that belong to no single issue,
-on the project's Documents tab. All of them work the same way.
+Every issue has one main document, its **spec**, on its Spec tab. An issue can hold other documents too, listed on its Artifacts tab, and a project can hold documents that
+belong to no single issue, on the project's Documents tab. All of them work the same way.
 
 ![An issue's Spec tab, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
 
@@ -17,11 +16,12 @@ A document is live: you and everyone else with it open edit the same text at the
 see each other's changes as they happen. There is no save button. Dispatch saves what you type as
 you go.
 
-A dot at the end of the tab row shows the document's connection: connecting, connected, offline,
-or failed. Point at it to read which. A document left open stays connected while nobody types in
-it: the page renews its presence every 15 to 18 seconds and Dispatch answers each renewal (a page
-that can only read gets an empty answer, since it cannot change who is shown present), so neither
-the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
+A dot in the row above the text shows the document's connection: connecting,
+connected, offline, or failed. Point at it to read which. A document left open stays connected
+while nobody types in it: the page renews its presence every 15 to 18 seconds and Dispatch answers
+each renewal (a page that can only read gets an empty answer, since it cannot change who is shown
+present), so neither the page nor a proxy in front of Dispatch takes the quiet connection for a
+dead one.
 
 If a document stops taking text while you type, as when its connection closes or Dispatch is updated, the keys you press do nothing, and a line at the cursor says why.
 When the document takes text again, the cursor and the selection are back where they were, unless you have clicked or moved elsewhere; if their place is gone, the line asks you to click into the text.
@@ -82,8 +82,9 @@ The existing send and close keys do not change.
 
 ## Versions
 
-When the text settles, about two seconds after a change, Dispatch records a new version. The
-controls at the end of the Spec tab row work with them:
+When the text settles, about two seconds after a change, Dispatch records a new version. It records
+unsaved changes at once when somebody accepts or rejects a suggestion, before the suggestion changes
+the text. The controls above the text on the Spec tab work with them:
 
 - **Version** picks a version to read. An older version is read-only.
 - **Name version** records the current text as a version and asks **What changed?** for a short
@@ -91,12 +92,27 @@ controls at the end of the Spec tab row work with them:
 - **Diff vs current** appears while you read an older version, and shows how it differs from the
   current text.
 
-Other documents carry the same controls in their header.
+An issue's other documents carry the same controls in their header.
+
+A project's document and a file that an agent saved open on one kind of page. Its header says how
+big the version you read is and when it was saved. For a file, it also shows the start of the
+SHA-256, with a button that copies all of it. The header has these controls:
+
+- **Version** lists the versions that have a name, each with its date. **All versions** adds the
+  ones without a name. While none has a name, the list holds them all.
+- **Download** saves the version you read.
+- **Compare** shows what changed from one version to another. For a document, **To** also offers
+  **Current**, the text as it is now. For a file, Dispatch compares the size and the SHA-256 alone.
+  A link to a block of the document, or a press on a comment, closes the comparison and shows that
+  place in the text.
+
+On a phone, **Download** and **Compare** are in the header's **More** menu (`⋯`), with a document's
+**Correct title** and **Name version**.
 
 Every version records how big it is stored: a document's markdown in bytes, as a file's are. The
 issue's Artifacts tab and the project's Documents tab show each document's latest size beside its
-kind, and a document's version list shows every version's, so you can find a document close to
-the 1 MiB limit without opening it.
+kind, so you can find a document close to the 1 MiB limit without opening it. The version list
+under an issue's document shows every version's size.
 
 ## A document that no longer opens: "document is outside the Proof schema"
 
@@ -115,23 +131,34 @@ A person decides this, because the upload replaces the whole document:
 
 - What was typed after the version you choose is lost. If an open page still shows those words, copy
   them first.
-- Check that the document is still broken just before you upload. An open page can have mended it,
-  and the upload would replace good text without asking.
+- Check that the document is still broken just before you upload. An open page can have mended it.
+  Then Dispatch refuses an upload that names no version, and the mended text stays.
 - Choose the newest version that is whole. In a damaged table one row is short.
 
-**In the web page,** for a document other than a spec: open it, choose **Show all versions** where
-some versions have no name, look at the newest ones under **Version**, and choose **Download
-version** for the one you want. Then choose **Upload** under the message, pick the file, and choose
-**Upload** again: the first one only opens the choice of a file.
+**In the web page,** for a document other than a spec:
+
+1. Open the document, then its menu **Version**. Where the menu ends with **All versions**, as it can
+   on a project's document, choose that first, each time you open the menu. Until you do, the menu
+   leaves out versions without a name, and the newest can be one of them.
+2. Choose the version with the highest number. If it is not whole, choose the next lower number, until
+   you find one that is. Do not go by the order of the menu: on a project's document, the versions
+   with a name come first.
+3. Save that version. On a project's document, choose **Download** while the page shows it. Under an
+   issue's document, choose its **Download version** in the list **Versions**, after
+   **Show all versions** where the list has that button.
+4. Choose **Current** under **Version**, then **Upload** under the message. Pick the file, and choose
+   **Upload** again: the first one only opens the choice of a file.
 
 **With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
 
-1. List the versions, and save the one you choose:
+1. Find the document's id, list its newest 200 versions, newest first, and save the one you choose:
 
    ```bash
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug> |
-     jq -c '.versions | map([.number, .created_at, .size])'
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug>/versions/<N> |
+   dispatch api --path '/api/v2/issues/<KEY>/artifacts?slug=<slug>' |
+     jq -r '.items[] | select(.slug == "<slug>").id'
+   dispatch api --path '/api/v2/artifacts/<id>/versions?sort=-number&limit=200' |
+     jq -c '.items | map([.number, .created_at, .size])'
+   dispatch api --path /api/v2/artifacts/<id>/versions/<N> |
      jq -rj .markdown > last-good.md
    ```
 
@@ -274,16 +301,18 @@ under **Closed**.
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
 A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
-A picture that a document holds with a link keeps it.
 But where a change fits into the document only without the links around its pictures, Dispatch stores the change and takes all of those links out.
-For now, the document editor stores a new picture without the link around it, and so does an upload or an edit of a document that holds no picture with a link.
-In a document that holds one, an upload or an edit keeps the link of a new picture too.
 
 ### Suggestions
 
 A suggestion shows the text it would remove and the text it would add. A person decides it:
 
 - **Accept suggestion** applies the change to the document.
+  Dispatch refuses it where somebody has written other words between the suggestion's words, where the suggestion's text stands in several places, or where it has no place in the text any more.
+  Reject it then, or make the suggestion again.
+  Dispatch also refuses an accept that would remove a picture, a footnote reference, HTML, a divider or a block without text between the words.
+  If an earlier accept removed one, choose the version from before that accept under **Version**, select what is missing and copy it, then paste it into the current document.
+  If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
 Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can
@@ -310,12 +339,12 @@ If a later automatic refinement fails, the first rewrite stays in place.
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.
 
-When a document has open ask blocks, a link under the tab row, such as **2 open decisions**, jumps
+When a document has open ask blocks, a link above its text, such as **2 open decisions**, jumps
 to the next one.
 
 A decision an agent made is a `decision` block in the spec's `## Decisions` part. It asks nothing.
 The issue's Decisions tab lists it for your review
-([Issues and projects](/legion/dispatch/issues-and-projects/#the-tabs)).
+([Issues and projects](/legion/dispatch/issues-and-projects/#conversation-spec-verification-plan-and-decisions)).
 
 ## Approvals
 
@@ -343,7 +372,11 @@ or **Request changes** again. The same holds for a **Retry** of a review that Di
 confirm. When a request covers several documents, this check is for the document whose header you
 used.
 
-On the page of an old version both buttons are unavailable. Open the current version to review it.
+On the page of an old version both buttons are unavailable. Open the current version to review it:
+under **Version**, choose **Current**. While **Compare** is open on a project's document, the version
+under **To** decides instead, also on the page of an old version. With **To** on **Current**, both
+buttons are available and count for the version that **To** shows. With **To** on an older version,
+they are unavailable.
 
 The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
@@ -360,8 +393,6 @@ that version restores the approved text or when every change since that version 
   never the answer's words.
 - A reading an agent wrote, changed or removed inside a decision or an answered ask.
 - An attribute of an ask block that the server owns, which holds no answer.
-- What Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
-  `## Decisions` part.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
 - The `run` of a check block that version holds, which says how the check is run, such as the name
@@ -419,8 +450,9 @@ The architect can use `dispatch request-approval` to ask the person to approve t
 ## Block links
 
 Every paragraph, list, and other block in a document has a stable link. Put your cursor in a
-block and choose **Copy link to block** in the Spec tab row. The link ends in `#b-` and the block's
-id. Opening it scrolls to that block and highlights it briefly. Dispatch gives each block its id.
+block and choose **Copy link to block** above the text on the Spec tab. The link ends in
+`#b-` and the block's id. Opening it scrolls to that block and highlights it briefly. Dispatch
+gives each block its id.
 Markdown an agent writes can name one as `{#id}`. Dispatch stores an id of any length, but a block
 whose id is longer than 256 bytes is left out of the links between documents: text that links it
 is no link, and nothing lists what cites it. A block link names its block only while the
@@ -457,7 +489,8 @@ span: a document keeps no escape of its own, since it stores `\#q2` as `#q2`, an
 text on every surface.
 
 Every issue, document, and ask has a **Referenced by** list of what links to it. A document page
-shows the list open; an issue shows it in its header.
+shows the list open; an issue shows it at the foot of its page, in every view but **Threads** and,
+where the page has that tab, **Artifacts**.
 
 ## Search
 
@@ -471,6 +504,11 @@ messages. Where the deployment turns it on, it also covers the text files upload
 project, by the first 1 MiB of their latest version. A query needs at least two characters and can be
 up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave it
 out: `"merge queue" -draft`.
+
+A search of more than 150 different words uses 150 of them to find and count matches by keyword:
+words with a digit first, then longer words. The palette and `dispatch search` then say how many
+words were left out. Quoted phrases and excluded words still apply in full, and search by meaning
+still reads the whole text.
 
 A very long text made almost entirely of words that each appear once, such as a list of hundreds
 of kilobytes of identifiers, holds more words than one search index entry can. Search then indexes

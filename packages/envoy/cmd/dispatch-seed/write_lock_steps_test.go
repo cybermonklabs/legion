@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,7 +57,7 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 
 	t.Run("the batch takes its node rows in ascending (kind, id)", func(t *testing.T) {
 		lower, upper := f.nextBatch()
-		person := graphstore.Node{Kind: graphstore.KindPerson, ID: f.author}
+		person := graphstore.Node{Type: graphstore.TypePerson, ID: f.author}
 		held := []struct {
 			node    graphstore.Node
 			hold    func(t *testing.T, holder pgx.Tx, node graphstore.Node)
@@ -76,12 +76,12 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 		}
 		pid, done := f.startBatch(t)
 		for index, step := range held {
-			name := step.node.Kind + "/" + step.node.ID
+			name := step.node.Type.Kind() + "/" + step.node.ID
 			behind := f.waitForHolder(t, holders, pid, done, "the batch")
 			if behind != index {
 				waited := held[behind].node
 				t.Fatalf("the batch queued behind the holder of %s/%s while the one of %s holds a node that sorts before it: a batch takes its graph_nodes rows in ascending (kind, id), whatever order it lists them in",
-					waited.Kind, waited.ID, name)
+					waited.Type.Kind(), waited.ID, name)
 			}
 			running := seedLockStatement(t, f.database, pid)
 			locked := seedLockTables(t, f.database, pid)
@@ -107,7 +107,7 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 		lower, upper := f.nextBatch()
 		holder, release := beginSeedLockHolder(t, f.database)
 		holdSeedLockTuple(t, holder, graphstore.Tuple{
-			FromKind: lower.Kind, FromID: lower.ID, Kind: graphstore.TupleAuthoredBy,
+			FromKind: lower.Type.Kind(), FromID: lower.ID, Kind: graphstore.LinkAuthoredBy,
 			ToKind: graphstore.KindPerson, ToID: f.author,
 			At: lower.MadeAt, Who: seedAuthor, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
@@ -123,7 +123,7 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 		first := f.run.plan.comments[0]
 		holder, release := beginSeedLockHolder(t, f.database)
 		if _, err := holder.Exec(ctx, `
-			insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, 'held')
+			insert into comments (id, issue_key, author, body, node_kind) values ($1::uuid, $2, $3::jsonb, 'held', null)
 		`, first.ID, seedLockIssue, seedActor); err != nil {
 			t.Fatalf("hold the id of the batch's first comments row: %v", err)
 		}
@@ -259,11 +259,11 @@ func TestTheSeedsMessageBatchKeepsTheEarlierParsersRemovedBlock(t *testing.T) {
 		       count(*) filter (where b.block_id = 'b3' and b.position is null
 		         and b.made_at = $2 and b.changed_at = $2 and b.removed_at = $2
 		         and b.excerpt <> ''),
-		       (select count(*) from message_block_state s
+		       (select count(*) from comment_block_state s
 		        where s.windows_owed_at is null and exists (
-		          select 1 from embeddings e where e.kind = 'message_block'
-		            and e.id like 'message/' || s.message_id::text || '#%'))
-		from message_blocks b where b.message_id = $1::uuid
+		          select 1 from embeddings e where e.kind = 'comment_block'
+		            and e.id like 'comment/' || s.comment_id::text || '#%'))
+		from comment_blocks b where b.comment_id = $1::uuid
 	`, first.ID, first.CreatedAt).Scan(&blocks, &current, &removed, &windowed); err != nil {
 		t.Fatalf("read the reindexed message's blocks and windows: %v", err)
 	}
@@ -273,16 +273,16 @@ func TestTheSeedsMessageBatchKeepsTheEarlierParsersRemovedBlock(t *testing.T) {
 	}
 	var parent, block string
 	if err := f.database.Pool.QueryRow(ctx, `
-		select in_reply_to::text, replies_to_block from messages where id = $1::uuid
+		select reply_to::text, replies_to_block from comments where id = $1::uuid
 	`, reply.ID).Scan(&parent, &block); err != nil {
 		t.Fatalf("read the message reply: %v", err)
 	}
-	if parent != first.ID || block != "message/"+first.ID+"#b1" {
+	if parent != first.ID || block != "comment/"+first.ID+"#b1" {
 		t.Fatalf("the reply names message %q and block %q; want %q and its b1", parent, block, first.ID)
 	}
 	var sessionMentions int
 	if err := f.database.Pool.QueryRow(ctx, `
-		select count(*) from refs where from_kind = 'message' and from_id = $1
+		select count(*) from refs where from_kind = 'comment' and from_id = $1
 		  and to_kind = 'session' and to_id = 'seed-batch-session'
 	`, first.ID).Scan(&sessionMentions); err != nil {
 		t.Fatalf("read the message's session mention: %v", err)
@@ -335,7 +335,7 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 		run: &seedRun{
 			database: storetest.SingleConnection(t, database),
 			out:      io.Discard,
-			form:     versions.HeadForm,
+			form:     versionstest.HeadForm,
 			plan: &seedPlan{
 				vocabulary: newVocabulary(),
 				random:     newRandom(),
@@ -477,13 +477,13 @@ func holdNewSeedLockNode(t *testing.T, holder pgx.Tx, node graphstore.Node) {
 	t.Helper()
 	madeBy, err := json.Marshal(node.MadeBy)
 	if err != nil {
-		t.Fatalf("encode the maker of node %s/%s: %v", node.Kind, node.ID, err)
+		t.Fatalf("encode the maker of node %s/%s: %v", node.Type.Kind(), node.ID, err)
 	}
 	if _, err := holder.Exec(context.Background(), `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ($1, $2, $3, $4, $5, '{}'::jsonb, $6, $7::jsonb, $8)`,
-		node.Kind, node.ID, node.Supertag, node.Visibility, node.State, node.MadeAt, string(madeBy), node.SourceEvent); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", node.Kind, node.ID, err)
+		node.Type.Kind(), node.ID, node.Type.Supertag(), node.Visibility, node.State, node.MadeAt, string(madeBy), node.SourceEvent); err != nil {
+		t.Fatalf("hold the row of node %s/%s: %v", node.Type.Kind(), node.ID, err)
 	}
 }
 
@@ -491,8 +491,8 @@ func holdSeedLockNodeRow(t *testing.T, holder pgx.Tx, node graphstore.Node) {
 	t.Helper()
 	var id string
 	if err := holder.QueryRow(context.Background(),
-		`select id from graph_nodes where kind = $1 and id = $2 for no key update`, node.Kind, node.ID).Scan(&id); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", node.Kind, node.ID, err)
+		`select id from graph_nodes where kind = $1 and id = $2 for no key update`, node.Type.Kind(), node.ID).Scan(&id); err != nil {
+		t.Fatalf("hold the row of node %s/%s: %v", node.Type.Kind(), node.ID, err)
 	}
 }
 
@@ -505,9 +505,9 @@ func holdSeedLockTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 	if _, err := holder.Exec(context.Background(), `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
-		tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.At, string(who),
+		tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.At, string(who),
 		tuple.SourceEvent, tuple.Asserted); err != nil {
-		t.Fatalf("hold the tuple %s %s/%s: %v", tuple.Kind, tuple.FromKind, tuple.FromID, err)
+		t.Fatalf("hold the tuple %s %s/%s: %v", tuple.Name(), tuple.FromKind, tuple.FromID, err)
 	}
 }
 

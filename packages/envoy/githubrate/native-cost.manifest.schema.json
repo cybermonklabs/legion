@@ -68,5 +68,5 @@
       "items": { "type": "string", "minLength": 1 }
     }
   },
-  "$comment": "Semantic checks also require approved_at < start < end, one rest and one graphql budget per sending installation, unique installation/API budgets, and the independent membership and complete streams described in native-cost.md."
+  "$comment": "Semantic checks also require approved_at < start < end, one rest and one graphql budget per sending installation, unique installation/API budgets, and the independent membership and complete streams."
 }

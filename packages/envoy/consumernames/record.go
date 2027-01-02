@@ -389,23 +389,6 @@ func Admit(state StoreState) error {
 
 const maxFixedNameKey = 253
 
-const durableKeyPrefix = "durable."
-
-// DurableKey spells a record key used by deployed grants and older selection-bucket backups.
-func DurableKey(durable string) string {
-	var key strings.Builder
-	key.WriteString(durableKeyPrefix)
-	for i := range len(durable) {
-		switch c := durable[i]; {
-		case c == '-' || c == '_' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9'):
-			key.WriteByte(c)
-		default:
-			fmt.Fprintf(&key, "=%02X", c)
-		}
-	}
-	return key.String()
-}
-
 func CheckKey(logical string) error {
 	if logical == "" || refusedNameChars(logical) {
 		return fmt.Errorf("%w: %q", ErrInvalidKey, logical)

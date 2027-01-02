@@ -1,0 +1,13 @@
+INFORMED_BY_UNREADABLE informed_by names no node of the issue the writer reads
+INVALID_ATTRIBUTE_VALUE check field value outside its choices
+NEGATIVE_CONTROL_REQUIRED before_merge check without negative control
+NODE_CHANGED node revision moved
+NODE_GONE comment deleted
+NODE_GONE requirement or check gone
+NODE_NEEDS_SOURCE node source ineligible
+NODE_OPERATION_INPUT node operation input invalid
+NODE_OPERATION_INPUT op other than move on an ask or a comment, or a move of a reply or of a post on a document's text
+NOT_FOUND ask or comment missing
+NOT_FOUND requirement or check missing
+UNDER_INPUT after names no node under under
+UNDER_INPUT under names no node

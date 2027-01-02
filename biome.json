@@ -30,7 +30,9 @@
       "!!packages/contracts/schemas/dispatch-frame.schema.json",
       "!!packages/contracts/src/dispatch-api.generated.ts",
       "!!packages/contracts/src/dispatch-api-v2.generated.ts",
+      "!!packages/contracts/src/dispatch-api-internal.generated.ts",
       "!!packages/contracts/src/dispatch-api-test-hooks.generated.ts",
+      "!!packages/dispatch/**/*.generated.ts",
       "!!packages/dispatch/e2e/__recordings__",
       "!!packages/dispatch/e2e/tools/browser-cover/plant",
       "!!packages/dispatch/e2e/tools/replay",
@@ -46,10 +48,20 @@
       "!!packages/envoy/internal/dispatch/api/testdata/v1-ask-bytes",
       "!!packages/envoy/internal/dispatch/api/testdata/v1-member-bytes",
       "!!packages/envoy/internal/dispatch/api/testdata/search_task_origins",
-      "!!packages/envoy/internal/dispatch/api/testdata/caller_answers_base.json",
+      "!!packages/envoy/internal/dispatch/api/testdata/caller_answers",
+      "!!packages/envoy/cmd/cipherd/testdata/judge-dispatch-check-answers.json",
+      "!!packages/envoy/cmd/event-jobs/leanreader/testdata/expected.json",
+      "!!packages/envoy/cmd/event-jobs/testdata/merge_proofs_github_envelope.json",
+      "!!packages/envoy/internal/cipher/judge/testdata/dispatch-answers.json",
+      "!!packages/envoy/internal/cipher/judge/testdata/spec-and-ask-answers.json",
+      "!!packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json",
+      "!!packages/envoy/internal/dispatch/mergebot/testdata/own-ci-run-51692048607/annotations.json",
+      "!!packages/envoy/internal/dispatch/mergebot/testdata/own-ci-run-51692048607/artifacts.json",
+      "!!packages/envoy/internal/dispatch/mergebot/testdata/own-ci-run-51692048607/jobs-attempt-1.json",
+      "!!packages/envoy/internal/dispatch/mergebot/testdata/own-ci-run-51692048607/oom-kills.json",
+      "!!packages/envoy/internal/dispatch/mergebot/testdata/own-ci-run-51692048607/run.json",
+      "!!packages/envoy/internal/dispatch/routes/testdata/refusal-bytes.json",
       "!!packages/envoy/internal/dispatch/api/tests/graph/testdata/under_absent_fingerprint.json",
-      "!!packages/envoy/internal/dispatch/legion/metrics/testdata",
-      "!!packages/envoy/internal/dispatch/legionfacts/testdata",
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/loadtest/testdata",
@@ -83,10 +95,12 @@
       "!packages/contracts/schemas/daemon-state/**",
       "!packages/contracts/schemas/dispatch-openapi.json",
       "!packages/contracts/schemas/dispatch-openapi-v2.json",
+      "!packages/contracts/schemas/dispatch-openapi-internal.json",
       "!packages/contracts/schemas/dispatch-openapi-test-hooks.json",
       "!packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json",
       "!packages/contracts/schemas/dispatch-openapi/**",
       "!packages/contracts/schemas/dispatch-openapi-v2/**",
+      "!packages/contracts/schemas/dispatch-openapi-internal/**",
       "!packages/contracts/schemas/dispatch-openapi-test-hooks/**",
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
@@ -121,7 +135,76 @@
       "!packages/envoy/infra/aws/testdata/legacy/**",
       "!packages/envoy/internal/explaintest/testdata/**",
       "!packages/envoy/loadtest/testdata/listener-*.json",
-      "!packages/envoy/loadtest/testdata/routes-v*.json"
+      "!packages/envoy/loadtest/testdata/routes-v*.json",
+      "!packages/daemon/internal/runtime/actors/actorstart/testdata/start-frames/implementer-program.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/database-release-thirty-seconds-old-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/fixture-database-clock-overrides-local-release-age.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/future-stored-release-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/handler-only-clock-field-rename-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/held-row-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/inconsistent-handler-effective-phase-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/malformed-handler-clock-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/missing-handler-clock-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/no-row-with-callout-reads-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/no-row-without-callout-reads-yields-a-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/reader-account-the-workload-may-not-impersonate-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/released-row-yields-the-observed-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/the-readers-forged-row-gives-the-routes-refusal.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/token-for-another-audience-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/unlisted-verified-google-reader-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/unreadable-hub-statefulset-yields-no-reading.json",
+      "!packages/envoy/infra/census/testdata/cli-envelopes/unverified-google-email-yields-no-reading.json",
+      "!packages/envoy/natslevel/records/1.json",
+      "!packages/envoy/natslevel/records/2.json",
+      "!packages/envoy/natslevel/records/3.json",
+      "!packages/envoy/natslevel/records/4.json",
+      "!packages/envoy/natslevel/records/5.json",
+      "!packages/envoy/natslevel/records/6.json",
+      "!packages/envoy/natslevel/records/7.json",
+      "!packages/envoy/natslevel/records/8.json",
+      "!tools/moves/registry/20261228093441-dispatch-model-split/manifest.json",
+      "!tools/moves/registry/20261228121809-dispatch-codes-split/manifest.json",
+      "!tools/moves/registry/20261228184419-dispatch-conditions-split/manifest.json",
+      "!tools/moves/registry/20261231231500-dispatch-multiprocess-split/manifest.json",
+      "!tools/moves/registry/20261231231510-dispatch-acknowledged-edits-split/manifest.json",
+      "!tools/moves/registry/20261231231520-dispatch-roles-multiprocess-split/manifest.json",
+      "!tools/moves/registry/20270101075000-dispatch-conversation-operations-split/manifest.json",
+      "!tools/moves/registry/20270101075010-dispatch-conflict-repository-split/manifest.json",
+      "!tools/moves/registry/20270101075020-dispatch-event-horizon-split/manifest.json",
+      "!tools/moves/registry/20270101083000-dispatch-model-subjects-split/manifest.json",
+      "!tools/moves/registry/20270101093000-dispatch-document-edits-split/manifest.json",
+      "!tools/moves/registry/20270101110000-dispatch-document-ledger-split/manifest.json",
+      "!tools/moves/registry/20270101113000-dispatch-session-answers-split/manifest.json",
+      "!tools/moves/registry/20270101120000-dispatch-document-writes-split/manifest.json",
+      "!tools/moves/registry/20270101120000-dispatch-workflow-reads-split/manifest.json",
+      "!tools/moves/registry/20270101130000-dispatch-task-custody-split/manifest.json",
+      "!tools/moves/registry/20270101132017-dispatch-task-pulls-split/manifest.json",
+      "!tools/moves/registry/20270101132500-dispatch-documents-split/manifest.json",
+      "!tools/moves/registry/20270101133000-dispatch-workflow-tasks-split/manifest.json",
+      "!tools/moves/registry/20270101133937-dispatch-comment-create-split/manifest.json",
+      "!tools/moves/registry/20270101150000-dispatch-document-routes-split/manifest.json",
+      "!tools/moves/registry/20270101152000-dispatch-refs-graph-split/manifest.json",
+      "!tools/moves/registry/20270101153000-dispatch-related-check-split/manifest.json",
+      "!tools/moves/registry/20270101155500-dispatch-envoy-client-split/manifest.json",
+      "!tools/moves/registry/20270101160000-dispatch-results-comparison-split/manifest.json",
+      "!tools/moves/registry/20270101161000-dispatch-code-spans-split/manifest.json",
+      "!tools/moves/registry/20270101161500-dispatch-references-split/manifest.json",
+      "!tools/moves/registry/20270101170000-dispatch-search-run-split/manifest.json",
+      "!tools/moves/registry/20270101171000-dispatch-issue-queries-split/manifest.json",
+      "!tools/moves/registry/20270101171000-dispatch-search-keyword-split/manifest.json",
+      "!tools/moves/registry/20270101171500-dispatch-workflow-reports-split/manifest.json",
+      "!tools/moves/registry/20270101175500-dispatch-task-snapshot-split/manifest.json",
+      "!tools/moves/registry/20270101181500-dispatch-access-log-split/manifest.json",
+      "!tools/moves/registry/20270101181500-dispatch-githubapp-client-split/manifest.json",
+      "!tools/moves/registry/20270101182000-dispatch-awareness-relay-split/manifest.json",
+      "!tools/moves/registry/20270101190000-dispatch-comment-delivery-split/manifest.json",
+      "!tools/moves/registry/20270101190500-dispatch-plans-split/manifest.json",
+      "!tools/moves/registry/20270101193000-dispatch-live-replay-split/manifest.json",
+      "!tools/moves/registry/20270101214500-dispatch-router-split/manifest.json",
+      "!tools/moves/registry/20270101215244-dispatch-document-persistence-split/manifest.json",
+      "!tools/moves/registry/20270101220000-dispatch-marks-split/manifest.json",
+      "!tools/moves/registry/20270101221000-dispatch-outbox-role-split/manifest.json",
+      "!tools/moves/registry/20270101222537-dispatch-document-service-split/manifest.json"
     ]
   },
   "linter": {
@@ -153,33 +236,48 @@
     {
       "includes": [
         "packages/envoy-client/src/native/actor.ts",
+        "packages/envoy-client/src/native/call-bound.ts",
         "packages/envoy-client/src/native/follows.ts",
         "packages/envoy-client/src/native/hand-over.ts",
         "packages/envoy-client/src/native/heartbeat.ts",
         "packages/envoy-client/src/native/host.ts",
         "packages/envoy-client/src/native/lease.ts",
         "packages/envoy-client/src/native/list-answer.ts",
+        "packages/envoy-client/src/native/list-row.ts",
         "packages/envoy-client/src/native/list-save.ts",
+        "packages/envoy-client/src/native/lost-projects.ts",
         "packages/envoy-client/src/native/mailbox.ts",
+        "packages/envoy-client/src/native/other-mailboxes.ts",
         "packages/envoy-client/src/native/project-record.ts",
         "packages/envoy-client/src/native/read-copy.ts",
         "packages/envoy-client/src/native/read-session-copy.ts",
         "packages/envoy-client/src/native/removals.ts",
+        "packages/envoy-client/src/native/replaced-names.ts",
         "packages/envoy-client/src/native/role.ts",
         "packages/envoy-client/src/native/row.ts",
         "packages/envoy-client/src/native/session.ts",
+        "packages/envoy-client/src/native/given-again.ts",
+        "packages/envoy-client/src/native/session-again.ts",
         "packages/envoy-client/src/native/session-answers.ts",
         "packages/envoy-client/src/native/session-calls.ts",
         "packages/envoy-client/src/native/session-changes.ts",
+        "packages/envoy-client/src/native/session-ci.ts",
         "packages/envoy-client/src/native/session-confirmation.ts",
         "packages/envoy-client/src/native/session-delivery.ts",
         "packages/envoy-client/src/native/session-elsewhere.ts",
+        "packages/envoy-client/src/native/session-full-record.ts",
+        "packages/envoy-client/src/native/session-lost.ts",
         "packages/envoy-client/src/native/session-names.ts",
         "packages/envoy-client/src/native/session-news.ts",
+        "packages/envoy-client/src/native/session-ends.ts",
+        "packages/envoy-client/src/native/session-moves.ts",
+        "packages/envoy-client/src/native/session-page.ts",
         "packages/envoy-client/src/native/session-projects.ts",
         "packages/envoy-client/src/native/session-refusals.ts",
         "packages/envoy-client/src/native/session-rights.ts",
+        "packages/envoy-client/src/native/session-settle.ts",
         "packages/envoy-client/src/native/session-state.ts",
+        "packages/envoy-client/src/native/session-unanswered.ts",
         "packages/envoy-client/src/native/session-waits.ts",
         "packages/envoy-client/src/native/session-watch.ts",
         "packages/envoy-client/src/native/standstill.ts",
@@ -221,29 +319,44 @@
                       "!@legion/contracts",
                       "!@legion/contracts/envoy-native",
                       "!../task-subagent-address",
+                      "!./call-bound",
                       "!./follows",
                       "!./hand-over",
                       "!./host",
                       "!./lease",
                       "!./list-answer",
+                      "!./list-row",
                       "!./list-save",
+                      "!./lost-projects",
                       "!./mailbox",
+                      "!./other-mailboxes",
                       "!./project-record",
                       "!./read-copy",
                       "!./read-session-copy",
                       "!./removals",
+                      "!./replaced-names",
+                      "!./given-again",
+                      "!./session-again",
                       "!./session-answers",
                       "!./session-calls",
                       "!./session-changes",
+                      "!./session-ci",
                       "!./session-confirmation",
                       "!./session-delivery",
                       "!./session-elsewhere",
+                      "!./session-full-record",
+                      "!./session-lost",
                       "!./session-names",
                       "!./session-news",
+                      "!./session-ends",
+                      "!./session-moves",
+                      "!./session-page",
                       "!./session-projects",
                       "!./session-refusals",
                       "!./session-rights",
+                      "!./session-settle",
                       "!./session-state",
+                      "!./session-unanswered",
                       "!./session-waits",
                       "!./session-watch",
                       "!./wait",
@@ -330,23 +443,6 @@
                     ],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
-                  },
-                  {
-                    "group": [
-                      "prosemirror-*",
-                      "prosemirror-*/**",
-                      "yjs",
-                      "yjs/**",
-                      "y-prosemirror",
-                      "y-prosemirror/**",
-                      "y-protocols",
-                      "y-protocols/**",
-                      "@milkdown/*",
-                      "@milkdown/**",
-                      "@hocuspocus/*",
-                      "@hocuspocus/**"
-                    ],
-                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
                   }
                 ]
               }
@@ -360,187 +456,11 @@
       "linter": {
         "rules": {
           "style": {
-            "noRestrictedImports": {
-              "level": "error",
-              "options": {
-                "paths": {
-                  "@legion/contracts": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
-                  },
-                  "@legion/contracts/actor-label": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
-                  },
-                  "@testing-library/dom": {
-                    "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
-                  },
-                  "@testing-library/react": {
-                    "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
-                  }
-                },
-                "patterns": [
-                  {
-                    "group": [
-                      "**/app-route-paths",
-                      "./app-route-paths",
-                      "**/app-route-paths.ts",
-                      "./app-route-paths.ts"
-                    ],
-                    "importNamePattern": "AGENT_LIVE_PATH",
-                    "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
-                  },
-                  {
-                    "group": ["react-dom", "react-dom/**"],
-                    "message": "A logic module (features/*/logic/) renders nothing: a page or a ui module renders."
-                  },
-                  {
-                    "group": [
-                      "**/components",
-                      "**/components/**",
-                      "**/theme",
-                      "**/theme/**",
-                      "**/ui",
-                      "**/ui/**"
-                    ],
-                    "message": "A logic module (features/*/logic/) imports no component, theme class or ui module: it gives data and behaviour to a page, and the page renders them."
-                  },
-                  {
-                    "group": [
-                      "prosemirror-*",
-                      "prosemirror-*/**",
-                      "yjs",
-                      "yjs/**",
-                      "y-prosemirror",
-                      "y-prosemirror/**",
-                      "y-protocols",
-                      "y-protocols/**",
-                      "@milkdown/*",
-                      "@milkdown/**",
-                      "@hocuspocus/*",
-                      "@hocuspocus/**"
-                    ],
-                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
-                  }
-                ]
-              }
-            },
             "useFilenamingConvention": {
               "level": "error",
               "options": {
                 "filenameCases": ["kebab-case", "camelCase"],
                 "match": "(.+?)[.]((?:test[.])?ts)"
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "includes": ["packages/dispatch/web/src/features/*/ui/**"],
-      "linter": {
-        "rules": {
-          "style": {
-            "noRestrictedImports": {
-              "level": "error",
-              "options": {
-                "paths": {
-                  "@legion/contracts": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
-                  },
-                  "@legion/contracts/actor-label": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
-                  },
-                  "@tanstack/react-query": "A ui module (features/*/ui/) holds no data: it takes values and callbacks as props, or reads a context the app provides.",
-                  "@testing-library/dom": {
-                    "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
-                  },
-                  "@testing-library/react": {
-                    "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
-                  }
-                },
-                "patterns": [
-                  {
-                    "group": [
-                      "**/app-route-paths",
-                      "./app-route-paths",
-                      "**/app-route-paths.ts",
-                      "./app-route-paths.ts"
-                    ],
-                    "importNamePattern": "AGENT_LIVE_PATH",
-                    "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
-                  },
-                  {
-                    "group": [
-                      "**/api",
-                      "**/api/**",
-                      "!**/api/paths",
-                      "!**/api/types",
-                      "**/hooks/useIsHuman",
-                      "**/hooks/useIsHuman/**",
-                      "**/hooks/useSending",
-                      "**/hooks/useSending/**",
-                      "**/logic",
-                      "**/logic/**",
-                      "**/writes",
-                      "**/writes/**",
-                      "!**/writes/LandedWithoutAnswer",
-                      "!**/writes/StopTrying"
-                    ],
-                    "message": "A ui module (features/*/ui/) holds no data: it imports no API client, query, write or logic module, and takes values and callbacks as props, or reads a context the app provides."
-                  },
-                  {
-                    "group": ["**/*Page", "**/*Page/**"],
-                    "message": "A ui module (features/*/ui/) imports no page: a page is drawn by the router (web/src/route-table.tsx) or by another page."
-                  },
-                  {
-                    "group": [
-                      "prosemirror-*",
-                      "prosemirror-*/**",
-                      "yjs",
-                      "yjs/**",
-                      "y-prosemirror",
-                      "y-prosemirror/**",
-                      "y-protocols",
-                      "y-protocols/**",
-                      "@milkdown/*",
-                      "@milkdown/**",
-                      "@hocuspocus/*",
-                      "@hocuspocus/**"
-                    ],
-                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
-                  }
-                ]
               }
             }
           }
@@ -568,82 +488,7 @@
                     "importNames": ["fireEvent"],
                     "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   }
-                },
-                "patterns": [
-                  {
-                    "group": [
-                      "prosemirror-*",
-                      "prosemirror-*/**",
-                      "yjs",
-                      "yjs/**",
-                      "y-prosemirror",
-                      "y-prosemirror/**",
-                      "y-protocols",
-                      "y-protocols/**",
-                      "@milkdown/*",
-                      "@milkdown/**",
-                      "@hocuspocus/*",
-                      "@hocuspocus/**"
-                    ],
-                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
-                  }
-                ]
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "includes": ["packages/dispatch/web/src/features/doc/editor.ts"],
-      "linter": {
-        "rules": {
-          "style": {
-            "noRestrictedImports": {
-              "level": "error",
-              "options": {
-                "paths": {
-                  "@legion/contracts": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
-                  },
-                  "@legion/contracts/actor-label": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
-                  },
-                  "@testing-library/dom": {
-                    "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
-                  },
-                  "@testing-library/react": {
-                    "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
-                  }
-                },
-                "patterns": [
-                  {
-                    "group": [
-                      "**/app-route-paths",
-                      "./app-route-paths",
-                      "**/app-route-paths.ts",
-                      "./app-route-paths.ts"
-                    ],
-                    "importNamePattern": "AGENT_LIVE_PATH",
-                    "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
-                  }
-                ]
+                }
               }
             }
           }
@@ -665,27 +510,20 @@
                   {
                     "group": ["../api", "../api/**", "../features/**"],
                     "message": "The first-load record and the read observation import no transport and no feature: the transports (api/client.ts, api/live-socket.ts) write the observation, and the browser timings api/client.ts imports start the record, so an import of either would make a cycle through the transports."
-                  },
-                  {
-                    "group": [
-                      "prosemirror-*",
-                      "prosemirror-*/**",
-                      "yjs",
-                      "yjs/**",
-                      "y-prosemirror",
-                      "y-prosemirror/**",
-                      "y-protocols",
-                      "y-protocols/**",
-                      "@milkdown/*",
-                      "@milkdown/**",
-                      "@hocuspocus/*",
-                      "@hocuspocus/**"
-                    ],
-                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
                   }
                 ]
               }
             }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/envoy-client/**"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "useLiteralKeys": "off"
           }
         }
       }

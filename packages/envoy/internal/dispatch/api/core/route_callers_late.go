@@ -14,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
-	personWrites := rule.Kind == CallerStepWriterForAPI
+	rule, path := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
+	personWrites := rule.Kind == routing.CallerStepWriter
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -28,7 +29,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 			next(w, r)
 			return
 		}
-		supplied, ok := s.bodyActor(w, r, limit, optional)
+		supplied, ok := s.bodyActor(w, r, route)
 		if !ok {
 			return
 		}
@@ -45,12 +46,8 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 	}
 }
 
-func ProvesResultsToken(credential *model.Credential) bool {
-	return credential != nil && credential.ResultsOnly && credential.CI != nil
-}
-
 func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
+	rule := route.Caller
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -60,11 +57,11 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 			next(w, r)
 			return
 		}
-		supplied, ok := s.bodyActor(w, r, limit, optional)
+		supplied, ok := s.bodyActor(w, r, route)
 		if !ok {
 			return
 		}
-		if rule.WritesAnotherSession(caller, r, func() (model.Actor, error) {
+		if WritesAnotherSession(rule, caller, r, func() (model.Actor, error) {
 			acting, _, err := s.ResolveBearerSession(r, caller, supplied)
 			return acting, err
 		}) {
@@ -76,8 +73,8 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 }
 
 func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
-	issue := PatternNames(route.Pattern, "key")
+	rule, sessionPath := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
+	issue := routing.PatternNames(route.Pattern, "key")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -95,7 +92,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 			}
 			r = r.WithContext(context.WithValue(r.Context(), SeenIssueKey{}, SeenIssueRow{Key: key, Project: project}))
 		}
-		supplied, ok := s.bodyActor(w, r, limit, optional)
+		supplied, ok := s.bodyActor(w, r, route)
 		if !ok {
 			return
 		}
@@ -122,7 +119,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 }
 
 func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
+	rule := route.Caller
 	reads := route.Method == http.MethodGet
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
@@ -134,23 +131,32 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			return
 		}
 		addressed, err := RequestSessionID(r)
+		if rule.NativeSessionID {
+			addressed, err = requestNativeSessionID(r)
+		}
 		if err != nil {
+			if !rule.Refusal.IsZero() {
+				err = Errorf(apicode.InvalidInput, "%v", err)
+			}
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		acting := caller
+		acting := addressed
 		switch {
 		case CredentialProvesSession(caller):
+			acting = caller.ID
 		case reads:
-			acting.ID = cmp.Or(RequestSession(r), addressed)
+			acting = cmp.Or(RequestSession(r), addressed)
 		default:
-			supplied, ok := s.bodyActor(w, r, limit, optional)
+			supplied, ok := s.bodyActor(w, r, route)
 			if !ok {
 				return
 			}
-			acting, _, err = s.ResolveBearerSession(r, caller, supplied)
+			if supplied != nil && supplied.Kind == "session" && strings.TrimSpace(supplied.ID) != "" {
+				acting = supplied.ID
+			}
 		}
-		if err == nil && acting.ID != addressed {
+		if acting != addressed {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -158,11 +164,7 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 	}
 }
 
-func ActsForAnySession(caller model.Actor, human bool) bool {
-	return human || caller.Credential.Holds(model.ScopePerson)
-}
-
-func (rule CallerRule) WritesAnotherSession(caller model.Actor, path PathValues, named func() (model.Actor, error)) bool {
+func WritesAnotherSession(rule routing.Caller, caller model.Actor, path PathValues, named func() (model.Actor, error)) bool {
 	acting := caller
 	if !CredentialProvesSession(caller) {
 		var err error
@@ -190,14 +192,14 @@ func (s *Server) gateProjectController(route ApiRoute, next http.HandlerFunc) ht
 }
 
 func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human bool) (IssueWriter, error) {
-	if human || CredentialProvesSession(caller) {
+	if !ClosesAsItsPerson(human, caller) {
 		return s.RequestWriter(r, nil)
 	}
-	person, err := s.actingPersonFrom(r, caller)
+	person, err := s.ActingPersonFrom(r, caller)
 	if err != nil {
 		return IssueWriter{}, err
 	}
-	return s.issueWriterAs(r, caller, person.Recorded())
+	return s.IssueWriterAs(r, caller, person.Recorded())
 }
 
 func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -218,19 +220,18 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 			return
 		}
 		key := r.PathValue(keyPath)
-		project := LegionProjectOf(key)
 		input := V2Body[IssueCloseInput](r)
-		if !person && !writer.ProvesProjectDaemon(project) &&
-			(input.Reason == nil || !provesManagingCloseSession(writer, project)) {
+		if !issueCloserAdmits(person, writer, LegionProjectOf(key), input.Reason) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
 		admission := AdmittedIssueClose{Writer: writer}
 		if input.Reason != nil {
-			admission.Request = s.PrepareIssueClose(w, r, key, input, writer)
-			if admission.Request == nil {
+			request := s.PrepareIssueClose(w, r, key, input, writer)
+			if request == nil {
 				return
 			}
+			admission.Request, admission.Prepared = *request, true
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), AdmittedIssueCloseKey{}, admission)))
 	}
@@ -253,14 +254,14 @@ func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.H
 				return
 			}
 			if input, ok := decoded.Body.(LegionOutageInput); ok && input.Action == "join" {
-				if err := refuseIssueCreateWithoutScope(true, writer, key, false, false, false); err != nil {
+				if err := RefuseIssueCreateWithoutScope(true, writer, key, false, false, false); err != nil {
 					s.WriteHandlerError(w, r, err)
 					return
 				}
 			}
 		}
 		switch covers := writer.CallerProject; {
-		case covers != "" && covers != key:
+		case !covers.Allows(key):
 			s.WriteHandlerError(w, r, OutsideProjectScopeError(covers))
 			return
 		case !provenDaemon:
@@ -325,38 +326,24 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// OutsideTeam is where a request names the team of another project that it acts for. A route that
-// states one admits that project's proven daemon beside the daemon of the path's issue: a team of
-// another project takes a task by naming a team issue of its own project, then confirms, retires
-// and releases the attempt recorded with its project. The native handler still decides the team's
-// authority in its own transaction.
-type OutsideTeam int
-
-const (
-	OutsideTeamNone OutsideTeam = iota
-	OutsideTeamOfTake
-	OutsideTeamOfRun
-	OutsideTeamWithAttempt
-)
-
 // executesOutsideTask reports whether a caller that is not the path issue's own daemon is the proven
 // daemon of the project that executes the task work the request names (OutsideTeam). Every other
 // caller, including a proven session that is no daemon, stays refused before anything is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
-	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject
+	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject.Key()
 	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
 	switch route.OutsideTeam {
-	case OutsideTeamOfTake:
+	case routing.OutsideTeamOfTake:
 		decoded, read := DecodedV2(r)
 		if !read || !decoded.BodyRead {
 			return false, nil
 		}
 		take, ok := decoded.Body.(report.TaskTake)
 		return ok && take.TeamIssue != "" && take.TeamIssue != issue && LegionProjectOf(take.TeamIssue) == project, nil
-	case OutsideTeamOfRun:
+	case routing.OutsideTeamOfRun:
 		target, err := RunReportTargetOf(r)
 		if err != nil {
 			return false, nil
@@ -367,7 +354,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 		}
 		executing, _, err := TaskRunAuthority(ctx, pool, target.Issue, target.Run)
 		return err == nil && executing == project, err
-	case OutsideTeamWithAttempt:
+	case routing.OutsideTeamWithAttempt:
 		pool, err := s.ReadyPool()
 		if err != nil {
 			return false, err
@@ -380,26 +367,33 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 	return false, nil
 }
 
-func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, limit RouteBodyLimit, optional bool) (supplied *model.Actor, ok bool) {
+// bodyActor is the actor that the body names, read as the handler of route gets it: with the server's
+// decoder, or as Huma reads a body, which takes a member by its exact name alone.
+func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, route ApiRoute) (supplied *model.Actor, ok bool) {
 	var body struct {
 		Actor *model.Actor `json:"actor"`
 	}
 	if decoded, read := DecodedV2(r); read && decoded.BodyRead {
 		if len(decoded.Raw) > 0 {
-			if err := json.Unmarshal(decoded.Raw, &body); err != nil {
-				s.WriteHandlerError(w, r, InvalidJSONBody(err))
+			readJSON, refusalOf := json.Unmarshal, InvalidJSONBody
+			if route.HumaReads {
+				readJSON, refusalOf = routing.ReadJSON, routing.RefuseBody
+			}
+			if err := readJSON(decoded.Raw, &body); err != nil {
+				s.WriteHandlerError(w, r, refusalOf(err))
 				return nil, false
 			}
 		}
 		return body.Actor, true
 	}
-	if optional && r.ContentLength == 0 {
+	if route.Shape.OptionalRequest && r.ContentLength == 0 {
 		return nil, true
 	}
 	if refusal := JsonContentTypeRefusal(r); refusal != nil {
 		s.WriteHandlerError(w, r, refusal)
 		return nil, false
 	}
+	limit := route.BodyLimit
 	data, err := ReadBounded(r, limit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -41,13 +41,18 @@ const SessionsTotalHeader = "Envoy-Total"
 // IDs lists none. Dir and Title match a substring of the session's dir and title, and Machine the
 // session's host or machine_id exactly. OmitSubagents leaves out a session whose title ends
 // "(@<name> subagent)", OmitUntitled one whose title is empty, and ExcludeIDs the sessions it
-// names, such as the caller's own. IDs, Dir and Title apply before the listener hides the sessions
-// of private projects the caller may not see; Machine, OmitSubagents, OmitUntitled and ExcludeIDs
-// apply after the caller's view, so what they keep tells nothing of a hidden session.
+// names, such as the caller's own. IDs apply before the listener hides the sessions of private
+// projects the caller may not see, and Dir and Title once it has judged a session's own projects,
+// before its roles and topics; Machine, OmitSubagents, OmitUntitled and ExcludeIDs apply after the
+// caller's view, so what they keep tells nothing of a hidden session.
 //
-// Limit 0 asks for every matching session in one answer, cut from one read of the listener's
-// session copy: the complete set, each session once. A Limit from 1 to MaxSessionPageLimit asks for
-// the first Limit matching sessions in the order of their session_id, and the answer's
+// Limit 0 asks for every matching session in one answer, from one read of the listener's session
+// copy: the complete set, each session once. IncludeUnresponsive adds the sessions that run with no
+// entry in that copy, which name no directory and no machine, and those of them that the listener
+// had no time to ask whether they run. Both kinds come from that one read, so a session that
+// registers again during the request is not lost between them. One that registers while the listener
+// waits for its answer is still left out where nobody answers for it. A Limit from 1 to
+// MaxSessionPageLimit asks for the first Limit matching sessions in the order of their session_id, and the answer's
 // SessionsTotalHeader holds how many matched (SessionsTotal). An answer holds every matching
 // session when its query has no Limit, or when its total equals its row count. No answer continues
 // another.
@@ -105,15 +110,16 @@ func (q SessionsQuery) Values() url.Values {
 const maxSessionsQueryParams = 10000
 
 // ParseSessionsRawQuery reads GET /v1/sessions's raw query as the listener does: pair by pair, as
-// url.ParseQuery does. A refused query is a *SessionsQueryError. It refuses a query of more than
-// 10,000 parameters, which url.ParseQuery reads as no query at all. It refuses a limit, machine,
-// subagents, untitled or exclude_ids whose escape does not decode or that a semicolon joins to
-// another pair, which url.ParseQuery would drop and so widen the list. It refuses a limit,
-// machine, subagents, untitled, ids or exclude_ids sent more than once, an empty limit or one outside
-// 1 to MaxSessionPageLimit, a subagents or untitled other than true or false, and an ids or
-// exclude_ids of more than MaxSessionQueryIDs sessions. A pair of any other key that does not
-// decode is dropped, and a key it does not know is ignored.
-func ParseSessionsRawQuery(raw string) (SessionsQuery, error) {
+// url.ParseQuery does. Its refusal is nil for a query it reads. It refuses a query of more than
+// 10,000 parameters, Go's default bound for a query (net/url), past which url.ParseQuery reads no
+// pair at all. It refuses a limit, machine, subagents, untitled or exclude_ids whose escape does not
+// decode or that an unescaped semicolon joins to another pair, which url.ParseQuery would drop and
+// so widen the list. It refuses a limit, machine, subagents, untitled, ids or exclude_ids sent more
+// than once, an empty limit or one outside 1 to MaxSessionPageLimit, an empty machine, a subagents
+// or untitled other than true or false, and an ids or exclude_ids of more than MaxSessionQueryIDs
+// sessions. A pair of any other key that does not decode is dropped, and a key it does not know is
+// ignored.
+func ParseSessionsRawQuery(raw string) (SessionsQuery, *SessionsQueryError) {
 	if strings.Count(raw, "&") >= maxSessionsQueryParams {
 		return SessionsQuery{}, &SessionsQueryError{Reason: fmt.Sprintf("the query holds more than %d parameters", maxSessionsQueryParams)}
 	}
@@ -147,44 +153,48 @@ func strictKeyIn(pair string) string {
 	return ""
 }
 
-func parseSessionsValues(values url.Values) (SessionsQuery, error) {
+func parseSessionsValues(values url.Values) (SessionsQuery, *SessionsQueryError) {
 	q := SessionsQuery{
 		IncludeUnresponsive: slices.Contains(strings.Split(values.Get(SessionsIncludeKey), ","), SessionsIncludeUnresponsive),
 		Dir:                 values.Get(SessionsDirKey),
 		Title:               values.Get(SessionsTitleKey),
 	}
-	var err error
-	if q.Machine, err = sessionsValue(values, SessionsMachineKey); err != nil {
-		return SessionsQuery{}, err
+	var refusal *SessionsQueryError
+	if q.Machine, refusal = sessionsValue(values, SessionsMachineKey); refusal != nil {
+		return SessionsQuery{}, refusal
+	}
+	if values.Has(SessionsMachineKey) && q.Machine == "" {
+		return SessionsQuery{}, &SessionsQueryError{Key: SessionsMachineKey, Reason: SessionsMachineKey + " takes a host or machine_id, not an empty value"}
 	}
 	if values.Has(SessionsIDsKey) {
-		if q.IDs, err = sessionIDList(values, SessionsIDsKey); err != nil {
-			return SessionsQuery{}, err
+		if q.IDs, refusal = sessionIDList(values, SessionsIDsKey); refusal != nil {
+			return SessionsQuery{}, refusal
 		}
 	}
 	if values.Has(SessionsExcludeIDsKey) {
-		excluded, err := sessionIDList(values, SessionsExcludeIDsKey)
-		if err != nil {
-			return SessionsQuery{}, err
+		excluded, refusal := sessionIDList(values, SessionsExcludeIDsKey)
+		if refusal != nil {
+			return SessionsQuery{}, refusal
 		}
 		if len(excluded) > 0 {
 			q.ExcludeIDs = excluded
 		}
 	}
-	keepSubagents, err := sessionsFlag(values, SessionsSubagentsKey)
-	if err != nil {
-		return SessionsQuery{}, err
+	keepSubagents, refusal := sessionsFlag(values, SessionsSubagentsKey)
+	if refusal != nil {
+		return SessionsQuery{}, refusal
 	}
-	keepUntitled, err := sessionsFlag(values, SessionsUntitledKey)
-	if err != nil {
-		return SessionsQuery{}, err
+	keepUntitled, refusal := sessionsFlag(values, SessionsUntitledKey)
+	if refusal != nil {
+		return SessionsQuery{}, refusal
 	}
 	q.OmitSubagents, q.OmitUntitled = !keepSubagents, !keepUntitled
 	if values.Has(SessionsLimitKey) {
-		limit, err := sessionsValue(values, SessionsLimitKey)
-		if err != nil {
-			return SessionsQuery{}, err
+		limit, refusal := sessionsValue(values, SessionsLimitKey)
+		if refusal != nil {
+			return SessionsQuery{}, refusal
 		}
+		var err error
 		if q.Limit, err = strconv.Atoi(limit); err != nil || q.Limit < 1 || q.Limit > MaxSessionPageLimit {
 			return SessionsQuery{}, &SessionsQueryError{Key: SessionsLimitKey, Reason: fmt.Sprintf("%s takes a whole number from 1 to %d", SessionsLimitKey, MaxSessionPageLimit)}
 		}
@@ -192,7 +202,7 @@ func parseSessionsValues(values url.Values) (SessionsQuery, error) {
 	return q, nil
 }
 
-func sessionsValue(values url.Values, key string) (string, error) {
+func sessionsValue(values url.Values, key string) (string, *SessionsQueryError) {
 	sent := values[key]
 	if len(sent) > 1 {
 		return "", &SessionsQueryError{Key: key, Reason: fmt.Sprintf("send the %s parameter once", key)}
@@ -203,10 +213,10 @@ func sessionsValue(values url.Values, key string) (string, error) {
 	return sent[0], nil
 }
 
-func sessionIDList(values url.Values, key string) ([]string, error) {
-	sent, err := sessionsValue(values, key)
-	if err != nil {
-		return nil, err
+func sessionIDList(values url.Values, key string) ([]string, *SessionsQueryError) {
+	sent, refusal := sessionsValue(values, key)
+	if refusal != nil {
+		return nil, refusal
 	}
 	ids := []string{}
 	seen := map[string]bool{}
@@ -224,13 +234,13 @@ func sessionIDList(values url.Values, key string) ([]string, error) {
 	return ids, nil
 }
 
-func sessionsFlag(values url.Values, key string) (bool, error) {
+func sessionsFlag(values url.Values, key string) (bool, *SessionsQueryError) {
 	if !values.Has(key) {
 		return true, nil
 	}
-	sent, err := sessionsValue(values, key)
-	if err != nil {
-		return false, err
+	sent, refusal := sessionsValue(values, key)
+	if refusal != nil {
+		return false, refusal
 	}
 	switch sent {
 	case "true":

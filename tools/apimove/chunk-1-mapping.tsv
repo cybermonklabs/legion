@@ -1589,6 +1589,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_access_testhooks.go	Server
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_access_testhooks.go	ServerWhileCallerResolvesForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerWhileCallerResolvesForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_access_testhooks.go	ServerWriteMeInboxForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerWriteMeInboxForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_access_testhooks.go	ServiceTokenClaimsTokenIDForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		ServiceTokenClaimsTokenIDForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_access_testhooks.go	SessionAnswersMaxCharsForTest	github.com/sjawhar/envoy/internal/dispatch/api		SessionAnswersMaxCharsForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_access_testhooks.go	SessionMoveAnswerForTest	github.com/sjawhar/envoy/internal/dispatch/api		SessionMoveAnswerForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_access_testhooks.go	SessionMoveConsumedForTest	github.com/sjawhar/envoy/internal/dispatch/api		SessionMoveConsumedForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_access_testhooks.go	SessionMoveCurrentSandboxForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SessionMoveCurrentSandboxForTest	func
@@ -2302,7 +2303,6 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_delivery_testhooks.go	Swee
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_delivery_testhooks.go	SweepCutoffKeyForTest	github.com/sjawhar/envoy/internal/dispatch/api		SweepCutoffKeyForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_delivery_testhooks.go	UndeliverableAttemptCauseForTest	github.com/sjawhar/envoy/internal/dispatch/api		UndeliverableAttemptCauseForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_delivery_testhooks.go	UndeliverableDocumentGoneForTest	github.com/sjawhar/envoy/internal/dispatch/api		UndeliverableDocumentGoneForTest	const
-github.com/sjawhar/envoy/internal/dispatch/api	bridge_delivery_testhooks.go	UndeliverableMentionGoneForTest	github.com/sjawhar/envoy/internal/dispatch/api		UndeliverableMentionGoneForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_delivery_testhooks.go	UndeliveredDocumentFieldsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		UndeliveredDocumentFieldsForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_delivery_testhooks.go	UndeliveredDocumentFieldsForTest.Id	github.com/sjawhar/envoy/internal/dispatch/api/core	UndeliveredDocumentFieldsForTest	Id	field
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_delivery_testhooks.go	UndeliveredDocumentFieldsForTest.IssueKey	github.com/sjawhar/envoy/internal/dispatch/api/core	UndeliveredDocumentFieldsForTest	IssueKey	field
@@ -2568,7 +2568,6 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_graph_testhooks.go	ReadLen
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_graph_testhooks.go	ReferenceReadsAtOnceForTest	github.com/sjawhar/envoy/internal/dispatch/api		ReferenceReadsAtOnceForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_graph_testhooks.go	ReferenceReadsQueryForTest	github.com/sjawhar/envoy/internal/dispatch/api		ReferenceReadsQueryForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_graph_testhooks.go	ReferencesQueryForForTest	github.com/sjawhar/envoy/internal/dispatch/api		ReferencesQueryForForTest	var
-github.com/sjawhar/envoy/internal/dispatch/api	bridge_graph_testhooks.go	ReferencesSinceWaitForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		ReferencesSinceWaitForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_graph_testhooks.go	ServerActingReaderForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerActingReaderForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_graph_testhooks.go	ServerDocumentVersionAtForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerDocumentVersionAtForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_graph_testhooks.go	ServerGraphReaderForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerGraphReaderForTest	var
@@ -2951,7 +2950,6 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_issues_testhooks.go	Server
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_issues_testhooks.go	ServerScanIssuePageForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerScanIssuePageForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_issues_testhooks.go	ServerScanIssueSummariesForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerScanIssueSummariesForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_issues_testhooks.go	ServerShapeComponentsReasonsForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerShapeComponentsReasonsForTest	var
-github.com/sjawhar/envoy/internal/dispatch/api	bridge_issues_testhooks.go	ServerSinceHorizonForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerSinceHorizonForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_issues_testhooks.go	ServerSweepClosedIssueAsksTxForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerSweepClosedIssueAsksTxForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_issues_testhooks.go	ServerWriteIssueForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerWriteIssueForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_issues_testhooks.go	ServesServiceTokenForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		ServesServiceTokenForTest	var
@@ -3163,6 +3161,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	Definiti
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	DefinitionClaimWaitForTest	github.com/sjawhar/envoy/internal/dispatch/api		DefinitionClaimWaitForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	DefinitionDefinedForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		DefinitionDefinedForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	DelegationResolveForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		DelegationResolveForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	DeleteUnlistedRecipientsForTest	github.com/sjawhar/envoy/internal/dispatch/api		DeleteUnlistedRecipientsForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	DeniedStepForTest	github.com/sjawhar/envoy/internal/dispatch/api		DeniedStepForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	DispatchLinkForTest	github.com/sjawhar/envoy/internal/dispatch/api		DispatchLinkForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	DrainedBodyFieldsForTest	github.com/sjawhar/envoy/internal/dispatch/api		DrainedBodyFieldsForTest	type
@@ -3240,7 +3239,11 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	LockSess
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	LockSpecTermsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		LockSpecTermsForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	LockWithdrawnMessagesForTest	github.com/sjawhar/envoy/internal/dispatch/api		LockWithdrawnMessagesForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MarksBesideTheInboxForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MarksBesideTheInboxForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageEventForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageEventForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageReplyChainsQueryForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageReplyChainsQueryForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageReplyPreviewForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageReplyPreviewForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageReplyThreadForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageReplyThreadForTest	type
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageReplyThreadPayloadForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageReplyThreadPayloadForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageThreadPageQueryForTest	github.com/sjawhar/envoy/internal/dispatch/api		MessageThreadPageQueryForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MissingRowV1ForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MissingRowV1ForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	NearCopyNotMadeFailedForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		NearCopyNotMadeFailedForTest	const
@@ -3634,7 +3637,6 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_routes_testhooks.go	Server
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_routes_testhooks.go	ServerWithinGoingRunForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerWithinGoingRunForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_routes_testhooks.go	ServerWriteRefreshedForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerWriteRefreshedForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_routes_testhooks.go	ServiceListPrivacyStoresForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		ServiceListPrivacyStoresForTest	const
-github.com/sjawhar/envoy/internal/dispatch/api	bridge_routes_testhooks.go	SessionAnswersOldestForTest	github.com/sjawhar/envoy/internal/dispatch/api		SessionAnswersOldestForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_routes_testhooks.go	ShapelessRoutesForTest	github.com/sjawhar/envoy/internal/dispatch/api		ShapelessRoutesForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_routes_testhooks.go	SnapshotViewerOfForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SnapshotViewerOfForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_routes_testhooks.go	SocketMountsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SocketMountsForTest	var
@@ -4753,6 +4755,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	Planne
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	PointerAppendForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		PointerAppendForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	PointerRetargetForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		PointerRetargetForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	PointerWrittenForTest	github.com/sjawhar/envoy/internal/dispatch/api		PointerWrittenForTest	type
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	PossiblySentSupersededTextForTest	github.com/sjawhar/envoy/internal/dispatch/api		PossiblySentSupersededTextForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	PostHistoryReadForTest	github.com/sjawhar/envoy/internal/dispatch/api		PostHistoryReadForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	PremortemLensVerdictForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		PremortemLensVerdictForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	PremortemRiskEarlyWarningForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		PremortemRiskEarlyWarningForTest	func
@@ -4826,6 +4829,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	Refere
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ReferenceReadForTest	github.com/sjawhar/envoy/internal/dispatch/api		ReferenceReadForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ReferenceTargetsMaxForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		ReferenceTargetsMaxForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ReferencesClosureBoundForTest	github.com/sjawhar/envoy/internal/dispatch/api		ReferencesClosureBoundForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ReferencesSinceWaitForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		ReferencesSinceWaitForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	RefreshSearchTermStatsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		RefreshSearchTermStatsForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	RefusedRowFieldsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		RefusedRowFieldsForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	RefusedRowFieldsForTest.Err	github.com/sjawhar/envoy/internal/dispatch/api/core	RefusedRowFieldsForTest	Err	field
@@ -5182,6 +5186,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	Server
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServerSeenTargetOfForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerSeenTargetOfForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServerSettleOwedDeliveriesForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerSettleOwedDeliveriesForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServerSettleRelayIntentForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerSettleRelayIntentForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServerSinceHorizonForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerSinceHorizonForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServerSlotWaitForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerSlotWaitForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServerSocketAccessForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerSocketAccessForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServerSocketCheckBoundForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerSocketCheckBoundForTest	func
@@ -5200,6 +5205,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	Server
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServerWriteHandlerErrorForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerWriteHandlerErrorForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServerWriteNeedsASignedInPersonForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerWriteNeedsASignedInPersonForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ServiceAccountCredentialForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		ServiceAccountCredentialForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	SessionAnswersOldestForTest	github.com/sjawhar/envoy/internal/dispatch/api		SessionAnswersOldestForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	SessionAnswersV2ForTest	github.com/sjawhar/envoy/internal/dispatch/api		SessionAnswersV2ForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	SessionAnswersWindowForTest	github.com/sjawhar/envoy/internal/dispatch/api		SessionAnswersWindowForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	ShapedCommentForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		ShapedCommentForTest	type
@@ -5301,10 +5307,12 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	Timest
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	TokenExpiresHeaderForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		TokenExpiresHeaderForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	TransactionNowForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		TransactionNowForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	UndecodableRoutesForTest	github.com/sjawhar/envoy/internal/dispatch/api		UndecodableRoutesForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	UndeliverableMentionGoneForTest	github.com/sjawhar/envoy/internal/dispatch/api		UndeliverableMentionGoneForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	UnguardedFileReplacementsMetricForTest	github.com/sjawhar/envoy/internal/dispatch/api		UnguardedFileReplacementsMetricForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	UnguardedReplacementsMetricForTest	github.com/sjawhar/envoy/internal/dispatch/api		UnguardedReplacementsMetricForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	UnionMemberForTest	github.com/sjawhar/envoy/internal/dispatch/api		UnionMemberForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	UnreadDirectRepliesArgsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		UnreadDirectRepliesArgsForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	UntriedSupersededTextForTest	github.com/sjawhar/envoy/internal/dispatch/api		UntriedSupersededTextForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	UserAgentStateForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		UserAgentStateForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	UserAskSnoozeForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		UserAskSnoozeForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	V1LegacyRegistryForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		V1LegacyRegistryForTest	var
@@ -6409,6 +6417,9 @@ github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	commentReplyP
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	server.planCommentReply	github.com/sjawhar/envoy/internal/dispatch/api	server	planCommentReply	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	server.replyComment	github.com/sjawhar/envoy/internal/dispatch/api	server	replyComment	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	server.answerCommentDelivery	github.com/sjawhar/envoy/internal/dispatch/api	server	answerCommentDelivery	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	replyReceiptActor	github.com/sjawhar/envoy/internal/dispatch/api		replyReceiptActor	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	replyOwesReceipt	github.com/sjawhar/envoy/internal/dispatch/api		replyOwesReceipt	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	server.queueReplyReceipt	github.com/sjawhar/envoy/internal/dispatch/api	server	queueReplyReceipt	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	answeredDelivery	github.com/sjawhar/envoy/internal/dispatch/api		answeredDelivery	private_type
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	answeredDelivery.session	github.com/sjawhar/envoy/internal/dispatch/api	answeredDelivery	session	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	answeredDelivery.was	github.com/sjawhar/envoy/internal/dispatch/api	answeredDelivery	was	private_field
@@ -12421,6 +12432,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	maintenance.go	runMaintenanceSwee
 github.com/sjawhar/envoy/internal/dispatch/api	maintenance.go	maintenancePass	github.com/sjawhar/envoy/internal/dispatch/api		maintenancePass	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	maintenance.go	RunDeliveryResume	github.com/sjawhar/envoy/internal/dispatch/api		RunDeliveryResume	func
 github.com/sjawhar/envoy/internal/dispatch/api	maintenance.go	runDeliveryResumeOn	github.com/sjawhar/envoy/internal/dispatch/api		runDeliveryResumeOn	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	maintenance.go	deleteUnlistedRecipients	github.com/sjawhar/envoy/internal/dispatch/api		deleteUnlistedRecipients	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	markdown_round_trip.go	markdownRoundTrip	github.com/sjawhar/envoy/internal/dispatch/api/core		markdownRoundTrip	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	markdown_round_trip.go	markdownRoundTripLimit	github.com/sjawhar/envoy/internal/dispatch/api/core		MarkdownRoundTripLimit	const
 github.com/sjawhar/envoy/internal/dispatch/api	markdown_round_trip.go	fileRoundTripLimit	github.com/sjawhar/envoy/internal/dispatch/api/core		FileRoundTripLimit	const
@@ -12867,6 +12879,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	envoyStoreTim
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	acceptDeliveryInput.logTiming	github.com/sjawhar/envoy/internal/dispatch/api	acceptDeliveryInput	logTiming	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	server.acceptDelivery	github.com/sjawhar/envoy/internal/dispatch/api	server	acceptDelivery	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	messageIntentNamesSession	github.com/sjawhar/envoy/internal/dispatch/api		messageIntentNamesSession	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	messageIntentPostKind	github.com/sjawhar/envoy/internal/dispatch/api		messageIntentPostKind	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	pendingIntentNamesSession	github.com/sjawhar/envoy/internal/dispatch/api		pendingIntentNamesSession	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	DirectSendReceiptWait	github.com/sjawhar/envoy/internal/dispatch/api		DirectSendReceiptWait	const
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	directSendReceiptReader	github.com/sjawhar/envoy/internal/dispatch/api		directSendReceiptReader	private_type
@@ -12888,9 +12901,6 @@ github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	pendingMessag
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	pendingMessageDelivery.message	github.com/sjawhar/envoy/internal/dispatch/api	pendingMessageDelivery	message	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	server.recordPendingMessageDelivery	github.com/sjawhar/envoy/internal/dispatch/api	server	recordPendingMessageDelivery	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	finishPendingMessageDelivery	github.com/sjawhar/envoy/internal/dispatch/api		finishPendingMessageDelivery	private_func
-github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	untriedReplacedText	github.com/sjawhar/envoy/internal/dispatch/api		untriedReplacedText	private_const
-github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	possiblySentReplacedText	github.com/sjawhar/envoy/internal/dispatch/api		possiblySentReplacedText	private_const
-github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	replacedInAnotherModeText	github.com/sjawhar/envoy/internal/dispatch/api		replacedInAnotherModeText	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	server.insertMessageDeliveryAttempt	github.com/sjawhar/envoy/internal/dispatch/api	server	insertMessageDeliveryAttempt	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	messageDeliveryReceipt	github.com/sjawhar/envoy/internal/dispatch/api		messageDeliveryReceipt	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	message_delivery.go	server.storedSessionTitle	github.com/sjawhar/envoy/internal/dispatch/api	server	storedSessionTitle	private_method
@@ -15478,8 +15488,6 @@ github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	listenerAnswered.
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	listenerAnswered.resolveError	github.com/sjawhar/envoy/internal/dispatch/api	listenerAnswered	resolveError	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	settledAttempt	github.com/sjawhar/envoy/internal/dispatch/api		settledAttempt	private_type
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	settledAttempt.state	github.com/sjawhar/envoy/internal/dispatch/api	settledAttempt	state	private_field
-github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	settledAttempt.error	github.com/sjawhar/envoy/internal/dispatch/api	settledAttempt	error	private_field
-github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	settledAttempt.replied	github.com/sjawhar/envoy/internal/dispatch/api	settledAttempt	replied	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	settledAttempt.sessionID	github.com/sjawhar/envoy/internal/dispatch/api	settledAttempt	sessionID	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	settledAttempt.createdAt	github.com/sjawhar/envoy/internal/dispatch/api	settledAttempt	createdAt	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	settledAttempt.receipt	github.com/sjawhar/envoy/internal/dispatch/api	settledAttempt	receipt	private_field
@@ -15491,6 +15499,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	keptDeliveryExpir
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	settleIntentSQL	github.com/sjawhar/envoy/internal/dispatch/api		settleIntentSQL	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	stampFirstTrySQL	github.com/sjawhar/envoy/internal/dispatch/api		stampFirstTrySQL	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	markCommentListSQL	github.com/sjawhar/envoy/internal/dispatch/api		markCommentListSQL	private_const
+github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	queueIntentReceipt	github.com/sjawhar/envoy/internal/dispatch/api		queueIntentReceipt	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	attemptStateToIntentState	github.com/sjawhar/envoy/internal/dispatch/api		attemptStateToIntentState	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	intentStateForOutcome	github.com/sjawhar/envoy/internal/dispatch/api		intentStateForOutcome	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	relay_intent.go	server.intentShouldRetry	github.com/sjawhar/envoy/internal/dispatch/api	server	intentShouldRetry	private_method
@@ -19697,6 +19706,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	server.go	encodeJSON	github.com/s
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.appendEvent	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	AppendEvent	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.appendCausingEvent	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	AppendCausingEvent	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.publish	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	Publish	method
+github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.publishUnnamed	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	PublishUnnamed	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.clock	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	Clock	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.log	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	Log	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.pollClock	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	PollClock	method
@@ -19904,6 +19914,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	sessionAnswers
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	sessionAnswersOldest	github.com/sjawhar/envoy/internal/dispatch/api		sessionAnswersOldest	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	sessionAnswersMaxChars	github.com/sjawhar/envoy/internal/dispatch/api		sessionAnswersMaxChars	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	sessionAnswersReadAccess	github.com/sjawhar/envoy/internal/dispatch/api		sessionAnswersReadAccess	private_const
+github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	sessionAnswersCursorRecovery	github.com/sjawhar/envoy/internal/dispatch/api		sessionAnswersCursorRecovery	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	timedAnswersReads	github.com/sjawhar/envoy/internal/dispatch/api		timedAnswersReads	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	server.refuseAnswersOfAnotherPerson	github.com/sjawhar/envoy/internal/dispatch/api	server	refuseAnswersOfAnotherPerson	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	server.listSessionAnswers	github.com/sjawhar/envoy/internal/dispatch/api	server	listSessionAnswers	private_method
@@ -21058,6 +21069,9 @@ github.com/sjawhar/envoy/internal/dispatch/api	thread_followers.go	commentThread
 github.com/sjawhar/envoy/internal/dispatch/api	thread_followers.go	commentThreadFollowers.Followers	github.com/sjawhar/envoy/internal/dispatch/api	commentThreadFollowers	Followers	field
 github.com/sjawhar/envoy/internal/dispatch/api	thread_followers.go	server.listCommentThreadFollowers	github.com/sjawhar/envoy/internal/dispatch/api	server	listCommentThreadFollowers	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	thread_followers.go	commentIssueReachQuery	github.com/sjawhar/envoy/internal/dispatch/api		commentIssueReachQuery	private_const
+github.com/sjawhar/envoy/internal/dispatch/api	thread_followers.go	threadRecipientsQuery	github.com/sjawhar/envoy/internal/dispatch/api		threadRecipientsQuery	private_var
+github.com/sjawhar/envoy/internal/dispatch/api	thread_followers.go	threadLeavesQuery	github.com/sjawhar/envoy/internal/dispatch/api		threadLeavesQuery	private_var
+github.com/sjawhar/envoy/internal/dispatch/api	thread_followers.go	specCreditsQuery	github.com/sjawhar/envoy/internal/dispatch/api		specCreditsQuery	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	thread_followers.go	readCommentThreadFollowers	github.com/sjawhar/envoy/internal/dispatch/api		readCommentThreadFollowers	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	thread_followers.go	specCredits	github.com/sjawhar/envoy/internal/dispatch/api		specCredits	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	thread_logins.go	movedLogins	github.com/sjawhar/envoy/internal/dispatch/api/core		MovedLogins	func

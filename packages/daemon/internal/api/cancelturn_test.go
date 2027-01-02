@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type fakeOrders struct {
@@ -167,7 +168,7 @@ func TestAnOrderThatTheAgentDidNotFollowSaysWhyAndWhatTheControllerCanDo(t *test
 		{"no conversation is open", runtime.ErrAgentNotOpen, claimUnsettled, []string{"has no open conversation", "If it is starting, wait"}},
 		{"the launcher does not take the order", runtime.ErrOrderNotTaken, orderNotTaken, []string{"does not take this order", "nothing of the agent changed"}},
 		{"a turn runs", &shimwire.LauncherOrderError{Code: shimwire.OrderBusy, Message: "turn turn-7 runs"}, claimInATurn,
-			[]string{"turn turn-7 runs", "Wait until that turn has ended, or cancel it"}},
+			[]string{"turn turn-7 runs", "Wait until that turn has ended, and ask again"}},
 		{"the agent was replaced", &shimwire.LauncherOrderError{Code: shimwire.OrderStale, Message: "not open"}, claimUnsettled,
 			[]string{"moved while the request was made", "nothing of it changed", wantAskAgainLater}},
 		{"the program confirmed nothing", &shimwire.LauncherOrderError{Code: shimwire.OrderNotKnown, Message: "no confirmation in time"}, orderOutcomeNotKnown,
@@ -200,5 +201,40 @@ func TestAnOrderThatTheAgentDidNotFollowSaysWhyAndWhatTheControllerCanDo(t *test
 				}
 			})
 		}
+	}
+}
+
+func TestARefusalInATurnNamesTheTurnAndTheTwoWaysOn(t *testing.T) {
+	t.Parallel()
+	doors := map[string]func(*testing.T, *harness) *httptest.ResponseRecorder{}
+	for _, door := range compactDoors() {
+		doors[door.name] = func(t *testing.T, h *harness) *httptest.ResponseRecorder {
+			t.Helper()
+			return door.ask(t, h, "LEGION-209", claim.RoleImplementer)
+		}
+	}
+	for _, door := range freshSessionDoors() {
+		doors[door.name] = func(t *testing.T, h *harness) *httptest.ResponseRecorder {
+			t.Helper()
+			return door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+		}
+	}
+	for name, ask := range doors {
+		t.Run(name, func(t *testing.T) {
+			orders := &fakeOrders{turn: "turn-7", err: &shimwire.LauncherOrderError{Code: shimwire.OrderBusy, Message: "turn turn-7 runs"}}
+			h, token := orderHarness(t, orders)
+			m, _ := h.supervisor.Machine(token)
+			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+				t.Fatalf("start %s's turn: %v", token, err)
+			}
+
+			message := refused(t, ask(t, h), http.StatusConflict, claimInATurn)
+
+			want := "Turn turn-7 runs. Wait until it has ended, or cancel it with `legion controller cancel-turn --claim " +
+				string(token) + " --turn turn-7`, and ask again"
+			if !strings.Contains(message, want) {
+				t.Errorf("the refusal says %q, want it to say %q", message, want)
+			}
+		})
 	}
 }

@@ -227,7 +227,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	rendering.observe()
 
 	write := &liveWrite{artifactID: "room", clientID: live.ClientID(), state: newRoomState()}
-	fork, err := service.warmFork(write, live)
+	fork, err := service.warmFork(context.Background(), write, live, preloadedEdit{})
 	if err != nil {
 		t.Fatalf("fork the room: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 		t.Fatal("the fork holds no paragraph to write into")
 	}
 	write.updates = append(write.updates, typed(t, fork))
-	rebuilt, err := service.rebuildFork(context.Background(), write, nil)
+	rebuilt, err := service.rebuildFork(context.Background(), write)
 	if err != nil {
 		t.Fatalf("rebuild the write's fork: %v", err)
 	}

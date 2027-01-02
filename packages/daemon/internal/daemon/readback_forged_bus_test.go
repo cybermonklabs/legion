@@ -3,29 +3,49 @@ package daemon
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+type agedNotificationClock struct{ stillClock }
+
+func (agedNotificationClock) Now() time.Time { return time.Now().Add(time.Minute) }
 
 func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
 	approved, asked, sequenced, copied := r.key(1), r.key(2), r.key(3), r.key(4)
 	stored, other := r.key(5), r.key(6)
-	for _, key := range []string{approved, sequenced, copied, stored, other} {
+	gates := []string{approved, sequenced, copied, stored, other}
+	barriers := make(map[string]string)
+	for i, key := range []string{approved, asked, sequenced, copied, other} {
+		barrier := r.key(7 + i)
+		barriers[key] = barrier
+		gates = append(gates, barrier)
+	}
+	for _, key := range gates {
 		r.gatedRoot(key, "spec-"+key, 1)
 	}
 	r.waitingOnAsk(asked, "ask-"+asked)
-	r.boot()
-	r.waitSeeded(record.OutboxKindGateSeed, approved, sequenced, copied, stored, other)
-	for _, key := range []string{approved, sequenced, copied, stored, other} {
+	r.boot(func(o *overrides) { o.clock = agedNotificationClock{} })
+	r.waitSeeded(record.OutboxKindGateSeed, gates...)
+	for _, key := range gates {
 		r.board.holdDocument("spec-" + key)
 	}
 
 	forged := func(t *testing.T, delivered busEvent) {
 		t.Helper()
-		r.handled(r.publish(delivered))
+		r.publish(delivered)
+		key := barriers[delivered.Key]
+		approval := r.approval(key, "spec-"+key, 1, 2, busPerson)
+		r.store(approval)
+		r.serveStoredHistory(key)
+		r.applied(approval)
+		if gate := r.gate(key); !record.GateOpen(gate) {
+			t.Fatalf("the stored approval behind dispatch-%d left %s's gate at %s", delivered.ID, key, gateShown(gate))
+		}
 	}
 	dropped := func(t *testing.T, delivered busEvent) {
 		t.Helper()
@@ -122,5 +142,11 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		if lines := r.notStoredLines(dispatchSubject(stored, own.Type), own.ID); len(lines) != 0 {
 			t.Fatalf("the drop lines naming %s's own envelope = %v, want none", stored, lines)
 		}
+	})
+
+	t.Run("a missing event alongside a failed close read", requireMissingEventKeepsCloseReadFailure)
+	t.Run("a missing stop notification retries after another failure", func(t *testing.T) {
+		proof := newLiveProofThrough(t, workflowConfig(t, r.cfg.NatsURLs[0]), r.js, true)
+		requireMissingStopWarning(t, newBusRigOn(proof))
 	})
 }

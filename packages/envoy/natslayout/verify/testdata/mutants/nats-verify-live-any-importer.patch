@@ -1,0 +1,15 @@
+# nats-verify-live-any-importer: the live crossing may go into any account, not CLIENTS alone.
+# package: ./natslayout/verify/
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/first-hold/stream-into-fanout-instead
+# must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/stream-into-fanout-instead
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -947,7 +947,7 @@
+ 			}
+ 			switch {
+ 			case !natsgrant.SubjectsOverlap(i.Subject, live) && !natsgrant.SubjectsOverlap(local, live):
+-			case slices.Contains(readers, a.Name) && i.From == holder && i.Subject == crossing && local == crossing:
++			case i.From == holder && i.Subject == crossing && local == crossing:
+ 				crossings[a.Name]++
+ 			default:
+ 				j.refuse(RuleCatchupLiveExport, a.Name, local, "the stream import of %s from %s reaches %s, which only %s takes, from %s, the holder of %s, under its own name", i.Subject, i.From, live, strings.Join(readers, " and "), holder, native.MailboxStream)

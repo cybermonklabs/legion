@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type escapeContext struct {
@@ -38,6 +41,10 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 	c.delimiters = spelling.escapes
 	c.pairBackslash = spelling.pairBackslash
 	c.tildeBackslash = spelling.tildeBackslash
+}
+
+func mayNeedEscape(char rune) bool {
+	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char))
 }
 
 func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
@@ -269,7 +276,7 @@ func taskCheckboxText(value string, offset int) bool {
 }
 
 func closesTypedBlock(line, prefix string) bool {
-	return fenceColons(strings.TrimPrefix(line, prefix)) == 3
+	return text.ClosingColons(strings.TrimPrefix(line, prefix)) == 3
 }
 
 func typedFenceReach(typed, prefix string) bool {

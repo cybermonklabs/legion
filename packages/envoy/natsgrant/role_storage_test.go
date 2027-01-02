@@ -47,42 +47,38 @@ func engineNotices(t *testing.T) []string {
 func engineSubjects(t *testing.T) []string {
 	t.Helper()
 	var subjects []string
-	for _, bucket := range []string{
-		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleOutcomesBucket,
-		native.PresenceBucket, bus.PrivateProjectsBucket,
-	} {
-		subjects = append(subjects, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
+	for _, stream := range append(natsgrant.RoleServiceStores(), "KV_"+native.PresenceBucket, "KV_"+bus.PrivateProjectsBucket) {
+		subjects = append(subjects, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.MSG.GET."+stream)
 	}
 	const leases = "KV_" + bus.RoleLeasesBucket
 	shared, err := listenerwire.ProjectWakeSubject("ACME", false)
 	require.NoError(t, err)
 	private, err := listenerwire.ProjectWakeSubject("ACME", true)
 	require.NoError(t, err)
-	push, err := native.SessionLiveSubject("ses_a", strings.Repeat("c", 64))
-	require.NoError(t, err)
 	copyID := rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerDispatch}, "m1", plainRole)
+	for n := range topology.RoleMailStreams {
+		subjects = append(subjects, "$JS.API.STREAM.PURGE."+n.Name(), n.Prefix()+plainRole.Key()+"."+copyID)
+	}
 	return slices.Concat(subjects, engineNotices(t), []string{
 		"$JS.API.STREAM.INFO." + bus.Stream,
-		"$JS.API.STREAM.INFO." + native.RoleMailboxStream,
-		"$JS.API.STREAM.MSG.GET." + native.RoleMailboxStream,
-		"$JS.API.STREAM.PURGE." + native.RoleMailboxStream,
 		"$JS.API.STREAM.PURGE." + leases,
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleSuccessionBucket,
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsBucket,
+		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsCopyBucket,
 		"$JS.API.CONSUMER.CREATE." + leases + ".watch.$KV." + bus.RoleLeasesBucket + ".>",
 		"$JS.API.CONSUMER.DELETE." + leases + ".watch",
 		"$JS.FC." + leases + ".watch.x1",
 		"$KV." + bus.RoleLeasesBucket + "." + plainRole.Key(),
 		"$KV." + bus.RoleLeasesBucket + "." + legionRole.Key(),
-		"$KV." + bus.RoleSuccessionBucket + "." + rolelease.SuspendedKey(plainRole),
+		"$KV." + bus.RoleSuccessionBucket + "." + rolelease.Link{Session: "ses_b", Replaced: "ses_a"}.Key(),
 		"$KV." + bus.RoleGroupsBucket + "." + bus.RoleGroupSmall,
 		"$KV." + bus.RoleGroupsBucket + "." + bus.RoleGroupRest,
+		"$KV." + bus.RoleGroupsCopyBucket + "." + bus.RoleGroupSmall,
+		"$KV." + bus.RoleGroupsCopyBucket + "." + bus.RoleGroupRest,
 		"$KV." + bus.RoleOutcomesBucket + "." + copyID,
-		plainRole.Mailbox() + "." + copyID,
 		contracts.LegionNoticeTopicPrefix + "wake",
 		shared,
 		private,
-		push,
 		"$SYS.REQ.USER.INFO",
 	})
 }
@@ -109,17 +105,16 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 	grant := natsgrant.RoleStorage()
 	const fanout = "KV_" + native.FanoutBucket
 	keys := ".$KV." + native.FanoutBucket + "."
-	projects, err := native.ProjectsKey("owner", "ses_a")
+	newest, err := native.FanoutRowKey(0, "ses_a")
 	require.NoError(t, err)
-	refused := append(slices.Clone(roleLeaseKeys),
-		"$JS.API.DIRECT.GET."+fanout+keys+projects,
+	refused := append(slices.Concat(roleLeaseKeys, roleBarriers),
+		"$JS.API.DIRECT.GET."+fanout+keys+newest,
 		"$JS.API.DIRECT.GET."+fanout+keys+bus.FanoutReadinessKey,
 		"$JS.API.DIRECT.GET."+fanout+keys+bus.FanoutCheckpointKeyPrefix+"0",
 		"$JS.API.DIRECT.GET."+fanout,
 		"$JS.API.STREAM.MSG.GET."+fanout,
 		"$JS.API.STREAM.INFO."+fanout,
-		"$KV."+native.FanoutBucket+"."+projects,
-		bus.RoleMailboxHoldBarrier,
+		"$KV."+native.FanoutBucket+"."+newest,
 		bus.MailboxHoldBarrier,
 		bus.NotificationsHoldBarrier,
 		"$SYS.REQ.USER.AUTH",
@@ -129,6 +124,7 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 		"$JS.API.STREAM.MSG.GET."+bus.Stream,
 		"$JS.API.DIRECT.GET.KV_"+bus.RoleGroupsBucket+".$KV."+bus.RoleGroupsBucket+"."+bus.RoleGroupSmall,
 		"$KV."+bus.RoleGroupsBucket+".other",
+		"$KV."+bus.RoleGroupsCopyBucket+".other",
 		"$JS.API.STREAM.INFO.KV_"+bus.RoleClaimBucket,
 		"$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket,
 		"notifications.envoy.mailbox.session.ses_a.c.m1",
@@ -137,18 +133,24 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 		"notifications.envoy.deadletter.r.ACME.reviewer",
 		"notifications.agent.ses_a",
 		"envoy.roles.v1.send.session.ses_a.c",
+		"envoy.live.session.ses_a.c",
 		"_INBOX_envoy.session.ses_a.c.roles.x",
 	)
-	const leases, mail = "KV_" + bus.RoleLeasesBucket, native.RoleMailboxStream
-	for _, stream := range []string{
-		leases, mail, bus.Stream, native.MailboxStream, fanout, topology.CIEventsStream,
-		"KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleOutcomesBucket,
+	const leases = "KV_" + bus.RoleLeasesBucket
+	purged := []string{leases, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}
+	streams := []string{
+		leases, bus.Stream, native.MailboxStream, fanout, topology.CIEventsStream,
+		"KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket, "KV_" + bus.RoleOutcomesBucket,
 		"KV_" + bus.RoleClaimBucket, "KV_" + native.PresenceBucket, "KV_" + bus.PrivateProjectsBucket,
-	} {
+	}
+	for n := range topology.RoleMailStreams {
+		purged, streams = append(purged, n.Name()), append(streams, n.Name())
+	}
+	for _, stream := range streams {
 		if stream != leases {
 			refused = append(refused, "$JS.API.CONSUMER.CREATE."+stream+".c", "$JS.API.CONSUMER.CREATE."+stream+".c.>", "$JS.API.CONSUMER.DELETE."+stream+".c")
 		}
-		if !slices.Contains([]string{mail, leases, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleGroupsBucket}, stream) {
+		if !slices.Contains(purged, stream) {
 			refused = append(refused, "$JS.API.STREAM.PURGE."+stream)
 		}
 		refused = append(refused, "$JS.API.STREAM.MSG.DELETE."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream, "$JS.API.STREAM.DELETE."+stream, "$JS.API.CONSUMER.MSG.NEXT."+stream+".c")
@@ -170,6 +172,7 @@ func TestOnlyTheNamedWritersPublishInTheRoleServicesBuckets(t *testing.T) {
 		bus.RoleLeasesBucket:     {"RoleStorage()", "Operator(held)"},
 		bus.RoleSuccessionBucket: {"RoleStorage()"},
 		bus.RoleGroupsBucket:     {"RoleStorage()"},
+		bus.RoleGroupsCopyBucket: {"RoleStorage()"},
 		bus.RoleOutcomesBucket:   {"RoleStorage()"},
 	} {
 		var publish []string
@@ -185,7 +188,8 @@ func TestOnlyTheNamedWritersPublishInTheRoleServicesBuckets(t *testing.T) {
 func TestOnlyTheRoleServiceDeletesInItsBuckets(t *testing.T) {
 	t.Parallel()
 	for bucket, deletes := range map[string][]string{
-		bus.RoleLeasesBucket: {"RoleStorage()"}, bus.RoleSuccessionBucket: {"RoleStorage()"}, bus.RoleGroupsBucket: {"RoleStorage()"}, bus.RoleOutcomesBucket: nil,
+		bus.RoleLeasesBucket: {"RoleStorage()"}, bus.RoleSuccessionBucket: {"RoleStorage()"}, bus.RoleGroupsBucket: {"RoleStorage()"},
+		bus.RoleGroupsCopyBucket: {"RoleStorage()"}, bus.RoleOutcomesBucket: nil,
 	} {
 		stream := "KV_" + bucket
 		var purge, single []string
@@ -207,8 +211,10 @@ func TestOnlyTheRoleServiceDeletesInItsBuckets(t *testing.T) {
 
 func TestNoSessionOrDaemonReadsTheGroups(t *testing.T) {
 	t.Parallel()
-	const stream = "KV_" + bus.RoleGroupsBucket
-	reads := []string{"$JS.API.STREAM.MSG.GET." + stream, "$JS.API.DIRECT.GET." + stream, "$JS.API.DIRECT.GET." + stream + ".>", "$JS.API.CONSUMER.CREATE." + stream + ".>"}
+	var reads []string
+	for _, stream := range []string{"KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket} {
+		reads = append(reads, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>", "$JS.API.CONSUMER.CREATE."+stream+".>")
+	}
 	for name, grant := range grantTable(t) {
 		builder, _, _ := strings.Cut(name, "(")
 		if strings.Contains(builder, "Session") || strings.Contains(builder, "Daemon") {

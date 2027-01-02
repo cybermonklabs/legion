@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -16,7 +18,7 @@ func openCountedVectors(t *testing.T) *Store {
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('`+countedComment+`', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`)
 	contentExec(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'comment/`+countedComment+`#b1', 'words', 'hash')`)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	return database
@@ -45,7 +47,7 @@ func TestTheKeyFillLeavesTheCountsThatTheServersTriggersAdd(t *testing.T) {
 				t.Fatalf("install the server's triggers: %t, %v", created, err)
 			}
 			beginStepAgain(t, database, step)
-			if err := database.FillKeys(t.Context(), discardLog); err != nil {
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatalf("the step %s, which writes a vector whose writes the server counts: %v", step, err)
 			}
 			contentWant(t, database, `select project_key from comments`, "SEEDA")
@@ -72,7 +74,7 @@ func TestTheKeyFillStopsWhereMoreThanTheServersTriggersChangesTheCounts(t *testi
 			contentExec(t, database, `insert into handoffs (issue_key, phase, version, body, author) values ('KEYCASE-1', 'plan', 1, 'words', '{"kind":"user","id":"carol"}')`)
 			changeRow(t, database, plantedTrigger(row.table, "trigger planted after update", row.does+` return null;`))
 			beginStepAgain(t, database, row.table)
-			err := database.FillKeys(t.Context(), discardLog)
+			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills())
 			if !errors.Is(err, ErrKeyFillStrayed) || !strings.Contains(err.Error(), "embeddings_write_counts") {
 				t.Errorf("the fill ends with %v, want it to refuse its batch and name embeddings_write_counts", err)
 			}

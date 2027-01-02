@@ -40,14 +40,14 @@ func TestARecordedGitHubReadReachesTheCopyThatHealthzAnswersFrom(t *testing.T) {
 		return len(rows), loaded
 	})
 
-	const cause = "GraphQL: status 502"
-	if err := attempts.Record(t.Context(), githubreads.CIReconcile, false, cause); err != nil {
+	failure := githubreads.Failure{Kind: githubreads.NoAnswer, Cause: "GraphQL: status 502"}
+	if err := attempts.Record(t.Context(), githubreads.CIReconcile, false, failure); err != nil {
 		t.Fatalf("record the read: %v", err)
 	}
 	testwait.Until(t, "the recorded read to reach the copy", func() (githubreads.Recorded, bool) {
 		rows, _ := recorded.Rows()
 		read := rows[githubreads.CIReconcile]
-		return read, !read.Succeeded && read.Cause == cause
+		return read, !read.Succeeded && read.Cause == failure.Public()
 	})
 }
 
@@ -118,10 +118,11 @@ func TestASecondDispatchDoesNotReadRepositoryBranchesWhileTheFirstHoldsTheLease(
 	var secondReads atomic.Int32
 	secondURL := repositoryBranchBootGitHub(t, func() { secondReads.Add(1) })
 	defer end()
-	first := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: signingKey, Env: githubAppEnv(t, firstURL)})
+	_, natsURL := multiprocessNATS(t)
+	first := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: signingKey, Env: githubAppEnv(t, firstURL)})
 	first.waitHealthy(t)
 	testwait.Receive(t, "the first replica's GitHub read", entered)
-	second := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: signingKey, Env: githubAppEnv(t, secondURL)})
+	second := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: signingKey, Env: githubAppEnv(t, secondURL)})
 	second.waitHealthy(t)
 	testwait.Until(t, "the second replica's pass to meet the held lease", func() (withOutput[int32], bool) {
 		reads := secondReads.Load()

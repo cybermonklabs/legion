@@ -50,7 +50,10 @@ export function scopedAccess(rig: Rig, relay: Relay): PiAccess {
       );
       const answer = await fetch(`${rig.accessBroker}/v1/oauth/introspect`, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
+        headers: {
+          authorization: "Bearer host-records",
+          "content-type": "application/x-www-form-urlencoded",
+        },
         body: new URLSearchParams({ token }),
         signal: AbortSignal.timeout(10_000),
       });

@@ -9,9 +9,10 @@ import {
   encodeSessionRefuseAnswer,
   type HeartbeatMail,
 } from "@legion/contracts/envoy-native";
-import { heartbeatFence, type SessionAct, type SessionRequest } from "../../../src/native/session";
+import { heartbeatFence, type SessionAct } from "../../../src/native/session";
 import { Rig, under } from "../session-bench";
 import { rightsAt } from "../session-judge/context";
+import type { SessionRequest } from "../session-judge/types";
 import { BEATS, STARTS, type Start, WORDS } from "./host";
 import { LISTS } from "./lists";
 import { MAILS } from "./mails";
@@ -141,10 +142,13 @@ class Play {
   #act(act: SessionAct): void {
     const rig = this.#rig;
     switch (act.kind) {
-      case "call":
-        this.sent[act.request.verb].push(rig.now);
-        this.#after(TRIP_MS, () => this.#answers(act.call, act.request));
+      case "call": {
+        const { call, request } = act;
+        if (request.verb === "read") throw new Error("no play brings a CI event");
+        this.sent[request.verb].push(rig.now);
+        this.#after(TRIP_MS, () => this.#answers(call, request));
         return;
+      }
       case "give": {
         const { word } = this.#named("word", WORDS);
         const isGap = act.item.kind === "gap";
@@ -237,10 +241,11 @@ class Play {
     this.#beatAt = undefined;
     this.sent.heartbeat.push(rig.now);
     const fence = heartbeatFence(rig.state, rig.now);
+    if (regular) rig.event({ kind: "beat" });
     this.#after(TRIP_MS, () => {
       const { word, turn } = this.#named("heartbeat", BEATS);
       const mail = this.#withRemoval(word(this.#service, turn));
-      rig.event({ kind: "heartbeat", fence, ...(mail === undefined ? {} : { mail }), regular });
+      rig.event({ kind: "heartbeat", fence, ...(mail === undefined ? {} : { mail }) });
     });
   }
 

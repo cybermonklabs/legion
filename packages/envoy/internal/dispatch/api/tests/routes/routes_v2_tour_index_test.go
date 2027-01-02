@@ -7,22 +7,23 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	read := func(target string) api.RouteIndexV2ForTest {
+	read := func(target string) requestkit.RouteIndexV2ForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.RouteIndexV2ForTest](t, response)
+		return apitest.DecodeBody[requestkit.RouteIndexV2ForTest](t, response)
 	}
 	whole := read("/api/v2")
 	if whole.Total < 3 || len(whole.Items) != whole.Total || whole.Limit != whole.Total || whole.Offset != 0 {
@@ -37,7 +38,7 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 		!slices.EqualFunc(paged.Items, whole.Items[1:3], func(left, right core.RouteIndexV2EntryForTest) bool {
 			return left.Path == right.Path && left.Method == right.Method
 		}) {
-		t.Fatalf("the page at limit 2, offset 1 answered %+v, want routes 2 and 3 of %d", api.RouteIndexV2PageForTest(&paged), whole.Total)
+		t.Fatalf("the page at limit 2, offset 1 answered %+v, want routes 2 and 3 of %d", requestkit.RouteIndexV2PageForTest(&paged), whole.Total)
 	}
 	past := read("/api/v2?offset=100000")
 	if past.Total != whole.Total || past.Items == nil || len(past.Items) != 0 {
@@ -57,7 +58,7 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
 	t.Parallel()
 	entries := map[string]core.RouteIndexV2EntryForTest{}
-	for _, entry := range api.RouteIndexV2EntriesForTest(api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))))) {
+	for _, entry := range requestkit.RouteIndexV2EntriesForTest(requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(true))) {
 		entries[entry.Method+" "+entry.Path] = entry
 	}
 	asks := entries["GET /api/v2/asks"].List

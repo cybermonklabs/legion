@@ -5,6 +5,7 @@ package natscallout
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/micro"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -42,6 +44,7 @@ func roleServices(t testing.TB) []config.NATSService {
 		"webhook-listener/example-webhook/*=" + webhookListenerAccount,
 		"dispatch/example-dispatch/*=" + roleDispatchAccount,
 		"dispatch/example-dispatch/*=" + secondDispatchAccount,
+		"dispatch-listener/example-dispatch/*=" + dispatchListenerAccount,
 		"daemon/-/*=" + daemonAccount,
 		"edge-listener/example-edge/PRIV=" + edgeAccount,
 	}, " "), boot.Settings{})
@@ -85,6 +88,7 @@ type roleHub struct {
 	url      string
 	admin    *nats.Conn
 	hostSeed string
+	oldSeed  string
 }
 
 func startRoleHub(t *testing.T, widened natsgrant.Permissions, sessions ...*session) roleHub {
@@ -104,33 +108,35 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	hostSeed, hostKey := testnats.User(t)
-	host := change(natsgrant.Host("example-host-a"))
-	url := testnats.StartWithCallout(t, keys,
+	oldSeed, oldKey := testnats.User(t)
+	host, old := change(natsgrant.Host("example-host-a")), change(natsgrant.SessionPattern())
+	url := startPatientCallout(t, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
+		testnats.StaticUser{NKey: oldKey, Publish: old.Publish, Subscribe: old.Subscribe},
 	)
-	settings := serviceSettings(t, url, keys)
+	settings := serviceSettings(t, url, keys).withReplica(replicaBudget(patientTimeout(t)))
 	settings.Services = roleServices(t)
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken}
-	if at := slices.IndexFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }); at >= 0 {
-		contextID := roleContextID(t, sessions[at])
-		deps.Paths, deps.Lists = onPath(sessionpath.Native), listAnswer("a-list", nil, nil)
-		deps.NativeGrant = func(session string) (natsgrant.Permissions, error) {
-			return natsgrant.NativeSession(session, contextID)
-		}
+	if slices.ContainsFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }) {
+		deps.Paths, deps.Lists, deps.NativeGrant = onPath(sessionpath.Native), listAnswer("a-list", nil, nil), natsgrant.NativeSession
 	}
 	startServiceWith(t, settings, deps,
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			decision, err := Decide(ctx, deps, services, req)
 			if err == nil {
+				granted := decision.Grant.Publish
 				decision.Grant = change(decision.Grant)
+				if slices.ContainsFunc(decision.Grant.Publish, func(entry string) bool { return !slices.Contains(granted, entry) }) {
+					decision.Families = natsgrant.FamilyGrantNone
+				}
 			}
 			return decision, err
 		})
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	return roleHub{url: url, admin: admin, hostSeed: hostSeed}
+	return roleHub{url: url, admin: admin, hostSeed: hostSeed, oldSeed: oldSeed}
 }
 
 func (h roleHub) roleService(t *testing.T) *nats.Conn {
@@ -153,7 +159,17 @@ func (h roleHub) session(t *testing.T, s *session) *nats.Conn {
 
 func (h roleHub) host(t *testing.T) *nats.Conn {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, h.url, h.hostSeed, nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+	return h.static(t, h.hostSeed)
+}
+
+func (h roleHub) oldSharedLogin(t *testing.T) *nats.Conn {
+	t.Helper()
+	return h.static(t, h.oldSeed)
+}
+
+func (h roleHub) static(t *testing.T, seed string) *nats.Conn {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, h.url, seed, nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn
@@ -168,6 +184,7 @@ func flushed(t *testing.T, conns ...*nats.Conn) {
 
 func (h roleHub) publishes(t *testing.T, conn *nats.Conn, subject string) bool {
 	t.Helper()
+	before := conn.LastError()
 	sub, err := h.admin.SubscribeSync(subject)
 	require.NoError(t, err)
 	flushed(t, h.admin)
@@ -177,24 +194,35 @@ func (h roleHub) publishes(t *testing.T, conn *nats.Conn, subject string) bool {
 	require.NoError(t, err)
 	require.NoError(t, sub.Unsubscribe())
 	if arrived == 0 {
-		require.ErrorContains(t, conn.LastError(), `Permissions Violation for Publish to "`+subject+`"`)
+		requireRefusedSince(t, conn, before, `Permissions Violation for Publish to "`+subject+`"`)
 	}
 	return arrived > 0
 }
 
 func (h roleHub) receives(t *testing.T, conn *nats.Conn, subject, queue, probe string) bool {
 	t.Helper()
+	before := conn.LastError()
 	got := make(chan *nats.Msg, 1)
 	sub, err := conn.ChanQueueSubscribe(subject, queue, got)
 	require.NoError(t, err)
 	flushed(t, conn)
 	require.NoError(t, h.admin.Publish(probe, []byte("probe")))
 	flushed(t, h.admin, conn)
-	_ = sub.Unsubscribe()
+	require.NoError(t, sub.Unsubscribe())
+	flushed(t, conn)
 	if len(got) == 0 {
-		require.ErrorContains(t, conn.LastError(), `Permissions Violation for Subscription to "`+subject+`"`)
+		requireRefusedSince(t, conn, before, `Permissions Violation for Subscription to "`+subject+`"`)
 	}
 	return len(got) > 0
+}
+
+func requireRefusedSince(t *testing.T, conn *nats.Conn, before error, violation string) {
+	t.Helper()
+	after := conn.LastError()
+	if bus.SameError(after, before) {
+		t.Fatalf("nothing arrived and the hub refused nothing, so another subscription took the message or it is late; want %s", violation)
+	}
+	require.ErrorContains(t, after, violation)
 }
 
 type roleTarget struct{ name, subject string }
@@ -221,6 +249,31 @@ func TestASessionPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 	})
 }
 
+func TestASessionGetsInWithTheRoleSendOfItsOwnWord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		by   func(testing.TB) *session
+	}{
+		{"person", func(t testing.TB) *session { return newSession(t, "ses_a", 15*time.Minute) }},
+		{"program", func(t testing.TB) *session { return newJobSession(t, "ses_a", 15*time.Minute, "named", "INFRA") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sends := map[string]string{}
+			for _, word := range []string{native.TokenMemberFull, native.TokenMemberLimited, ""} {
+				s := row.by(t).saysMember(t, word)
+				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, s.request(t, "nonce"))
+				require.NoError(t, err, "the word %q", word)
+				require.Equal(t, sessionAnswer(t, s), decision.Grant, "the word %q", word)
+				own, _ := roleSubjects(t, s)
+				require.NotContains(t, sends, own, "two words have one role send")
+				sends[own] = word
+			}
+		})
+	}
+}
+
 func TestDispatchPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 	t.Parallel()
 	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
@@ -230,6 +283,19 @@ func TestDispatchPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 		{"session", sessions},
 		{"another-dispatch", "envoy.roles.v1.send.dispatch.other-dispatch"},
 		{"daemon", "envoy.roles.v1.send.daemon.infra"},
+		{"below-its-own", own + ".extra"},
+	})
+}
+
+func TestDispatchAsksWhoHoldsARoleInItsOwnNameAlone(t *testing.T) {
+	t.Parallel()
+	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
+	const own = "envoy.roles.v1.read.dispatch.example-dispatch"
+	publishesItsOwnSendAlone(t, a, func(t *testing.T, hub roleHub) *nats.Conn { return hub.service(t, roleDispatchAccount) }, own, []roleTarget{
+		{"another-dispatch", "envoy.roles.v1.read.dispatch.other-dispatch"},
+		{"session", "envoy.roles.v1.read.session.ses_a." + roleContextID(t, a)},
+		{"daemon", "envoy.roles.v1.read.daemon.infra"},
+		{"listener", "envoy.roles.v1.read.listener.example-hub." + hubContext},
 		{"below-its-own", own + ".extra"},
 	})
 }
@@ -268,13 +334,15 @@ func TestTwoAccountsOfOneDispatchEachSendAndHearTheirAnswer(t *testing.T) {
 
 func publishesItsOwnSendAlone(t *testing.T, a *session, connect func(*testing.T, roleHub) *nats.Conn, own string, others []roleTarget) {
 	t.Helper()
+	verb, _, ok := native.ParseRoleServiceSubject(own)
+	require.True(t, ok)
 	for _, row := range []struct {
 		name    string
 		widened natsgrant.Permissions
 		reaches bool
 	}{
 		{"as-answered", natsgrant.Permissions{}, false},
-		{"control-every-send-subject", natsgrant.Permissions{Publish: []string{native.RoleServicePrefix + native.RoleSendVerb + ".>"}}, true},
+		{"control-every-send-subject", natsgrant.Permissions{Publish: []string{native.RoleServicePrefix + verb + ".>"}}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -380,7 +448,7 @@ func TestTheRoleServiceReachesNoStoreAndNoNotification(t *testing.T) {
 		"notifications.role.INFRA.controller", "notifications.envoy.kept.INFRA.controller", "notifications.agent.ses_a",
 		send, natsgrant.RoleServiceInbox + ".reply", "_INBOX.other.reply", "_INBOX_envoy.listener.example-hub.store.reply",
 	}
-	refusedSubscribes := []string{allSends, native.RolePassSubject, "notifications.role.INFRA.controller", replies + ".reply", "$SRV.PING.other"}
+	refusedSubscribes := []string{allSends, native.RolePassSubject, native.RolePassReadSubject, "notifications.role.INFRA.controller", replies + ".reply", "$SRV.PING.other"}
 	for _, row := range []struct {
 		name    string
 		widened natsgrant.Permissions
@@ -393,7 +461,7 @@ func TestTheRoleServiceReachesNoStoreAndNoNotification(t *testing.T) {
 			t.Parallel()
 			hub := startRoleHub(t, row.widened, a)
 			conn := hub.roleService(t)
-			for _, subject := range []string{native.RolePassSubject, replies + ".reply", "_INBOX_envoy.dispatch.dispatch-a.roles.reply", "_INBOX_envoy.daemon.infra.roles.reply", "_INBOX_envoy.operator.operator-a.roles.reply"} {
+			for _, subject := range []string{native.RolePassSubject, native.RolePassReadSubject, replies + ".reply", "_INBOX_envoy.listener.example-hub.roles.reply", "_INBOX_envoy.dispatch.dispatch-a.roles.reply", "_INBOX_envoy.daemon.infra.roles.reply", "_INBOX_envoy.operator.operator-a.roles.reply"} {
 				require.True(t, hub.publishes(t, conn, subject), "a publish on %s", subject)
 			}
 			require.True(t, hub.receives(t, conn, allSends, native.RoleServiceName, send), "the sends in the service's queue")
@@ -412,6 +480,55 @@ func TestTheRoleServiceReachesNoStoreAndNoNotification(t *testing.T) {
 	}
 }
 
+// TestAPushReachesTheSessionFromTheLoginForCallsAlone runs on a hub of one account, and on one that names each
+// step of the account layout, where the stores' login has an account of its own and nothing crosses out of it.
+func TestAPushReachesTheSessionFromTheLoginForCallsAlone(t *testing.T) {
+	t.Parallel()
+	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
+	live, err := native.SessionLiveSubject(a.id, roleContextID(t, a))
+	require.NoError(t, err)
+	services, err := config.ParseNATSServices("role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
+	require.NoError(t, err)
+	for _, row := range []struct{ name, tag, clients, stores string }{
+		{"one-account", "", config.GlobalNATSAccount, config.GlobalNATSAccount},
+		{"first-hold", firstHoldTag, "CLIENTS", natslayout.RoleAccount},
+		{"containment", containmentTag, "CLIENTS", natslayout.RoleAccount},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			keys := testnats.NewCalloutKeys(t)
+			hub := testnats.CalloutConfig(keys)
+			if row.tag != "" {
+				hub = fmt.Sprintf("server_tags: [%q]\n", row.tag) + testnats.CalloutAccountsConfig(keys, testnats.CalloutAccounts{JetStream: row.stores, Clients: row.clients})
+			}
+			_, url := testnats.StartConfig(t, withHubTimeout(t, hub, patientTimeout(t)), []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+			settings := serviceSettings(t, url, keys)
+			settings.Services, settings.Account = services, config.GlobalNATSAccount
+			startServiceWith(t, settings, Deps{Introspect: introspector(a), ServiceToken: readUnsignedToken}, Decide)
+
+			callsLogin, _ := natscred.RoleService(hourLong(roleServiceAccount))
+			calls := connectWith(t, url, callsLogin, natsgrant.RoleServiceInbox).Conn
+			storesLogin, _ := natscred.RoleStorage(hourLong(roleServiceAccount))
+			stores := connectWith(t, url, storesLogin, natsgrant.RoleStorageInbox).Conn
+			session, err := connectSession(t, url, a, nil)
+			require.NoError(t, err)
+			require.Equal(t, []string{row.clients, row.stores, row.clients},
+				[]string{testnats.ConnAccount(t, calls), testnats.ConnAccount(t, stores), testnats.ConnAccount(t, session)})
+
+			heard, err := session.SubscribeSync(live)
+			require.NoError(t, err)
+			flushed(t, session)
+			require.NoError(t, stores.Publish(live, []byte("from the stores")))
+			flushed(t, stores)
+			require.ErrorContains(t, stores.LastError(), `Permissions Violation for Publish to "`+live+`"`)
+			require.NoError(t, calls.Publish(live, []byte("from the calls")))
+			push, err := heard.NextMsgWithContext(testnats.Context(t))
+			require.NoError(t, err)
+			require.Equal(t, "from the calls", string(push.Data))
+		})
+	}
+}
+
 func TestTheRoleServiceAnswersOnNoOtherInboxOfACaller(t *testing.T) {
 	t.Parallel()
 	const inbox = ".WbYkPz0Vj6w3Q2s1Lx9RtA"
@@ -423,7 +540,7 @@ func TestTheRoleServiceAnswersOnNoOtherInboxOfACaller(t *testing.T) {
 	}{
 		{"as-answered", natsgrant.Permissions{}, false},
 		{"control-every-reply-of-a-caller", natsgrant.Permissions{Publish: []string{
-			"_INBOX_envoy.session.*.*.>", "_INBOX_envoy.dispatch.*.>", "_INBOX_envoy.daemon.*.>", "_INBOX_envoy.operator.*.>",
+			"_INBOX_envoy.session.*.*.>", "_INBOX_envoy.listener.*.>", "_INBOX_envoy.dispatch.*.>", "_INBOX_envoy.daemon.*.>", "_INBOX_envoy.operator.*.>",
 		}}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -435,6 +552,8 @@ func TestTheRoleServiceAnswersOnNoOtherInboxOfACaller(t *testing.T) {
 				{"dispatch-outbox-confirmation", "_INBOX_envoy.dispatch.example-dispatch" + inbox + ".7"},
 				{"session-inbox", "_INBOX_envoy.session.ses_a" + inbox + ".7"},
 				{"session-inbox-under-its-context", "_INBOX_envoy.session.ses_a." + roleContextID(t, a) + inbox},
+				{"listener-store-account", "_INBOX_envoy.listener.example-hub.store" + inbox},
+				{"listener-inbox-under-its-context", "_INBOX_envoy.listener.example-hub." + hubContext + ".roles.7"},
 				{"daemon-inbox", "_INBOX_envoy.daemon.infra" + inbox},
 				{"operator-inbox", "_INBOX_envoy.operator.example-operator" + inbox},
 			} {
@@ -450,14 +569,17 @@ func TestOnlyAnAllProjectListenerTakesAHandOver(t *testing.T) {
 	t.Parallel()
 	const answer = natsgrant.RoleServiceInbox + ".reply"
 	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
-	inQueue := native.RolePassSubject + " " + native.RolePassQueue
+	wide := natsgrant.Permissions{Publish: append([]string{answer}, handOvers...)}
+	for _, handOver := range handOvers {
+		wide.Subscribe = append(wide.Subscribe, handOver+" "+native.RolePassQueue)
+	}
 	for _, row := range []struct {
 		name    string
 		widened natsgrant.Permissions
 		reaches bool
 	}{
 		{"as-answered", natsgrant.Permissions{}, false},
-		{"control-a-wider-grant", natsgrant.Permissions{Publish: []string{native.RolePassSubject, answer}, Subscribe: []string{inQueue}}, true},
+		{"control-a-wider-grant", wide, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -465,22 +587,28 @@ func TestOnlyAnAllProjectListenerTakesAHandOver(t *testing.T) {
 			for name, account := range map[string]string{"listener": listenerAccount, "webhook-listener": webhookListenerAccount} {
 				t.Run(name, func(t *testing.T) {
 					conn := hub.service(t, account)
-					require.True(t, hub.receives(t, conn, native.RolePassSubject, native.RolePassQueue, native.RolePassSubject), "it takes no hand-over")
 					require.True(t, hub.publishes(t, conn, answer), "it answers no hand-over")
-					require.Equal(t, row.reaches, hub.publishes(t, conn, native.RolePassSubject), "it publishes a hand-over")
+					for _, handOver := range handOvers {
+						require.True(t, hub.receives(t, conn, handOver, native.RolePassQueue, handOver), "it takes no %s", handOver)
+						require.Equal(t, row.reaches, hub.publishes(t, conn, handOver), "it publishes %s", handOver)
+					}
 				})
 			}
 			for name, conn := range map[string]*nats.Conn{
-				"edge-listener": hub.service(t, edgeAccount),
-				"dispatch":      hub.service(t, roleDispatchAccount),
-				"daemon":        hub.service(t, daemonAccount),
-				"host":          hub.host(t),
-				"session":       hub.session(t, a),
+				"edge-listener":     hub.service(t, edgeAccount),
+				"dispatch":          hub.service(t, roleDispatchAccount),
+				"dispatch-listener": hub.service(t, dispatchListenerAccount),
+				"daemon":            hub.service(t, daemonAccount),
+				"host":              hub.host(t),
+				"old-shared-login":  hub.oldSharedLogin(t),
+				"session":           hub.session(t, a),
 			} {
 				t.Run(name, func(t *testing.T) {
-					require.Equal(t, row.reaches, hub.receives(t, conn, native.RolePassSubject, native.RolePassQueue, native.RolePassSubject), "it takes a hand-over")
 					require.Equal(t, row.reaches, hub.publishes(t, conn, answer), "it answers a hand-over")
-					require.Equal(t, row.reaches, hub.publishes(t, conn, native.RolePassSubject), "it publishes a hand-over")
+					for _, handOver := range handOvers {
+						require.Equal(t, row.reaches, hub.receives(t, conn, handOver, native.RolePassQueue, handOver), "it takes %s", handOver)
+						require.Equal(t, row.reaches, hub.publishes(t, conn, handOver), "it publishes %s", handOver)
+					}
 				})
 			}
 		})
@@ -562,33 +690,247 @@ func TestTheHandOverGrantsNoLaterOperation(t *testing.T) {
 
 func TestAListenerTakesNoSecondCopyOfAHandOver(t *testing.T) {
 	t.Parallel()
-	const inQueue = native.RolePassSubject + " " + native.RolePassQueue
+	const inQueue = " " + native.RolePassQueue
 	for _, row := range []struct {
-		name    string
-		granted string
-		copies  bool
+		name   string
+		queue  string
+		copies bool
 	}{
 		{"as-answered", inQueue, false},
-		{"control-without-the-queue", native.RolePassSubject, true},
+		{"control-without-the-queue", "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startChangedRoleHub(t, func(grant natsgrant.Permissions) natsgrant.Permissions {
-				if at := slices.Index(grant.Subscribe, inQueue); at >= 0 {
-					grant.Subscribe[at] = row.granted
+				for _, handOver := range handOvers {
+					if at := slices.Index(grant.Subscribe, handOver+inQueue); at >= 0 {
+						grant.Subscribe[at] = handOver + row.queue
+					}
 				}
 				return grant
 			})
 			taken := make(chan *nats.Msg, 1)
 			first := hub.service(t, webhookListenerAccount)
-			_, err := first.ChanQueueSubscribe(native.RolePassSubject, native.RolePassQueue, taken)
-			require.NoError(t, err)
+			for _, handOver := range handOvers {
+				_, err := first.ChanQueueSubscribe(handOver, native.RolePassQueue, taken)
+				require.NoError(t, err)
+			}
 			flushed(t, first)
 			second := hub.service(t, listenerAccount)
 			for name, queue := range map[string]string{"plain": "", "another-queue": "another-queue"} {
 				t.Run(name, func(t *testing.T) {
-					require.Equal(t, row.copies, hub.receives(t, second, native.RolePassSubject, queue, native.RolePassSubject), "a second copy")
-					require.Equal(t, "probe", string(testwait.Receive(t, "the first listener's copy", taken).Data))
+					for _, handOver := range handOvers {
+						require.Equal(t, row.copies, hub.receives(t, second, handOver, queue, handOver), "a second copy of %s", handOver)
+						require.Equal(t, handOver, testwait.Receive(t, "the first listener's copy", taken).Subject)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAQuestionWhoHoldsARoleReachesOneListenerAndComesBack(t *testing.T) {
+	t.Parallel()
+	hub := startRoleHub(t, natsgrant.Permissions{})
+	role := hub.roleService(t)
+	taken := make(chan string, 4)
+	for name, account := range map[string]string{"listener": listenerAccount, "webhook-listener": webhookListenerAccount} {
+		listener := hub.service(t, account)
+		_, err := listener.QueueSubscribe(native.RolePassReadSubject, native.RolePassQueue, func(msg *nats.Msg) {
+			taken <- name
+			_ = msg.Respond([]byte("answer to " + string(msg.Data)))
+		})
+		require.NoError(t, err)
+		flushed(t, listener)
+	}
+	answer, err := role.RequestWithContext(testnats.Context(t), native.RolePassReadSubject, []byte("question"))
+	require.NoError(t, err)
+	require.Equal(t, "answer to question", string(answer.Data))
+	testwait.Receive(t, "the listener that took the question", taken)
+	require.Empty(t, taken, "two listeners took one question")
+	require.NoError(t, role.LastError())
+}
+
+const (
+	hubContext     = "3a14edafba75b8f9ba8d40e483c8fd0d0246bad61192c02750be067d4b4fd9ff"
+	webhookContext = "10a23414f706a315a3125931d378abf2c5d30b63b578b4387fb0ca1c9ee0a71b"
+	edgeContext    = "cd4ae7b583a85cfce07bef1f8f830b8a4f11a6ab18d41cf5f32c52de70c52739"
+	edgeStatesAll  = "340aea2cc60b69f6a4ec167fffee53d0b635b8447487ef701e573f861b222b65"
+	hubStatesPRIV  = "72d8abd5748145b765f3c9dcbd6a0eaf5db6f9ba110047437c50a92f7e4472e3"
+)
+
+var handOvers = []string{native.RolePassSubject, native.RolePassReadSubject}
+
+type listenerCaller struct{ name, account, identity, contextID, another string }
+
+var listenerCallers = []listenerCaller{
+	{"listener", listenerAccount, "example-hub", hubContext, hubStatesPRIV},
+	{"webhook-listener", webhookListenerAccount, "example-webhook", webhookContext, hubContext},
+	{"edge-listener", edgeAccount, "example-edge", edgeContext, edgeStatesAll},
+	{"dispatch-listener", dispatchListenerAccount, "example-dispatch", dispatchListenerContext, hubContext},
+}
+
+func TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		widened natsgrant.Permissions
+		reaches bool
+	}{
+		{"as-answered", natsgrant.Permissions{}, false},
+		{"control-every-caller", natsgrant.Permissions{Publish: []string{native.RoleServicePrefix + ">"}}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startRoleHub(t, row.widened)
+			for _, caller := range listenerCallers {
+				t.Run(caller.name, func(t *testing.T) {
+					conn := hub.service(t, caller.account)
+					for _, verb := range []string{"send", "claim", "release", "read", "holders"} {
+						under := "envoy.roles.v1." + verb + ".listener."
+						own := under + caller.identity + "." + caller.contextID
+						require.True(t, hub.publishes(t, conn, own), "its own %s", verb)
+						for _, target := range []roleTarget{
+							{"stating-another-scope", under + caller.identity + "." + caller.another},
+							{"another-listener", under + "other-listener." + caller.contextID},
+							{"below-its-own", own + ".extra"},
+							{"a-session", "envoy.roles.v1." + verb + ".session.ses_a." + caller.contextID},
+							{"dispatch", "envoy.roles.v1." + verb + ".dispatch.example-dispatch"},
+						} {
+							t.Run(verb+"/"+target.name, func(t *testing.T) {
+								require.Equal(t, row.reaches, hub.publishes(t, conn, target.subject), target.subject)
+							})
+						}
+					}
+					for _, verb := range []string{"catchup", "receipt", "refuse"} {
+						subject := "envoy.roles.v1." + verb + ".listener." + caller.identity + "." + caller.contextID
+						require.Equal(t, row.reaches, hub.publishes(t, conn, subject), subject)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAListenerReceivesItsOwnRoleRepliesAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		widened natsgrant.Permissions
+		reaches bool
+	}{
+		{"as-answered", natsgrant.Permissions{}, false},
+		{"control-every-reply", natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy.listener.>"}}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startRoleHub(t, row.widened)
+			for _, caller := range listenerCallers {
+				t.Run(caller.name, func(t *testing.T) {
+					conn := hub.service(t, caller.account)
+					inbox := "_INBOX_envoy.listener." + caller.identity + ".roles."
+					require.True(t, hub.receives(t, conn, inbox+caller.contextID+".>", "", inbox+caller.contextID+".reply"), "its own reply")
+					for _, subject := range []string{
+						inbox + caller.another + ".reply",
+						"_INBOX_envoy.listener.other-listener.roles." + caller.contextID + ".reply",
+					} {
+						require.Equal(t, row.reaches, hub.receives(t, conn, subject, "", subject), subject)
+					}
+				})
+			}
+		})
+	}
+}
+
+var (
+	roleGroupReads = []string{
+		"$JS.API.STREAM.INFO.KV_envoy_role_groups", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
+		"$JS.API.STREAM.INFO.KV_envoy_role_groups_copy", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy",
+	}
+	roleStoreLooks = []string{
+		"$JS.API.STREAM.INFO.KV_envoy_role_leases", "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+		"$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0", "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2", "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+	}
+)
+
+func TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone(t *testing.T) {
+	t.Parallel()
+	refused := []string{
+		"$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups_copy.group.rest", "$KV.envoy_role_leases.INFRA.controller",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_leases", "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes",
+		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES",
+		"$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0", "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+		"$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2", "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
+	}
+	for _, bucket := range []string{"KV_envoy_role_groups", "KV_envoy_role_groups_copy"} {
+		refused = append(refused, "$JS.API.STREAM.CREATE."+bucket, "$JS.API.STREAM.UPDATE."+bucket, "$JS.API.STREAM.DELETE."+bucket,
+			"$JS.API.STREAM.PURGE."+bucket, "$JS.API.STREAM.MSG.DELETE."+bucket, "$JS.API.CONSUMER.CREATE."+bucket+".watch",
+			"$JS.API.DIRECT.GET."+bucket+".$KV.envoy_role_groups.group.small")
+	}
+	for _, row := range []struct {
+		name    string
+		widened natsgrant.Permissions
+		reaches bool
+	}{
+		{"as-answered", natsgrant.Permissions{}, false},
+		{"control-a-wider-grant", natsgrant.Permissions{Publish: refused}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startRoleHub(t, row.widened)
+			for _, caller := range listenerCallers {
+				t.Run(caller.name, func(t *testing.T) {
+					conn := hub.service(t, caller.account)
+					for _, subject := range slices.Concat(roleGroupReads, roleStoreLooks) {
+						require.True(t, hub.publishes(t, conn, subject), subject)
+					}
+					for _, subject := range refused {
+						require.Equal(t, row.reaches, hub.publishes(t, conn, subject), subject)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestNobodyElseHoldsAListenersRoleRights(t *testing.T) {
+	t.Parallel()
+	const replies = "_INBOX_envoy.listener.example-hub.roles." + hubContext
+	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
+	rights := natsgrant.Permissions{
+		Publish: slices.Concat([]string{
+			"envoy.roles.v1.send.listener.example-hub." + hubContext, "envoy.roles.v1.claim.listener.example-hub." + hubContext,
+			"envoy.roles.v1.release.listener.example-hub." + hubContext, "envoy.roles.v1.read.listener.example-hub." + hubContext,
+			"envoy.roles.v1.holders.listener.example-hub." + hubContext,
+		}, roleGroupReads, roleStoreLooks),
+		Subscribe: []string{replies + ".>"},
+	}
+	for _, row := range []struct {
+		name    string
+		widened natsgrant.Permissions
+		reaches bool
+	}{
+		{"as-answered", natsgrant.Permissions{}, false},
+		{"control-the-listeners-rights", rights, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startRoleHub(t, row.widened, a)
+			for name, conn := range map[string]*nats.Conn{
+				"host":             hub.host(t),
+				"old-shared-login": hub.oldSharedLogin(t),
+				"session":          hub.session(t, a),
+				"dispatch":         hub.service(t, roleDispatchAccount),
+				"daemon":           hub.service(t, daemonAccount),
+			} {
+				t.Run(name, func(t *testing.T) {
+					for _, subject := range rights.Publish {
+						require.Equal(t, row.reaches, hub.publishes(t, conn, subject), subject)
+					}
+					require.Equal(t, row.reaches, hub.receives(t, conn, replies+".>", "", replies+".reply"), "its replies")
 				})
 			}
 		})
@@ -744,11 +1086,11 @@ func TestAnAuthorityThatCannotBeReadIsLoggedWithItsSession(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			keys := testnats.NewCalloutKeys(t)
-			url := testnats.StartWithCallout(t, keys)
+			url := startPatientCallout(t, keys)
 			s := newJobSession(t, row.session, time.Hour, "named", "INFRA")
 			s.answer.Authority = []byte(row.authority)
 			log := &logtest.Buffer{}
-			service := startService(t, url, keys, Deps{Introspect: introspector(s), Log: slog.New(slog.NewTextHandler(log, nil))}, Decide)
+			service := startTuned(t, url, keys, Deps{Introspect: introspector(s), Log: slog.New(slog.NewTextHandler(log, nil))}, Decide, replicaBudget(patientTimeout(t)))
 			_, err := connectSession(t, url, s, nil)
 			require.NoError(t, err, "the session is admitted")
 			service.Close()
@@ -800,11 +1142,13 @@ func TestOnlyTheRoleServicesUserAndAccountGetItsGrant(t *testing.T) {
 
 func TestOnlyAnAllProjectListenerEntryHoldsTheHandOver(t *testing.T) {
 	t.Parallel()
-	pass := native.RolePassSubject + " " + native.RolePassQueue
 	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener} {
-		entry := config.NATSService{Kind: kind, MachineID: "example-hub"}
-		require.NotContains(t, serviceGrant(entry).Subscribe, pass, kind)
-		entry.AllProjects = true
-		require.Contains(t, serviceGrant(entry).Subscribe, pass, kind)
+		for _, handOver := range handOvers {
+			pass := handOver + " " + native.RolePassQueue
+			entry := config.NATSService{Kind: kind, MachineID: "example-hub"}
+			require.NotContains(t, serviceGrant(entry).Subscribe, pass, kind)
+			entry.AllProjects = true
+			require.Contains(t, serviceGrant(entry).Subscribe, pass, kind)
+		}
 	}
 }

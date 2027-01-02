@@ -55,6 +55,51 @@ func writeRecordedRun(t *testing.T, handler http.Handler) {
 	})
 }
 
+func TestAMilestoneRecordGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	client, subscriber, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	broker := events.NewBroker()
+	route := "role:tester"
+	seedIssue(t, database, recordIssueKey, &route)
+	const subject = "notifications.dispatch.record.TT.TT-1.milestone.recorded"
+	messages := subscribe(t, subscriber, subject)
+	payload := model.MilestoneRecordedEventPayload{Issue: recordIssueKey, ID: "first-eval"}
+	event := appendEvent(t, database, broker, model.MilestoneRecorded.New(model.Event{}, model.Actor{Kind: "user", ID: "alice"}, payload))
+
+	holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(t.Context(), unfenced{})
+	published := readEventRow(t, database, event.ID)
+	if published.publishedAt == nil || !slices.Equal(published.destinations, []string{subject}) {
+		t.Fatalf("milestone event %d published at %v to %v, want %s alone", event.ID, published.publishedAt, published.destinations, subject)
+	}
+	stream, err := client.JS().StreamInfo(testnatsstream.NotificationsStream)
+	if err != nil {
+		t.Fatalf("read the notifications stream: %v", err)
+	}
+	if stream.State.Msgs != 1 {
+		t.Fatalf("the notifications stream holds %d messages, want only the milestone record", stream.State.Msgs)
+	}
+	message := testwait.Receive(t, subject, messages)
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(message.Data, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	var carried struct {
+		Issue   string                              `json:"issue_key"`
+		Project string                              `json:"project"`
+		Type    string                              `json:"type"`
+		Quiet   bool                                `json:"quiet"`
+		Payload model.MilestoneRecordedEventPayload `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(envelope.Payload), &carried); err != nil {
+		t.Fatal(err)
+	}
+	if message.Subject != subject || envelope.Topic != subject || sourceEventID(t, envelope) != event.ID ||
+		carried.Issue != recordIssueKey || carried.Project != "TT" || carried.Type != "milestone.recorded" || !carried.Quiet || carried.Payload != payload {
+		t.Errorf("milestone envelope on %s = %+v carrying %+v", message.Subject, envelope, carried)
+	}
+}
+
 func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -226,7 +271,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	t.Helper()
 	path := filepath.Join(recordFixtures, name)
-	if *updateRecordFixtures {
+	if *update {
 		written, err := json.MarshalIndent(captured, "", "  ")
 		if err != nil {
 			t.Fatalf("encode %s: %v", name, err)

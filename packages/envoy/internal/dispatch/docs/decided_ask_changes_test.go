@@ -30,7 +30,12 @@ const (
 	changedAskCountEnv = "DISPATCH_CHANGED_DECIDED_ASKS"
 	changedAskBatch    = 8
 
-	limitByLabel  = "what was deleted with an option stays deleted where the line of another option has its label"
+	limitByLabel = "what was deleted with an option stays deleted where the line of another option has its label"
+	pastedAfter  = " again "
+
+	limitByWord   = "a comment is orphaned where its word stands twice in its paragraph"
+	limitByChange = "a comment whose own option was changed goes with the change, though a copy of its words stands elsewhere"
+	limitBySwap   = "what stands under two options that swap their labels in an upload goes with the label"
 	limitByEither = "what stands under a line with a new id, the label of one option and the description of another goes with either"
 )
 
@@ -57,8 +62,9 @@ type madeOption struct {
 }
 
 type madeComment struct {
-	tag  string
-	slot int
+	tag    string
+	slot   int
+	closed bool
 }
 
 type madeRef struct{ ask, option int }
@@ -73,6 +79,7 @@ type madeChange struct {
 	to        string
 	toOption  madeRef
 	word      string
+	into      string
 	block     *madeBlock
 }
 
@@ -234,7 +241,53 @@ func makeDocument(seed uint64) *madeDocument {
 		made.changes = append(made.changes, change)
 	}
 	made.lockBusy = m.random.IntN(4) == 0
+	if m.random.IntN(2) == 0 {
+		m.copyAsAnOldPage(made, tags, lines, options)
+	}
+	if made.lockBusy {
+		made.changes = append(made.changes, madeChange{way: "typing", kind: "write", to: "end", block: m.block("ask")})
+	}
 	return made
+}
+
+func (m *askMaker) copyAsAnOldPage(made *madeDocument, tags, lines []string, options []madeRef) {
+	tag, slot := m.oneOf(tags...), m.random.IntN(2)
+	if m.random.IntN(2) == 0 {
+		made.changes = nil
+	}
+	for _, closed := range []bool{false, true} {
+		if comment := (madeComment{tag: tag, slot: slot, closed: closed}); !slices.Contains(made.comments, comment) {
+			made.comments = append(made.comments, comment)
+		}
+	}
+	for range 1 + m.random.IntN(2) {
+		made.changes = append(made.changes, madeChange{
+			way: "typing", kind: m.oneOf("twin", "paste"), tag: tag, slot: slot, into: m.oneOf(tags...),
+			to: m.oneOf("end", "start", "option"), toOption: options[m.random.IntN(len(options))],
+		})
+	}
+	if m.random.IntN(4) > 0 {
+		change := madeChange{
+			way: "typing", kind: m.oneOf("drop", "drop", "line"), tag: m.oneOf(lines...), slot: m.random.IntN(2),
+			option: made.optionOf(tag), word: m.oneOf(madeDays...),
+		}
+		if change.option == neverDecided {
+			change.option = options[m.random.IntN(len(options))]
+		}
+		made.changes = append(made.changes, change)
+	}
+	made.lockBusy = m.random.IntN(2) == 0
+}
+
+func (d *madeDocument) optionOf(tag string) madeRef {
+	for ask := range d.asks {
+		for index, option := range d.asks[ask].options {
+			if option.line.tag == tag || slices.Contains(madeTag.FindAllString(strings.Join(madeMarkdown(option.under), " "), -1), tag) {
+				return madeRef{ask: ask, option: index}
+			}
+		}
+	}
+	return neverDecided
 }
 
 func (b *madeBlock) sentence() string {
@@ -322,8 +375,10 @@ func (r madeRef) String() string {
 func (c madeChange) String() string {
 	text := fmt.Sprintf("by %s: %s", c.way, c.kind)
 	switch c.kind {
-	case "move", "copy", "delete":
+	case "move", "copy", "delete", "twin":
 		text += " " + c.tag
+	case "paste":
+		text += fmt.Sprintf(" of day %d of %s into %s", c.slot+1, c.tag, c.into)
 	case "become":
 		text += " a decision, " + c.tag
 	case "word", "line":
@@ -342,7 +397,7 @@ func (c madeChange) String() string {
 	case "add":
 		text += fmt.Sprintf(" %q after %s", optionMarkdown("White", c.block, c.block.under), c.option)
 	}
-	if c.kind == "move" || c.kind == "copy" || c.kind == "write" {
+	if c.kind == "move" || c.kind == "copy" || c.kind == "twin" || c.kind == "write" {
 		if c.to == "option" {
 			return fmt.Sprintf("%s to %s", text, c.toOption)
 		}
@@ -354,7 +409,7 @@ func (c madeChange) String() string {
 func (d *madeDocument) String() string {
 	text := "answered: " + strings.Join(d.answered(), ", ") + "\n" + d.markdown()
 	for _, comment := range d.comments {
-		text += fmt.Sprintf("a comment on day %d of %s\n", comment.slot+1, comment.tag)
+		text += fmt.Sprintf("a comment on day %d of %s, resolved %t\n", comment.slot+1, comment.tag, comment.closed)
 	}
 	for _, change := range d.changes {
 		text += change.String() + "\n"
@@ -474,7 +529,10 @@ type optionsLeft struct {
 	deleted   map[string]bool
 	dropped   map[string]madeRef
 	brought   map[string]bool
+	twinned   map[string]bool
 	swapped   bool
+
+	swappedByUpload map[madeRef]madeRef
 }
 
 func (o *optionsLeft) copied() *optionsLeft {
@@ -484,7 +542,8 @@ func (o *optionsLeft) copied() *optionsLeft {
 		copied.origins[ask] = slices.Clone(copied.origins[ask])
 	}
 	copied.relabeled, copied.deleted = maps.Clone(o.relabeled), maps.Clone(o.deleted)
-	copied.dropped, copied.brought = maps.Clone(o.dropped), maps.Clone(o.brought)
+	copied.dropped, copied.brought, copied.twinned = maps.Clone(o.dropped), maps.Clone(o.brought), maps.Clone(o.twinned)
+	copied.swappedByUpload = maps.Clone(o.swappedByUpload)
 	return &copied
 }
 
@@ -594,6 +653,41 @@ func (c madeChange) onBlock(t *testing.T, tree *pmdoc.Node, options *optionsLeft
 	}
 	op, placed := c.place(tree, node, options, model.EditOp{Op: "move", Block: node.ID()})
 	return []model.EditOp{op}, placed
+}
+
+func (c madeChange) twin(t *testing.T, tree *pmdoc.Node, options *optionsLeft) bool {
+	node := paragraphTagged(tree, c.tag)
+	if holder, at := holderOfMade(tree, c.tag); holder != nil {
+		node = holder.Children[at]
+	}
+	if node == nil {
+		return false
+	}
+	if markdown, err := renderBlock(node); err != nil {
+		t.Fatalf("render %s: %v", c.tag, err)
+	} else if strings.Contains(markdown, `state="answered"`) {
+		return false
+	}
+	copied := copyOfNode(node)
+	for _, tag := range madeTag.FindAllString(pmdoc.TextContent(copied), -1) {
+		options.twinned[tag] = true
+	}
+	_, placed := c.place(tree, copied, options, model.EditOp{})
+	return placed
+}
+
+func (c madeChange) paste(tree *pmdoc.Node) bool {
+	from, into := paragraphTagged(tree, c.tag), paragraphTagged(tree, c.into)
+	if from == nil || into == nil {
+		return false
+	}
+	for _, text := range from.Children {
+		if slices.ContainsFunc(text.Marks, func(mark pmdoc.Mark) bool { return mark.Type == string(MarkComment) }) {
+			into.Children = append(into.Children, &pmdoc.Node{Type: "text", Text: pastedAfter}, copyOfNode(text))
+			return true
+		}
+	}
+	return false
 }
 
 func (c madeChange) onWord(tree *pmdoc.Node) (ops []model.EditOp, done bool) {
@@ -760,6 +854,10 @@ func (c madeChange) on(t *testing.T, tree *pmdoc.Node, options *optionsLeft) (op
 	switch c.kind {
 	case "move", "delete", "copy", "become":
 		return c.onBlock(t, tree, options)
+	case "twin":
+		return nil, c.twin(t, tree, options)
+	case "paste":
+		return nil, c.paste(tree)
 	case "word", "line":
 		return c.onWord(tree)
 	case "write":
@@ -776,6 +874,7 @@ type changedAskRig struct {
 	refused, done  map[string]int
 	limits         map[string]string
 	limited        map[string]int
+	reached        map[string]int
 	lockWaited     int
 }
 
@@ -820,7 +919,7 @@ func newChangedAskRig(t *testing.T) *changedAskRig {
 	database := storetest.Open(t)
 	rig := &changedAskRig{
 		service: newTestServiceOn(t, database), again: newTestServiceOn(t, database),
-		refused: map[string]int{}, done: map[string]int{}, limits: map[string]string{}, limited: map[string]int{},
+		refused: map[string]int{}, done: map[string]int{}, limits: map[string]string{}, limited: map[string]int{}, reached: map[string]int{},
 	}
 	for _, service := range []*Service{rig.service, rig.again} {
 		service.settle = time.Hour
@@ -866,12 +965,19 @@ func (r *changedAskRig) change(t *testing.T, document string, peer *roomPeer, ch
 	if change.way == "typing" || err != nil {
 		tried = options.copied()
 		peer.sync()
-		peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+		typed := peer.editTree
+		if change.kind == "twin" || len(options.twinned) > 0 {
+			typed = peer.editTreeAsAnOldPage
+		}
+		typed(func(tree *pmdoc.Node) *pmdoc.Node {
 			change.on(t, tree, tried)
 			return tree
 		})
 	}
 	*options = *tried
+	if change.kind == "swap" && change.way == "upload" && err == nil {
+		options.swappedByUpload[change.option], options.swappedByUpload[change.toOption] = change.toOption, change.option
+	}
 	r.done[change.way+" "+change.kind]++
 	for ask, origins := range options.origins {
 		items := optionsIn(madeAskIn(liveTree(t, r.service, document), ask))
@@ -927,11 +1033,21 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 	document := create(t, r.service.store, "# First")
 	seedServiceText(t, r.service, document, idsOfRun(r.runs, made.markdown()))
 	settleCurrentGeneration(t, r.service, document)
+	var comments []string
 	for _, comment := range made.comments {
 		tree := liveTree(t, r.service, document)
 		if paragraph := paragraphTagged(tree, comment.tag); paragraph != nil {
 			day, occurrence := daysBefore(tree, paragraph, comment.slot)
-			anchorWithID(t, r.service, document, uuid.NewString(), MarkComment, day, occurrence)
+			id := uuid.NewString()
+			anchorWithID(t, r.service, document, id, MarkComment, day, occurrence)
+			comments = append(comments, id)
+			if !comment.closed {
+				continue
+			}
+			if _, err := r.service.store.Pool.Exec(context.Background(),
+				`update comments set resolved = true, resolved_by = '{"kind":"user","id":"alice"}', resolved_at = now() where id = $1`, id); err != nil {
+				t.Fatalf("resolve the comment on %s: %v", comment.tag, err)
+			}
 		}
 	}
 	answered := r.answered(t, document, made)
@@ -939,6 +1055,7 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 
 	options := &optionsLeft{
 		run: r.runs, relabeled: map[madeRef]bool{}, deleted: map[string]bool{}, dropped: map[string]madeRef{}, brought: map[string]bool{},
+		twinned: map[string]bool{}, swappedByUpload: map[madeRef]madeRef{},
 	}
 	for ask := range made.asks {
 		options.origins = append(options.origins, nil)
@@ -959,13 +1076,28 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 			}
 		}
 	}
+	before, _ := r.commentRows(t, document, 0)
+	var since int64
+	if err := r.service.store.Pool.QueryRow(context.Background(), "select coalesce(max(id), 0) from events").Scan(&since); err != nil {
+		t.Fatalf("read the last event before the settlement: %v", err)
+	}
 	judge := func(when string, service *Service) {
 		judged := &judgedChange{
 			decided: states[0], left: states[len(states)-1], states: states,
 			settled: readChanged(persistedProofTree(t, service.store, document), answered, nil),
-			options: options, changes: made.changes, orphaned: orphaned, limits: map[string]string{},
+			options: options, changes: made.changes, orphaned: orphaned, limits: map[string]string{}, reached: map[string]int{},
+			commented: comments, before: before,
 		}
+		judged.rows, judged.published = r.commentRows(t, document, since)
 		judged.judge(openAsksOf(t, service, document))
+		if !strings.HasPrefix(when, "once") {
+			for what := range judged.reached {
+				r.reached[what]++
+				if made.lockBusy {
+					r.reached[what+", the copy lock busy"]++
+				}
+			}
+		}
 		for id, was := range answered {
 			if now := blockAskOn(t, service, document, id); now.State != was.State || now.Question != was.Question || !reflect.DeepEqual(now.Options, was.Options) || !reflect.DeepEqual(now.Answer, was.Answer) {
 				judged.fault("answer: the ask of %s was %s with %+v, and is %s with %+v", id, was.State, was.Answer, now.State, now.Answer)
@@ -993,6 +1125,39 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 	settleCurrentGeneration(t, r.again, document)
 	judge("once the room is loaded again", r.again)
 	return faults
+}
+
+type commentRow struct {
+	block, quote       string
+	orphaned, resolved bool
+}
+
+func (r *changedAskRig) commentRows(t *testing.T, document string, since int64) (rows map[string]commentRow, orphansPublished map[string]int) {
+	t.Helper()
+	ctx := context.Background()
+	rows, orphansPublished = map[string]commentRow{}, map[string]int{}
+	stored, err := r.service.store.Pool.Query(ctx, `
+		select c.id::text, coalesce(anchor->>'block_id', ''), coalesce(anchor->>'quote', ''), coalesce((anchor->>'orphaned')::boolean, false), resolved,
+			(select count(*) from events e where e.id > $2 and e.type = 'comment.anchor_refreshed' and e.payload->>'id' = c.id::text
+				and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false))
+		from comments c where anchor->>'artifact_id' = $1`, document, since)
+	if err != nil {
+		t.Fatalf("read the rows of the comments: %v", err)
+	}
+	defer stored.Close()
+	for stored.Next() {
+		var id string
+		var row commentRow
+		var orphans int
+		if err := stored.Scan(&id, &row.block, &row.quote, &row.orphaned, &row.resolved, &orphans); err != nil {
+			t.Fatalf("read the row of a comment: %v", err)
+		}
+		rows[id], orphansPublished[id] = row, orphans
+	}
+	if err := stored.Err(); err != nil {
+		t.Fatalf("read the rows of the comments: %v", err)
+	}
+	return rows, orphansPublished
 }
 
 type standingBlock struct {
@@ -1027,6 +1192,11 @@ func (p commentSpot) String() string {
 	return fmt.Sprintf("day %d of %s in %s%s", p.slot+1, p.tag, p.line, p.block)
 }
 
+type markedWords struct {
+	place            commentSpot
+	paragraph, words string
+}
+
 type changedDocument struct {
 	lines    map[string]decidedLine
 	order    map[string][]string
@@ -1034,7 +1204,9 @@ type changedDocument struct {
 	blocks   map[string]standingBlock
 	copies   map[string]int
 	ids      map[string]int
+	named    map[string]*pmdoc.Node
 	comments map[string][]commentSpot
+	marked   map[string][]markedWords
 }
 
 func strippedMarkdown(node *pmdoc.Node) string {
@@ -1048,11 +1220,12 @@ func strippedMarkdown(node *pmdoc.Node) string {
 func readChanged(tree *pmdoc.Node, answered map[string]asks.Ask, options *optionsLeft) *changedDocument {
 	d := &changedDocument{
 		lines: map[string]decidedLine{}, order: map[string][]string{}, unread: map[string]bool{}, blocks: map[string]standingBlock{},
-		copies: map[string]int{}, ids: map[string]int{}, comments: map[string][]commentSpot{},
+		copies: map[string]int{}, ids: map[string]int{}, named: map[string]*pmdoc.Node{}, comments: map[string][]commentSpot{}, marked: map[string][]markedWords{},
 	}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if id := node.ID(); id != "" {
 			d.ids[id]++
+			d.named[id] = node
 		}
 		if node.Type == "paragraph" {
 			d.copies[tagIn(node)]++
@@ -1069,9 +1242,10 @@ func readChanged(tree *pmdoc.Node, answered map[string]asks.Ask, options *option
 				if mark.Type == string(MarkComment) {
 					id := mark.Attrs.ID().Value()
 					d.comments[id] = append(d.comments[id], place)
+					d.marked[id] = append(d.marked[id], markedWords{place: place, paragraph: paragraph.ID(), words: text.Text})
 				}
 			}
-			place.slot += strings.Count(text.Text, "and reviews on ")
+			place.slot += strings.Count(text.Text, "and reviews on ") + strings.Count(text.Text, pastedAfter)
 		}
 	}
 	line := func(ask string, paragraph *pmdoc.Node, name string) {
@@ -1152,8 +1326,12 @@ type judgedChange struct {
 	options                *optionsLeft
 	changes                []madeChange
 	orphaned               map[string]bool
+	commented              []string
+	before, rows           map[string]commentRow
+	published              map[string]int
 	faults                 []string
 	limits                 map[string]string
+	reached                map[string]int
 }
 
 func (j *judgedChange) fault(format string, args ...any) {
@@ -1198,8 +1376,17 @@ func (j *judgedChange) labelStandsOnTheLineOfAnother(option madeRef) bool {
 		labelled, now := line.option()
 		holder := j.heldBy(option.ask, line)
 		_, was := j.decided.lines[holder.String()].option()
-		return labelled == label && holder != neverDecided && holder != option && (was == "" || now != was)
+		return labelled == label && holder != neverDecided && holder != option && (was == "" || now != was || j.left.ids[line.id] > 1)
 	})
+}
+
+func (j *judgedChange) anUploadGaveItsLabelToAnother(option madeRef) bool {
+	other, swapped := j.options.swappedByUpload[option]
+	line, stands := j.left.lines[other.String()]
+	label, _ := j.decided.lines[option.String()].option()
+	now, _ := line.option()
+	holder := j.heldBy(option.ask, line)
+	return swapped && stands && now == label && (holder == option || holder == neverDecided)
 }
 
 func (j *judgedChange) wentWithLabelOrDescription(line decidedLine, ask int, to madeRef) bool {
@@ -1257,10 +1444,27 @@ func (j *judgedChange) judge(open []string) {
 		j.fault("questions: open are %q, and the text holds %q", open, questions)
 	}
 	j.judgeComments()
+	j.judgeRows()
 }
 
+func (j *judgedChange) twinned(node *pmdoc.Node) bool { return j.options.twinned[tagIn(node)] }
+
 func (j *judgedChange) judgeWhatWasLeft() {
+	for tag := range j.options.twinned {
+		switch was, now := j.left.copies[tag], j.settled.copies[tag]; {
+		case now < was:
+			j.fault("lost: %s stood %d times and stands %d times", tag, was, now)
+		case now > was+j.decided.copies[tag]:
+			j.fault("twice: %s stood %d times and stands %d times", tag, was, now)
+		}
+	}
 	for id, was := range j.left.blocks {
+		if j.left.ids[id] > 1 {
+			j.reached["a block id twice"]++
+		}
+		if j.twinned(was.node) {
+			continue
+		}
 		now, stands := j.settled.blocks[id]
 		switch {
 		case !stands:
@@ -1272,7 +1476,7 @@ func (j *judgedChange) judgeWhatWasLeft() {
 		case !strings.HasPrefix(was.parent, "an option") || was.option == now.option || j.left.unread[strings.TrimPrefix(was.parent, "an option of ")]:
 		case was.option == neverDecided && (now.option == was.beside || !j.allCertain(was.beside.ask)):
 		case j.options.relabeled[was.option] && j.options.swapped:
-			j.limits["what stands under two options that swap their labels in an upload goes with the label"] = was.String()
+			j.limits[limitBySwap] = was.String()
 		case !j.certain(was.option):
 			j.limits["what stands under an option with another label and another description can go to another option"] = was.String()
 		case j.wentWithLabelOrDescription(j.left.lines[was.option.String()], was.option.ask, now.option):
@@ -1293,15 +1497,21 @@ func (j *judgedChange) judgeWhatCameBack() {
 				j.limits["an option of another ask with the same words takes the place of a deleted one, and what stood under that one is gone"] = was.String()
 				continue
 			}
-			if with, dropped := j.options.dropped[tag]; dropped && with == was.option && j.left.copies[tag] == 0 && j.labelStandsOnTheLineOfAnother(was.option) {
+			if with, dropped := j.options.dropped[tag]; dropped && with == was.option && j.left.copies[tag] == 0 &&
+				(j.labelStandsOnTheLineOfAnother(was.option) || j.anUploadGaveItsLabelToAnother(was.option)) {
 				j.limits[limitByLabel] = was.String()
+				continue
+			}
+			_, description := j.decided.lines[was.option.String()].option()
+			if j.options.swapped && j.options.relabeled[was.option] && description == "" && j.labelStandsOnTheLineOfAnother(was.option) {
+				j.limits[limitBySwap] = was.String()
 				continue
 			}
 			j.fault("lost: %s, which went with %s", was, was.option)
 		}
 	}
 	for id, block := range j.settled.blocks {
-		if _, stood := j.left.blocks[id]; stood {
+		if _, stood := j.left.blocks[id]; stood || j.twinned(block.node) {
 			continue
 		}
 		itself, wentWithAnOption := j.stoodBefore(id, block)
@@ -1330,8 +1540,12 @@ func (j *judgedChange) judgeComments() {
 		}
 	}
 	for id, places := range j.left.comments {
+		if len(places) > 1 {
+			j.judgeCopiedComment(id)
+			continue
+		}
 		for _, place := range places {
-			if slices.Contains(j.settled.comments[id], place) {
+			if j.standsAt(id, place) {
 				continue
 			}
 			was := j.left.lines[place.line]
@@ -1339,11 +1553,13 @@ func (j *judgedChange) judgeComments() {
 			_, decided := j.decided.lines[place.line]
 			switch {
 			case decided && !stands:
+			case j.standsOnAMovedWord(id, j.left.marked[id][0]):
+				j.reached["a comment whose changed word stands outside its decided line"]++
 			case place.line == "" || was.text == now.text:
 				j.fault("comment lost: one stood on %s, which did not change, and stands on %v", place, j.settled.comments[id])
 			case !decided:
 				j.limits["a comment on the line of an option that was never decided is orphaned"] = place.String()
-			case place.slot < len(was.days) && was.days[place.slot] == now.days[place.slot]:
+			case place.slot < min(len(was.days), len(now.days)) && was.days[place.slot] == now.days[place.slot]:
 				j.judgeLostComment(id, place, was, now)
 			}
 		}
@@ -1371,18 +1587,165 @@ func (j *judgedChange) judgeComments() {
 	}
 }
 
+func (j *judgedChange) standsAt(id string, place commentSpot) bool {
+	return slices.ContainsFunc(j.settled.comments[id], func(stands commentSpot) bool {
+		if j.options.twinned[place.tag] && place.line == "" && stands.line == "" {
+			stands.block = place.block
+		}
+		return stands == place
+	})
+}
+
+func (j *judgedChange) ownPlace(id string) (own markedWords, found bool) {
+	row := j.before[id]
+	if j.left.ids[row.block] != 1 {
+		return markedWords{}, false
+	}
+	quoted, inside := 0, 0
+	for _, marked := range j.left.marked[id] {
+		if strings.TrimSpace(marked.words) == strings.TrimSpace(row.quote) {
+			quoted++
+		}
+		if marked.paragraph == row.block {
+			own, inside = marked, inside+1
+		}
+	}
+	return own, inside == 1 && (quoted == 0 || strings.TrimSpace(own.words) == strings.TrimSpace(row.quote))
+}
+
+func (j *judgedChange) standsOnOtherWords(id string) bool {
+	row := j.before[id]
+	quote := strings.TrimSpace(row.quote)
+	if j.left.ids[row.block] != 1 || slices.ContainsFunc(j.left.marked[id], func(marked markedWords) bool {
+		return marked.paragraph == row.block || strings.Contains(marked.words, quote)
+	}) {
+		return false
+	}
+	return strings.Contains(j.left.textOf(row.block), quote)
+}
+
+func (d *changedDocument) textOf(block string) string {
+	for _, line := range d.lines {
+		if line.id == block {
+			return line.text
+		}
+	}
+	if node, stands := d.named[block]; stands {
+		return pmdoc.TextContent(node)
+	}
+	return ""
+}
+
+func (j *judgedChange) standsOnAMovedWord(id string, marked markedWords) bool {
+	row := j.before[id]
+	quote := strings.TrimSpace(row.quote)
+	return j.left.ids[row.block] == 1 && marked.paragraph != row.block && !strings.Contains(marked.words, quote) &&
+		!strings.Contains(j.left.textOf(row.block), quote) && strings.Contains(j.settled.textOf(row.block), quote)
+}
+
+func (j *judgedChange) mayName(block string, was commentRow, stands []markedWords) bool {
+	if block == was.block || block == "" {
+		return block == was.block || j.left.ids[was.block] != 1 || j.settled.ids[was.block] == 0
+	}
+	return j.left.ids[was.block] != 1 && j.settled.ids[block] == 1 &&
+		(strings.Contains(j.settled.textOf(block), strings.TrimSpace(was.quote)) || j.settled.holdsAll(block, stands))
+}
+
+func (d *changedDocument) holdsAll(block string, places []markedWords) bool {
+	held := map[string]bool{}
+	pmdoc.Walk(d.named[block], func(node *pmdoc.Node) bool {
+		held[node.ID()] = true
+		return true
+	})
+	return !slices.ContainsFunc(places, func(place markedWords) bool { return !held[place.paragraph] })
+}
+
+func (j *judgedChange) judgeCopiedComment(id string) {
+	j.reached["a comment on several texts"]++
+	if j.standsOnOtherWords(id) {
+		j.reached["a comment on other words than its block holds"]++
+		if len(j.settled.marked[id]) > 0 {
+			j.fault("comment moved: its block holds its words, and it stands on %v", j.settled.comments[id])
+		}
+		return
+	}
+	own, decided := j.ownPlace(id)
+	if !decided {
+		j.reached["a comment on several texts that no block decides"]++
+	}
+	for _, marked := range j.left.marked[id] {
+		place := marked.place
+		stands := j.standsAt(id, place)
+		switch {
+		case decided && place != own.place && strings.TrimSpace(marked.words) == strings.TrimSpace(j.before[id].quote):
+			if stands {
+				j.fault("comment twice: a copy on %s keeps the mark, and its own place is %s", place, own.place)
+			}
+		case stands:
+		case j.standsOnAMovedWord(id, marked):
+		case place.line == "" || j.left.lines[place.line].text == j.settled.lines[place.line].text:
+			j.fault("comment lost: one stood on %s and stands on %v", place, j.settled.comments[id])
+		case !j.before[id].resolved && len(j.settled.marked[id]) == 0:
+			j.limits[limitByChange] = place.String()
+		}
+	}
+}
+
+func wordStandsTwice(word string, texts ...decidedLine) bool {
+	return slices.ContainsFunc(texts, func(text decidedLine) bool {
+		first := slices.Index(text.days, word)
+		return first >= 0 && slices.Contains(text.days[first+1:], word)
+	})
+}
+
+func (j *judgedChange) judgeRows() {
+	for _, id := range j.commented {
+		row, stands, left, was := j.rows[id], j.settled.marked[id], j.left.marked[id], j.before[id]
+		what := "open"
+		if row.resolved {
+			what = "resolved"
+		}
+		switch {
+		case len(stands) > 1 && len(left) < 2:
+			j.fault("comment twice: the %s one stands on %v", what, j.settled.comments[id])
+		case len(stands) > 0 && row.orphaned:
+			j.fault("row: the %s comment stands on %s, and its row is an orphan", what, stands[0].place)
+		case len(stands) > 1 && !j.mayName(row.block, was, stands):
+			j.fault("row: the %s comment stands on %v, and its row names %q, not the block %q that it named", what, j.settled.comments[id], row.block, was.block)
+		case len(stands) > 1 && row.quote != was.quote && slices.ContainsFunc(left, func(marked markedWords) bool { return strings.Contains(marked.words, was.quote) }):
+			j.fault("row: the %s comment stands on %v, and its row has the quote %q, not %q", what, j.settled.comments[id], row.quote, was.quote)
+		case len(stands) == 1 && row.block != stands[0].paragraph:
+			j.fault("row: the %s comment stands on %s in the block %s, and its row names %q", what, stands[0].place, stands[0].paragraph, row.block)
+		case len(stands) == 0 && !row.orphaned && !(row.resolved && strings.Contains(j.settled.textOf(row.block), strings.TrimSpace(row.quote))):
+			j.fault("row: the %s comment stands on no text, and its row is no orphan", what)
+		case len(stands) == 1 && !row.resolved && j.published[id] > 0:
+			j.fault("published: the open comment stands on %s, and was published as an orphan %d times on the way", stands[0].place, j.published[id])
+		}
+	}
+}
+
 func (j *judgedChange) judgeLostComment(id string, place commentSpot, was, now decidedLine) {
 	replaced := slices.ContainsFunc(j.changes, func(change madeChange) bool {
 		return (change.kind == "word" || change.kind == "line") && change.way == "edit" && change.tag == place.tag && change.slot == place.slot
 	})
 	switch {
-	case len(was.days) == 2 && was.days[0] == was.days[1] || now.days[0] == now.days[1]:
-		j.limits["a comment is orphaned where its word stands twice in its paragraph"] = place.String()
+	case j.before[id].resolved:
+		j.limits["a resolved comment does not go back to its decided line"] = place.String()
+	case wordStandsTwice(now.days[place.slot], was, now, j.left.lines[place.line]), wordStandsTwice(strings.TrimSpace(j.before[id].quote), j.left.lines[place.line]):
+		j.limits[limitByWord] = place.String()
 	case replaced:
 		j.limits["a comment is orphaned where an agent changed its word and the settlement put it back"] = place.String()
+	case len(j.left.marked[id]) == 0 && j.stoodInAnotherBlock(id):
+		j.limits["a comment goes with its line where the line was given another block id and then deleted"] = place.String()
 	default:
 		j.fault("comment lost: one stood on %s, which reads %q again, and stands on %v", place, now.days[place.slot], j.settled.comments[id])
 	}
+}
+
+func (j *judgedChange) stoodInAnotherBlock(id string) bool {
+	return slices.ContainsFunc(j.states, func(state *changedDocument) bool {
+		return slices.ContainsFunc(state.marked[id], func(marked markedWords) bool { return marked.paragraph != j.before[id].block })
+	})
 }
 
 func faultKind(faults []string) string {
@@ -1499,11 +1862,12 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 		seeds = append(seeds, uint64(seed)+1)
 	}
 	var counting sync.Mutex
-	broken, limited, lockWaited := map[string]int{}, map[string]int{}, 0
+	broken, limited, reached, lockWaited := map[string]int{}, map[string]int{}, map[string]int{}, 0
 	letPass := map[string][]uint64{}
 	t.Cleanup(func() {
 		t.Logf("COUNTS %d documents, %d settled past a busy copy lock, broken by kind %v, limits %v", len(seeds), lockWaited, broken, limited)
-		for _, limit := range []string{limitByLabel, limitByEither} {
+		t.Logf("COUNTS documents with %v", reached)
+		for _, limit := range []string{limitByLabel, limitByEither, limitByChange, limitBySwap} {
 			slices.Sort(letPass[limit])
 			t.Logf("COUNTS seeds %v: %s", letPass[limit], limit)
 		}
@@ -1515,13 +1879,16 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 			shrunk := map[string]bool{}
 			for _, seed := range batch {
 				made := makeDocument(seed)
-				rig.limited, rig.lockWaited = map[string]int{}, 0
+				rig.limited, rig.reached, rig.lockWaited = map[string]int{}, map[string]int{}, 0
 				faults := rig.play(t, made)
 				counting.Lock()
 				lockWaited += rig.lockWaited
 				for limit := range rig.limited {
 					limited[limit]++
 					letPass[limit] = append(letPass[limit], seed)
+				}
+				for what := range rig.reached {
+					reached[what]++
 				}
 				if len(faults) > 0 {
 					broken[faultKind(faults)]++

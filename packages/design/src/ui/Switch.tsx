@@ -1,5 +1,6 @@
 import { Switch as BaseSwitch } from "@base-ui/react/switch";
 import { useId } from "react";
+import { ON_PAPER } from "./choice-look";
 import { CHOICE } from "./control-size";
 import { isHeld } from "./held";
 import { usePaletteMark } from "./PaletteScope";
@@ -23,7 +24,8 @@ export function Switch({ label, id, onClick, onKeyDown, ...props }: SwitchProps)
       <BaseSwitch.Root
         {...props}
         {...palette}
-        className="relative inline-flex h-5 w-8 shrink-0 items-center rounded-full border border-border-strong bg-surface p-px data-[checked]:border-primary data-[checked]:bg-primary"
+        className={`${ON_PAPER} relative inline-flex h-5 w-8 shrink-0 items-center rounded-full border border-border-strong bg-surface p-px disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary`}
+        data-design-choice=""
         data-design-focus=""
         id={controlId}
         nativeButton

@@ -43,7 +43,8 @@ func TestARoomFaultsPutReplacesEveryFault(t *testing.T) {
 		for _, faults := range []map[string]any{
 			{
 				"drop_sent": []any{"relay", "owner"}, "drop_received": []any{"signal", "query"}, "hold": []any{"awareness"},
-				"drop_legacy": []any{"dispatch_doc_head", "dispatch_issue_open_changed"}, "reread_off": true, "owner_closed": true,
+				"drop_legacy": []any{"dispatch_doc_awareness"}, "reread_off": true, "reread_ticks_off": true,
+				"outage_renewal_off": true, "owner_closed": true,
 			},
 			{"hold": []any{"relay"}},
 			{},
@@ -73,6 +74,8 @@ func TestARefusedRoomFaultsPutChangesNothing(t *testing.T) {
 		{map[string]any{"drop_received": []any{"heads"}}, "INVALID_BODY", "heads"},
 		{map[string]any{"hold": []any{"query"}}, "INVALID_BODY", "query"},
 		{map[string]any{"drop_legacy": []any{"dispatch_events"}}, "INVALID_BODY", "dispatch_events"},
+		{map[string]any{"drop_legacy": []any{"dispatch_doc_head"}}, "INVALID_BODY", "dispatch_doc_head"},
+		{map[string]any{"drop_legacy": []any{"dispatch_doc_awareness", "dispatch_issue_open_changed"}}, "INVALID_BODY", "dispatch_issue_open_changed"},
 		{map[string]any{"reread": "off"}, "INVALID_JSON", "reread"},
 	} {
 		answer := apitest.DispatchRequest(t, handler, http.MethodPut, roomFaultsHook, refused.faults, "alice")

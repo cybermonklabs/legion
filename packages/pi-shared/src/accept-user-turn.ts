@@ -1,4 +1,4 @@
-import { NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts";
+import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import {
@@ -18,15 +18,6 @@ import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
 
 export { isUserTurnCandidate };
-
-const ACCEPT_TIMEOUT_MS = 10_000;
-
-/** How long a take waits on Dispatch before its frame arrives as a card. A comment's take alone can
- *  reach a process of a build without its route, so it alone has time for the waits between sends. */
-export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<DispatchDelivery["resource"], number>> = {
-  message: ACCEPT_TIMEOUT_MS,
-  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
-};
 
 /** Dispatch's refusal of a take of an attempt that a Stop of this session withdrew first. */
 export const ACCEPT_WITHDRAWN = "ACCEPT_WITHDRAWN";
@@ -128,7 +119,6 @@ const refusalGivesNoTurn: Readonly<Record<string, true>> = {
   ACCEPT_STALE: true,
   ACCEPT_SUPERSEDED: true,
   ACCEPT_WRITTEN_BY_AGENT: true,
-  COMMENT_HAS_NO_OWNER: true,
 };
 
 function givesNoTurn(error: unknown, requestIsNew: boolean): boolean {

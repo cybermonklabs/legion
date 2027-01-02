@@ -21,9 +21,11 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -50,6 +52,7 @@ type turnCall struct {
 type turnTransaction struct {
 	reads         bool
 	locks, locked bool
+	asked         bool
 	rolledBack    bool
 }
 
@@ -58,6 +61,7 @@ type turnRequest struct {
 	body                 any
 	login, key           string
 	file                 string
+	request              *http.Request
 }
 
 type commitHold struct {
@@ -70,6 +74,7 @@ func (h *commitHold) release() { h.free.Do(func() { close(h.let) }) }
 type turnObserver struct {
 	mu    sync.Mutex
 	byPID map[uint32]*turnCall
+	steps uint64
 }
 
 func turnCallOf(ctx context.Context) *turnCall {
@@ -81,7 +86,7 @@ func (o *turnObserver) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 	if call := turnCallOf(ctx); call != nil {
 		o.mu.Lock()
 		call.acquiring++
-		call.gaveBack = false
+		o.steps++
 		o.mu.Unlock()
 	}
 	return ctx
@@ -95,6 +100,7 @@ func (o *turnObserver) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, dat
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	call.acquiring--
+	o.steps++
 	if data.Err == nil && data.Conn != nil {
 		pid := data.Conn.PgConn().PID()
 		call.conns[pid] = &turnTransaction{}
@@ -110,8 +116,12 @@ func (o *turnObserver) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseDa
 	if call == nil {
 		return
 	}
-	if transaction := call.conns[pid]; transaction.rolledBack {
+	o.steps++
+	switch transaction := call.conns[pid]; {
+	case transaction.rolledBack && !transaction.reads:
 		call.gaveBack = true
+	case transaction.asked:
+		call.gaveBack = false
 	}
 	delete(call.conns, pid)
 	delete(o.byPID, pid)
@@ -146,7 +156,9 @@ func (o *turnObserver) sent(conn *pgx.Conn, sql string) {
 	var hold *commitHold
 	o.mu.Lock()
 	if call := o.byPID[conn.PgConn().PID()]; call != nil {
+		o.steps++
 		transaction := call.conns[conn.PgConn().PID()]
+		transaction.asked = transaction.asked || strings.Contains(statement, "owner_lock('") || strings.Contains(statement, "advisory_xact_lock")
 		switch {
 		case strings.HasPrefix(statement, "begin"):
 			transaction.reads = strings.Contains(statement, "read only")
@@ -154,7 +166,7 @@ func (o *turnObserver) sent(conn *pgx.Conn, sql string) {
 			if !transaction.reads {
 				hold = call.holds
 			}
-		case strings.HasPrefix(statement, "rollback"):
+		case statement == "rollback":
 			transaction.rolledBack = true
 		case strings.Contains(statement, "owner_lock('exclusive'"), strings.Contains(statement, "pg_advisory_xact_lock"):
 			transaction.locks = true
@@ -171,9 +183,26 @@ func (o *turnObserver) ended(conn *pgx.Conn, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	pid := conn.PgConn().PID()
-	if call := o.byPID[pid]; call != nil && call.conns[pid].locks {
+	call := o.byPID[pid]
+	if call == nil {
+		return
+	}
+	o.steps++
+	if call.conns[pid].locks {
 		call.conns[pid].locks, call.conns[pid].locked = false, err == nil
 	}
+}
+
+func (o *turnObserver) stepsSoFar() uint64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.steps
+}
+
+func (o *turnObserver) forgetWait(call *turnCall) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	call.gaveBack = false
 }
 
 func (o *turnObserver) holdsLock(call *turnCall) bool {
@@ -196,7 +225,9 @@ func (o *turnObserver) inMemory(call *turnCall) bool {
 type turnProcess struct {
 	application string
 	handler     http.Handler
+	served      *api.ServerForTest
 	documents   *docs.Service
+	subscribe   func() (<-chan model.Event, func())
 	store       *store.Store
 	seen        *store.Store
 	observer    *turnObserver
@@ -218,20 +249,20 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	options.Store, options.DocumentTestHooks = pooled, true
+	options.Store, options.TestHooks, options.DocumentTestHooks = pooled, true, true
 	if options.DocumentClock == nil {
 		options.Settle = time.Hour
 	}
-	handler, _, deps := testserver.NewTestServer(t, options)
+	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's documents are a %T, want a *docs.Service", deps.Docs)
 	}
 	registry := metrics.New()
 	return &turnProcess{
-		application: application, handler: handler, documents: documents,
+		application: application, handler: handler, served: served, documents: documents, subscribe: deps.Events.Subscribe,
 		store: pooled, seen: database, observer: observer,
-		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
+		metrics: registry, requests: accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}}),
 	}
 }
 
@@ -280,9 +311,10 @@ func (p *turnProcess) sendHeld(t *testing.T, request turnRequest) *turnCall {
 
 func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	t.Helper()
-	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
-	call.conns = map[uint32]*turnTransaction{}
-	request := apitest.NewDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	request := call.request
+	if request == nil {
+		request = apitest.NewDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	}
 	if call.file != "" {
 		body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": call.file}, call.file, "text/plain", []byte("the text of "+call.file))
 		if err != nil {
@@ -295,9 +327,26 @@ func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 		request.Header.Set("Idempotency-Key", call.key)
 	}
 	request = request.WithContext(accesslog.WithObserver(context.WithValue(request.Context(), turnCallKey{}, call), p.requests))
+	return p.follow(t, call, func() { p.handler.ServeHTTP(call.response, request) })
+}
+
+func (p *turnProcess) run(t *testing.T, name string, write func(ctx context.Context) error) *turnCall {
+	t.Helper()
+	call := &turnCall{turnRequest: turnRequest{name: name}}
+	return p.follow(t, call, func() {
+		if err := write(context.WithValue(context.Background(), turnCallKey{}, call)); err != nil {
+			http.Error(call.response, err.Error(), http.StatusInternalServerError)
+		}
+	})
+}
+
+func (p *turnProcess) follow(t *testing.T, call *turnCall, serve func()) *turnCall {
+	t.Helper()
+	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
+	call.conns = map[uint32]*turnTransaction{}
 	go func() {
 		defer close(call.done)
-		p.handler.ServeHTTP(call.response, request)
+		serve()
 	}()
 	testcleanup.Add(t, func() {
 		for _, hold := range p.holds {
@@ -336,9 +385,11 @@ func (n turnCount) String() string {
 
 func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	t.Helper()
+	before := p.observer.stepsSoFar()
 	rows, err := p.seen.Pool.Query(testwait.ReadingContext(t), `
-		select pid::bigint from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`)
+		select pid::bigint from pg_locks
+		where locktype = 'advisory' and not granted
+			and database = (select oid from pg_database where datname = current_database())`)
 	if err != nil {
 		t.Fatalf("read who waits at a lock: %v", err)
 	}
@@ -348,6 +399,9 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	}
 	p.observer.mu.Lock()
 	defer p.observer.mu.Unlock()
+	if p.observer.steps != before {
+		waiting = nil
+	}
 	var count turnCount
 	pool := p.store.Pool.Stat()
 	exhausted := pool.AcquiredConns() == pool.MaxConns()
@@ -368,7 +422,7 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 			count.Answered++
 		case atLock:
 			count.AtLock++
-		case call.gaveBack, allInMemory && len(call.conns) == 0 && call.acquiring == 0:
+		case len(call.conns) == 0 && call.acquiring == 0 && (call.gaveBack || allInMemory):
 			count.InMemory++
 		case call.acquiring > 0 && exhausted:
 			count.ForConnection++
@@ -384,6 +438,14 @@ func (p *turnProcess) awaitPlaces(t *testing.T, what string, calls ...*turnCall)
 	return testwait.Until(t, what, func() (turnCount, bool) {
 		count := p.count(t, calls)
 		return count, len(count.Running) == 0
+	})
+}
+
+func (p *turnProcess) awaitOneAtLock(t *testing.T, what string, calls ...*turnCall) {
+	t.Helper()
+	testwait.Until(t, what, func() (turnCount, bool) {
+		count := p.count(t, calls)
+		return count, count.AtLock == 1 && count.InMemory == len(calls)-1
 	})
 }
 
@@ -462,6 +524,13 @@ func turnUpload(target, name, content string) turnRequest {
 		name: "upload of " + name + ", " + strings.TrimSpace(content), method: http.MethodPost, target: target + "/artifacts",
 		body: map[string]any{"name": name, "content": content},
 	}
+}
+
+func turnReplacement(t *testing.T, handler http.Handler, target, name, content string) turnRequest {
+	t.Helper()
+	upload := turnUpload(target, name, content)
+	upload.body.(map[string]any)["precondition"] = apitest.UploadBaseNamed(t, handler, upload.target, name)
+	return upload
 }
 
 func turnRename(artifactID, name string) turnRequest {

@@ -27,6 +27,7 @@ type DispatchArgs struct {
 	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
+	NativeNatsUrls         []string           `pulumi:"nativeNatsUrls,optional"`
 	NatsSeedSecretArn      pulumi.StringInput `pulumi:"natsSeedSecretArn,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
@@ -220,7 +221,7 @@ type dispatchSettings struct {
 	scheduleBoundaryDescription            string
 	taskGroupDescription                   string
 	minCapacity, maxCapacity               float64
-	publicURL                              string
+	publicURL, nativeNATSURLs              string
 	signInClientName                       string
 }
 
@@ -272,14 +273,18 @@ func officialPostgresBelow17(image string) bool {
 }
 
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
-	if args.OwnReplyInbox && !natsgrant.DispatchMachineID(name) {
-		return dispatchSettings{}, core.InputErrorf("name", "name %q holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, makes a durable name over NATS's 255-byte limit, or is empty: "+
-			"with ownReplyInbox, Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), and a Dispatch that reads the setting refuses such an id at startup", name)
+	if refusal := natsgrant.DispatchMachineIDRefusal(name); args.OwnReplyInbox && refusal != "" {
+		return dispatchSettings{}, core.InputErrorf("name", "name %q %s: with ownReplyInbox, Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), "+
+			"and a Dispatch that reads the setting refuses such an id at startup", name, refusal)
 	}
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
+		return dispatchSettings{}, err
+	}
+	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
+	if err != nil {
 		return dispatchSettings{}, err
 	}
 	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
@@ -428,6 +433,7 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		databaseUser:          cmp.Or(args.DatabaseUser, "dispatch"),
 		schedule:              cmp.Or(args.BackupSchedule, "cron(0 0 * * ? *)"),
 		databaseClientImage:   cmp.Or(args.DatabaseClientImage, postgresImage),
+		nativeNATSURLs:        nativeNATSURLs,
 		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,

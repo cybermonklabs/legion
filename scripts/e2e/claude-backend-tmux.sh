@@ -119,22 +119,24 @@
 set -Eeuo pipefail
 
 
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$e2e_script_dir/lib/subreaper.sh"
 
 
 
 role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
-. "$(dirname "$0")/lib/tmux-deployment.sh"
+. "$e2e_script_dir/lib/tmux-deployment.sh"
 drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+secrets=$(mktemp -d -p /dev/shm legion-e2ecc.$$.XXXXXXXX)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ecc.$$.XXXXXXXX")
 evidence=${CLAUDE_E2E_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ecc-evidence.XXXXXXXX")}
 if ! reason=$(bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --fresh "$evidence"); then
   echo "FAIL setup: $reason" >&2
-  rmdir "$work"
+  rmdir "$work" "$secrets"
   exit 1
 fi
 mkdir -p "$evidence/logs" "$evidence/transcripts"
@@ -262,12 +264,12 @@ cleanup() {
 
 
 
-  rm -f "$work/claude-model-key" "$work/claude-key-header" "$work/agent-model-key" "$work/agent-key-header"
+  rm -f "$secrets/claude-model-key" "$secrets/claude-key-header" "$secrets/agent-model-key" "$secrets/agent-key-header"
   rm -rf "$work/model-gateway-key" || true
 
 
 
-  rm -rf "$work/app-key" || true
+  rm -rf "$secrets/app-key" || true
   stop_tree "$watcher_pid"
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
@@ -288,7 +290,7 @@ cleanup() {
   release_nats_host
   collect_transcripts
   remove_run_branch
-  rm -rf "$work/model-gateway-cache" || true
+  rm -rf "$secrets" || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work" || true
   else
@@ -299,7 +301,7 @@ cleanup() {
     bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --notes "$evidence/model-gateway" "$check_started" "$check" >&2 || true
 
 
-  app_key_left "$work/app-key" || exit 1
+  app_key_left "$secrets/app-key" || exit 1
 
   if [ "$swept" != 0 ]; then
     [ -z "${ok:-}" ] || echo "claude backend e2e: FAIL (check process-sweep)" >&2
@@ -372,7 +374,7 @@ write_claude_route() {
   local dir
   dir=$state/claude/$(claim_token "$issue" implementer)
   (umask 077 && mkdir -p "$dir" &&
-    printf '#!/bin/sh\nexec cat %s\n' "$work/claude-model-key" >"$work/claude-key-command" &&
+    printf '#!/bin/sh\nexec cat %s\n' "$secrets/claude-model-key" >"$work/claude-key-command" &&
     jq -n --arg helper "$work/claude-key-command" --arg model "$claude_model" '{apiKeyHelper: $helper, model: $model}' >"$dir/settings.json")
   chmod 0700 "$work/claude-key-command"
   note "the implementer's Claude Code directory $dir names $claude_model and the run's key command"
@@ -606,14 +608,16 @@ read_step_models() {
   chmod 0700 "$reader"
   printf '#!/bin/sh\nexec bun %s "$@"\n' "$(single_quoted "$root/packages/envoy-client/bin/dispatch.ts")" >"$reader/bin/dispatch"
   chmod 0700 "$reader/bin/dispatch"
-  reading=(timeout 600 env -i PATH="$reader/bin:$realbin:$rig_path" HOME="$reader/home" TMPDIR="$reader"
+  reading=(PATH="$reader/bin:$realbin:$rig_path" HOME="$reader/home" TMPDIR="$reader"
     XDG_CONFIG_HOME="$reader/config" XDG_STATE_HOME="$reader/state" XDG_CACHE_HOME="$reader/cache"
     ENVOY_CONFIG_FILE="$reader/envoy.json" DISPATCH_STATE_DIR="$reader/dispatch-state" DISPATCH_HOST=omp
     DISPATCH_SESSION_ID="ses_step_models_$ptoken" DISPATCH_URL="$dispatch_base" DISPATCH_TOKEN_FILE="$work/dispatch-token"
-    LEGION_E2E_RUN="$LEGION_E2E_RUN"
-    bash "$root/scripts/e2e/step-models-check.sh" --issue "$issue" --daemon-log "$evidence/logs/daemon.log" --agents "$dir/agents.json")
-  "${reading[@]}" >"$plain" 2>&1 || plain_status=$?
-  "${reading[@]}" --lower-one >"$lower" 2>&1 || lower_status=$?
+    LEGION_E2E_RUN="$LEGION_E2E_RUN")
+  local -a check_args=(--issue "$issue" --daemon-log "$evidence/logs/daemon.log" --agents "$dir/agents.json")
+  timeout 600 env -i "${reading[@]}" bash "$root/scripts/e2e/step-models-check.sh" \
+    "${check_args[@]}" >"$plain" 2>&1 || plain_status=$?
+  timeout 600 env -i "${reading[@]}" bash "$root/scripts/e2e/step-models-check.sh" \
+    "${check_args[@]}" --lower-one >"$lower" 2>&1 || lower_status=$?
   for file in "$plain" "$lower"; do
     while IFS= read -r line; do note "${file##*/}: $line"; done <"$file"
   done
@@ -661,6 +665,7 @@ if [ "$model_route" = key-file ]; then
   [ -f "$agent_key_file" ] && [ -r "$agent_key_file" ] ||
     fail "LEGION_E2E_ANTHROPIC_KEY_FILE names $agent_key_file, which is not a readable file"
 fi
+choose_rig_backend
 refuse_leftovers legion-e2ecc
 for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
@@ -670,18 +675,18 @@ command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
 command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
 [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
-(umask 077 && tr -d '[:space:]' <"$key_file" >"$work/claude-model-key")
-[ -s "$work/claude-model-key" ] || fail "$key_file_var ($key_file) holds no key"
+(umask 077 && tr -d '[:space:]' <"$key_file" >"$secrets/claude-model-key")
+[ -s "$secrets/claude-model-key" ] || fail "$key_file_var ($key_file) holds no key"
 
 
-model_key_preflight "$model_base_url" "$work/claude-model-key" "$work/claude-key-header" "$key_file_var ($key_file)"
+model_key_preflight "$model_base_url" "$secrets/claude-model-key" "$secrets/claude-key-header" "$key_file_var ($key_file)"
 note "the Claude Code implementer's key from $key_file: ${model_base_url:-Anthropic} accepts it"
 
 if [ -n "$model_base_url" ] && [ "$agent_key_file" != "$key_file" ]; then
-  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
-  [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
-  model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
-  rm -f "$work/agent-model-key"
+  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
+  [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
+  model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
+  rm -f "$secrets/agent-model-key"
   note "the Oh My Pi agents' key from $agent_key_file: $model_base_url accepts it"
 fi
 
@@ -726,16 +731,18 @@ resolve_claude_code
 claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) ||
   fail "Claude Code: $claude_bin is a wrapper, and $claude_exe"
 note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $bun_bin"
-mkdir -p "$state" "$work/xdg" "$work/tmux"
-chmod 0700 "$state" "$work/xdg" "$work/tmux"
+make_state_dir
+mkdir -p "$work/xdg" "$work/tmux"
+chmod 0700 "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
 case "$model_route" in
 gateway)
-  key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+  key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$secrets/model-gateway-cache") ||
     fail "the Oh My Pi agents' model route through the Hawk model gateway could not be installed (the reason is above)"
   ;;
 key-file)
-  key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
+  key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" \
+    --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
     fail "the Oh My Pi agents' model route through the key file could not be installed (the reason is above)"
   ;;
 esac
@@ -770,7 +777,7 @@ dispatch_broker_start
 start_listener
 # shellcheck disable=SC2119 # the Claude Code proof's Dispatch takes no setting of its own
 start_dispatch
-dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
+dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
 
 
@@ -793,7 +800,8 @@ cat >"$work/instructions.md" <<'EOF'
 
 This is a throwaway workflow proof. A tree's root architect starts its tree from the task its
 start carries and the daemon's `catch-up` notice, as its role says: it writes the spec in the
-issue's own primary document and registers the gate, then waits. It gives Legion no plan: it calls
+issue's own primary document, then waits. The design gate is off, so the spec needs no approval,
+and Dispatch reads approvals itself, so there is nothing to register. It gives Legion no plan: it calls
 no `register_plan`, so the issue runs the project's default steps, which this proof walks from its
 planner on. Apart from that, do not act until a human Dispatch message targeted
 at your own session gives the next exact proof operation; it arrives in your session as a message to
@@ -831,11 +839,11 @@ until_true 180 "$issue to be admitted" sh -c \
   "'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\$issue]' >/dev/null"
 pass
 
-begin architect-registers-the-gate
-architect_registers_gate "$issue" "the proof's"
+begin architect-starts-the-tree
+architect_takes_catch_up "$issue" "the proof's"
 wait_for_phase "$issue" planning
 wait_for_worker "$issue" planner
-note "the design gate is off: the architect's registration started planning"
+note "the design gate is off: planning started with no approval"
 pass
 
 begin planner-handoff

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -574,7 +576,7 @@ func settleAskAs(t *testing.T, service *Service, artifactID, blockID, askID stri
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
-		ask, err := asks.SettleAtOnce(ctx, tx, askID, change)
+		ask, err := askstest.SettleAtOnce(ctx, tx, askID, change)
 		if err != nil {
 			return err
 		}
@@ -649,7 +651,7 @@ func TestEditNoticeAPersonsRebuildOpensTheWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	service := New(Deps{Store: database, Rooms: roombus.None(), Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
 		_ = service.Shutdown(context.Background())
@@ -729,29 +731,49 @@ func TestOutsideReviewColdAgentVersionLastHuman(t *testing.T) {
 
 func TestOutsideReviewJoinedHumanEditLastHuman(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
 	zoe := model.Actor{Kind: "user", ID: "zoe@example.com"}
 	adam := model.Actor{Kind: "user", ID: "adam@example.com"}
-	editAsConnectedPeer(t, service, artifactID, 1, zoe, replaceRun("First.", "First, by zoe."))
-	waitForLandedAppends(t, service, artifactID)
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Second.", With: "Second, by adam."}}, adam, nil); err != nil {
-			return err
-		}
-		_, err := service.NamedVersion(ctx, artifactID, "adam checkpoint", adam)
-		return err
-	}); err != nil {
-		t.Fatalf("adam's joined edit and named version: %v", err)
-	}
-	row, open := readEditNotice(t, service, artifactID)
-	if !open {
-		t.Fatal("adam's joined edit and named version opened no edit notice")
-	}
-	if row.lastEditor != adam {
-		t.Fatalf("last editor = %+v, want adam, who edited last; zoe only sorts first", row.lastEditor)
+	for _, mode := range []struct {
+		forkReadsMode
+		zoeEdits bool
+	}{
+		{forkReadsMode{name: "warm after an earlier edit"}, true},
+		{forkReadsMode{name: "cold after an earlier edit", cold: true}, true},
+		{forkReadsMode{name: "cold with no earlier edit", cold: true}, false},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			service.editNoticeQuiet = 30 * time.Second
+			seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			if mode.zoeEdits {
+				editAsConnectedPeer(t, service, artifactID, 1, zoe, replaceRun("First.", "First, by zoe."))
+				waitForLandedAppends(t, service, artifactID)
+			}
+			mode.prepare(t, service, artifactID)
+			adamWriting := databaseClock(t, service)
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Second.", With: "Second, by adam."}}, adam, nil); err != nil {
+					return err
+				}
+				mode.requireForkedAs(t, ctx, artifactID)
+				_, err := service.NamedVersion(ctx, artifactID, "adam checkpoint", adam)
+				return err
+			}); err != nil {
+				t.Fatalf("adam's joined edit and named version: %v", err)
+			}
+			adamWrote := databaseClock(t, service)
+			row, open := readEditNotice(t, service, artifactID)
+			if !open {
+				t.Fatal("adam's joined edit and named version opened no edit notice")
+			}
+			if row.lastEditor != adam {
+				t.Fatalf("last editor = %+v, want adam, who edited last; zoe only sorts first", row.lastEditor)
+			}
+			requireDueQuietAfterTheWrite(t, row, 30*time.Second, adamWriting, adamWrote)
+		})
 	}
 }
 
@@ -833,7 +855,7 @@ func TestEditNoticeARebuildNamesThePersonWhoRebuiltIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	service := New(Deps{Store: database, Rooms: roombus.None(), Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
 		_ = service.Shutdown(context.Background())

@@ -1,9 +1,12 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
+func TestAFinishedRolesFailedClaimTellsNobodyAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
 	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
@@ -31,22 +34,21 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 		role      claim.Role
 		wantPhase phase.Phase
 		want      []record.OutboxPayload
+		logged    bool
 	}{
 		{
 			name:  "the planner while the implementer works",
 			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"},
 			role:  claim.RolePlanner, wantPhase: phase.Implementing,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
-				Reason: "the planner does not work LEGION-209's phase implementing; nothing is held"}},
+			logged: true,
 		},
 		{
 			name:  "the tester while the issue is merging",
 			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "V"},
 			role:  claim.RoleTester, wantPhase: phase.Merging,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Merging,
-				Reason: "the tester does not work LEGION-209's phase merging; nothing is held"}},
+			logged: true,
 		},
 		{
 			name: "the tester while the owner's stop holds the implementer's phase",
@@ -54,8 +56,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held,
 				Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", Rank: "V"},
 			role: claim.RoleTester, wantPhase: phase.Held,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Held,
-				Reason: "the tester does not work LEGION-209's phase implementing; nothing is held"}},
+			logged: true,
 		},
 		{
 			name:  "the planner of a lingering tree",
@@ -83,8 +84,12 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			ctx := context.Background()
 			seedAt(t, pool, tc.root, tc.root.Phase)
 			seedAt(t, pool, tc.child, tc.child.Phase)
+			wantNotices := append(noticeRows(t, pool), tc.want...)
 
-			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			var log bytes.Buffer
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&log, nil)))
+			failed := intake.ClaimFailed{Issue: "LEGION-209", Role: tc.role, Reason: "the budget ran out", PodEnd: "the pod was evicted"}
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "finished-role-failed", failed, engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the %s's failed claim: %v", tc.role, err)
 			}
 			var gotPhase phase.Phase
@@ -95,8 +100,15 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			if wantHeld := tc.child.Hold != nil; gotPhase != tc.wantPhase || (heldFrom != nil) != wantHeld {
 				t.Fatalf("after the %s's failure the child is in %s held from %v, want %s held %t", tc.role, gotPhase, heldFrom, tc.wantPhase, wantHeld)
 			}
-			if got := noticeRows(t, pool); !sameNotices(got, tc.want) {
-				t.Fatalf("notice rows = %+v, want %+v", got, tc.want)
+			if got := noticeRows(t, pool); !sameNotices(got, wantNotices) {
+				t.Fatalf("notice rows after the failed claim = %+v, want %+v", got, wantNotices)
+			}
+			line := failedClaimHeldNothing + `" issue=LEGION-209 tree=LEGION-208 role=` + string(tc.role)
+			if got := strings.Contains(log.String(), line); got != tc.logged {
+				t.Fatalf("the log names the failure of a claim that held nothing: %t, want %t:\n%s", got, tc.logged, log.String())
+			}
+			if tc.logged && (!strings.Contains(log.String(), `reason="the budget ran out"`) || !strings.Contains(log.String(), `pod_end="the pod was evicted"`)) {
+				t.Fatalf("the log lacks why the claim failed:\n%s", log.String())
 			}
 		})
 	}

@@ -17,6 +17,8 @@ import {
   untitledShort,
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
+import { apiPath } from "./api-path";
+import { openedTurnThread } from "./editor";
 import { askCard, openCardMore } from "./inbox-pane";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
@@ -41,19 +43,20 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
     });
 
     await page.goto(`/issues/${seeded.runIssue}/conversation`);
-    await expectAgent(messageTurn(page, seeded.runMessage), runId, {
+    await expectAgent(await openedTurnThread(page, messageTurn(page, seeded.runMessage)), runId, {
       hidden: runStamped,
       name: runCurrent,
       running: true,
     });
-    await expectAgent(messageTurn(page, seeded.stopMessage), stopId, {
+    await expectAgent(await openedTurnThread(page, messageTurn(page, seeded.stopMessage)), stopId, {
       name: stopStamped,
       running: false,
     });
-    await expectAgent(messageTurn(page, seeded.untitledMessage), untitledId, {
-      name: untitledShort,
-      running: false,
-    });
+    await expectAgent(
+      await openedTurnThread(page, messageTurn(page, seeded.untitledMessage)),
+      untitledId,
+      { name: untitledShort, running: false }
+    );
 
     await page.goto("/");
     for (const [askId, id, name, running] of [
@@ -128,22 +131,23 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
     const perAgentReads: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
-      if (url.pathname === "/api/v1/agents/states") {
+      const path = apiPath(url.pathname);
+      if (path === "agents/states") {
         statesReads.push(url);
-      } else if (url.pathname === "/api/v1/agents") {
+      } else if (path === "agents") {
         listReads.push(url.pathname);
-      } else if (url.pathname.startsWith("/api/v1/agents/")) {
+      } else if (path === "known-sessions" || path?.startsWith("agents/")) {
         perAgentReads.push(url.pathname);
       }
     });
     await page.goto(`/issues/${seeded.runIssue}/conversation`);
     const claim = agentIn(page.getByTestId("issue-claim"), runId);
     await expect(claim).toHaveAttribute("data-agent-state", "running");
-    await expect(agentIn(messageTurn(page, seeded.stopMessage), stopId)).toHaveAttribute(
-      "data-agent-state",
-      "not-running"
-    );
-    await expect(agentIn(messageTurn(page, seeded.untitledMessage), untitledId)).toBeVisible();
+    const runTurn = await openedTurnThread(page, messageTurn(page, seeded.runMessage));
+    const stopTurn = await openedTurnThread(page, messageTurn(page, seeded.stopMessage));
+    const untitledTurn = await openedTurnThread(page, messageTurn(page, seeded.untitledMessage));
+    await expect(agentIn(stopTurn, stopId)).toHaveAttribute("data-agent-state", "not-running");
+    await expect(agentIn(untitledTurn, untitledId)).toBeVisible();
     await expect
       .poll(() => statesReads.at(-1)?.searchParams.getAll("id").sort())
       .toEqual([runId, stopId, untitledId].sort());
@@ -154,9 +158,7 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
     await page.clock.fastForward(15_000);
     await page.clock.runFor(1);
     await expect(claim).toContainText("Running agent (renamed)");
-    await expect(agentIn(messageTurn(page, seeded.runMessage), runId)).toContainText(
-      "Running agent (renamed)"
-    );
+    await expect(agentIn(runTurn, runId)).toContainText("Running agent (renamed)");
     await setSessionLive(runId, false);
     await page.clock.fastForward(15_000);
     await page.clock.runFor(1);

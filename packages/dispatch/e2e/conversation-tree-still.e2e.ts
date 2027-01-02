@@ -1,41 +1,12 @@
 /** @stack real nothing moves in the Conversation outline while a person writes: the first saved
  *  row brings no Contents pane that pushes the row aside, rows that arrive above the row being
  *  written leave it where it is in the window, also in a tree shorter than the window, and a later
- *  read of the issue that fails leaves the person's field, its words and the focus as they were */
+ *  read of the tree or of the issue that fails leaves the person's field, its words and the focus
+ *  as they were */
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, patchIssue, userHeaders } from "./api";
-import { sessionIds } from "./session-ids";
+import { baseUrl, createIssue, createProject, patchIssue, userHeaders } from "./api";
 import { expect, type Locator, type Page, test } from "./test";
-import { arrivalsAboveMoveNothing } from "./tree-arrivals";
-
-const SESSION = { id: sessionIds.planner, kind: "session" as const };
-
-async function comment(key: string, under: string, body: string, agent: boolean): Promise<string> {
-  const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
-    body: JSON.stringify(agent ? { actor: SESSION, body, under } : { body, under }),
-    headers: agent
-      ? { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" }
-      : { ...(await userHeaders("alice")), "Content-Type": "application/json" },
-    method: "POST",
-  });
-  expect(response.ok, `a comment under ${under}: ${await response.clone().text()}`).toBe(true);
-  const written: { readonly id: string } = await response.json();
-  return written.id;
-}
-
-async function requirement(key: string, under: string, text: string): Promise<string> {
-  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
-    body: JSON.stringify({
-      actor: SESSION,
-      ops: [{ kind: "requirement", op: "create", text, under }],
-    }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
-    method: "POST",
-  });
-  expect(response.status, `a requirement: ${await response.clone().text()}`).toBe(200);
-  const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
-  return (answer.nodes[0]?.address ?? "").replace(/^dispatch:\/\//u, "");
-}
+import { arrivalsAboveMoveNothing, comment, requirement } from "./tree-arrivals";
 
 async function storedTexts(key: string): Promise<readonly string[]> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/tree?view=conversation`, baseUrl), {
@@ -129,17 +100,10 @@ test("rows that arrive above the row being written leave it in its place in the 
       await expect(liveField(page)).toBeFocused();
       await page.keyboard.type("Words under the second post");
       const line = treeOf(page).locator("[data-tree-line]");
-      const scrollFits = await line.evaluate((element) => {
-        let box = element.parentElement;
-        while (box !== null) {
-          const overflow = getComputedStyle(box).overflowY;
-          if (overflow === "auto" || overflow === "scroll") break;
-          box = box.parentElement;
-        }
-        const scroller = box ?? document.scrollingElement;
-        return scroller === null || scroller.scrollHeight <= scroller.clientHeight;
-      });
-      expect(scrollFits, `${size.width} px: the tree is shorter than the window`).toBe(true);
+      const treeFits = await treeOf(page).evaluate(
+        (tree) => tree.getBoundingClientRect().bottom + window.scrollY <= window.innerHeight
+      );
+      expect(treeFits, `${size.width} px: the tree is shorter than the window`).toBe(true);
       const before = await topOf(line);
       const firstRef = `dispatch://${key}/comment/${first}`;
       const replies: string[] = [];
@@ -261,6 +225,64 @@ test("rows a session writes far above the reader move no row in the window, by a
     { project: "FARSLOW", slowReads: true },
     { lateGrowth: true, project: "FARLATE", select: false },
   ]);
+});
+
+const READ_FAILED = "Couldn't refresh the tree.";
+
+const WRITING = "The first words, written while the tree is read again.";
+
+// SLOW(>=2s): six page loads, one for each width and colour scheme, each with a failed read.
+test("a later read of the tree that fails while a person writes keeps the field, its words and the focus, and its line leaves when a read succeeds", async ({
+  page,
+}) => {
+  await createProject({ key: "REREAD", name: "Read the tree again" });
+  for (const width of [390, 800, 1440]) {
+    for (const scheme of ["light", "dark"] as const) {
+      await test.step(`${width} px, ${scheme}`, async () => {
+        await page.setViewportSize({ height: 900, width });
+        await page.emulateMedia({ colorScheme: scheme });
+        const key = (
+          await createIssue({ force: true, project: "REREAD", title: "Write while it reads" })
+        ).key;
+        const tree = `**/api/v2/issues/${key}/tree*`;
+        await page.goto(`/issues/${key}/conversation?conversation=tree`);
+        const field = liveField(page);
+        await expect(field).toBeFocused();
+        await page.keyboard.type(WRITING);
+        const typed = await field.elementHandle();
+        const kept = async (when: string) => {
+          await expect(field, `${when}: the field lost the focus`).toBeFocused();
+          await expect(field, `${when}: the field lost its words`).toHaveValue(WRITING);
+          expect(
+            await field.evaluate((element, before) => element === before, typed),
+            `${when}: another field took the place of the one the person typed in`
+          ).toBe(true);
+        };
+        await page.route(tree, (route) => route.fulfill({ body: "{}", status: 500 }));
+        await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+        const line = page.getByRole("alert").filter({ hasText: READ_FAILED });
+        const unread = page.getByText("The tree could not be read.");
+        await expect(line.or(unread), "no read of the tree failed").toBeVisible();
+        await kept("the read failed");
+        await expect(unread).toHaveCount(0);
+        await expect(line).toBeVisible();
+        const drawn = await line.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return { height: box.height, right: box.right };
+        });
+        expect(drawn.height, `${width} px: the line takes more than one line`).toBeLessThanOrEqual(
+          20
+        );
+        expect(drawn.right, `${width} px: the line runs out of the window`).toBeLessThanOrEqual(
+          width
+        );
+        await page.unroute(tree);
+        await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+        await expect(line).toHaveCount(0);
+        await kept("a read succeeded");
+      });
+    }
+  }
 });
 
 const ADDED = " Typed while the issue could not be read.";

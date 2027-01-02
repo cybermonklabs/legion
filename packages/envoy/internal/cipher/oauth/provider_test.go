@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	cipherstore "github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -74,7 +75,8 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		t.Fatalf("open pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}}, requests.PendingEnder{})
+	registry := identities{}.registry(t)
+	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}, Skew: time.Minute, Subjects: registry}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}
@@ -90,7 +92,7 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		RefreshLifetime: time.Hour,
 		ProofSkew:       time.Minute,
 		VerificationURL: "https://dispatch.example/credentials/machine",
-		Exchange:        oauth.ExchangeConfig{Registry: identities{}.registry(t)},
+		Exchange:        oauth.ExchangeConfig{Registry: registry},
 		Paths:           oauth.PathSettings{ListDiffers: new(listQuestion).ask},
 	}
 	adjust(&cfg)
@@ -123,12 +125,11 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 			return f.refuse
 		})
 	})
-	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
-		provider.Token(w, r, hooks)
-	})
-	mux.HandleFunc("POST /actor-bindings/{id}/renew", func(w http.ResponseWriter, r *http.Request) {
-		provider.RenewActorBinding(w, r, f.url+r.URL.Path, r.PathValue("id"))
-	})
+	for _, path := range []string{"/token", cipherclient.TokenPath} {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			provider.Token(w, r, hooks)
+		})
+	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	f.url = srv.URL

@@ -11,15 +11,21 @@ import {
 } from "bun:test";
 import { readFileSync } from "node:fs";
 import type {
+  Agent,
   AgentConversationRead,
   AgentInterruptResponse,
+  AgentStreamAuthor,
   AgentStreamCommand,
   AgentStreamFrame,
   AgentStreamPart,
   AgentStreamPlanFrame,
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
+  CommentWithTrees,
+  Message,
   MessageDeliveryMode,
+  UserAgentState,
+  UserAgentStates,
 } from "@legion/contracts";
 import {
   type AgentStreamConversationFrame,
@@ -55,6 +61,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
+import { agentRow, movedMessage } from "../../__tests__/comment-fixture";
 import { precedes } from "../../__tests__/document-order";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
@@ -62,6 +69,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
+import { lateEndings } from "../../__tests__/late-endings";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -70,7 +78,7 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
-import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
+import { answerAgentStates, answerDirectPosts, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   AGENT_LIST_REFILLING,
@@ -83,8 +91,10 @@ import { dispatchNow, noteDispatchTime } from "../../api/dispatch-clock";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { Agent, Message, UserAgentState, UserAgentStates } from "../../api/types";
+import type { AgentCommentRow } from "../../api/read-shapes";
+import { useDialog } from "../../hooks/useDialog";
 import * as browserTimings from "../../lib/browser-timings";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import * as rum from "../../lib/rum";
 import { newSendKey } from "../../lib/send-key";
 import { TIMING_MARK } from "../../lib/timing-contract";
@@ -92,12 +102,10 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { MODE_LABELS } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
-import { useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
   FIRST_BACKOFF_MS,
@@ -106,7 +114,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import {
   AgentConversationPage,
@@ -117,6 +125,8 @@ import {
   NOT_ANSWERING_EMPTY_TEXT,
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
+  SILENT_AGENT_TEXT,
+  WAITING_TEXT,
 } from "./AgentConversationPage";
 import * as activity from "./activity";
 import { useAgentWorkspace } from "./agent-workspace";
@@ -127,11 +137,11 @@ const keyedAttempt = expect.objectContaining({
   key: expect.any(String),
 });
 
-function sentKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
+function sentKeys(createAgentMessage: Mock<typeof api.createDirectPost>): string[] {
   return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
 }
 
-function sentAttempts(createAgentMessage: Mock<typeof api.createAgentMessage>) {
+function sentAttempts(createAgentMessage: Mock<typeof api.createDirectPost>) {
   return createAgentMessage.mock.calls.map(([session, input, bounds, source]) => [
     session,
     input,
@@ -144,7 +154,7 @@ function agentMessageSources(send: Mock<typeof api.send>) {
   return send.mock.calls
     .filter(
       ([{ method, path }]) =>
-        method === "POST" && /^\/api\/v1\/agents\/[^/]+\/messages$/u.test(path)
+        method === "POST" && /^\/api\/v2\/agents\/[^/]+\/comments$/u.test(path)
     )
     .map(([request]) => request.messageSource);
 }
@@ -184,6 +194,10 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
+function storedPost(id: string, body: string, overrides: Partial<Message> = {}): CommentWithTrees {
+  return movedMessage(message(id, body, overrides));
+}
+
 const conversation: AgentConversationRead[] = [
   {
     message: message("m1", "Where is the dashboard?"),
@@ -203,6 +217,25 @@ const conversation: AgentConversationRead[] = [
 ];
 
 const spies: { mockRestore: () => void }[] = [];
+
+function answerAgentPictures(): void {
+  spies.push(
+    spyOn(api, "getAgentArtifact").mockImplementation(async (session, slug) => ({
+      created_at: "2026-09-27T21:00:00Z",
+      created_by: { id: session, kind: "session" },
+      id: `artifact-${slug}`,
+      issue_key: null,
+      kind: "image",
+      name: slug,
+      primary: false,
+      project: "",
+      ref_key: `agent/${session}/${slug}`,
+      session_id: session,
+      slug,
+      versions: [],
+    }))
+  );
+}
 const clients: QueryClient[] = [];
 let sockets: FakeLiveSockets;
 
@@ -250,7 +283,9 @@ function mockDispatch({
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
     listAgentStates,
-    spyOn(api, "listAgentMessages").mockImplementation(async () => messages()),
+    spyOn(api, "listAgentComments").mockImplementation(async () =>
+      (await messages()).map(agentRow)
+    ),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -414,7 +449,7 @@ function renderLiveView({
       thread = next;
       await act(async () => {
         if (dispatchAt !== undefined) noteDispatchTime(dispatchAt);
-        await queryClient.invalidateQueries({ queryKey: ["agents", SESSION, "messages"] });
+        await queryClient.invalidateQueries({ queryKey: ["agents", SESSION, "comments"] });
       });
     },
   });
@@ -463,7 +498,7 @@ function openStopView(
 function mockInterrupt() {
   const interrupt = spyOn(api, "interruptAgent");
   spies.push(interrupt);
-  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockImplementation(
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v2/agents/*/interrupts").mockImplementation(
     (...args) => api.interruptAgent(...args)
   );
   return interrupt;
@@ -770,10 +805,10 @@ describe("Stop", () => {
 
   test("7: Stop names the shown turn and is busy independently of Send", async () => {
     const { answer, interrupt } = heldInterrupt();
-    const first = Promise.withResolvers<Message>();
-    const send = spyOn(api, "createAgentMessage")
+    const first = Promise.withResolvers<CommentWithTrees>();
+    const send = spyOn(api, "createDirectPost")
       .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(message("second", "A message during Stop"));
+      .mockResolvedValueOnce(storedPost("second", "A message during Stop"));
     spies.push(send);
     const user = userEvent.setup();
     openStopView({ replay: [RUNNING_TURN] });
@@ -793,7 +828,7 @@ describe("Stop", () => {
     );
     await sendFromLiveView(user, "A message during Stop");
     expect(composerInput()).toHaveValue("");
-    await act(async () => first.resolve(message("first", "A message before Stop")));
+    await act(async () => first.resolve(storedPost("first", "A message before Stop")));
     await waitFor(() =>
       expect(send).toHaveBeenLastCalledWith(
         SESSION,
@@ -842,12 +877,11 @@ describe("Stop", () => {
     view.frame(RUNNING_TURN);
     await screen.findByText("Stored message");
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
-    const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+    const read = api.listAgentComments as Mock<typeof api.listAgentComments>;
     const before = read.mock.calls.length;
-    read.mockResolvedValue([
-      withdrawnRead("stored", "Stored message"),
-      withdrawnRead("streamed", command),
-    ]);
+    read.mockResolvedValue(
+      [withdrawnRead("stored", "Stored message"), withdrawnRead("streamed", command)].map(agentRow)
+    );
 
     await userEvent.setup().click(stopButton());
     expect(await screen.findAllByText("Not run")).toHaveLength(2);
@@ -927,9 +961,9 @@ describe("Stop", () => {
     });
     await screen.findByText("Queued for the session");
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
-    const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+    const read = api.listAgentComments as Mock<typeof api.listAgentComments>;
     const before = read.mock.calls.length;
-    read.mockResolvedValue([withdrawnRead("m1", "Queued for the session")]);
+    read.mockResolvedValue([withdrawnRead("m1", "Queued for the session")].map(agentRow));
     const socket = sockets.latest();
     const { sub } = socket.subscribed("events");
     await onFakeClock(async () => {
@@ -965,10 +999,10 @@ describe("Stop", () => {
   });
 
   test("14: Send again double-pressed sends the stored body once in the current mode", async () => {
-    const first = Promise.withResolvers<Message>();
-    const send = spyOn(api, "createAgentMessage")
+    const first = Promise.withResolvers<CommentWithTrees>();
+    const send = spyOn(api, "createDirectPost")
       .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(message("sent-again", "Queued for the session"));
+      .mockResolvedValueOnce(storedPost("sent-again", "Queued for the session"));
     spies.push(send);
     openStopView({ messages: [withdrawnRead("m1", "Queued for the session")] });
     const user = userEvent.setup();
@@ -988,7 +1022,7 @@ describe("Stop", () => {
       )
     );
     expect(send).toHaveBeenCalledTimes(1);
-    await act(async () => first.resolve(message("new-message", "Queued for the session")));
+    await act(async () => first.resolve(storedPost("new-message", "Queued for the session")));
     await waitFor(() => expect(again).not.toHaveAttribute("aria-disabled"));
     expect(send).toHaveBeenCalledTimes(1);
     await user.click(again);
@@ -1002,8 +1036,8 @@ describe("Stop", () => {
     const answer = Promise.withResolvers<Response>();
     const fetchSend = jest.fn((_input: RequestInfo | URL, _init?: RequestInit) => answer.promise);
     const client = createApiClient(fetchSend);
-    const send = spyOn(api, "createAgentMessage").mockImplementation((...args) =>
-      client.createAgentMessage(...args)
+    const send = spyOn(api, "createDirectPost").mockImplementation((...args) =>
+      client.createDirectPost(...args)
     );
     const begin = spyOn(browserTimings, "beginNamedPress");
     spies.push(
@@ -1059,8 +1093,8 @@ describe("Stop", () => {
     const withdrawn = withdrawnRead("m1", "Queued for the session");
     const [first] = withdrawn.message.deliveries ?? [];
     if (first === undefined) throw new Error("Expected a withdrawn delivery attempt");
-    const answer = Promise.withResolvers<Message>();
-    const send = spyOn(api, "createAgentMessage").mockReturnValue(answer.promise);
+    const answer = Promise.withResolvers<CommentWithTrees>();
+    const send = spyOn(api, "createDirectPost").mockReturnValue(answer.promise);
     spies.push(send);
     const user = userEvent.setup();
     openStopView({ inMain: true, messages: [withdrawn] });
@@ -1070,9 +1104,9 @@ describe("Stop", () => {
       act(() => again.focus());
       await user.keyboard("{Enter}");
       await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-      const reread = Promise.withResolvers<AgentConversationRead[]>();
-      (api.listAgentMessages as Mock<typeof api.listAgentMessages>).mockReturnValue(reread.promise);
-      await act(async () => answer.resolve(message("sent-again", "Queued for the session")));
+      const reread = Promise.withResolvers<AgentCommentRow[]>();
+      (api.listAgentComments as Mock<typeof api.listAgentComments>).mockReturnValue(reread.promise);
+      await act(async () => answer.resolve(storedPost("sent-again", "Queued for the session")));
       await afterFrameAndTasks();
       expect(again).toHaveFocus();
       expect(heldNotDisabled(again as HTMLButtonElement, "Send again")).toBe(true);
@@ -1086,7 +1120,10 @@ describe("Stop", () => {
       };
       await act(async () =>
         reread.resolve([
-          { ...withdrawn, message: { ...withdrawn.message, deliveries: [first, second] } },
+          agentRow({
+            ...withdrawn,
+            message: { ...withdrawn.message, deliveries: [first, second] },
+          }),
         ])
       );
       await afterFrameAndTasks();
@@ -1106,9 +1143,9 @@ describe("Stop", () => {
       withdrawnRead("m1", "Queued for the session"),
       withdrawnRead("m2", "Queued after it"),
     ];
-    const firstAnswer = Promise.withResolvers<Message>();
-    const secondAnswer = Promise.withResolvers<Message>();
-    const send = spyOn(api, "createAgentMessage")
+    const firstAnswer = Promise.withResolvers<CommentWithTrees>();
+    const secondAnswer = Promise.withResolvers<CommentWithTrees>();
+    const send = spyOn(api, "createDirectPost")
       .mockReturnValueOnce(firstAnswer.promise)
       .mockReturnValueOnce(secondAnswer.promise);
     spies.push(send);
@@ -1132,15 +1169,17 @@ describe("Stop", () => {
       expect(heldNotDisabled(secondAgain, "the second Send again")).toBe(true);
       expect(send).toHaveBeenCalledTimes(1);
 
-      const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
-      const firstRead = Promise.withResolvers<AgentConversationRead[]>();
+      const read = api.listAgentComments as Mock<typeof api.listAgentComments>;
+      const firstRead = Promise.withResolvers<AgentCommentRow[]>();
       read.mockReturnValue(firstRead.promise);
-      await act(async () => firstAnswer.resolve(message("sent-again-1", "Queued for the session")));
+      await act(async () =>
+        firstAnswer.resolve(storedPost("sent-again-1", "Queued for the session"))
+      );
       await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
       expect(heldNotDisabled(firstAgain, "the first Send again")).toBe(true);
-      const reread = Promise.withResolvers<AgentConversationRead[]>();
+      const reread = Promise.withResolvers<AgentCommentRow[]>();
       read.mockReturnValue(reread.promise);
-      await act(async () => secondAnswer.resolve(message("sent-again-2", "Queued after it")));
+      await act(async () => secondAnswer.resolve(storedPost("sent-again-2", "Queued after it")));
       await afterFrameAndTasks();
       expect(heldNotDisabled(firstAgain, "the first Send again")).toBe(true);
       expect(heldNotDisabled(secondAgain, "the second Send again")).toBe(true);
@@ -1158,7 +1197,7 @@ describe("Stop", () => {
               created_at: "2026-09-27T21:16:18Z",
               envelope_id: `${prior.envelope_id}-retry`,
             };
-            return { ...turn, message: { ...turn.message, deliveries: [prior, retry] } };
+            return agentRow({ ...turn, message: { ...turn.message, deliveries: [prior, retry] } });
           })
         )
       );
@@ -1272,42 +1311,42 @@ describe("Stop", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a stop the reader stopped may have been made, and Stop again sends a new one", async () => {
-    const interrupt = mockInterrupt().mockRejectedValue(
-      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-    );
-    const view = renderLiveView({
-      agentState: {},
-      messages: [],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
-      replay: [RUNNING_TURN],
-      responding: true,
-    });
-    await onFakeClock(async () => {
-      const user = userOnFakeClock();
-      await user.click(stopButton());
-      await jump(SEND_DEADLINE_MS);
-      const late = writesOf(view)
-        .rows()
-        .find((row) => row.label === "Stop turn");
-      expect(late?.status).toBe("late");
-      act(() => writesOf(view).stop(late?.id ?? 0));
-      await jump(30 * 60_000);
-      expect(screen.getByTestId("agent-stop-outcome").textContent).toBe(
-        "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop."
+  test.each(lateEndings)(
+    "a stop %s may have been made, and Stop again sends a new one",
+    async (_ending, { end, stopped }) => {
+      const interrupt = mockInterrupt().mockRejectedValue(
+        new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
       );
-      const stopped = interrupt.mock.calls.length;
-      const next = Promise.withResolvers<AgentInterruptResponse>();
-      interrupt.mockReturnValueOnce(next.promise);
-      await user.click(stopButton());
-      await act(async () => next.resolve(STOPPED));
-      await tick(0);
-      expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
-      expect(interrupt).toHaveBeenCalledTimes(stopped + 1);
-      const keys = new Set(interrupt.mock.calls.map(([, , bounds]) => bounds.key));
-      expect(keys.size).toBe(2);
-    });
-  });
+      const view = renderLiveView({
+        agentState: {},
+        messages: [],
+        putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+        replay: [RUNNING_TURN],
+        responding: true,
+      });
+      await onFakeClock(async () => {
+        const user = userOnFakeClock();
+        await user.click(stopButton());
+        await end(view, interrupt);
+        expect(screen.getByTestId("agent-stop-outcome").textContent).toBe(
+          stoppedWriteNote("the stop of this turn", "made", {
+            anew: "Pressing Stop again sends a new stop.",
+            stopped,
+          })
+        );
+        const tried = interrupt.mock.calls.length;
+        const next = Promise.withResolvers<AgentInterruptResponse>();
+        interrupt.mockReturnValueOnce(next.promise);
+        await user.click(stopButton());
+        await act(async () => next.resolve(STOPPED));
+        await tick(0);
+        expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+        expect(interrupt).toHaveBeenCalledTimes(tried + 1);
+        const keys = new Set(interrupt.mock.calls.map(([, , bounds]) => bounds.key));
+        expect(keys.size).toBe(2);
+      });
+    }
+  );
 
   test("18: an idle replay after a restart ends the pressed turn even at a lower sequence", async () => {
     mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
@@ -1383,7 +1422,7 @@ describe("Stop", () => {
 
   test("24: the next send clears the stop outcome", async () => {
     mockInterrupt().mockResolvedValue(STOPPED);
-    spies.push(spyOn(api, "createAgentMessage").mockResolvedValue(message("new", "Try again")));
+    spies.push(spyOn(api, "createDirectPost").mockResolvedValue(storedPost("new", "Try again")));
     const user = userEvent.setup();
     openStopView({ replay: [RUNNING_TURN] });
     await user.click(stopButton());
@@ -1471,11 +1510,17 @@ describe("Stop", () => {
       new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" }),
       "The session did not answer. The turn may still stop.",
     ],
-    [
-      "a stopped write",
-      new SendStoppedError(),
-      "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop.",
-    ],
+    ...lateEndings.map(
+      ([ending, { stopped }]) =>
+        [
+          `a stop ${ending}`,
+          stopped,
+          stoppedWriteNote("the stop of this turn", "made", {
+            anew: "Pressing Stop again sends a new stop.",
+            stopped,
+          }),
+        ] as const
+    ),
   ] as const)(
     "a stop that may have been made (%s) hands the focus on once the turn ends",
     async (_answer, ending, outcome) => {
@@ -1562,6 +1607,7 @@ const CONNECTION_LABELS = [
   "Not answering",
   "Not in the session list",
   "Reconnecting",
+  "The agent does not answer",
   "This session's conversation is unavailable",
 ];
 
@@ -1680,6 +1726,86 @@ test("the live view attributes other people's messages to the session to their a
     "href",
     "/agents/reviewer-session-id/live"
   );
+});
+
+function announcedCard(post: string, type: string): string {
+  return [
+    "envoy:",
+    `  to: you (${SESSION})`,
+    "  from: dispatch",
+    "  reply_with:",
+    `    command: dispatch comment --issue CORE-1 --body ... --reply-to ${post}`,
+    "  dispatch:",
+    "    owner: CORE-1",
+    `    type: ${type}`,
+    "    attempt: 1",
+    "    actor:",
+    "      kind: user",
+    "      id: bob",
+    "    payload:",
+    `      id: ${post}`,
+    "      body: Ship it today?",
+  ].join("\n");
+}
+
+const PI_CARD = (at: number, card: string) => ({
+  id: `c${at}:delivery`,
+  texts: [`Envoy message from dispatch:\n\n\`\`\`\n${card}\n\`\`\``],
+});
+const CLAUDE_CARD = (at: number, card: string) => ({
+  id: `e:${at}`,
+  texts: ["Envoy message from dispatch:", card],
+});
+
+test.each([
+  ["Oh My Pi's card", PI_CARD],
+  ["Claude Code's card", CLAUDE_CARD],
+])("a post on an issue stands once, where %s of it reached the agent", async (_, cardAt) => {
+  const at = Date.parse("2026-09-28T09:00:00Z");
+  const frame = (seq: number, { id, texts }: { id: string; texts: string[] }) => {
+    const { message: turn, ...rest } = userFrame(seq, at + seq, "");
+    const parts = texts.map((text) => ({ text, type: "text" as const }));
+    return { ...rest, message: { ...turn, id, parts } } satisfies AgentStreamFrame;
+  };
+  const onIssue = { author: { id: "bob", kind: "user" }, issue_key: "CORE-1" } as const;
+  renderLiveView({
+    agentState: {},
+    messages: [
+      { message: message("m1", "Ship it today?", onIssue), replies: [] },
+      {
+        message: message("m2", "Never delivered.", {
+          ...onIssue,
+          created_at: "2026-09-27T21:16:16Z",
+        }),
+        replies: [],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, at + 1, "Typed before it."),
+      frame(2, cardAt(at + 2, announcedCard("m1", "comment.created"))),
+      frame(3, cardAt(at + 3, announcedCard("m2", "comment.resolved"))),
+      frame(4, cardAt(at + 4, announcedCard("m3", "comment.created"))),
+    ],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText("Typed before it.");
+  await thread.findByText("Never delivered.");
+  const rows = [...document.querySelectorAll("[data-message-id]")];
+  expect(rows.map((row) => row.getAttribute("data-message-id"))).toEqual([
+    "dispatch:m2",
+    `u${at + 1}`,
+    "dispatch:m1",
+    cardAt(at + 3, "").id,
+    cardAt(at + 4, "").id,
+  ]);
+  expect(rows[2]).toHaveAttribute("data-testid", "agent-message-other");
+  expect(rows[2]).toHaveTextContent("bob · CORE-1Ship it today?");
+  expect(rows.slice(3).map((row) => row.getAttribute("data-testid"))).toEqual([
+    "agent-message-event",
+    "agent-message-event",
+  ]);
 });
 
 test("the live view's header names the agent with its running state and no link", async () => {
@@ -2177,7 +2303,7 @@ test("the live thread keeps the transcript's order when it merges stored message
   ).toEqual(["Context first", "Card written after the context", "Stored earlier", "Stored later"]);
 });
 
-test("the first live turn shows a disabled earlier-turn control until the replay settles it", async () => {
+test("the first live turn shows an earlier-turn control that waits, out of the Tab order, until the replay settles it", async () => {
   const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
     new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
   );
@@ -2194,7 +2320,9 @@ test("the first live turn shows a disabled earlier-turn control until the replay
   const live = userFrame(3, 3, "A turn before the replay");
   view.frame(live);
   const control = await thread.findByRole("button", { name: "Load earlier turns" });
-  expect(control).toHaveProperty("disabled", true);
+  expect(control).toHaveAttribute("aria-disabled", "true");
+  expect(control).toHaveAttribute("tabindex", "-1");
+  await userEvent.setup().click(control);
   expect(read).not.toHaveBeenCalled();
 
   answer(sockets.latest(), [live]);
@@ -2985,6 +3113,7 @@ test("a streamed turn that adds a bracketed word of its own hides nothing", asyn
 });
 
 test("a streamed turn that adds a picture of its own hides nothing", async () => {
+  answerAgentPictures();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const forged = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-red96-png@v1";
   renderLiveView({
@@ -3068,6 +3197,7 @@ function pictureTurn(seq: number, at: number, dispatchMessageId: string, text: s
 }
 
 test("a person's message embedding a picture shows once, with or without the markdown in the row", async () => {
+  answerAgentPictures();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const picture = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-blue96-png@v1";
   renderLiveView({
@@ -3098,8 +3228,8 @@ test("a person's message embedding a picture shows once, with or without the mar
 
 test("the live view sends as Send by default where the session takes it, and as Aside where it does not", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   renderLiveView({
@@ -3176,7 +3306,7 @@ test("the delivery picker opens a list of modes that a press or the keys choose 
 });
 
 const dropped = () =>
-  new NetworkError(`/api/v1/agents/${SESSION}/messages`, new TypeError("Failed to fetch"));
+  new NetworkError(`/api/v2/agents/${SESSION}/comments`, new TypeError("Failed to fetch"));
 
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   await user.click(composerInput());
@@ -3187,10 +3317,10 @@ async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
 }
 
 test("the live view's send retries under one key", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage")
+  const createAgentMessage = spyOn(api, "createDirectPost")
     .mockRejectedValueOnce(dropped())
     .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
-    .mockImplementation(async (_session, input) => message("sent", input.body));
+    .mockImplementation(async (_session, input) => storedPost("sent", input.body));
   spies.push(createAgentMessage);
   renderLiveView({
     agentState: {},
@@ -3225,7 +3355,7 @@ test("the live view's send retries under one key", async () => {
 });
 
 test("leaving the live view leaves its send being tried, under its key", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(dropped());
+  const createAgentMessage = spyOn(api, "createDirectPost").mockRejectedValue(dropped());
   spies.push(createAgentMessage);
   renderLiveView({
     agentState: {},
@@ -3243,7 +3373,7 @@ test("leaving the live view leaves its send being tried, under its key", async (
     await jump(2_000);
     await jump(4_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(4);
-    createAgentMessage.mockResolvedValueOnce(message("sent", "try the other branch"));
+    createAgentMessage.mockResolvedValueOnce(storedPost("sent", "try the other branch"));
     await jump(8_000);
     await jump(30 * 60_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(5);
@@ -3264,9 +3394,9 @@ async function renderSendingView(): Promise<void> {
 }
 
 test("Send stays open with text while an earlier send is out or late, and each press is its own turn", async () => {
-  const answers: ReturnType<typeof Promise.withResolvers<Message>>[] = [];
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(() => {
-    const answer = Promise.withResolvers<Message>();
+  const answers: ReturnType<typeof Promise.withResolvers<CommentWithTrees>>[] = [];
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(() => {
+    const answer = Promise.withResolvers<CommentWithTrees>();
     answers.push(answer);
     return answer.promise;
   });
@@ -3302,7 +3432,7 @@ test("Send stays open with text while an earlier send is out or late, and each p
     await user.clear(input);
 
     await act(async () => {
-      answers[0]?.resolve(message("sent", "try the other branch"));
+      answers[0]?.resolve(storedPost("sent", "try the other branch"));
     });
     await tick(0);
     expect(createAgentMessage.mock.calls.map(([, sent]) => sent.body)).toEqual([
@@ -3310,7 +3440,7 @@ test("Send stays open with text while an earlier send is out or late, and each p
       "and this",
     ]);
     await act(async () => {
-      answers[1]?.resolve(message("sent", "and this"));
+      answers[1]?.resolve(storedPost("sent", "and this"));
     });
     await tick(0);
   });
@@ -3867,6 +3997,7 @@ test("a reload inside a Send's accept window draws the Send at its stored place 
 const QUEUED_SEND =
   "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
 const ACCEPTED_SEND = "Accepted by this session (Send), not yet confirmed in its conversation";
+const UNACCEPTED_SEND = "Sent to this session (Send), not yet accepted";
 const SEND_AGAIN_RUNS_TWICE = "Sending it again may run it twice.";
 const ACCEPTED_FIELDS = { accepted_as: "user_turn", accepted_at: SEND_ACCEPTED_AT } as const;
 const UNKNOWN_READ_ONLY = "Dispatch does not know whether the agent read this message.";
@@ -3913,6 +4044,95 @@ test("a queued Send's line goes when Dispatch's 72-hour window for it ends, with
   });
 });
 
+test("a Send the live session does not accept says so 30 seconds after it was sent, with nothing else redrawing the view, until the session accepts it", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const opened = new Date(storedAt + 6_000 - 30_000).toISOString();
+  const { row, view } = await steerBeforeLater("unaccepted-send", body);
+  await onFakeClock(async () => {
+    const waiting = sendRead("unaccepted-send", body, storedAt, { created_at: opened });
+    await view.storeThread([waiting], storedAt + 1_000);
+    await tick(0);
+    expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
+    await jump(4_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+  await view.storeThread([
+    sendRead("unaccepted-send", body, storedAt, { ...ACCEPTED_FIELDS, created_at: opened }),
+  ]);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(UNACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test("a Send that failed and was sent again waits 30 seconds of its own before it says that no session accepted it", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const failure = "No receipt from the session";
+  const attempt = { envelope_id: null, error: failure, state: "failed" } as const;
+  const { row, view } = await steerBeforeLater("failed-then-sent", body, attempt);
+  await onFakeClock(async () => {
+    const failed = sendRead("failed-then-sent", body, storedAt, attempt);
+    await view.storeThread([failed], storedAt + 1_000);
+    await tick(0);
+    expect(within(row).getByText(new RegExp(failure))).toBeInTheDocument();
+
+    const again = sendRead("failed-then-sent", body, storedAt, {
+      attempt: 2,
+      created_at: new Date(storedAt + 2_000).toISOString(),
+      envelope_id: "envelope-again",
+    });
+    const deliveries = [...(failed.message.deliveries ?? []), ...(again.message.deliveries ?? [])];
+    await view.storeThread(
+      [{ ...again, message: { ...again.message, deliveries } }],
+      storedAt + 3_000
+    );
+    await tick(0);
+    expect(within(row).queryByText(new RegExp(failure))).not.toBeInTheDocument();
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(28_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+  });
+});
+
+test("a Send the session has not accepted says after 10 seconds in a running turn that the agent is busy, and after 30 seconds without the reason once the turn ended", async () => {
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const opened = new Date(storedAt + 6_000 - 10_000).toISOString();
+  const { row, view } = await steerBeforeLater("busy-unaccepted", body);
+  await onFakeClock(async () => {
+    const waiting = sendRead("busy-unaccepted", body, storedAt, { created_at: opened });
+    await view.storeThread([waiting], storedAt + 1_000);
+    view.frame(RUNNING_TURN);
+    await tick(0);
+    await jump(4_000);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(1_100);
+    expect(within(row).getByText(`${UNACCEPTED_SEND}. ${BUSY_TURN}`)).toBeInTheDocument();
+
+    view.frame(IDLE_TURN);
+    await tick(0);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(20_000);
+    expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+});
+
+test("a Send that failed before its session accepted it shows the stored error in its row", async () => {
+  const body = "Start an agent on the cache costs";
+  const { row } = await steerBeforeLater("failed-send", body, {
+    envelope_id: null,
+    error: "no receipt",
+    state: "failed",
+  });
+  expect(await within(row).findByText("Failed: no receipt")).toBeInTheDocument();
+});
+
 test("a Send its session accepted says it is not yet confirmed until a row of the conversation carries it", async () => {
   const id = "accepted-send";
   const body = "Start an agent on the cache costs";
@@ -3924,6 +4144,69 @@ test("a Send its session accepted says it is not yet confirmed until a row of th
   view.frame(userFrame(2, stored + 2_000, body, id));
   await waitFor(() => expect(accepted).not.toBeInTheDocument());
   expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+});
+
+test.each(["Start an agent on the cache costs", "!uptime"])(
+  "an accepted direct post %s that a row carries offers no Send again once its session is not listed",
+  async (body) => {
+    const id = "carried-session-gone";
+    const { row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+    await within(row).findByText(ACCEPTED_SEND);
+
+    await nextRegistryRead(view, []);
+    await within(row).findByRole("button", { name: "Send again" });
+
+    view.frame(userFrame(2, stored + 2_000, body, id));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument()
+    );
+    expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+    expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
+  }
+);
+
+const BUSY_TURN = "The agent is busy in a turn";
+
+test("while the session's turn runs, a Send it accepted says the agent is busy; when the turn ends the reason goes and the Send still waits", async () => {
+  const { row, view } = await steerBeforeLater(
+    "busy-accepted",
+    "Start an agent on the cache costs",
+    ACCEPTED_FIELDS
+  );
+  await within(row).findByText(ACCEPTED_SEND);
+
+  view.frame(RUNNING_TURN);
+  expect(await within(row).findByText(`${ACCEPTED_SEND}. ${BUSY_TURN}`)).toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+  view.frame(IDLE_TURN);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
+  expect(within(row).queryByText(/Delivered|taken/)).not.toBeInTheDocument();
+});
+
+test("a turn seen before the stream dropped gives no reason while the stream is not live, nor once it is live again with no turn", async () => {
+  const { history, row, view } = await steerBeforeLater(
+    "busy-dropped",
+    "Start an agent on the cache costs",
+    ACCEPTED_FIELDS
+  );
+  view.frame(RUNNING_TURN);
+  await within(row).findByText(`${ACCEPTED_SEND}. ${BUSY_TURN}`);
+
+  const first = sockets.latest();
+  act(() => first.restart());
+  expect(connectionStatus()).toEqual(["Reconnecting"]);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
+
+  await waitFor(() => expect(sockets.latest()).not.toBe(first));
+  const second = sockets.latest();
+  act(() => second.open());
+  answer(second, [history]);
+  expect(connectionStatus()).toEqual(["Live"]);
+  expect(within(row).getByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
 });
 
 test("a row that carries a Send's id in other words ends the Send's accepted line", async () => {
@@ -4005,6 +4288,56 @@ test("a page that did not send an accepted Send says it is not yet confirmed whi
   reloadWith(view, [history], { conversation: FIRST_CONVERSATION });
   await waitFor(() => expect(drawnTurns()).toEqual([history.message.id, `dispatch:${id}`]));
   expect(await screen.findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+});
+
+test("a message that the launcher's agent has not taken says that it waits, until its row comes", async () => {
+  const waits = "The agent has not read this yet. It waits until the agent can take it.";
+  const id = "not-taken";
+  const body = "Start an agent on the cache costs";
+  const { history, read, stored, view } = await steerBeforeLater(id, body, {});
+  expect(screen.queryByText(waits)).not.toBeInTheDocument();
+  await nextRegistryRead(view, [{ ...agent, capabilities: ["steer", "acp"] }]);
+  expect(await screen.findByText(waits)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+
+  view.frame(userFrame(2, stored + 2_000, body, read.message.id));
+  await waitFor(() => expect(screen.queryByText(waits)).not.toBeInTheDocument());
+  expect(screen.getAllByText(body)).toHaveLength(1);
+  expect(drawnTurns()[0]).toBe(history.message.id);
+});
+
+test("a page that did not send a message to the launcher's agent says that it waits when its loaded rows reach back past it", async () => {
+  const waits = "The agent has not read this yet. It waits until the agent can take it.";
+  const body = "Start an agent on the cache costs";
+  const { stored, view } = await steerBeforeLater("not-taken-elsewhere", body, {});
+  await nextRegistryRead(view, [{ ...agent, capabilities: ["steer", "acp"] }]);
+  await screen.findByText(waits);
+
+  reloadWith(view, [userFrame(1, stored - 61_000, "An older message")], {
+    conversation: "log:log-1",
+  });
+  await screen.findByText("An older message");
+  expect(await screen.findByText(waits)).toBeInTheDocument();
+  expect(screen.getAllByText(body)).toHaveLength(1);
+});
+
+test("a message that the launcher's agent reported as saved has no line, also when a restart lost its row's ID and the agent then leaves the list", async () => {
+  const body = "Start an agent on the cache costs";
+  const { row, stored, view } = await steerBeforeLater("taken", body, ACCEPTED_FIELDS);
+  await within(row).findByText(ACCEPTED_SEND);
+  await nextRegistryRead(view, [{ ...agent, capabilities: ["steer", "acp"] }]);
+  await waitFor(() => expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument());
+
+  const reloaded = reloadWith(view, [userFrame(1, stored - 61_000, "An older message")], {
+    conversation: "log:log-1",
+  });
+  await screen.findByText("An older message");
+  await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
+  await nextRegistryRead(reloaded, []);
+  await screen.findByTestId("agent-not-listed");
+  expect(screen.queryByText(UNKNOWN_READ_ONLY)).not.toBeInTheDocument();
+  expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
 });
 
@@ -4141,6 +4474,160 @@ const ARCHITECT = {
   kind: "session",
   origin: { session_title: "Architect" },
 } as const;
+
+test("each message names the writer that the stream names, and the viewer's own names nobody", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const written = (seq: number, text: string, author: AgentStreamAuthor) => {
+    const frame = userFrame(seq, at + seq, text);
+    return { ...frame, message: { ...frame.message, author } };
+  };
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      written(1, "Mine", { id: "Sami", kind: "user" }),
+      written(2, "Hers", { id: "ana", kind: "user" }),
+      written(3, "The agent's", { id: SESSION, kind: "session" }),
+      written(4, "The task", { id: "Legion", kind: "system" }),
+      written(5, "Somebody's", { id: "Unknown writer", kind: "system" }),
+    ],
+  });
+  await screen.findByText("Mine");
+  const rows = screen.getAllByTestId("agent-message-other");
+  await waitFor(() =>
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "anaHers",
+      "PlannerThe agent's",
+      "LegionThe task",
+      "Unknown writerSomebody's",
+    ])
+  );
+  expect(within(rows[1] as HTMLElement).getByRole("link")).toHaveAttribute(
+    "href",
+    expect.stringContaining(SESSION)
+  );
+  expect(screen.getByTestId("agent-message-user")).toHaveTextContent(/^Mine$/);
+});
+
+const WAITS = "The agent reads this at its next turn.";
+const GOES_AGAIN =
+  "A stop came before the agent read this. It goes in again with the agent's next turn.";
+const NO_PLAN_MODE = "Not sent. This agent has no plan mode.";
+
+const SEND_STATES = [
+  ["waiting", { name: "waiting" }, WAITS],
+  ["dropped by a stop", { name: "dropped" }, GOES_AGAIN],
+  ["refused", { name: "refused", reason: "This agent has no plan mode." }, NO_PLAN_MODE],
+] as const;
+
+test.each(SEND_STATES)(
+  "a message that is %s stands once with those words, stored or not, until a row says it went in",
+  async (_, state, words) => {
+    const at = Date.parse("2026-09-27T21:16:15Z");
+    const id = "unread-send";
+    const body = "Use the small model";
+    const sent = userFrame(1, at, body, id);
+    const unread = { ...sent, message: { ...sent.message, state: { at, ...state } } };
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [unread],
+    });
+    await screen.findByText(words);
+    expect(screen.getAllByText(body)).toHaveLength(1);
+
+    await view.storeThread([sendRead(id, body, at, ACCEPTED_FIELDS)]);
+    await waitFor(() => expect(drawnTurns()).toEqual([`dispatch:${id}`]));
+    expect(screen.getAllByText(body)).toHaveLength(1);
+    expect(screen.getByText(words)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+
+    const later = userFrame(2, at + 9_000, body, id);
+    view.frame(later);
+    await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+    expect(screen.getAllByText(body)).toHaveLength(1);
+    await view.storeThread([]);
+    await waitFor(() => expect(screen.getAllByText(body)).toHaveLength(1));
+    expect(screen.queryByText(words)).toBeNull();
+  }
+);
+
+test.each(SEND_STATES)(
+  "a message whose row stood as read says that it is %s, to its sender and after a reload, until it went in",
+  async (_, state, words) => {
+    const id = "read-too-early";
+    const body = "Start an agent on the cache costs";
+    const { history, row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+    const taken = userFrame(2, stored + 2_000, body, id);
+    view.frame(taken);
+    await waitFor(() => expect(within(row).queryByText(ACCEPTED_SEND)).toBeNull());
+
+    const unread = { ...taken.message, state: { at: stored + 3_000, ...state } };
+    view.frame({ ...taken, message: unread, seq: 3 });
+    expect(await within(row).findByText(words)).toBeInTheDocument();
+    expect(screen.getAllByText(body)).toHaveLength(1);
+
+    reloadWith(view, [history, { ...taken, message: unread, seq: 3 }], {
+      conversation: FIRST_CONVERSATION,
+    });
+    await waitFor(() => expect(drawnTurns()).toEqual([history.message.id, `dispatch:${id}`]));
+    expect(screen.getByText(words)).toBeInTheDocument();
+    expect(screen.getAllByText(body)).toHaveLength(1);
+
+    const socket = sockets.latest();
+    const data = userFrame(4, stored + 9_000, body, id);
+    act(() =>
+      socket.receive({ data, event: "frame", sub: agentSubscription(socket), type: "agent" })
+    );
+    await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+    expect(screen.getAllByText(body)).toHaveLength(1);
+  }
+);
+
+test("corrected words of a message that Dispatch holds say that a stop dropped them", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "corrected-message";
+  const corrected = userFrame(2, at + 9_000, "Stop at ten.", id);
+  const state = { at: at + 9_500, name: "dropped" as const };
+  renderLiveView({
+    agentState: {},
+    messages: [sendRead(id, "Stop at ten.", at, ACCEPTED_FIELDS)],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, at, "Stop at tne.", id),
+      { ...corrected, message: { ...corrected.message, state } },
+    ],
+  });
+  await screen.findByText("Stop at tne.");
+  expect(await screen.findAllByText("Stop at ten.")).toHaveLength(1);
+  expect(await screen.findAllByText(GOES_AGAIN)).toHaveLength(1);
+});
+
+test("corrected words that a stop dropped show with that line, under the first words that the agent read", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "corrected-comment";
+  const corrected = userFrame(2, at + 9_000, "Stop at ten.", id);
+  const state = { at: at + 9_500, name: "dropped" as const };
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, at, "Stop at tne.", id),
+      { ...corrected, message: { ...corrected.message, state } },
+    ],
+  });
+  await screen.findByText("Stop at tne.");
+  expect(screen.getByText("Stop at ten.")).toBeInTheDocument();
+  expect(screen.getAllByText(GOES_AGAIN)).toHaveLength(1);
+
+  view.frame(userFrame(3, at + 20_000, "Stop at ten.", id));
+  await waitFor(() => expect(screen.queryByText(GOES_AGAIN)).toBeNull());
+  expect(screen.getAllByText("Stop at ten.")).toHaveLength(1);
+  expect(screen.getByText("Stop at tne.")).toBeInTheDocument();
+});
 
 const OTHER_AUTHORS = [
   ["another person's", { author: { id: "alice", kind: "user" } }, "alice", false],
@@ -4478,7 +4965,7 @@ test.each(["already held", "restored after mount"] as const)(
   "a refused Send %s stays after the initial replay",
   async (origin) => {
     const refused = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
-    answerAgentMessages().mockRejectedValue(refused);
+    answerDirectPosts().mockRejectedValue(refused);
     const stored = "Already in the stored conversation";
     const history = [{ message: message("stored-before-replay", stored), replies: [] }];
     mockDispatch({
@@ -4500,7 +4987,7 @@ test.each(["already held", "restored after mount"] as const)(
     await waitFor(() => expect(store.get(mutationKey)?.status).toBe("refused"));
 
     const client = origin === "already held" ? before : newClient();
-    client.setQueryData(["agents", SESSION, "messages"], history);
+    client.setQueryData(["agents", SESSION, "comments"], history.map(agentRow));
     renderPage(client, SESSION);
     if (origin === "restored after mount") {
       await screen.findByText(stored);
@@ -4657,7 +5144,7 @@ test.each([
   const firstRead = Promise.withResolvers<AgentConversationRead[]>();
   let thread: AgentConversationRead[] | Promise<AgentConversationRead[]> = firstRead.promise;
   let readPending = true;
-  const messagesKey = ["agents", SESSION, "messages"];
+  const messagesKey = ["agents", SESSION, "comments"];
   const storedOlder = "Older stored turn";
   const delayedOlder = "Another older turn from the delayed read";
   const streamedOlder = "Older streamed turn";
@@ -4687,7 +5174,7 @@ test.each([
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
   const client = newClient();
-  if (origin === "cached") client.setQueryData(messagesKey, older);
+  if (origin === "cached") client.setQueryData(messagesKey, older.map(agentRow));
   if (origin === "held") {
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "sami" });
     const sendKey = newSendKey();
@@ -4925,12 +5412,12 @@ test.each(["before", "after"] as const)(
   "a Send with no POST answer binds on GET with the tagged frame %s the answer and caps temporary acknowledgements at 50",
   async (frameOrder) => {
     const committed = new ApiError(409, { code: "KEY_COMMITTED", error: "made" });
-    const { promise, reject } = Promise.withResolvers<Message>();
-    const post = answerAgentMessages()
+    const { promise, reject } = Promise.withResolvers<CommentWithTrees>();
+    const post = answerDirectPosts()
       .mockImplementationOnce(() => promise)
       .mockImplementation(async (_session, { body }) => {
         if (body === "Unseen acknowledgement") throw committed;
-        return message(body, body);
+        return storedPost(body, body);
       });
     const unread = { message: message("unread", "Older unread thread"), replies: [], unread: true };
     const view = renderLiveView({
@@ -5046,7 +5533,7 @@ test.each(["posted", "acknowledged"] as const)(
       expectOneOriginal();
       expect(screen.getByText(unrelated)).toBeVisible();
       expect(original).not.toHaveAttribute("data-dispatch-turn");
-      expect(view.getQueryState(["agents", SESSION, "messages"])?.fetchStatus).toBe("fetching");
+      expect(view.getQueryState(["agents", SESSION, "comments"])?.fetchStatus).toBe("fetching");
 
       const [key] = sentKeys(createAgentMessage);
       if (key === undefined) throw new Error("First Send did not reach Dispatch");
@@ -5105,7 +5592,7 @@ test.each(["before", "after"] as const)(
       expect(screen.getAllByTestId("agent-message-user")).toHaveLength(2);
       expect(within(row).getByText(command)).toBeVisible();
       expect(row).not.toHaveAttribute("data-dispatch-turn");
-      expect(view.getQueryState(["agents", SESSION, "messages"])?.fetchStatus).toBe("fetching");
+      expect(view.getQueryState(["agents", SESSION, "comments"])?.fetchStatus).toBe("fetching");
     } finally {
       await act(async () => {
         read.resolve([]);
@@ -5116,9 +5603,9 @@ test.each(["before", "after"] as const)(
 
 test("a message Dispatch refuses offers Retry under a new key, Discard, and holds nothing", async () => {
   const refused = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
-  const createAgentMessage = spyOn(api, "createAgentMessage")
+  const createAgentMessage = spyOn(api, "createDirectPost")
     .mockRejectedValueOnce(refused)
-    .mockImplementationOnce(async (_session, input) => message("sent", input.body))
+    .mockImplementationOnce(async (_session, input) => storedPost("sent", input.body))
     .mockRejectedValue(refused);
   spies.push(createAgentMessage);
   await renderSendingView();
@@ -5148,9 +5635,9 @@ test("a message Dispatch refuses offers Retry under a new key, Discard, and hold
 
 test("a refused Send that the person retries keeps its row through the Retry and storage", async () => {
   const refused = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
-  const createAgentMessage = spyOn(api, "createAgentMessage")
+  const createAgentMessage = spyOn(api, "createDirectPost")
     .mockRejectedValueOnce(refused)
-    .mockImplementationOnce(async (_session, input) => message("sent", input.body));
+    .mockImplementationOnce(async (_session, input) => storedPost("sent", input.body));
   spies.push(createAgentMessage);
   await renderSendingView();
   const user = userEvent.setup();
@@ -5169,7 +5656,7 @@ test("a refused Send that the person retries keeps its row through the Retry and
 });
 
 test("Stop trying ends a late live view send, and its Retry goes under the same key", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+  const createAgentMessage = spyOn(api, "createDirectPost").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   spies.push(createAgentMessage);
@@ -5189,7 +5676,7 @@ test("Stop trying ends a late live view send, and its Retry goes under the same 
     await jump(30 * 60_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(5);
 
-    createAgentMessage.mockResolvedValueOnce(message("sent", "try the other branch"));
+    createAgentMessage.mockResolvedValueOnce(storedPost("sent", "try the other branch"));
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
   });
@@ -5234,6 +5721,43 @@ test("the live view says a session advertising no delivery mode takes no message
   });
   await screen.findByRole("combobox", { name: "Delivery mode" });
   expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
+
+  cleanup();
+  for (const spy of spies.splice(0)) spy.mockRestore();
+  const recorded = renderLiveView({
+    agentState: {},
+    agents: [{ ...agent, capabilities: [], from_record: true }],
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  await statesRead(recorded);
+  await modeSettled("steer");
+  expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
+});
+
+test("the live view says how many messages the session holds and why, until it holds none", async () => {
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  await screen.findByTestId("agent-footer-machine");
+  const line = () => screen.queryByTestId("agent-holds-messages")?.textContent;
+  expect(line()).toBeUndefined();
+
+  const reads = [
+    [1, "record_unsaved", "1 message held: the session's record cannot be saved"],
+    [3, "record_unsaved", "3 messages held: the session's record cannot be saved"],
+    [3, "a_later_reason" as never, "3 messages held"],
+  ] as const;
+  for (const [count, reason, words] of reads) {
+    await nextRegistryRead(view, [{ ...agent, held_messages: { count, reason } }]);
+    await waitFor(() => expect(line()).toBe(words));
+  }
+  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+  await nextRegistryRead(view, [agent]);
+  await waitFor(() => expect(line()).toBeUndefined());
 });
 
 test("the live view says the session may have ended only from a current agent list", async () => {
@@ -5792,8 +6316,8 @@ interface GapRowShape {
 }
 
 async function sendMade(body: string) {
-  const post = answerAgentMessages().mockImplementation(async (_session, input) =>
-    message("sent", input.body)
+  const post = answerDirectPosts().mockImplementation(async (_session, input) =>
+    storedPost("sent", input.body)
   );
   await modeSettled("steer");
   await sendFromLiveView(userEvent.setup(), body);
@@ -5841,7 +6365,7 @@ const GAP_ROW_SHAPES: GapRowShape[] = [
   },
   {
     before: async () => {
-      answerAgentMessages().mockRejectedValue(
+      answerDirectPosts().mockRejectedValue(
         new ApiError(409, { code: "KEY_COMMITTED", error: "made" })
       );
       await modeSettled("steer");
@@ -5920,6 +6444,38 @@ test.each(GAP_ROW_SHAPES)(
       expect(within(line).getByRole("button", { name: "Load missing turns" })).toBeTruthy();
     }
     expect(line.nextElementSibling).toBe(holder);
+  }
+);
+
+const TURNS_REFUSED = new ApiError(403, { code: "FORBIDDEN", error: "no" });
+const TURNS_UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+const TURNS_NOT_ANSWERED = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "busy" });
+
+async function drawMissingTurns() {
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [assistantFrame(1, GAP_AT - 2_000, BEFORE_GAP)],
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(BEFORE_GAP);
+  await replayAfterDrop([assistantFrame(4, GAP_AT + 1_000, AFTER_GAP)], GAP_CURSOR);
+  await thread.findByText("Could not load missing turns.");
+  return within(thread.getByTestId("agent-history-gap"));
+}
+
+test.each([
+  ["Dispatch refuses it", TURNS_REFUSED, 0],
+  ["the session did not answer", TURNS_NOT_ANSWERED, 1],
+  ["Dispatch is down", TURNS_UNAVAILABLE, 1],
+] as const)(
+  "a failed read of missing turns offers Retry only where a second try can help: %s",
+  async (_why, failure, buttons) => {
+    spies.push(spyOn(api, "getAgentStreamHistory").mockRejectedValue(failure));
+    const line = await drawMissingTurns();
+    expect(line.queryAllByRole("button", { name: "Retry missing turns" })).toHaveLength(buttons);
+    expect(line.queryAllByRole("button")).toHaveLength(buttons);
   }
 );
 
@@ -6168,8 +6724,8 @@ test("the composer completes the session's slash commands, filtering as the pers
 
 test("picking a command puts /name in the message as plain text, and Enter sends it unchanged", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   const input = await renderWithCommands(COMMANDS);
@@ -6193,8 +6749,8 @@ test("picking a command puts /name in the message as plain text, and Enter sends
 
 test("arrow keys move through the commands, and after Escape Enter sends what was typed", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   const input = await renderWithCommands(COMMANDS);
@@ -6325,8 +6881,8 @@ test("the menu opens for a / at the start, after a space and after a line break,
 
 test("a pick at the start writes the runnable command, and one inside a sentence the bare name", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   const input = await renderWithCommands(SKILLS);
@@ -6453,9 +7009,9 @@ function held(trigger: HTMLElement): boolean {
 
 function spyOnSwitchSends() {
   let count = 0;
-  const createAgentMessage = answerAgentMessages().mockImplementation(async (_session, input) => {
+  const createAgentMessage = answerDirectPosts().mockImplementation(async (_session, input) => {
     count += 1;
-    return message(`switch-${count}`, input.body);
+    return storedPost(`switch-${count}`, input.body);
   });
   spies.push(createAgentMessage);
   return createAgentMessage;
@@ -6508,6 +7064,23 @@ test("a session not answering the live view keeps the empty transcript's explana
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Not answering"]);
   expect(screen.getByTitle("Connection to the session's conversation: Not answering")).toBeTruthy();
+});
+
+test("an agent whose program hangs is shown as not answering, and as live once it answers", async () => {
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));
+  view.frame({ ...RUNNING_TURN, silent: true });
+  expect(connectionStatus()).toEqual(["The agent does not answer"]);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(SILENT_AGENT_TEXT);
+
+  view.frame({ ...RUNNING_TURN, seq: 3 });
+  expect(connectionStatus()).toEqual(["Live"]);
+  expect(screen.queryByText(SILENT_AGENT_TEXT)).not.toBeInTheDocument();
 });
 
 test("a session not answering the live view shows Dispatch's messages under a line that says so", async () => {
@@ -6706,7 +7279,7 @@ test("a listed session the registry next leaves out reads not in the session lis
     responding: true,
   });
   await screen.findByTestId("agent-footer-machine");
-  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(WAITING_TEXT);
   expect(connectionStatus()).toEqual(["Live"]);
 
   await nextRegistryRead(view, []);
@@ -6738,9 +7311,45 @@ test("a session the registry never listed whose relay answers reads live", async
   });
   await screen.findByTestId("agent-not-listed");
   expect(connectionStatus()).toEqual(["Live"]);
-  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(WAITING_TEXT);
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
 });
+
+test.each([
+  ["no replay", false],
+  ["a replay that holds nothing and names no place in its transcript", true],
+])(
+  "a session whose relay answers with %s reads as waited for, and as one with nothing yet only once it replays an empty transcript",
+  async (_answer, unready) => {
+    const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+      new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
+    );
+    spies.push(read);
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const socket = sockets.latest();
+    const replayNothing = (place: { earlier?: null }) =>
+      act(() =>
+        socket.receive({
+          type: "agent",
+          sub: agentSubscription(socket),
+          event: "replay",
+          data: { ...place, frames: [], session_id: SESSION, v: 1 },
+        })
+      );
+    if (unready) replayNothing({});
+    const empty = await screen.findByTestId("agent-thread-empty");
+    expect(empty.textContent).toBe(WAITING_TEXT);
+    expect(read).not.toHaveBeenCalled();
+
+    replayNothing({ earlier: null });
+    expect(screen.getByTestId("agent-thread-empty").textContent).toBe(NOTHING_YET_TEXT);
+  }
+);
 
 test("a failed read of the registry list leaves its last word standing: no Live beside Unresponsive, and the line stays", async () => {
   const view = renderLiveView({
@@ -6985,12 +7594,12 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
     state: "pending",
   } as const;
   const sent = message("switch-1", "/model anthropic/model-b", { deliveries: [attempt] });
-  const answer = Promise.withResolvers<Message>();
+  const answer = Promise.withResolvers<CommentWithTrees>();
   spyOnSwitchSends().mockReturnValue(answer.promise);
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await onFakeClock(async () => {
     await pickModelOnFakeClock("anthropic/model-b");
-    await act(async () => answer.resolve(sent));
+    await act(async () => answer.resolve(movedMessage(sent)));
     await tick(0);
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
       "Switching model to anthropic/model-b…"
@@ -7010,12 +7619,14 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
   );
 });
 
-const stoppedSwitch = stoppedWriteNote("the switch", "sent", {
-  anew: "Picking a model or thinking level again sends a new switch.",
-});
+const stoppedSwitch = (stopped: Error) =>
+  stoppedWriteNote("the switch", "sent", {
+    anew: "Picking a model or thinking level again sends a new switch.",
+    stopped,
+  });
 
 test("a switch whose key has run out says so, and frees the pickers", async () => {
-  const createAgentMessage = answerAgentMessages().mockRejectedValue(
+  const createAgentMessage = answerDirectPosts().mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   spies.push(createAgentMessage);
@@ -7027,37 +7638,36 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
 
     await jump(IDEMPOTENCY_KEY_TTL_MS);
-    expect(screen.getByTestId("agent-send-error").textContent).toBe(stoppedSwitch);
+    expect(screen.getByTestId("agent-send-error").textContent).toBe(
+      stoppedSwitch(new SendStoppedError())
+    );
     expect(held(picker("Model"))).toBe(false);
   });
 });
 
-test("a switch the reader stopped says picking again sends a new switch", async () => {
-  const createAgentMessage = answerAgentMessages().mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-  );
-  spies.push(createAgentMessage);
-  const view = renderLiveView({
-    agentState: {},
-    messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
-    replay: [settingsFrame(1), commandsFrame(2, SWITCHES)],
-  });
-  await screen.findByRole("combobox", { name: "Model" });
+test.each(lateEndings)(
+  "a switch %s says picking again sends a new switch",
+  async (_ending, { end, stopped }) => {
+    const createAgentMessage = answerDirectPosts().mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    spies.push(createAgentMessage);
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [settingsFrame(1), commandsFrame(2, SWITCHES)],
+    });
+    await screen.findByRole("combobox", { name: "Model" });
 
-  await onFakeClock(async () => {
-    await pickModelOnFakeClock("anthropic/model-b");
-    await jump(SEND_DEADLINE_MS);
-    const late = writesOf(view)
-      .rows()
-      .find((row) => row.label.startsWith("Switch "));
-    expect(late?.status).toBe("late");
-    act(() => writesOf(view).stop(late?.id ?? 0));
-    await jump(30 * 60_000);
-    expect(screen.getByTestId("agent-send-error").textContent).toBe(stoppedSwitch);
-    expect(held(picker("Model"))).toBe(false);
-  });
-});
+    await onFakeClock(async () => {
+      await pickModelOnFakeClock("anthropic/model-b");
+      await end(view, createAgentMessage);
+      expect(screen.getByTestId("agent-send-error").textContent).toBe(stoppedSwitch(stopped));
+      expect(held(picker("Model"))).toBe(false);
+    });
+  }
+);
 
 const MID_TURN = [
   assistantFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Working", undefined, true),
@@ -7081,6 +7691,15 @@ function sendButton(name = "Send"): HTMLButtonElement {
 
 function sendHeld(): boolean {
   return heldNotDisabled(sendButton(), "Send");
+}
+
+async function statesRead(client: QueryClient): Promise<void> {
+  await waitFor(() =>
+    expect(
+      client.getQueriesData({ queryKey: ["agent-states"] }).flatMap(([, rows]) => rows)
+    ).toEqual([expect.objectContaining({ session_id: SESSION })])
+  );
+  await act(async () => {});
 }
 
 async function modeSettled(expected: MessageDeliveryMode): Promise<HTMLTextAreaElement> {
@@ -7114,8 +7733,8 @@ async function midTurnShown(): Promise<void> {
 }
 
 function acceptSends() {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   return createAgentMessage;
@@ -7128,9 +7747,9 @@ interface HeldSend {
 
 function holdSends() {
   const held: HeldSend[] = [];
-  const createAgentMessage = answerAgentMessages().mockImplementation(() => {
-    const answer = Promise.withResolvers<Message>();
-    held.push(answer);
+  const createAgentMessage = answerDirectPosts().mockImplementation(() => {
+    const answer = Promise.withResolvers<CommentWithTrees>();
+    held.push({ reject: answer.reject, resolve: (sent) => answer.resolve(movedMessage(sent)) });
     return answer.promise;
   });
   spies.push(createAgentMessage);
@@ -7304,6 +7923,7 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
 });
 
 test("the live view's send waits for a pasted picture still uploading, by Send and by Enter", async () => {
+  answerAgentPictures();
   const user = userEvent.setup();
   const createAgentMessage = acceptSends();
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
@@ -7361,7 +7981,7 @@ test("the live view's send waits for a pasted picture still uploading, by Send a
 test("a refused send keeps the message on screen and says why", async () => {
   const user = userEvent.setup();
   spies.push(
-    spyOn(api, "createAgentMessage").mockRejectedValue(
+    spyOn(api, "createDirectPost").mockRejectedValue(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" })
     )
   );
@@ -7386,7 +8006,7 @@ test("a refused send keeps the message on screen and says why", async () => {
 test("a held message reads as the message it becomes, never as the source typed", async () => {
   const user = userEvent.setup();
   spies.push(
-    spyOn(api, "createAgentMessage").mockRejectedValue(
+    spyOn(api, "createDirectPost").mockRejectedValue(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" })
     )
   );
@@ -7624,15 +8244,15 @@ test("a pending switch holds its own session's Send, and a send out on another h
 for (const capabilities of [[], ["future-capability"]]) {
   test(`a session listing ${JSON.stringify(capabilities)} still takes a mid-turn send as an aside`, async () => {
     const user = userEvent.setup();
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
       async (_session, input) =>
-        message("sent", input.body, {
+        storedPost("sent", input.body, {
           deliveries: [
             {
               ...messageDeliveryFields(),
               attempt: 1,
               created_at: "2026-09-27T21:16:15Z",
-              delivery: input.delivery,
+              delivery: input.delivery ?? "steer",
               envelope_id: null,
               error: `session ${SESSION} does not advertise ${input.delivery}`,
               message_id: "sent",

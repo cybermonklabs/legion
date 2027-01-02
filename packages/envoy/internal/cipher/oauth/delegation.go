@@ -16,6 +16,7 @@ import (
 	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
 	"authelia.com/provider/oauth2/handler/rfc8693"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -154,7 +155,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if !listed || principal == "" {
 		return delegationRefusal(oauthwire.DelegationSubjectAccountUnlisted, "No current exchange entry lists the subject's verified pod account.")
 	}
-	if err := h.registry.Pods().IssuerNamed(verified, evidence.Issuer); err != nil {
+	if err := issuerNamed(h.registry, verified, evidence.Issuer); err != nil {
 		return delegationRefusal(oauthwire.DelegationSubjectIssuerNotNamed,
 			fmt.Sprintf("The subject's current entry does not take a pod token of the issuer that verified its registration: %s.", err))
 	}
@@ -167,6 +168,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	}
 	session := oauthstore.NewExchangeSession()
 	session.SetDPoPJWKThumbprint(prior.GetDPoPJWKThumbprint())
+	session.Origin = prior.Origin
 	session.SetActorToken(actor)
 	session.SetSubjectToken(map[string]any{"sub": name, "may_act": map[string]any{"sub": token.subject}})
 	session.Subject, session.Username = name, principal
@@ -196,6 +198,27 @@ type delegationActorToken struct {
 	clientID string
 	scopes   oauth2.Arguments
 	claims   oauthwire.Claims
+}
+
+// podsOf is the pod provider whose issuer the URL issuer is (identity.Registry.PodsOf), or, for a
+// URL no pod provider names, the first pod provider, the Kubernetes one, whose rule then judges
+// that URL. It is nil only on a broker that serves no pod provider.
+func podsOf(registry *identity.Registry, issuer string) identity.PodProvider {
+	if pods, ok := registry.PodsOf(issuer); ok {
+		return pods
+	}
+	return registry.Pods()
+}
+
+// issuerNamed reports whether the current entry of the verified pod account takes a pod token of
+// the issuer whose URL a registration's evidence recorded, by the rule of that issuer's provider
+// (podsOf).
+func issuerNamed(registry *identity.Registry, account, issuer string) error {
+	pods := podsOf(registry, issuer)
+	if pods == nil {
+		return errors.New("this broker serves no pod provider")
+	}
+	return pods.IssuerNamed(account, issuer)
 }
 
 // restoredActorToken reads the actor token the library restored into session, the trade's own
@@ -300,7 +323,7 @@ func (p *Provider) delegationActor(ctx context.Context, token string) (oauth2.Ac
 }
 
 func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := accesscount.Track(r.Context())
 	actor, err := p.delegationActor(ctx, r.PostForm.Get("actor_token"))
 	if err != nil {
 		p.writeDelegationError(w, r, nil, nil, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
@@ -341,6 +364,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithDebug("The registered-session handler made no delegation decision."))
 		return
 	}
+	expectProjects(ctx, session.Decided.Projects)
 	if err := p.heldRefusal(ctx, session.Decided.Person); err != nil {
 		if refused := oauth2.ErrorToRFC6749Error(err); refused.ErrorField == oauthwire.MembershipHeld {
 			err = delegationRefusal(oauthwire.DelegationSubjectHeld, refused.GetDescription())
@@ -368,7 +392,16 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
-	if err := p.store.LockDelegationActor(txCtx, p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))); err != nil {
+	actorSignature := p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))
+	if err := p.store.HoldDelegationActor(txCtx, actorSignature); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+		return
+	}
+	if err := p.holdAccess(txCtx, session.Decided); err != nil {
+		p.writeDelegationError(w, r, request, actor, true, err)
+		return
+	}
+	if err := p.store.LockDelegationActor(txCtx, actorSignature); err != nil {
 		if errors.Is(err, oauth2.ErrNotFound) {
 			err = delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor's own Legion daemon token is no longer live.")
 			actor = nil
@@ -393,7 +426,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	take, fixed, err := p.claimSession(txCtx, session, session.Decided.Session, "", "", "", false)
+	take, fixed, err := p.claimSession(txCtx, session, session.Decided, "", "", "", false)
 	if err != nil {
 		if errors.Is(err, oauthstore.ErrSessionHeld) {
 			err = delegationRefusal(oauthwire.DelegationSubjectNameHeld, "The subject session name is held or reserved by another principal under the ordinary session-name claim rule.")
@@ -406,7 +439,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	committed = true
-	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, take, fixed)
+	logSessionClaim(session.Decided.Session, session.Principal, session.Registrar, "", take, fixed)
 	stateAuthority(response, request, session.Decided)
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }

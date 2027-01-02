@@ -1,11 +1,11 @@
+import type { Actor, GraphEdge } from "@legion/contracts";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
-
 import { dispatchOrigins } from "../../api/origins";
-import type { Actor, GraphEdge } from "../../api/types";
 import { routeItem } from "./block-reference";
 import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
+import { issueKeyPattern } from "./page-routes";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -49,8 +49,10 @@ export type TextSource = TextSourceIdentity &
       }
   );
 
-export function isSessionMessage(source: TextSource | undefined): boolean {
-  return source?.kind === "message" && source.authorKind === "session";
+export function isSessionPost(source: TextSource | undefined): boolean {
+  return (
+    (source?.kind === "message" || source?.kind === "comment") && source.authorKind === "session"
+  );
 }
 
 export function textSourceKind(kind: string): TextSource["kind"] | undefined {
@@ -111,7 +113,9 @@ export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
     holder.id,
     node.issue_key,
     kind === "artifact" ? holder.id : holder.question_document,
-    kind === "message" && node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+    (kind === "message" || kind === "comment") && node.made_by?.length === 1
+      ? node.made_by[0]?.kind
+      : undefined
   );
 }
 
@@ -159,6 +163,8 @@ export function uniquePrefixMatch(ids: Iterable<string>, prefix: string): string
 }
 
 const blockIdCharacter = /[A-Za-z0-9_-]/;
+
+const keyAtStart = new RegExp(issueKeyPattern, "y");
 
 const referenceSpace = /[\t\n\f\r\p{Z}]/u;
 
@@ -231,24 +237,12 @@ function keyEnds(text: string, end: number): boolean {
 }
 
 function keyAt(text: string, start: number): number | undefined {
-  let end = start + 1;
-  while (end < text.length && /[A-Z0-9]/.test(text.charAt(end))) {
-    end += 1;
-  }
-  const letters = end - start;
-  if (
-    letters < 2 ||
-    letters > 10 ||
-    end + 1 >= text.length ||
-    text.charAt(end) !== "-" ||
-    !/[1-9]/.test(text.charAt(end + 1))
-  ) {
+  keyAtStart.lastIndex = start;
+  const key = keyAtStart.exec(text);
+  if (key === null) {
     return undefined;
   }
-  end += 2;
-  while (end < text.length && /[0-9]/.test(text.charAt(end))) {
-    end += 1;
-  }
+  const end = start + key[0].length;
   return keyEnds(text, end) ? end : undefined;
 }
 
@@ -363,13 +357,17 @@ function itemKinds(
   return kinds;
 }
 
+// Every stored message is a comment with the same id, so the read of a short message address
+// answers that comment.
 function wholeId(
   items: readonly { id: string; kind: ReferenceTargetKind }[],
   prefix: string,
   kind: ReferenceTargetKind
 ): string | undefined {
+  const named = (item: { kind: ReferenceTargetKind }) =>
+    item.kind === kind || (kind === "message" && item.kind === "comment");
   return uniquePrefixMatch(
-    items.filter((item) => item.kind === kind).map((item) => item.id),
+    items.filter(named).map((item) => item.id),
     prefix
   );
 }

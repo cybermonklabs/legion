@@ -11,22 +11,50 @@ import (
 // a 0 is a measured 0, and a refused edit's line shows how far it came. The load and the wait for
 // another server are also in edit_lock_held_ms where the edit makes them under its lock, so the
 // fields do not add up to elapsed_ms. An edit that takes a step again, such as one that runs again in
-// a second transaction, shows the sum of that step's times. What the document service does once the
+// a second transaction, shows the sum of that step's times. What it did again under its lock, and the
+// size of its document, are those of its last run. What the document service does once the
 // edit's commit is through runs on a context of its own and shows in elapsed_ms alone. Each time is
 // read on the clock the request is timed on (HandlerOn). The zero Edit, which a context that carries
 // no edit gets, records nothing.
 type Edit struct{ rec *recorder }
 
 type editFacts struct {
-	started                                         bool
+	runs                                            int
 	queueWait, lockWait, lockHeld, load, serverWait *time.Duration
 	locked                                          *time.Time
 	documentOpen                                    *bool
 	historyBytes                                    *int64
+	operations, documentBytes                       *int
+	again                                           EditCase
+	loadsUnderLock                                  int
 }
 
-// StartEdit says that ctx's request edits a document, and gives the edit its hand on the line. The
-// layers below the route reach the same hand with EditOf. A context that carries no line, or one
+// EditCase names why an edit had to do under its lock what it does before it: load or copy its
+// document, or render the whole of it.
+type EditCase string
+
+const (
+	// EditWaitingUpdate: the open document held an update that waits for a missing one when the edit came,
+	// or took one in after the edit's copy of it. The edit then copied it under the lock, or loaded it
+	// there where another request held it while it still lacked a stored write.
+	EditWaitingUpdate EditCase = "waiting_update"
+	// EditNewSchema: a new block schema was installed between the edit's load and its commit.
+	EditNewSchema EditCase = "new_schema"
+	// EditReplacedHistory: the document's history was replaced between the edit's load and its lock.
+	EditReplacedHistory EditCase = "replaced_history"
+	// EditCompactedHistory: a compaction took in an update that was stored after the edit's load.
+	EditCompactedHistory EditCase = "compacted_history"
+	// EditUnstoredText: the edit's copy of the open document holds a page's text that the store refused
+	// or lost, or a repair by the server that is not stored yet.
+	EditUnstoredText EditCase = "unstored_text"
+	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or takes
+	// the document past its limit of items.
+	EditUnfitUpdate EditCase = "unfit_update"
+)
+
+// StartEdit says that a run of the document edit of ctx's request starts, and gives the run its hand on
+// the line. An edit whose transaction PostgreSQL ended for another write runs again from here, as
+// edit_runs. The layers below the route reach the same hand with EditOf. A context that carries no line, or one
 // Detached masks, gets the zero Edit.
 func StartEdit(ctx context.Context) Edit {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
@@ -34,7 +62,8 @@ func StartEdit(ctx context.Context) Edit {
 		return Edit{}
 	}
 	rec.mu.Lock()
-	rec.edit.started = true
+	rec.edit.runs++
+	rec.edit.again, rec.edit.loadsUnderLock, rec.edit.documentBytes = "", 0, nil
 	rec.mu.Unlock()
 	return Edit{rec: rec}
 }
@@ -48,7 +77,7 @@ func EditOf(ctx context.Context) Edit {
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	if !rec.edit.started {
+	if rec.edit.runs == 0 {
 		return Edit{}
 	}
 	return Edit{rec: rec}
@@ -101,8 +130,9 @@ func (e Edit) ReleaseLock() {
 }
 
 // Load records edit_load_ms through the store read, decoding and fork construction, including
-// a resident-room check or copy during that load. The caller calls loaded once the load ends or
-// fails. A second load adds to the first.
+// a resident-room check or copy during that load, or through the read of the updates that the open
+// document lacks. The caller calls loaded once the load ends or fails, and not at all where it had
+// nothing to read. A second load adds to the first.
 func (e Edit) Load() (loaded func()) {
 	return e.timed(func(facts *editFacts) **time.Duration { return &facts.load })
 }
@@ -157,6 +187,52 @@ func (e Edit) ReadHistory(bytes int64) {
 	e.rec.mu.Unlock()
 }
 
+// AskOperations records how many operations the edit asks for, as edit_operations.
+func (e Edit) AskOperations(count int) {
+	if e.rec == nil {
+		return
+	}
+	e.rec.mu.Lock()
+	defer e.rec.mu.Unlock()
+	e.rec.edit.operations = &count
+}
+
+// WroteDocument records the size of the edit's document as Markdown, with the edit in it, as
+// edit_document_bytes.
+func (e Edit) WroteDocument(bytes int) {
+	if e.rec == nil {
+		return
+	}
+	e.rec.mu.Lock()
+	defer e.rec.mu.Unlock()
+	e.rec.edit.documentBytes = &bytes
+}
+
+// WorkedAgain records that the edit loads or copies its document, or renders the whole of it, under its lock, as
+// edit_again_under_lock. The first case of a run counts, because each later one follows from it or
+// adds nothing to the time of the lock that the first does not explain.
+func (e Edit) WorkedAgain(why EditCase) {
+	if e.rec == nil || why == "" {
+		return
+	}
+	e.rec.mu.Lock()
+	defer e.rec.mu.Unlock()
+	if e.rec.edit.again == "" {
+		e.rec.edit.again = why
+	}
+}
+
+// LoadsUnderLock records one load of the edit's document under its lock. The line says of an edit with
+// more than one that it loaded twice, as edit_loaded_twice.
+func (e Edit) LoadsUnderLock() {
+	if e.rec == nil {
+		return
+	}
+	e.rec.mu.Lock()
+	defer e.rec.mu.Unlock()
+	e.rec.edit.loadsUnderLock++
+}
+
 func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	for _, part := range []struct {
 		field string
@@ -177,6 +253,21 @@ func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	}
 	if facts.historyBytes != nil {
 		attrs = append(attrs, slog.Int64(fieldEditHistoryBytes, *facts.historyBytes))
+	}
+	if facts.operations != nil {
+		attrs = append(attrs, slog.Int(fieldEditOperations, *facts.operations))
+	}
+	if facts.documentBytes != nil {
+		attrs = append(attrs, slog.Int(fieldEditDocumentBytes, *facts.documentBytes))
+	}
+	if facts.again != "" {
+		attrs = append(attrs, slog.String(fieldEditAgain, string(facts.again)))
+	}
+	if facts.runs > 1 {
+		attrs = append(attrs, slog.Int(fieldEditRuns, facts.runs))
+	}
+	if facts.loadsUnderLock > 1 {
+		attrs = append(attrs, slog.Bool(fieldEditLoadedTwice, true))
 	}
 	return attrs
 }

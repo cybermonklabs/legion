@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Button, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import { closedField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText } from "../../theme/classes";

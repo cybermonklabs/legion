@@ -2,6 +2,8 @@ package apicode
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var (
@@ -16,19 +18,17 @@ var (
 
 var (
 	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest, "A document write sets a check's branches to an empty list, or to an entry that is neither a valid Git branch name nor a valid owner/repo:branch.")
-	// InvalidCICheck caused by a recorded result other than ci_absent needs a new block ID:
-	// the result belongs to the old check, so delete the old block.
-	InvalidCICheck = both("INVALID_CI_CHECK", http.StatusBadRequest, "A document write gives a check a ci_check or ci_repo that breaks one of their rules; the error names the check and the rule. To make a check that already has a recorded result CI-proved, use a new block id and delete the old block.")
+	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest, "A document write gives a check a ci_check or ci_repo that breaks one of their rules; the error names the check and the rule.")
 )
 
 var (
-	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict, "The issue has a merged pull request, and at least one check of its Verification document does not pass for a reason other than a failed read, so the issue does not close.")
+	IssueChecksNotPassing = both(contracts.IssueChecksNotPassing, http.StatusConflict, "The issue has a merged pull request, and at least one check of its Verification document does not pass for a reason other than a failed read, so the issue does not close.")
 	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
-	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable, "The issue has a merged pull request, and every check of its Verification document that does not pass is one whose read failed. Retry the close.")
+	IssueChecksUnreadable = both(contracts.IssueChecksUnreadable, http.StatusServiceUnavailable, "The issue has a merged pull request, and every check of its Verification document that does not pass is one whose read failed. Retry the close.")
 	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
-	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable, "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.")
+	IssueChecksChanged = both(contracts.IssueChecksChanged, http.StatusServiceUnavailable, "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.")
 	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
-	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict, "The write would close the issue and also change the pull requests its Verification checks are compared with. Save the links, repository or parent first, then retry the close.")
+	IssueCloseBasisChanged = both(contracts.IssueCloseBasisChanged, http.StatusConflict, "The write would close the issue and also change the pull requests its Verification checks are compared with. Save the links, repository or parent first, then retry the close.")
 )
 
 var (
@@ -60,25 +60,27 @@ var (
 )
 
 var (
-	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
+	ResultsScopeRequired = both("RESULTS_SCOPE_REQUIRED", http.StatusForbidden, "The credential is not a CI job's results token, and only that token writes the result of a check of the spec files.")
 
-	CommitNotTheRuns = v1Only("COMMIT_NOT_THE_RUNS", http.StatusForbidden)
+	CommitNotTheRuns = both("COMMIT_NOT_THE_RUNS", http.StatusForbidden, "The result names another commit than the one the token's CI run tested.")
 
-	RepositoryNotTheProjects = v1Only("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden)
+	RepositoryNotTheProjects = both("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden, "The repository of the token's CI run is not the project's default repository.")
 
-	CheckRunNotTheRuns = v1Only("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
+	CheckRunNotTheRuns = both("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden, "Dispatch recorded the token's check run at another commit than the one its CI run tested.")
 
+	// No route answers CheckRunNotShown: the spec-file results route takes a result's check run
+	// from Dispatch's own record, and reads no check run from GitHub.
 	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
-	SpecFilesRefused = v1Only("SPEC_FILES_REFUSED", http.StatusConflict)
+	SpecFilesRefused = both("SPEC_FILES_REFUSED", http.StatusConflict, "The spec files at the run's commit have a problem, so they hold no check to write a result for.")
 
-	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict)
+	CheckNotInFiles = both("CHECK_NOT_IN_FILES", http.StatusConflict, "The spec files at the run's commit hold no check with that id.")
 
-	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
-	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
-	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of
-	// the check run, the spec files or the workflow file: the result was not judged, and the job
-	// writes it again.
-	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
+	CheckNotThisJobs = both("CHECK_NOT_THIS_JOBS", http.StatusConflict, "The run's workflow file does not show the token's check run to be a run of the check's job.")
+	WorkflowNotShown = both("WORKFLOW_NOT_SHOWN", http.StatusConflict, "GitHub refuses Dispatch the read of the run's workflow file, which says whose job the check run is, and the same write is refused again.")
+	// CheckRunUnreadable is Dispatch holding no readable record of the token's check run, and
+	// FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of the spec files or
+	// the workflow file: the result was not judged, and the job writes it again.
+	CheckRunUnreadable = both("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, "Dispatch holds no readable record of the token's check run, so the result was not judged, and the job writes it again.")
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 

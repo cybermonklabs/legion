@@ -341,8 +341,9 @@ func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true,
-		Clock: clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)), NoCompactionQueue: true,
+		Clock: clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)),
 	})
+	service.ShutCompactionQueueForTest()
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
 		_ = service.Shutdown(context.Background())
@@ -486,7 +487,7 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	parkBefore, parkAfter := rig.parkUntilIdleEnds(t, beforeWrite), rig.parkUntilIdleEnds(t, afterWrite)
 	var publishing *pgconn.PgConn
 	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) {
-		publishing = tx.Conn().PgConn()
+		publishing = store.ConnForTest(tx).PgConn()
 		parkBefore(publishing)
 	}
 	rig.test.publishWritten = func(context.Context, uint32) { parkAfter(publishing) }

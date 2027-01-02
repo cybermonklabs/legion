@@ -17,17 +17,24 @@ function isUnreadable(
 }
 
 /** @internal A page that ends below the number that its read asked for, without a word on what follows, counts like one that says
- * `more`. */
+ * `more`, but for a live copy: no word of the service holds that back (`isShort`). */
+export interface HeardPage extends SessionMailPage {
+  readonly isShort?: true;
+}
+
 export function heardAs(answer: SessionAnswer, { verb, request }: SessionRequest): SessionAnswer {
   if (verb !== "mail" || !("result" in answer) || !("copies" in answer.result)) return answer;
   const { result, request_id } = answer;
   const through = result.through.get(SESSION)?.seq;
   const isShort =
+    !result.more &&
     result.gaps_full !== true &&
     result.retry_after_ms === undefined &&
     through !== undefined &&
     through < (request.reach ?? 0n);
-  return isShort ? { request_id, result: { ...result, more: true } } : answer;
+  if (!isShort) return answer;
+  const page: HeardPage = { ...result, more: true, isShort: true };
+  return { request_id, result: page };
 }
 
 /** @internal A page of another mailbox than its read names, `other_mailbox` to a call that names none or that very mailbox, and a
@@ -69,12 +76,15 @@ export function toldSpots(
 /** @internal A page from the start limits the answered place and every receipt already on its way, even when dropped. */
 export function lowerPlace(facts: Facts, page: SessionMailPage): Facts {
   let shown = page.through.get(SESSION)?.seq;
-  if (shown === undefined || page.mailbox_id !== facts.store) return facts;
+  if (shown === undefined) return facts;
   for (const { seq } of page.copies) if (seq <= shown) shown = seq > 0n ? seq - 1n : 0n;
   const place = shown;
   return {
     ...facts,
-    confirmedPlace: place < facts.confirmedPlace ? place : facts.confirmedPlace,
+    confirmedPlace:
+      page.mailbox_id === facts.store && place < facts.confirmedPlace
+        ? place
+        : facts.confirmedPlace,
     open: new Map(
       [...facts.open].map(([call, asked]) => [
         call,

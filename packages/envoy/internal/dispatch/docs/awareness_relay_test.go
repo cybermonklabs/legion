@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -120,9 +120,7 @@ func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 3)), "alice's cursor moving on task A reaching bob on task B")
 }
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it holds five readers' cursors to reaching a reader on the other process within one second, and among the package's parallel tests the relay took longer (envoy-go-docs-finalizers job 137379091221).
+//nolint:paralleltest // it holds five readers' cursors to reaching a reader on the other process within one second, which parallel tests can delay.
 func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	pair := newProcessPair(t)
 	runAwareness(t, pair.taskA)
@@ -316,7 +314,7 @@ func relayedClients(service *Service, room string) int {
 	relay := service.awarenessRelay
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
-	return len(relay.local[room])
+	return len(relay.roomIn(room).local)
 }
 
 func TestPendingAwarenessAtTheRecordBoundKeepsKnownChanges(t *testing.T) {
@@ -342,20 +340,65 @@ func TestPendingAwarenessAtTheRecordBoundKeepsKnownChanges(t *testing.T) {
 	}
 	announce(aliceClient, 1)
 	announce(bobClient, 1)
-	if _, queued := relay.pending[limitRoom][bobClient]; queued || relay.recordDrops.Load() != 1 {
+	room := relay.roomIn(limitRoom)
+	if _, queued := room.pending[bobClient]; queued || relay.recordDrops.Load() != 1 {
 		t.Fatalf("a new client at the pending record bound was queued: %t, drops %d; want refused and one drop",
 			queued, relay.recordDrops.Load())
 	}
 	announce(aliceClient, 2)
-	if at := relay.local[limitRoom][aliceClient]; at != 2 {
+	if at := room.local[aliceClient]; at != 2 {
 		t.Fatalf("a known client's renewal at the pending record bound has clock %d, want 2", at)
 	}
 	relay.record(limitRoom, host.aw, awarenessRemovalOf(t, aliceClient, 2))
-	if gone := relay.pending[limitRoom][aliceClient]; !gone.removed || gone.clock != 2 {
+	if gone := room.pending[aliceClient]; !gone.removed || gone.clock != 2 {
 		t.Fatalf("a known client's removal at the pending record bound was not queued: %+v", gone)
 	}
-	if _, listed := relay.local[limitRoom][aliceClient]; listed {
+	if _, listed := room.local[aliceClient]; listed {
 		t.Fatal("a known client's removal at the pending record bound left it locally listed")
+	}
+}
+
+func TestArrivalsAtTheAwarenessRecordBoundRefuseNewClientsAndKeepKnownChanges(t *testing.T) {
+	t.Parallel()
+	relay := newAwarenessRelay(&closingRelayHost{})
+	room := relay.ensureRoom(limitRoom)
+	page := &pageAwareness{relay: relay, room: limitRoom, client: aliceClient}
+	first := awarenessEntry{client: aliceClient, clock: 1}
+	if !relay.takes(page, first, true) {
+		t.Fatal("the first client was refused before the arrival record bound")
+	}
+	for i := range maxAwarenessRecordsPerRoom - 1 {
+		room.untold[uint64(10_000+i)] = struct{}{}
+	}
+
+	other := &pageAwareness{relay: relay, room: limitRoom, client: bobClient}
+	if relay.takes(other, awarenessEntry{client: bobClient, clock: 1}, true) {
+		t.Fatal("a new client was admitted at the arrival record bound")
+	}
+	if pending := len(room.untold); pending != maxAwarenessRecordsPerRoom {
+		t.Fatalf("the room keeps %d pending arrivals, want the bound of %d", pending, maxAwarenessRecordsPerRoom)
+	}
+	if _, owned := room.owners[bobClient]; owned {
+		t.Fatal("the refused client acquired the room's awareness ownership")
+	}
+	if dropped := relay.recordDrops.Load(); dropped != 1 {
+		t.Fatalf("the new client refused at the arrival record bound counted %d drops, want one", dropped)
+	}
+	if !relay.takes(page, awarenessEntry{client: aliceClient, clock: 2}, true) {
+		t.Fatal("a known pending arrival was refused at the arrival record bound")
+	}
+	if owner := room.owners[aliceClient]; owner.place.page != page || owner.clock != 2 {
+		t.Fatalf("the known client's renewal was not recorded: %+v", owner)
+	}
+	if !relay.takes(page, awarenessEntry{client: aliceClient, clock: 2, removed: true}, false) {
+		t.Fatal("a known client's removal was refused at the arrival record bound")
+	}
+	if _, owned := room.owners[aliceClient]; owned {
+		t.Fatal("the known client's removal kept its awareness ownership")
+	}
+	if pending, dropped := len(room.untold), relay.recordDrops.Load(); pending != maxAwarenessRecordsPerRoom || dropped != 1 {
+		t.Fatalf("known changes left %d pending arrivals and %d drops, want the bound of %d and one drop",
+			pending, dropped, maxAwarenessRecordsPerRoom)
 	}
 }
 
@@ -391,7 +434,6 @@ func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 		fmt.Sprintf("alice's cursor, announced on task A just after a frame of %d clients had come and gone, reaching bob on task B", flood))
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) {
 	t.Parallel()
 	const sender = "00000000-0000-0000-0000-000000000001"
@@ -418,8 +460,8 @@ func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) 
 	}
 	var sent []uint64
 	for _, payload := range payloads {
-		if len(payload) > roomSyncPayloadLimit {
-			t.Errorf("a notification of %d bytes passes the %d-byte limit", len(payload), roomSyncPayloadLimit)
+		if sealed, err := postgresAwareness(testRoomSeal, payload, time.Now()); err != nil || len(sealed) > roomSyncPayloadLimit {
+			t.Errorf("a notification is %d bytes under its seal (%v), past the %d-byte limit", len(sealed), err, roomSyncPayloadLimit)
 		}
 		var message awarenessMessage
 		if err := json.Unmarshal([]byte(payload), &message); err != nil {
@@ -458,25 +500,33 @@ func (p awarenessPublications) Publish(_ string, body []byte) error {
 	return nil
 }
 
+func (p awarenessPublications) Connection() envoybus.RoomConnection { return envoybus.RoomConnected }
+
+type blockedPostgresAwarenessHost struct {
+	*Service
+	notified chan struct{}
+	refuse   <-chan struct{}
+}
+
+func (h *blockedPostgresAwarenessHost) notifyPostgresAwareness(context.Context, string) error {
+	h.notified <- struct{}{}
+	<-h.refuse
+	return errors.New("the database is away")
+}
+
 func TestAwarenessBatchReachesTheBusBeforePostgresAnswersItsFirstNotification(t *testing.T) {
 	t.Parallel()
 	const sender, room = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
-	published, dialled, refuse := make(chan string, 8), make(chan struct{}, 8), make(chan struct{})
+	published, notified, refuse := make(chan string, 8), make(chan struct{}, 8), make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(refuse) })
 	testcleanup.Add(t, letGo)
 	service := &Service{
 		processID: sender,
 		clock:     clock.Real(),
 		roomBus:   roombus.New(awarenessPublications{Transport: roombus.None(), published: published}, sender, roombus.Options{}),
-		roomSyncSender: &roomSyncSender{
-			dial: func(context.Context) (*pgx.Conn, error) {
-				dialled <- struct{}{}
-				<-refuse
-				return nil, errors.New("the database is away")
-			},
-			turn: make(chan struct{}, 1),
-		},
 	}
+	relay := newAwarenessRelay(&blockedPostgresAwarenessHost{Service: service, notified: notified, refuse: refuse})
+	relay.hearOutage(room)
 	batch := make(map[uint64]awarenessEntry)
 	for _, client := range []uint64{1, 2, 3} {
 		entries, err := decodeAwarenessEntries(awarenessStates(client, 1, 1, `{"name":"`+strings.Repeat("x", 5_000)+`"}`))
@@ -488,9 +538,9 @@ func TestAwarenessBatchReachesTheBusBeforePostgresAnswersItsFirstNotification(t 
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		newAwarenessRelay(service).send(room, batch)
+		relay.send(room, batch)
 	}()
-	testwait.Receive(t, "the first notification to wait for Postgres", dialled)
+	testwait.Receive(t, "the first notification to wait for Postgres", notified)
 	var clients []uint64
 	for range 3 {
 		_, carried := relayedOf(t, testwait.Receive(t, "each notification to reach the bus while Postgres holds the first", published))
@@ -502,7 +552,7 @@ func TestAwarenessBatchReachesTheBusBeforePostgresAnswersItsFirstNotification(t 
 	letGo()
 	testwait.Receive(t, "the batch to end at the notification Postgres refused", sent)
 	service.roomBus.Flush(testwait.Context(t))
-	if again, retried := len(published), len(dialled); again != 0 || retried != 0 {
+	if again, retried := len(published), len(notified); again != 0 || retried != 0 {
 		t.Fatalf("after Postgres refused the first notification the bus carried %d more and Postgres was tried %d more times, want neither", again, retried)
 	}
 }
@@ -622,10 +672,10 @@ func TestTheRelayForgetsARoomItsOwnPagesLeft(t *testing.T) {
 				t.Errorf("the other processes were sent %q, want %q", sent, test.sent)
 			}
 			relay.mu.Lock()
-			kept, turns := len(relay.heard), len(relay.turns)
+			kept := len(relay.rooms)
 			relay.mu.Unlock()
-			if kept != 0 || turns != 0 {
-				t.Errorf("after the only page left the relay keeps what it heard of %d rooms and the turns of %d, want none", kept, turns)
+			if kept != 0 {
+				t.Errorf("after the only page left the relay keeps the state of %d rooms, want none", kept)
 			}
 		})
 	}
@@ -658,7 +708,6 @@ func TestAPageWhoseRoomReloadsAsItAnnouncesLeavesNoCursorInTheReloadedRoom(t *te
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheDocumentWebsocketUpgradeNamesItsProcess(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -756,23 +805,24 @@ func (h *closingRelayHost) roomAwareness(string) (*awareness.Awareness, bool) { 
 
 func (h *closingRelayHost) injectAwareness(context.Context, string, []byte) error { return nil }
 
-func (h *closingRelayHost) notifyAwareness(_ context.Context, _ string, payloads ...string) error {
-	for _, payload := range payloads {
-		h.sent <- payload
-		<-h.sendOn
-	}
-	return nil
+func (h *closingRelayHost) publishAwareness(_, payload string) {
+	h.sent <- payload
+	<-h.sendOn
 }
+
+func (h *closingRelayHost) notifyPostgresAwareness(context.Context, string) error { return nil }
 
 func (h *closingRelayHost) roomBusDown() bool { return false }
 
-func (h *closingRelayHost) roomsWithReaders() []string { return nil }
+func (h *closingRelayHost) roomNames() []string { return nil }
 
 func (h *closingRelayHost) relayClock() clock.Clock { return clock.Real() }
 
 func (h *closingRelayHost) relaySender() string { return "closing-relay" }
 
 func (h *closingRelayHost) hasLocalConnection(string) bool { return false }
+
+func (h *closingRelayHost) tryLocalConnection(string) (connected, free bool) { return false, true }
 
 func (h *closingRelayHost) coalesceAwareness(flush func()) { h.flushes <- flush }
 
@@ -781,6 +831,10 @@ func (h *closingRelayHost) awarenessWindows() awarenessWindows { return awarenes
 func (h *closingRelayHost) log() *slog.Logger { return logTo(nil) }
 
 func (h *closingRelayHost) countAwarenessChange(string, uint64, awarenessChange) {}
+
+func (*closingRelayHost) dropRoomSync(string, int) {}
+
+func (*closingRelayHost) awaitRoomBusRenewal(context.Context) {}
 
 func relayStateEntry(client, clock uint64, state string) []byte {
 	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {

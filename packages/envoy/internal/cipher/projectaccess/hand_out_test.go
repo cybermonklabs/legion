@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -74,7 +75,7 @@ type hangingKeeper struct {
 	began, running, most int
 }
 
-func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ *bool, _ time.Time, _ *time.Time) error {
+func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ *bool, _ time.Time, _ *time.Time, _ int64) error {
 	k.mu.Lock()
 	k.began++
 	k.running++
@@ -85,6 +86,10 @@ func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ *bo
 	k.running--
 	k.mu.Unlock()
 	return ctx.Err()
+}
+
+func (*hangingKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
+	return accesscount.Counts{}, nil
 }
 
 func (k *hangingKeeper) KeptMemberKind(context.Context, string) (store.MemberKind, bool, error) {
@@ -298,13 +303,13 @@ type lateKeeper struct {
 	began, release chan struct{}
 }
 
-func (k *lateKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time) error {
+func (k *lateKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time, count int64) error {
 	if asOf.Equal(k.late) {
 		close(k.began)
 		<-k.release
 		ctx = context.WithoutCancel(ctx)
 	}
-	return k.Keeper.KeepPersonAnswer(ctx, person, kind, held, asOf, until)
+	return k.Keeper.KeepPersonAnswer(ctx, person, kind, held, asOf, until, count)
 }
 
 func TestALateWriteDoesNotReplaceANewerAnswer(t *testing.T) {
@@ -378,9 +383,17 @@ func TestAwaitKeptWaitsForTheAnswersHandedOutFirst(t *testing.T) {
 			if took := time.Since(asked); !errors.Is(err, context.DeadlineExceeded) || took != oneWrite/2 {
 				t.Fatalf("AwaitKept with half a write's time = %v after %s; want its context's end after %s", err, took, oneWrite/2)
 			}
+			ended, end := context.WithCancel(t.Context())
+			end()
+			if err := r.client.AwaitKept(ended); !errors.Is(err, context.Canceled) {
+				t.Fatalf("AwaitKept with no time while an answer waits to be stored = %v; want its context's end", err)
+			}
 			r.awaitKept(t)
 			if took := time.Since(asked); took != oneWrite {
 				t.Fatalf("AwaitKept returned %s after the hand-out; want %s, when the write is over", took, oneWrite)
+			}
+			if err := r.client.AwaitKept(ended); err != nil {
+				t.Fatalf("AwaitKept with no time when every answer is stored = %v; want nil, since nothing is lost", err)
 			}
 		}
 	})

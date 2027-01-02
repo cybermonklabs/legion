@@ -12,8 +12,8 @@ import {
 } from "react";
 
 import { type NearCards, NO_NEAR_CARDS, useCardNear } from "../../lib/near-cards";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { rumTracking } from "../../lib/rum";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { markdownClassName } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -22,6 +22,7 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
 
 export interface ReasoningThreadFacts {
   readonly holdLine: LineHold;
+  readonly landOn?: ((shown: HTMLElement) => void) | undefined;
   readonly turns: NearCards;
   readonly width: number | null;
 }

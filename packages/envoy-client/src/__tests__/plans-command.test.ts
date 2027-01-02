@@ -17,6 +17,7 @@ import {
   startFakeDispatch,
 } from "../../test/fake-dispatch";
 import { pageOf } from "../../test/page-answer";
+import { problemAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -44,11 +45,13 @@ function defaultPlan(issue: string, id: string): PlanRecord {
   };
 }
 
+const ratedOncePlan = defaultPlan("INFRA-12", "6b1f0c3e-2d4a-5e8b-9c7d-1a2b3c4d5e6f");
 const ratedOnce: FinishedIssue = {
   issue: "INFRA-12",
   title: "Retry failed webhook deliveries",
   closed_at: "2026-11-16T12:00:00Z",
-  plan: defaultPlan("INFRA-12", "6b1f0c3e-2d4a-5e8b-9c7d-1a2b3c4d5e6f"),
+  plan: ratedOncePlan,
+  plans: [ratedOncePlan],
   ratings: [
     {
       rating: 4,
@@ -61,6 +64,8 @@ const ratedOnce: FinishedIssue = {
   ended_at: "2026-11-16T12:00:00Z",
   duration_seconds: 5400,
   failed_steps: 1,
+  attempts: 5,
+  failures: 1,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 2,
   experiment: null,
@@ -98,21 +103,26 @@ const unrated: FinishedIssue = {
   title: "Document the retry",
   closed_at: "2026-11-15T08:00:00Z",
   plan: ownerPlan,
+  plans: [ownerPlan],
   ratings: [],
   started_at: "2026-11-15T06:55:00Z",
   ended_at: "2026-11-15T07:57:05Z",
   duration_seconds: 3725,
   failed_steps: 0,
+  attempts: 3,
+  failures: 0,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 0,
   experiment: null,
   variant: null,
 };
 
+const ratedThricePlan = defaultPlan("INFRA-13", "7c2a1d4f-3e5b-5f9c-8d1e-2b3c4d5e6f70");
 const ratedThrice: FinishedIssue = {
   ...ratedOnce,
   issue: "INFRA-13",
-  plan: defaultPlan("INFRA-13", "7c2a1d4f-3e5b-5f9c-8d1e-2b3c4d5e6f70"),
+  plan: ratedThricePlan,
+  plans: [ratedThricePlan],
   closed_at: "2026-11-17T09:00:00Z",
   ratings: [
     {
@@ -138,6 +148,8 @@ const ratedThrice: FinishedIssue = {
   ended_at: "2026-11-17T08:55:00Z",
   duration_seconds: 18480,
   failed_steps: 0,
+  attempts: 6,
+  failures: 0,
   fixes: 0,
 };
 
@@ -146,21 +158,29 @@ const neverRan: FinishedIssue = {
   title: "Closed by hand",
   closed_at: "2026-11-14T08:00:00Z",
   plan: null,
+  plans: [],
   ratings: [],
   started_at: null,
   ended_at: null,
   duration_seconds: null,
   failed_steps: 0,
+  attempts: 0,
+  failures: 0,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 0,
   experiment: null,
   variant: null,
 };
 
+const uncountedPlan = {
+  ...defaultPlan("INFRA-10", "8d3b2e5a-4f6c-5a0d-9e2f-3c4d5e6f7a81"),
+  generation: 2,
+};
 const uncountedTime: FinishedIssue = {
   ...ratedOnce,
   issue: "INFRA-10",
-  plan: { ...defaultPlan("INFRA-10", "8d3b2e5a-4f6c-5a0d-9e2f-3c4d5e6f7a81"), generation: 2 },
+  plan: uncountedPlan,
+  plans: [uncountedPlan],
   closed_at: "2026-11-14T09:00:00Z",
   ratings: [
     {
@@ -174,24 +194,28 @@ const uncountedTime: FinishedIssue = {
   ended_at: "2026-11-14T08:55:00Z",
   duration_seconds: null,
   failed_steps: 2,
+  attempts: 3,
+  failures: 2,
   fixes: 0,
 };
 
+const otherProjectPlan: PlanRecord = {
+  id: "2b4d6f8a-0c1e-5a3b-9d5f-7a9b1c3d5e7f",
+  issue: "ACME-3",
+  generation: 1,
+  source: "owner",
+  artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+  version: 1,
+  tasks: [
+    { ...emptyTaskBrief, id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] },
+  ],
+};
 const otherProject: FinishedIssue = {
   issue: "ACME-3",
   title: "Rotate the signing key",
   closed_at: "2026-11-13T17:00:00Z",
-  plan: {
-    id: "2b4d6f8a-0c1e-5a3b-9d5f-7a9b1c3d5e7f",
-    issue: "ACME-3",
-    generation: 1,
-    source: "owner",
-    artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
-    version: 1,
-    tasks: [
-      { ...emptyTaskBrief, id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] },
-    ],
-  },
+  plan: otherProjectPlan,
+  plans: [otherProjectPlan],
   ratings: [
     {
       rating: 2,
@@ -204,6 +228,8 @@ const otherProject: FinishedIssue = {
   ended_at: "2026-11-13T16:40:00Z",
   duration_seconds: 9300,
   failed_steps: 3,
+  attempts: 4,
+  failures: 3,
   set_model_steps: { on: 0, off: 0, unknown: 0 },
   fixes: 0,
   experiment: null,
@@ -811,14 +837,7 @@ describe("dispatch plans on the command line", () => {
 
   test("a window that Dispatch refuses names the flags of the two bounds, exit 1", async () => {
     const server = startFakeDispatch({
-      handler: () =>
-        Response.json(
-          { code: "INVALID_QUERY", error: "from must be before to" },
-          {
-            status: 400,
-            headers: { "Content-Type": "application/problem+json" },
-          }
-        ),
+      handler: () => problemAnswer(400, { code: "INVALID_QUERY", error: "from must be before to" }),
     });
     servers.push(server);
 

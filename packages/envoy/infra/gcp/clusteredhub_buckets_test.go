@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const hubBucketsJobType = "kubernetes:batch/v1:Job"
@@ -40,6 +41,17 @@ func clusteredBucketInputs() map[string]property.Value {
 		"seedSecretKey":  property.New("nats-seed"),
 	}))
 	return in
+}
+
+func accountsWithAListener(step natslayout.Step) func() *gcp.ClusteredNatsHubArgs {
+	return func() *gcp.ClusteredNatsHubArgs {
+		args := accountLayoutArgs()
+		args.Tailnet = clusteredArgs().Tailnet
+		standaloneListener(args)
+		args.AccountLayout = string(step)
+		args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
+		return args
+	}
 }
 
 func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
@@ -60,6 +72,9 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 			args.AuthCallout, args.StreamsOperatorMade = authCallout(), pulumi.BoolRef(true)
 			return args
 		}, []string{"streamsOperatorMade", "authCallout"}},
+		{"accounts at first-hold", accountsWithAListener(natslayout.StepFirstHold), []string{"accountLayout"}},
+		{"accounts at containment", accountsWithAListener(natslayout.StepContainment), []string{"accountLayout"}},
+		{"accounts at native", accountsWithAListener(natslayout.StepNative), []string{"accountLayout"}},
 		{"operator-made streams without a callout", func() *gcp.ClusteredNatsHubArgs {
 			args := clusteredArgs()
 			args.StreamsOperatorMade = pulumi.BoolRef(true)
@@ -74,13 +89,15 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()
-			_, err := gcp.ResolveClusteredNatsHub(args)
-			require.NoError(t, err, "the operating mode is valid by itself")
+			if args.AccountLayout == "" {
+				_, err := gcp.ResolveClusteredNatsHub(args)
+				require.NoError(t, err, "the operating mode is valid by itself")
+			}
 			args.BucketProvisioning = &gcp.BucketProvisioningArgs{
 				SeedSecretName: pulumi.String("bucket-operator"),
 				SeedSecretKey:  "nats-seed",
 			}
-			_, err = gcp.ResolveClusteredNatsHub(args)
+			_, err := gcp.ResolveClusteredNatsHub(args)
 			if len(row.refusal) == 0 {
 				require.NoError(t, err)
 				return

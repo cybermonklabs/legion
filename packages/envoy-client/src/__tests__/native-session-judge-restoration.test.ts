@@ -15,6 +15,8 @@ const notice: SessionNews = {
 const missing = "follows: a restored topic is saved without its notice";
 const early = "follows: a restored topic's notice is not saved before the sign-in";
 const repeated = "follows: a restored topic is told again without new restoration evidence";
+const hasty = "follows: a list goes out before the host has saved that the service knew one";
+const idle = "follows: an owed sign-in waits for an unrelated save";
 const nextStart = {
   verb: "list",
   request: {
@@ -31,7 +33,7 @@ const nextStart = {
 function recovery(): Bench {
   const b = new Bench();
   b.host = { ...b.host, isAsked: true, changes: [marked], wish: new Set(["T"]) };
-  b.judge.startsAnew(b.host);
+  b.judge.startsAnew(b.host, b.now);
   b.judge.connects();
   b.answer(b.send(start), changed);
   return b;
@@ -69,7 +71,7 @@ test("one restoration notice consumes the mark before a later duplicate save", (
 test("a newly wished topic with no restoration evidence needs no notice or save gate", () => {
   const b = new Bench();
   b.host = { ...b.host, isAsked: true, changes: [{ id: "t", topic: "T", kind: "follow" }] };
-  b.judge.startsAnew(b.host);
+  b.judge.startsAnew(b.host, b.now);
   b.judge.connects();
   b.answer(b.send(start), changed);
   b.judge.asked();
@@ -89,4 +91,28 @@ test("a host that knows no list has nothing added back, so its sign-in waits for
   known.judge.named(known.host);
   known.send(nextStart);
   expect(known.judge.faults).toContain(early);
+});
+
+test("the sign-in waits for the save of a first list that the service knew, and goes at once after it", () => {
+  const knew = (): Bench => {
+    const b = new Bench();
+    b.judge.startsAnew(b.host, b.now);
+    b.judge.connects();
+    b.answer(b.send(start), changed);
+    return b;
+  };
+  const waiting = knew();
+  waiting.isSaving = true;
+  waiting.judge.rests(waiting.seen);
+  expect(waiting.judge.faults).toEqual([]);
+  const silent = knew();
+  silent.judge.rests(silent.seen);
+  expect(silent.judge.faults).toContain(idle);
+  const early = knew();
+  early.send(nextStart);
+  expect(early.judge.faults).toContain(hasty);
+  const late = knew();
+  save(late, { ...notice, takenOn: [] });
+  late.judge.rests(late.seen);
+  expect(late.judge.faults).toContain(idle);
 });

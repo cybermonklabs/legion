@@ -350,3 +350,131 @@ the runs' App, repository and head to its own, as the webhook examples' readers 
 - Raw SHA256: `a75818346244879a39bd97efd2a14440d32267bbba2c6538757a9d9bf2dae46d` (suite `7ba855b5533aec6994f551e85302fa65e98a2bb15e6cc43b021a298ba68b8189`, latest `6df5febfd3aedc7410dd15feb45eaf582e37bbacf4818c7985d6657dff6082c6`, all `293c9a87f76eef5d36b5421025896c5f14dfd8f5bd6500ba159c55c22b8e3d79`)
 - Committed SHA256: `92900da3721209d3651bf699f33bb5821fc326ec43edd6a4e7ef5064f73ee700`
 - Redactions: 2 logins, 15 numeric ids, 13 node ids; ids mapped inside 84 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 405 fields; emails in 2 fields.
+
+## CI deliveries assembled from cybermonklabs/legion's REST answers
+
+These eight `legion-*.json` files are not webhook examples or captured deliveries: each is the
+webhook body of one CI event that GitHub's lane copies, assembled from GitHub REST answers about
+cybermonklabs/legion pull request 12955 at its head `0518b38bca6ac3c59cfc355dd687c4ada05e1055`, so a
+test sizes the copy of Legion's own CI objects, not only of GitHub's short examples.
+
+The reads ran on 2026-12-28 between 01:54:14Z and 02:33:48Z, read-only, all answered 200:
+`GET /repos/cybermonklabs/legion`, `/orgs/cybermonklabs`, `…/pulls/12955`, `…/commits/0518b38b…`,
+`…/check-runs/159234952281` (an Actions job's run), `…/check-runs/159191149851` (the merge-window
+run, with an output), `…/check-suites/139174311603`, `…/actions/runs/51505636774` (attempt 2),
+`…/actions/workflows/397779729`, `…/actions/jobs/159224946187` (that run's `gate` job), and
+`…/commits/{sha}/statuses` for the head and the merge commit, both `[]`: Legion has no commit
+statuses, so the status delivery's own members below are made up.
+
+Each body holds the event's member and `repository`, `organization`, `sender` and `installation`, as
+GitHub's webhook bodies do. `repository` is the repository answer less `organization`,
+`network_count`, `subscribers_count`, `temp_clone_token`, `permissions` and `security_and_analysis`;
+`organization` is the organization answer's `login`, `id`, `node_id`, `url`, `repos_url`,
+`events_url`, `hooks_url`, `issues_url`, `members_url`, `public_members_url`, `avatar_url` and
+`description`; `sender` is the pull request's `user`; `installation` has a made-up id. A listed pull
+request is the pull request's `url`, `id`, `number`, and its `head` and `base` as `ref`, `sha` and
+`repo` (`id`, `url`, `name`).
+
+- `check_run` (action `completed`): a check run answer, its `check_suite` the suite answer's `id`,
+  `node_id`, `head_branch`, `head_sha`, `status`, `conclusion`, `url`, `before`, `after`, `app`,
+  `created_at` and `updated_at` with the listed pull request, and its `pull_requests` the listed pull
+  request.
+- `check_suite` (`completed`): the suite answer less `repository`, its `pull_requests` the listed
+  pull request.
+- `workflow_job` (`completed`): the job answer.
+- `workflow_run` (`completed`): the run answer, its `pull_requests` the listed pull request, and
+  `workflow` the workflow answer.
+- `status` (state `failure`): id `41234567890`, the commit answer less `files` and `stats` as
+  `commit` and its SHA as `sha`, `name` the repository's full name, context `ci/legion`, description
+  `The CI run failed.`, `target_url` the run's `html_url`, `avatar_url` null, one branch (the pull
+  request's head ref, unprotected), and `created_at` and `updated_at` the run's `updated_at`.
+- `merge_group` (`checks_requested`): `head_sha` the head, `head_ref`
+  `refs/heads/gh-readonly-queue/main/pr-12955-<base sha>`, `base_sha` and `base_ref` the base, and
+  `head_commit` from the commit answer (`id`, `tree_id`, `message`, `timestamp`, and `author` and
+  `committer` as `name` and `email`).
+- `pull_request` (`enqueued`): `number` and `pull_request` the pull request answer.
+
+Each git identity's `name` (a commit's author and committer) became `scrubbed-name-1`, since the
+scrub keeps a person's name. Python's `json.dump` wrote each body with two-space indentation and a
+final newline, and that body was put through `packages/envoy/scripts/scrub-github-fixture` (SHA256
+`325213aeecfaa3fd8d3c9d362236b62b5d84735667324ed6224488d2cf3cd0e9`) under jq 1.7, whose output is the
+committed file; the four files that hold a git identity were assembled and scrubbed again on
+2026-12-28 between 06:12:45Z and 06:13:07Z. The scrub's scan reads `gate.sh` in the workflow job's
+step name as a host; that token is in the scan's exemption list (`hostExemptions`).
+
+- Raw SHA256 is of the assembled body before the scrub.
+- Use: `internal/webhook`'s tests of the stored CI copy (`TestTheStoredCICopyHoldsTheFieldsDispatchReads`,
+  `TestMeasureStoredCICopyExamples`) and `internal/dispatch/cievents`'s test that a copy and its whole
+  body write the same record.
+
+### legion-check_run-completed.json
+
+- Source: check run 159234952281 (`test-x86_64 (13)`, GitHub Actions) of suite 139174311603.
+- Raw SHA256: `3c39378d7543ef50dbd8393667a62baf8b7acc9dfa815818c9dfd154e59b88dd`
+- Committed SHA256: `45b3c53dcf4d106f01c593452e2e0c6974bc34c6ccae80011dee53a4a4fdd430`
+
+### legion-check_run-completed-output.json
+
+- Source: check run 159191149851 (`merge-window`, Legion's App), with an output title and summary.
+- Raw SHA256: `1e489cc5e0347c6c4fecae1700f8c8287de72c562295240595fc884507194754`
+- Committed SHA256: `ef472f327f7b33cce95f7e9b9bdc891d19fb2c198d216961f008f2d57cc8b7f7`
+
+### legion-check_suite-completed.json
+
+- Source: check suite 139174311603 (GitHub Actions).
+- Raw SHA256: `3dae3d450da4a1973603b87067e317220f79f8845d5ac4da0587b90e5636d2ac`
+- Committed SHA256: `3b12325e58ef1194e47cea719e1e57b27021eedfef69051f64b2e626c14c60f2`
+
+### legion-workflow_job-completed.json
+
+- Source: job 159224946187 (`gate`) of workflow run 51505636774.
+- Raw SHA256: `9282f793c6883ffb706b26cecb5be795de4ab91cae5848e6142d8112b9de8bf9`
+- Committed SHA256: `173629f02a99e4a6adf1393f62bcbe09db13a75ceb9e7ffd53577f082586938f`
+
+### legion-workflow_run-completed.json
+
+- Source: workflow run 51505636774 (`CI`), attempt 2.
+- Raw SHA256: `4234ea16e9233acf0c1115e4467ccccad7488194bb66e8dd63e056e2cabc640a`
+- Committed SHA256: `2f4da99c5a5dcd00ff9eda3b4850f01db40fd9eef2edfdbda9c7baec0a4a56bf`
+
+### legion-status-failure.json
+
+- Source: commit `0518b38bca6ac3c59cfc355dd687c4ada05e1055`; the status's own members are made up.
+- Raw SHA256: `2b24f8cdf7343fe3feb0e2cb8f5fb956dbfde648ae5e1c33e7473c8a5adca42c`
+- Committed SHA256: `31fe149317f22b55e4157a44f14d0304b7fa6063fc4423986c77a289d02c703d`
+
+### legion-merge_group-checks_requested.json
+
+- Source: commit `0518b38bca6ac3c59cfc355dd687c4ada05e1055` and pull request 12955's base.
+- Raw SHA256: `5c8e32b242e4f1a9ab79263d322ba625935a5fe5de735b75ff385356ce832828`
+- Committed SHA256: `890177693d9eedc3b3a020cdac7a8d6e48d84985a28e810b3f50f82f49a58e42`
+
+### legion-pull_request-enqueued.json
+
+- Source: pull request 12955.
+- Raw SHA256: `12f90af974fe8b2ed73eab89bbc32ca35d9316f82c51a92f3f03c7f0eb311a3b`
+- Committed SHA256: `169f38016d17717976c0ec4b37764e784f7fc0dcf3040bbaad8be001c976ca2b`
+
+## The lists of a commit beside the single reads of its objects
+
+`head-lists.json` is not a webhook example: it holds GitHub REST answers about one commit of a public repository, whose workflows had ended.
+The members `runs`, `suites`, `checks` and `jobs` are lists:
+
+- `GET /repos/{o}/{r}/actions/runs?head_sha=<sha>`
+- `GET /repos/{o}/{r}/commits/<sha>/check-suites`
+- `GET /repos/{o}/{r}/commits/<sha>/check-runs?filter=all`
+- `GET /repos/{o}/{r}/actions/runs/<id>/jobs?filter=all`, of the run with two attempts
+
+The member `alone` holds the single reads of the same objects by kind: 4 attempts of 3 workflow runs, 3 check suites, 6 check runs and 5 jobs.
+Each of the three runs has a suite of its own, and one check run (`govet`) was made by a step of a workflow.
+
+The 22 calls ran on 2026-12-30 between 20:24:35Z and 20:25:59Z, read-only, all answered 200.
+They were joined into one object with jaq 3.1.1, which kept only the entries that the test needs and set each list's `total_count` to their number.
+That join also cut `head_commit`, `actor`, `triggering_actor` and `steps`, and emptied `pull_requests`: they hold names of people, which the scrub leaves, and no reader of the answers takes them.
+The object was then put through `packages/envoy/scripts/scrub-github-fixture` (SHA256 `325213aeecfaa3fd8d3c9d362236b62b5d84735667324ed6224488d2cf3cd0e9`), whose output is the committed file.
+
+- Source: reviewdog/action-golangci-lint at commit `3fec17b014cc9e12bd2ec1b2bf3f9da09b207e81`; workflow runs 52313159509 (two attempts), 52313159557 and 52313159608.
+- Raw SHA256: `d9cb47861b8426d0ca62ab935710e0aa6c795fce070a8626961242cd5525733c`, of the joined object before the scrub.
+- Committed SHA256: `a8f70c866b81fbc2dc3998597ffbacde0df18a00e261bf63be4331246deae4c7`
+- Redactions: 3 logins, 30 numeric ids, 21 node ids; ids mapped inside 220 string fields; hosts in 1587 fields.
+- Use: `internal/dispatch/cievents`'s test of the recovery's lists (`TestOneListAnswersTheOwedObjectsOfAHead`).

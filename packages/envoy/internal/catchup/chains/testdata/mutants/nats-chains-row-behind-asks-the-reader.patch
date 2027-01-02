@@ -1,0 +1,14 @@
+# nats-chains-row-behind-asks-the-reader: a copy that the row does not name yet sends the session to the reader.
+# package: ./internal/catchup/chains/
+# must fail: TestARowThatIsBehindIsNoMisfit
+--- a/packages/envoy/internal/catchup/chains/page.go
++++ b/packages/envoy/internal/catchup/chains/page.go
+@@ -134,8 +134,6 @@
+ 	switch {
+ 	case why != "":
+ 		return Run{Stop: Waits, Why: why, At: at}
+-	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < RowWithin:
+-		return Run{Stop: Waits, Why: ForRow, At: listed[c.fit]}
+ 	}
+ 	q.Whole, q.Misfit = whole, whole || ended.found != Here
+ 	return w.ask(ctx, q, listed[c.fit])

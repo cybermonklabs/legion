@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_MERGE_WINDOW_CI_GATE` set, a write of the `merge-window:held` label that GitHub
+  refused, or that the secrets broker never granted, waits 1 minute before it is sent again, and
+  each further refusal in a row of the same write at the same head doubles the wait, up to 30
+  minutes. It was sent again on every evaluator pass. A push, or a write of another action, starts
+  the wait over; a write whose outcome is unknown is still sent again by the next pass.
+time: 2027-01-02T12:46:59Z
+custom:
+  Issue: INFRA-3663

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -101,11 +100,9 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 	for _, c := range newest.Baseline.Covers {
 		covered[c.Version] = true
 	}
-	baselines, filesOfMain := map[int]bool{}, 0
+	filesOfMain := 0
 	for _, m := range set {
-		if m.Baseline != nil {
-			baselines[m.Version] = true
-		} else {
+		if m.Baseline == nil {
 			filesOfMain++
 		}
 	}
@@ -128,10 +125,10 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 	if err != nil {
 		return sourceChoice{}, err
 	}
-	commit := main
+	commit, namedIn := main, map[string][]int{}
 	for _, change := range changes {
 		commits := strings.Fields(change)
-		versions, err := ordinaryVersions(ctx, repo, commits[0], baselines)
+		versions, err := ordinaryVersions(ctx, repo, commits[0], namedIn)
 		if err != nil {
 			return sourceChoice{}, err
 		}
@@ -180,26 +177,46 @@ func ranAll(databases []ranBy, versions []int) bool {
 	return true
 }
 
-func ordinaryVersions(ctx context.Context, repo, commit string, baselines map[int]bool) ([]int, error) {
-	names, err := gitLines(ctx, repo, "ls-tree", "--name-only", commit+":"+migrationsPath)
+func ordinaryVersions(ctx context.Context, repo, commit string, namedIn map[string][]int) ([]int, error) {
+	entries, err := gitLines(ctx, repo, "ls-tree", commit+":"+migrationsPath)
 	if err != nil {
 		return nil, err
 	}
 	var versions []int
-	for _, name := range names {
+	newest, baseline := 0, ""
+	for _, entry := range entries {
+		object, name, _ := strings.Cut(entry, "\t")
 		if !strings.HasSuffix(name, ".up.sql") {
 			continue
 		}
-		number, _, _ := strings.Cut(name, "_")
-		version, err := strconv.Atoi(number)
-		if err != nil {
+		version, ok := versionOf(name)
+		switch {
+		case !ok:
 			return nil, fmt.Errorf("%s at %s has no version", name, commit)
-		}
-		if !baselines[version] {
+		case !baselineFile.MatchString(name):
 			versions = append(versions, version)
+		case version > newest:
+			newest, baseline = version, object[strings.LastIndex(object, " ")+1:]
 		}
 	}
-	return versions, nil
+	if baseline == "" {
+		return versions, nil
+	}
+	if _, read := namedIn[baseline]; !read {
+		text, err := gitText(ctx, repo, "cat-file", "blob", baseline)
+		if err != nil {
+			return nil, err
+		}
+		for line := range strings.Lines(text) {
+			if file, ok := strings.CutPrefix(line, "-- pgmigrate:covers "); ok {
+				version, _ := versionOf(file)
+				namedIn[baseline] = append(namedIn[baseline], version)
+			}
+		}
+	}
+	versions = append(versions, namedIn[baseline]...)
+	slices.Sort(versions)
+	return slices.Compact(versions), nil
 }
 
 func gitLines(ctx context.Context, repo string, args ...string) ([]string, error) {
@@ -211,12 +228,20 @@ func gitLines(ctx context.Context, repo string, args ...string) ([]string, error
 }
 
 func gitText(ctx context.Context, repo string, args ...string) (string, error) {
+	out, err := gitOutput(ctx, repo, args...)
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return out, nil
+}
+
+func gitOutput(ctx context.Context, repo string, args ...string) (string, error) {
 	var stderr strings.Builder
-	command := exec.CommandContext(ctx, "git", append([]string{"-C", repo}, args...)...)
+	command := exec.CommandContext(ctx, "git", append([]string{"-C", repo, "-c", "core.quotePath=false"}, args...)...)
 	command.Stderr = &stderr
 	out, err := command.Output()
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return string(out), nil
 }

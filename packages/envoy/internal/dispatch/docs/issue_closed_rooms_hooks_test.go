@@ -4,13 +4,16 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.T) {
@@ -22,11 +25,7 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	service := newSeamService(t, deps)
 	server := newTestServer(t, service)
 	setRoomFaults(t, service, roombus.FaultSettings{
-		RereadOff: true,
-		DropLegacy: []string{
-			documentHeadChannel, documentChangedChannel, documentRemovedChannel,
-			issueOpenChangedChannel, documentQueryChannel, documentAnswerChannel,
-		},
+		RereadOff:    true,
 		DropReceived: []roombus.Kind{roombus.KindRelay, roombus.KindSignal, roombus.KindQuery, roombus.KindOwner},
 	})
 	seedServiceText(t, service, artifactID, "before")
@@ -65,7 +64,18 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	requireRoomAnswers(t, alice, "with every wake and reread off the browser keeps its old admission")
 	head := storedHead(t, database, artifactID)
 	typeOver(t, alice, "before", "typed after the close")
-	requireEnds(t, alice, "the gate refused alice's keystroke on the closed issue and left her browser connected")
+	testwait.Until(t, "the room to close the late writer without storing its edit", func() (string, bool) {
+		moved := storedHead(t, database, artifactID)
+		if moved != head {
+			t.Fatalf("the document moved from update %d to %d: the gate stored a browser's update on a closed issue; stored text %q", head, moved, storedMarkdown(t, database, artifactID))
+		}
+		select {
+		case <-alice.Ended:
+			return "the socket ended and the stored head stayed unchanged", true
+		default:
+			return "the socket remains open and the stored head is unchanged", false
+		}
+	})
 	if moved := storedHead(t, database, artifactID); moved != head {
 		t.Fatalf("the document moved from update %d to %d: the gate stored a browser's update on a closed issue", head, moved)
 	}
@@ -124,4 +134,38 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 	if failed.Load() {
 		t.Fatal("the keystroke's append failed task A's room")
 	}
+}
+
+func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service, server := newTestServiceInstance(t, database)
+	setRoomFaults(t, service, roombus.FaultSettings{RereadTicksOff: true})
+	seedServiceText(t, service, artifactID, "before")
+	waitForLandedAppends(t, service, artifactID)
+	hub := newListenerHub(service)
+	up := make(chan struct{})
+	var dials atomic.Int32
+	dial := hub.Dial
+	hub.Dial = func(ctx context.Context) (*pgx.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, errors.New("the listener hub has no connection")
+		}
+		select {
+		case <-up:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return dial(ctx)
+	}
+	startRoomSync(t, hub, newRoomSync(service))
+	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	room := service.srv.GetDoc(artifactID)
+
+	storeIssueClosed(t, database, "DOC-1", true)
+	close(up)
+	requireEnds(t, alice, "the issue closed while the listener was down, and the reconnect left alice's browser connected")
+	waitForRoomGone(t, service, artifactID, "DOC-1", room)
+	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }

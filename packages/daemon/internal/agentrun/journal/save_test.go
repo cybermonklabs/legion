@@ -121,7 +121,7 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 	var turn, first string
 	begin := func(kind Kind, message string) func() error {
 		return func() error {
-			begun, err := j.BeginTurn(kind, message)
+			begun, err := j.BeginTurn(kind, message, "", 0, false, true)
 			turn = begun.ID
 			return err
 		}
@@ -140,8 +140,6 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 		{"SetConversation", func() error { return j.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}) }},
 		{"BeginTurn for a message", begin(KindWork, "message-1")},
 		{"Shown", func() error { return j.Shown(turn, "message-1") }},
-		{"SetWantsTask", j.SetWantsTask},
-		{"SetLaunch", func() error { return j.SetLaunch(launch(1)) }},
 		{"Busy", busy("message-2")},
 		{"Read", func() error { return j.Read(turn, "message-2") }},
 		{"EndTurn completed", func() error { first = turn; return end(Ending{Reason: launcherwire.EndReasonCompleted}, "report-1")() }},
@@ -151,8 +149,10 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 		{"Busy before the stop", busy("message-3")},
 		{"Stop", func() error { return j.Stop(turn) }},
 		{"EndTurn stopped", end(Ending{Reason: launcherwire.EndReasonCompleted})},
+		{"BeginTurn of the program after the stop", begin(KindProgram, "")},
+		{"Settle", func() error { return j.Settle(turn) }},
+		{"EndTurn settled", end(Ending{Reason: launcherwire.EndReasonFailed})},
 		{"Confirm", func() error { return j.Confirm(first) }},
-		{"ClearLaunch", j.ClearLaunch},
 		{"NewRun again", func() error { return j.NewRun("run-2") }},
 	}
 	kills := 0
@@ -244,15 +244,15 @@ func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
-			r.must(r.SetLaunch(launch(1)))
+			r.must(r.NewRun("run-1"))
 			turn := r.begin("message-1")
 			before, working := written(t, r.Journal), r.disk
 			fail(&r.disk)
 			if _, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonCompleted}, []string{"report-1"}); !errors.Is(err, failure) {
 				t.Errorf("EndTurn = %v, want the error of the disk", err)
 			}
-			if err := r.SetLaunch(launch(2)); !errors.Is(err, failure) {
-				t.Errorf("SetLaunch = %v, want the error of the disk", err)
+			if err := r.NewRun("run-2"); !errors.Is(err, failure) {
+				t.Errorf("NewRun = %v, want the error of the disk", err)
 			}
 			if after := written(t, r.Journal); after != before {
 				t.Errorf("after the failed saves:\n got %s\nwant %s", after, before)
@@ -261,7 +261,7 @@ func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 				t.Errorf("after the failed saves the directory has %q", left)
 			}
 			r.disk = working
-			r.must(r.SetLaunch(launch(1)))
+			r.must(r.NewRun("run-1"))
 			r.reopen()
 			if after := written(t, r.Journal); after != before {
 				t.Errorf("opened after a save that repeats the state in memory:\n got %s\nwant %s", after, before)
@@ -299,7 +299,7 @@ func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
 		}
 		r.must(restarted.Close())
 	}
-	turn, err := r.BeginTurn(KindWork, "message-1")
+	turn, err := r.BeginTurn(KindWork, "message-1", "", 0, false, true)
 	check("BeginTurn", err)
 	if open, _ := r.OpenTurn(); turn.ID == "" || open.ID != turn.ID {
 		t.Errorf("BeginTurn gave the turn %q, and the open turn is %q", turn.ID, open.ID)
@@ -318,10 +318,10 @@ func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
 		t.Errorf("the journal saved %d times for 3 changes", saves)
 	}
 
-	check("SetLaunch", r.SetLaunch(launch(1)))
+	check("NewRun", r.NewRun("run-1"))
 	fails = false
-	if err := r.SetLaunch(launch(1)); err != nil || synced != 1 {
-		t.Errorf("the same SetLaunch again = %v after %d syncs of the directory, want nil after one", err, synced)
+	if err := r.NewRun("run-1"); err != nil || synced != 1 {
+		t.Errorf("the same NewRun again = %v after %d syncs of the directory, want nil after one", err, synced)
 	}
 }
 
@@ -474,16 +474,16 @@ func TestAJournalIsOpenOnceUntilItIsClosed(t *testing.T) {
 		if ends := r.Unconfirmed(); len(ends) != run+1 {
 			t.Errorf("run %d: the journal has %d ends after Close and Open, want %d", run, len(ends), run+1)
 		}
-		if err := closed.SetLaunch(launch(1)); !errors.Is(err, os.ErrClosed) {
-			t.Errorf("run %d: SetLaunch after Close = %v, want os.ErrClosed", run, err)
+		if err := closed.NewRun("after the close"); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("run %d: NewRun after Close = %v, want os.ErrClosed", run, err)
 		}
 		if err := closed.Close(); err != nil {
 			t.Errorf("run %d: a second Close = %v", run, err)
 		}
 	}
 	r.reopen()
-	if got, has := r.Launch(); has {
-		t.Errorf("a journal that was closed wrote the launch %+v", got)
+	if got := written(t, r.Journal); strings.Contains(got, "after the close") {
+		t.Errorf("a journal that was closed wrote %s", got)
 	}
 }
 
@@ -592,7 +592,7 @@ func TestAJournalThatAnEarlierReleaseWroteOpens(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{
 		"state.json": `{"v":1,"conversation":{"id":"conversation-1","cwd":"/work"},` +
-			`"launch":{"issue":"TEST-1","task":"implement","attempt":"attempt-1","launch":1,"binding_id":"binding-1"}}`,
+			`"launch":{"issue":"TEST-1","task":"implement","attempt":"attempt-1","launch":1,"binding_id":"binding-1"},"wants_task":true}`,
 		"state.json.new":        `{"v":1`,
 		"state.json.new.A7":     `{"v":1`,
 		"state.json.newer-copy": `{"v":1}`,
@@ -607,14 +607,14 @@ func TestAJournalThatAnEarlierReleaseWroteOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer j.Close()
-	if got, has := j.Launch(); !has || got != launch(1) {
-		t.Errorf("the journal has the launch %+v, %t; want %+v", got, has, launch(1))
+	if got, has := j.Conversation(); !has || got.ID != "conversation-1" {
+		t.Errorf("the journal has the conversation %+v, %t", got, has)
 	}
 	kept := []string{lockName, fileName, "state.json.newer-copy"}
 	if left := names(t, dir); !slices.Equal(left, kept) {
 		t.Errorf("after the open the directory has %q, want only what a save left behind removed", left)
 	}
-	if err := j.SetLaunch(launch(2)); err != nil {
+	if err := j.NewRun("run-1"); err != nil {
 		t.Fatal(err)
 	}
 	if left := names(t, dir); !slices.Equal(left, kept) {

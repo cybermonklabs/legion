@@ -14,17 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-type runningSubscription struct {
+type RunningSubscription struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	agentExit *core.NatsExitWait
 }
 
-func (running *runningSubscription) Stop() {
+func (running *RunningSubscription) Stop() {
 	running.cancel()
 	if running.agentExit == nil {
 		<-running.done
@@ -33,22 +34,20 @@ func (running *runningSubscription) Stop() {
 	select {
 	case <-running.done:
 	case <-running.agentExit.Ctx.Done():
-		select {
-		case <-running.done:
-		default:
-			running.agentExit.AbandonedSubscriptions.Add(1)
-		}
 	}
 }
 
-func runSubscription(ctx context.Context, life func(ctx context.Context)) *runningSubscription {
+func (s *Server) RunSubscription(ctx context.Context, counted *duty.Work, life func(ctx context.Context)) *RunningSubscription {
 	ctx, cancel := context.WithCancel(ctx)
-	running := &runningSubscription{cancel: cancel, done: make(chan struct{})}
-	go func() {
+	running := &RunningSubscription{cancel: cancel, done: make(chan struct{})}
+	if !counted.Go(func() {
 		defer close(running.done)
 		defer cancel()
 		life(ctx)
-	}()
+	}) {
+		cancel()
+		close(running.done)
+	}
 	return running
 }
 
@@ -72,6 +71,11 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 		return
 	}
 	kind := frame.View.Kind
+	switch kind {
+	case "timeline", "measures", "pipeline":
+		socket.Send(core.LiveRefusal(sub, apicode.UnknownView, "Dispatch no longer serves the view "+strconv.Quote(kind)))
+		return
+	}
 	_, delivery := core.DeliveryLiveKinds[kind]
 	other, served := s.LiveKinds[kind]
 	if !delivery && !served {
@@ -109,30 +113,20 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 			s.endLive(socket, sub, held)
 		}
 		ctx := poolguard.WithTransactionTracking(socket.Ctx)
-		var caller model.Actor
-		var readerEpoch <-chan struct{}
-		var err error
-		if core.LegionLiveView(kind) {
-			readerEpoch = s.SocketAccess.Epoch()
-			caller = socket.Caller
-			var viewer model.Viewer
-			viewer, err = s.ViewerOf(ctx, caller)
-			caller.Viewer = &viewer
-		} else {
-			caller, readerEpoch, err = s.liveSocketReader(ctx, socket, false)
-		}
-		var missesProject bool
-		if err == nil {
-			missesProject, err = core.MissesProject(ctx, s.Deps.Store.Pool, *caller.Viewer)
-		}
+		readerEpoch := s.SocketAccess.Epoch()
+		caller := socket.Caller
+		viewer, err := s.ViewerOf(ctx, caller)
 		if err != nil {
-			slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)
+			if !store.EndedByClient(ctx, err) {
+				slog.Error("dispatch: live socket could not read the projects its caller sees", apirefusal.LogFields(err)...)
+			}
 			socket.Send(core.LiveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees"))
 			return
 		}
-		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, MissesProject: missesProject, ReaderEpoch: readerEpoch}
+		caller.Viewer = &viewer
+		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, ReaderEpoch: readerEpoch}
 		if kind == core.LegionBoardView {
-			subscription.Visible = caller.Viewer.Sees
+			subscription.Visible = viewer.Sees
 		}
 		if s.DeliveryHub.Subscribe(socket, subscription) {
 			socket.Subs[sub] = &core.LiveSub{}
@@ -176,11 +170,9 @@ func (s *Server) endLive(socket *core.LiveSocket, sub string, held *core.LiveSub
 		return
 	}
 	held.Streamed.Stream.Stopped.Store(true)
-	socket.Ending.Add(1)
-	go func() {
-		defer socket.Ending.Done()
+	socket.Ending.Go(func() {
 		held.Streamed.Running.Stop()
-	}()
+	})
 }
 
 func (s *Server) endLiveSubscriptions(socket *core.LiveSocket) {

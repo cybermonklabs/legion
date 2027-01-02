@@ -23,8 +23,14 @@ paths:
   - packages/envoy/cmd/dispatch/settings_auth.go
   - packages/envoy/cmd/dispatch/settings_identity_test.go
   - packages/envoy/cmd/dispatch/settings_auth_test.go
-  - packages/envoy/internal/dispatch/api/deps_identity.go
+  - packages/envoy/internal/dispatch/api/access/deps_identity.go
   - packages/envoy/internal/dispatch/api/core/deps_identity.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_identity.go
   - packages/envoy/cmd/dispatch/signin.go
+  - packages/envoy/internal/dispatch/api/apitest/routedrives/module_identity.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/identity.txt
+  - packages/envoy/internal/dispatch/api/tests/sight/module_identity_test.go
+  - packages/envoy/internal/dispatch/api/tests/rest/module_identity_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_identity_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_identity.go
 ---

@@ -511,6 +511,9 @@
         "keep_volume": {
           "type": "boolean"
         },
+        "keep_volume_limit": {
+          "type": "integer"
+        },
         "metadata": {
           "$ref": "#/definitions/ApiMetadataSettings"
         },
@@ -980,8 +983,7 @@
           "type": "string"
         },
         "blocker_merge_ends_wait": {
-          "const": true,
-          "type": "boolean"
+          "const": true
         },
         "capabilities": {
           "$ref": "#/definitions/ApiCapabilitiesSettings"
@@ -1043,6 +1045,12 @@
           },
           "type": "array"
         },
+        "native_nats_urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "nats_urls": {
           "items": {
             "type": "string"
@@ -1084,9 +1092,6 @@
         },
         "port": {
           "type": "integer"
-        },
-        "private_name_rules_file": {
-          "type": "string"
         },
         "probe_interval_seconds": {
           "type": "integer"
@@ -1131,8 +1136,7 @@
           ]
         },
         "review_round_cap": {
-          "const": 3,
-          "type": "integer"
+          "const": 3
         },
         "role_config_files": {
           "additionalProperties": {

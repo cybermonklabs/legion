@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -86,12 +87,45 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}
 }
 
+// Each agents list says which sessions the listener knows by their records alone, both the list whose
+// read fetched the listener's answer and a later one that reads the stored copy of it.
+func TestAgentsSayWhichSessionsTheListenerKnowsByTheirRecordsAlone(t *testing.T) {
+	t.Parallel()
+	listenerURL, calls := apitest.SessionsListener(t, `[
+		{"session_id":"recorded","title":"planner","machine_id":"box-a","state":"unresponsive","capabilities":[],"from_record":true,"last_seen":200},
+		{"session_id":"registered","title":"reviewer","machine_id":"box-b","state":"unresponsive","capabilities":[],"last_seen":100}
+	]`)
+	var database *store.Store
+	for _, reader := range []string{"the server that fetched the list", "a server that reads the stored list"} {
+		handler, opened, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+			Store: database, EnvoyURL: listenerURL, Clock: clocktest.Held(),
+		})
+		database = opened
+		(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", reader, response.Code, response.Body.String())
+		}
+		rows := apitest.DecodeBody[[]map[string]any](t, response)
+		if len(rows) != 2 || rows[0]["session_id"] != "recorded" || rows[0]["from_record"] != true {
+			t.Fatalf("%s: rows = %v, want the recorded session first with from_record true", reader, rows)
+		}
+		if told, named := rows[1]["from_record"]; named {
+			t.Fatalf("%s: the registered row carries from_record %v, want the key left out", reader, told)
+		}
+	}
+	if asked := calls.Load(); asked != 1 {
+		t.Fatalf("the two servers asked the listener %d times, want 1", asked)
+	}
+}
+
 func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[
 			{"session_id":"planner","title":"Planner","dir":"/w/planner","machine_id":"host-a","roles":["planner"],"capabilities":["btw"],"last_seen":200},
-			{"session_id":"reviewer","title":"Reviewer","dir":"/w/reviewer","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":100}
+			{"session_id":"reviewer","title":"Reviewer","dir":"/w/reviewer","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":100},
+			{"session_id":"worker","title":"Worker","dir":"/w/worker","machine_id":"host-b","roles":[],"capabilities":[],"last_seen":50}
 		]`))
 	}))
 	defer listener.Close()
@@ -107,8 +141,9 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 			('TEST-1', '{"kind":"session","id":"planner"}', 'Second open question', 'open'),
 			('TEST-2', '{"kind":"session","id":"planner"}', 'Closed issue question', 'open')`,
 		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
-			('TEST-1', 1, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T12:00:00Z'),
-			('TEST-1', 2, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T13:00:00Z')`,
+			('TEST-1', 1, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T13:00:00Z'),
+			('TEST-1', 2, 'message.created', '{"kind":"session","id":"planner"}', '{}', false, '2026-09-13T12:00:00Z'),
+			('TEST-1', 3, 'message.created', '{"kind":"session","id":"reviewer"}', '{}', false, '2026-09-13T12:30:00Z')`,
 	} {
 		if _, err := database.Pool.Exec(ctx, query); err != nil {
 			t.Fatalf("seed agent enrichment data: %v", err)
@@ -131,8 +166,8 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 		OpenAsks     int     `json:"open_asks"`
 		LastActivity *string `json:"last_activity"`
 	}](t, response)
-	if len(rows) != 2 {
-		t.Fatalf("rows = %#v, want two live sessions", rows)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %#v, want three live sessions", rows)
 	}
 	if rows[0].SessionID != "planner" || rows[0].OpenAsks != 2 {
 		t.Fatalf("planner row = %#v, want two open asks from the open issue", rows[0])
@@ -140,8 +175,14 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	if rows[0].LastActivity == nil || *rows[0].LastActivity != "2026-09-13T13:00:00Z" {
 		t.Fatalf("planner activity = %#v, want newest session event", rows[0].LastActivity)
 	}
-	if rows[1].SessionID != "reviewer" || rows[1].OpenAsks != 0 || rows[1].LastActivity != nil {
-		t.Fatalf("reviewer row = %#v, want no open asks or activity", rows[1])
+	if rows[1].SessionID != "reviewer" || rows[1].OpenAsks != 0 {
+		t.Fatalf("reviewer row = %#v, want no open asks", rows[1])
+	}
+	if rows[1].LastActivity == nil || *rows[1].LastActivity != "2026-09-13T12:30:00Z" {
+		t.Fatalf("reviewer activity = %#v, want its own event", rows[1].LastActivity)
+	}
+	if rows[2].SessionID != "worker" || rows[2].OpenAsks != 0 || rows[2].LastActivity != nil {
+		t.Fatalf("worker row = %#v, want no open asks or activity", rows[2])
 	}
 }
 
@@ -184,29 +225,29 @@ func TestAPageOfAgentsReadsTheValuesOfItsOwnSessionsAlone(t *testing.T) {
 		values[id] = agent{id, number + 1, fmt.Sprintf("2026-09-13T12:0%d:00Z", number+1)}
 	}
 	for _, read := range []struct {
-		query string
-		want  []string
+		name, query string
+		want        []string
 	}{
-		{"limit=2", []string{"a", "d"}},
-		{"limit=2&offset=2", []string{"c", "b"}},
-		{"sort=last_seen&limit=2", []string{"e", "b"}},
-		{"sort=session_id&limit=2&after=b", []string{"c", "d"}},
-		{"sort=-session_id&limit=2", []string{"e", "d"}},
-		{"sort=session_id&limit=2&after=e", nil},
-		{"limit=2", []string{"a", "d"}},
-		{"sort=session_id&limit=2", []string{"a", "b"}},
+		{"the first page", "sort=-last_seen&limit=2", []string{"a", "d"}},
+		{"the second page", "sort=-last_seen&limit=2&offset=2", []string{"c", "b"}},
+		{"the oldest heartbeats", "sort=last_seen&limit=2", []string{"e", "b"}},
+		{"the page after b", "sort=session_id&limit=2&after=b", []string{"c", "d"}},
+		{"the last ids", "sort=-session_id&limit=2", []string{"e", "d"}},
+		{"the page after the last id", "sort=session_id&limit=2&after=e", nil},
+		{"the first page, once the shared list was read in other orders", "sort=-last_seen&limit=2", []string{"a", "d"}},
+		{"the first ids, once the shared list was read reversed and cut", "sort=session_id&limit=2", []string{"a", "b"}},
 	} {
 		before := sent.StatementCount()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+read.query, nil, "alice")
 		if response.Code != http.StatusOK {
-			t.Fatalf("GET /api/v2/agents?%s: status=%d body=%s", read.query, response.Code, response.Body.String())
+			t.Fatalf("%s, GET /api/v2/agents?%s: status=%d body=%s", read.name, read.query, response.Code, response.Body.String())
 		}
 		want := make([]agent, 0, len(read.want))
 		for _, id := range read.want {
 			want = append(want, values[id])
 		}
 		if page := apitest.DecodeBody[core.PageForTest[agent]](t, response); !slices.Equal(page.Items, want) || page.Total != len(values) {
-			t.Errorf("GET /api/v2/agents?%s holds %v of %d, want %v of %d", read.query, page.Items, page.Total, want, len(values))
+			t.Errorf("%s, GET /api/v2/agents?%s, holds %v of %d, want %v of %d", read.name, read.query, page.Items, page.Total, want, len(values))
 		}
 		var asked [][]string
 		for _, statement := range sent.StatementsSince(before) {
@@ -220,8 +261,20 @@ func TestAPageOfAgentsReadsTheValuesOfItsOwnSessionsAlone(t *testing.T) {
 			wantAsked = [][]string{read.want, read.want}
 		}
 		if !reflect.DeepEqual(asked, wantAsked) {
-			t.Errorf("GET /api/v2/agents?%s read open asks and last activity of %v, want those of its page, %v", read.query, asked, wantAsked)
+			t.Errorf("%s, GET /api/v2/agents?%s, read open asks and last activity of %v, want those of its page, %v", read.name, read.query, asked, wantAsked)
 		}
+	}
+}
+
+func TestARosterAnswersNoSessionForAnIDItDoesNotList(t *testing.T) {
+	t.Parallel()
+	roster := core.BuildRouteRosterForTest([]envoy.Session{{SessionID: "ses-first"}, {SessionID: "ses-second"}})
+	var answered []string
+	for _, session := range roster.SessionsOf([]string{"ses-second", "ses-unlisted", "ses-first"}) {
+		answered = append(answered, session.SessionID)
+	}
+	if want := []string{"ses-second", "ses-first"}; !slices.Equal(answered, want) {
+		t.Errorf("the roster answers the sessions %q, want %q and none for ses-unlisted", answered, want)
 	}
 }
 
@@ -380,7 +433,7 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	if calls := lookups.Load() - before; calls != 1 {
 		t.Fatalf("two agents lists inside the silence window made %d listener calls, want 1", calls)
 	}
-	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
+	apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
 }
 
 // Every read the cache serves shares one session list and its two orders, so agents lists, their
@@ -491,17 +544,16 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 }
 
 // An agents list whose request ends while it waits on the shared fetch answers 503
-// ENVOY_UNAVAILABLE at once, in Dispatch's own words, and the request's end reaches the API's own
-// log as the conversion's line, with the code, the operation, the error's structured fields and
-// the context.Canceled sentinel, and not the answer; the fetch runs on, and the next list is its
-// answer.
+// ENVOY_UNAVAILABLE at once, in Dispatch's own words, and the API's log holds one debug line that
+// the client closed the request, and no warning that the listener did not answer; the fetch runs
+// on, and the next list is its answer.
 func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
 	var logs logtest.Buffer
 	_, calls, release := heldRosterMux(t, mux, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database),
-		Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -520,8 +572,9 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}` {
 		t.Fatalf("an agents list whose request ended: status %d: %s, want 503 ENVOY_UNAVAILABLE in Dispatch's own words", response.Code, body)
 	}
-	apitest.RequireConversionLog(t, &logs, "", "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"},
-		"context.Canceled")
+	if closed := logs.Lines(apitest.ClosedByClientLine); strings.Count(closed, "msg=") != 1 || logs.Lines("the Envoy listener did not answer") != "" {
+		t.Fatalf("the log of an agents list whose client closed it, want one line %s and no warning about the listener:\n%s", apitest.ClosedByClientLine, logs.String())
+	}
 
 	release()
 	if got := agentIDs(t, mux); !reflect.DeepEqual(got, []string{"ses-sre"}) {

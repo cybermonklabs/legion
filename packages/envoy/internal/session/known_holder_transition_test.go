@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,12 +45,65 @@ func TestAWholeReadNamesTheHolderByTheHeadItFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	handle, _ := known.watch().Handle()
-	record, _, _, revision, err := readKnownWhole(ctx, handle, id, bus.LeaderEntry{Kind: bus.LeaderPut, Value: stale.Value(), Revision: stale.Revision()})
-	if err != nil || revision != newer {
-		t.Fatalf("control: the read of the stale head answered revision %d, %v; want it to follow the inline record at %d", revision, err, newer)
+	held, err := readStored(ctx, knownHeld{kv: handle}, id, bus.LeaderEntry{Kind: bus.LeaderPut, Value: stale.Value(), Revision: stale.Revision()})
+	if err != nil || held.revision != newer {
+		t.Fatalf("control: the read of the stale head answered revision %d, %v; want it to follow the inline record at %d", held.revision, err, newer)
 	}
-	if holder := record.keyHolder(); holder != eve || record.KeyPrincipalThumbprint != "" {
-		t.Fatalf("the inline record read through the stale chunked head names holder %q with key_principal_thumbprint %q; want the recorded principal %q and no unknown-holder mark", holder, record.KeyPrincipalThumbprint, eve)
+	if holder := held.record.keyHolder(); holder != eve || held.record.KeyPrincipalThumbprint != "" {
+		t.Fatalf("the inline record read through the stale chunked head names holder %q with key_principal_thumbprint %q; want the recorded principal %q and no unknown-holder mark", holder, held.record.KeyPrincipalThumbprint, eve)
+	}
+}
+
+func TestADamagedWholeReadAnswersTheHeadItFollowedNotTheStaleOne(t *testing.T) {
+	t.Parallel()
+	const id, ada, eve = "ses_damaged_followed", "person:ada@example.com", "person:eve@example.com"
+	const adaKey, eveKey = "ada-key-thumbprint", "eve-key-thumbprint"
+	ctx := testwait.Context(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
+	known := openKnownOn(t, conn, stillNow())
+	staleTopics := kvchunktest.Topics("stale", 600)
+	if err := register(t, known, KnownSession{SessionID: id, Topics: staleTopics, Principal: ada, KeyThumbprint: adaKey, Scope: NewKnownScope(ada, TokenProjects{Named: []string{"PUB"}})}); err != nil {
+		t.Fatal(err)
+	}
+	kv := rawKnown(t, conn)
+	stale, err := kv.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleLayout, err := kvchunk.ReadLayout(stale.Value())
+	if err != nil || !staleLayout.Chunked() {
+		t.Fatalf("fixture: want a chunked head, got %v (%v)", staleLayout, err)
+	}
+	copied := known.cachedHeld(known.watch(), id)
+	if !copied.found || copied.revision != stale.Revision() || copied.layout.Generation != staleLayout.Generation || len(copied.record.Topics) != len(staleTopics) {
+		t.Fatalf("fixture: want the copy to hold the stale record whole at revision %d, got found %t at %d with %d topics", stale.Revision(), copied.found, copied.revision, len(copied.record.Topics))
+	}
+	if err := seedRecord(ctx, known, KnownSession{SessionID: id, Topics: kvchunktest.Topics("newer", 600), Principal: eve, PrincipalRecorded: true, KeyThumbprint: eveKey, Scope: NewKnownScope(eve, TokenProjects{Named: []string{"PRIV"}})}); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := kv.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newerLayout, err := kvchunk.ReadLayout(newer.Value())
+	if err != nil || !newerLayout.Chunked() || newer.Revision() == stale.Revision() {
+		t.Fatalf("fixture: want a chunked replacement past revision %d, got %v at %d (%v)", stale.Revision(), newerLayout, newer.Revision(), err)
+	}
+	for _, chunk := range staleLayout.Keys() {
+		if err := kv.Delete(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := kv.Delete(newerLayout.Keys()[0]); err != nil {
+		t.Fatal(err)
+	}
+	held, err := readStored(ctx, copied, id, bus.LeaderEntry{Kind: bus.LeaderPut, Value: stale.Value(), Revision: stale.Revision()})
+	if !errors.Is(err, kvchunk.ErrDamaged) {
+		t.Fatalf("the read of the stale head over a damaged replacement answered %v; want ErrDamaged", err)
+	}
+	if held.revision != newer.Revision() || held.full || len(held.record.Topics) != 0 || held.record.Principal != eve || held.record.KeyThumbprint != eveKey || !slices.Equal(held.record.ScopeProjects(), []string{"PRIV"}) {
+		t.Fatalf("the read answered revision %d, whole %t, %d topics, principal %q, key %q and scope %v; want the damaged replacement's own head at %d, not whole: principal %q, key %q, scope [PRIV] and no topics",
+			held.revision, held.full, len(held.record.Topics), held.record.Principal, held.record.KeyThumbprint, held.record.ScopeProjects(), newer.Revision(), eve, eveKey)
 	}
 }
 
@@ -63,7 +117,7 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 		{"chunks keep the holder of the current key", key},
 		{"chunks keep the holder of an earlier key", "ada-earlier-key-thumbprint"},
 	} {
-		for _, name := range []string{"metadata rewrite to inline", "cleared damaged record", "cleared whole record", "scope rewrite", "last-seen rewrite", "expiry rewrite", "metadata rewrite of a damaged record"} {
+		for _, name := range []string{"topic reconcile to inline", "cleared damaged record", "cleared whole record", "scope rewrite", "last-seen rewrite", "expiry rewrite", "topic reconcile of a damaged record"} {
 			t.Run(kept.name+"/"+name, func(t *testing.T) {
 				id := strings.ReplaceAll(t.Name(), "/", "_")
 				ctx := testwait.Context(t)
@@ -110,13 +164,13 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 					}
 				}
 				switch name {
-				case "metadata rewrite to inline":
-					if err := known.RecordWithin(ctx, KnownSession{SessionID: id, Title: "metadata rewrite", Topics: []string{"holder"}}, nil); err != nil {
+				case "topic reconcile to inline":
+					if err := known.ReconcileTopicsWithin(ctx, id, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return kvchunktest.Topics("holder", 0), true, nil }, nil, nil); err != nil {
 						t.Fatal(err)
 					}
 					after, err := kv.Get(id)
 					if err != nil || kvchunk.IsManifest(after.Value()) {
-						t.Fatalf("control: metadata rewrite did not make an inline record: %v", err)
+						t.Fatalf("control: the topic reconcile did not make an inline record: %v", err)
 					}
 				case "cleared damaged record":
 					if err := kv.Delete(layout.Keys()[0]); err != nil {
@@ -140,15 +194,16 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 					}); err != nil {
 						t.Fatal(err)
 					}
-				case "metadata rewrite of a damaged record":
+				case "topic reconcile of a damaged record":
 					if err := kv.Delete(layout.Keys()[0]); err != nil {
 						t.Fatal(err)
 					}
-					if err := known.RecordWithin(ctx, KnownSession{SessionID: id, Title: "metadata rewrite", Topics: []string{"holder"}}, nil); err != nil {
+					if err := known.ReconcileTopicsWithin(ctx, id, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return []string{"holder"}, true, nil }, nil, nil); err != nil {
 						t.Fatal(err)
 					}
 				case "last-seen rewrite":
-					if err := known.recordLastHeartbeat(ctx, id, time.Now().Add(time.Hour).UnixMilli(), nil); err != nil {
+					heartbeat := time.Now().Add(time.Hour).UnixMilli()
+					if err := known.recordLastHeartbeat(ctx, id, SessionEntry{UpdatedAt: heartbeat, CredentialAt: heartbeat}, nil); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -162,5 +217,52 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 				}
 			})
 		}
+	}
+}
+
+func TestAPrincipalClearKeepsTheKeyHolderAnEarlierBuildLeftUnnamed(t *testing.T) {
+	t.Parallel()
+	const id, ada, eve, key = "ses_holder_unnamed", "person:ada@example.com", "person:eve@example.com", "eve-key-thumbprint"
+	ctx := testwait.Context(t)
+	known := openKnown(t, stillNow())
+	inline, err := json.Marshal(KnownSession{SessionID: id, Principal: eve, PrincipalRecorded: true, KeyThumbprint: key, LastSeen: time.Now().UnixMilli()})
+	if err != nil || bytes.Contains(inline, []byte(`"key_principal`)) {
+		t.Fatalf("fixture: want an inline record with no holder fields, got %s (%v)", inline, err)
+	}
+	if _, err := known.watch().KV().Put(id, inline); err != nil {
+		t.Fatalf("fixture: write the earlier build's record: %v", err)
+	}
+	var holder string
+	readHolder := func(a Admission) (StandingEntry, error) {
+		holder = a.KeyPrincipal()
+		return nil, nil
+	}
+	cleared, err := known.AdmitRegistration(ctx, id, ada, nil, readHolder)
+	if err != nil || !cleared.ClearTried() || holder != eve {
+		t.Fatalf("control: ada's admission answered %v (clear tried %t) after reading holder %q; the test needs %q read as the holder and the principal cleared", err, cleared.ClearTried(), holder, eve)
+	}
+	stored := storedRecord(t, known, id)
+	if stored.Principal != "" || stored.PrincipalRecorded {
+		t.Fatalf("control: the record after the clear names principal %q (recorded %t); want none", stored.Principal, stored.PrincipalRecorded)
+	}
+	if got := stored.keyHolder(); got != eve {
+		t.Errorf("the record the clear wrote names holder %q (key_principal %q, key_principal_thumbprint %q); want %q, the holder read before the clear", got, stored.KeyPrincipal, stored.KeyPrincipalThumbprint, eve)
+	}
+	if got := cleared.KeyPrincipal(); got != eve {
+		t.Errorf("the admission that cleared the principal names holder %q; want %q", got, eve)
+	}
+	holder = ""
+	var rekey string
+	if _, err := known.AdmitRegistration(ctx, id, eve, nil, func(a Admission) (StandingEntry, error) {
+		_, _, _, rekey = a.RegistrationKey("eve-new-key", "", true)
+		return readHolder(a)
+	}); err != nil {
+		t.Fatalf("admit eve's registration after the clear: %v", err)
+	}
+	if holder != eve {
+		t.Errorf("after the clear eve's admission names holder %q; want %q", holder, eve)
+	}
+	if rekey != RekeyBySamePerson {
+		t.Errorf("after the clear eve's new key, presented by the same person, re-keys by %q; want %q", rekey, RekeyBySamePerson)
 	}
 }

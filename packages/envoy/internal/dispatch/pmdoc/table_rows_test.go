@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -18,6 +19,11 @@ func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 		tables := pmdoctest.NewTables(seed)
 		before := tables.Table()
 		after, edit := tables.Edit(before)
+		if seed%2 == 1 {
+			var again string
+			after, again = tables.Edit(after)
+			edit += " and " + again
+		}
 		name := fmt.Sprintf("seed %d, %s", seed, edit)
 
 		shortBefore, shortAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
@@ -62,6 +68,84 @@ func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 	if refusals == 0 || settles < pairs/10 {
 		t.Errorf("the pairs hold %d refusals and %d edits that settle an alignment, want some and at least %d", refusals, settles, pairs/10)
 	}
+}
+
+func TestATablesChangedRowsAnswerForItsDocument(t *testing.T) {
+	t.Parallel()
+	var beside strings.Builder
+	for index := range 8 {
+		fmt.Fprintf(&beside, "Paragraph %d stands beside the table, %s.\n\n", index, strings.Repeat("and no edit changes it, ", 20))
+	}
+	edits, refused, operations, byRows, whole := 0, 0, 0, 0, 0
+	for seed := range uint64(600) {
+		tables := pmdoctest.NewTables(seed)
+		drawn, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{tables.Table()}})
+		if err != nil {
+			continue
+		}
+		minted := 0
+		before, err := pmdoc.ParseWithBlockIDs(beside.String()+drawn+"\n"+beside.String(), func() string {
+			minted++
+			return fmt.Sprintf("block-%d", minted)
+		})
+		if err != nil {
+			continue
+		}
+		at := slices.IndexFunc(before.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })
+		start, known := renderedAsRead(t, before)
+		if at < 0 || !known.Known() {
+			continue
+		}
+		table, edit := tables.Edit(before.Children[at])
+		after := &pmdoc.Node{Type: before.Type, Attrs: before.Attrs, Children: slices.Clone(before.Children)}
+		after.Children[at] = table
+		if after.Validate() != nil {
+			continue
+		}
+		edits++
+		name := fmt.Sprintf("seed %d, %s", seed, edit)
+
+		kept := pmdoc.ReadBacksOf(before, start)
+		got, want := pmdoc.RefuseMisreadWrite(before, after, kept), pmdoc.RefuseMisreadWrite(before, after, nil)
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("%s: the changed rows answer %v for the operation, the whole document %v", name, got, want)
+		}
+		if want != nil {
+			refused++
+		} else if kept.Tree == nil {
+			operations++
+		}
+		end, all := renderedAsRead(t, after)
+		if end == nil {
+			continue
+		}
+		if all.Known() {
+			whole++
+		}
+		if reading := start.ReadChanges(end, start.RunsTo(after), nil); reading.Known() {
+			byRows++
+			if reading != all {
+				t.Errorf("%s: the changed rows say %+v of the document, the whole document %+v", name, reading, all)
+			}
+		}
+	}
+	t.Logf("%d edits: %d refused, %d operations taken by their changed rows; %d documents read back as written, %d of them by their changed rows", edits, refused, operations, whole, byRows)
+	if edits < 200 || refused < 10 || 2*operations < edits-refused || 2*byRows < whole {
+		t.Error("too few edits, refusals or answers by the changed rows to compare")
+	}
+}
+
+func renderedAsRead(t *testing.T, doc *pmdoc.Node) (*pmdoc.RenderedDocument, pmdoc.TextReading) {
+	t.Helper()
+	markdown, offsets, layout, err := pmdoc.RenderWithLayout(doc)
+	if err != nil {
+		return nil, pmdoc.TextReading{}
+	}
+	verdict, err := pmdoc.RefuseMisreadStored(nil, "", doc, markdown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &pmdoc.RenderedDocument{Tree: doc, Markdown: markdown, Offsets: offsets, Layout: layout.WithReading(verdict.Reading), Schema: pmdoc.ServedSchema()}, verdict.Reading
 }
 
 func TestADeletedRowLeavesTheRowBesideItAsItWas(t *testing.T) {
@@ -174,86 +258,32 @@ func TestARowPutInAgainWithOtherIDsCountsAsChanged(t *testing.T) {
 
 func TestTablePairsSettleAsTheWholeTables(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name          string
-		before, after [2]*pmdoc.Node
-		want          []string
-		pairs         int
-	}{
-		{
-			"a cell id in two tables",
-			[2]*pmdoc.Node{
-				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two", "left")),
-				namedTable("second", alignedCell("shared", "three", "left"), alignedCell("b", "four", "left")),
-			},
-			[2]*pmdoc.Node{
-				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two changed", "left")),
-				namedTable("second", alignedCell("shared", "three", "left"), alignedCell("b", "four changed", "left")),
-			},
-			[]string{"left", "left", "left", "left"},
-			0,
-		},
-		{
-			"a cell id in two tables, one of which loses it",
-			[2]*pmdoc.Node{
-				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two", "left")),
-				namedTable("second", alignedCell("shared", "three", "left"), alignedCell("b", "four", "left")),
-			},
-			[2]*pmdoc.Node{
-				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two changed", "left")),
-				namedTable("second", alignedCell("b", "four", "left")),
-			},
-			[]string{"left", "left", "left"},
-			0,
-		},
-		{
-			"a cell without an id",
-			[2]*pmdoc.Node{
-				namedTable("first", alignedCell("", "one", "center"), alignedCell("a", "two", "left")),
-				namedTable("second", alignedCell("b", "three", "left"), alignedCell("c", "four", "left")),
-			},
-			[2]*pmdoc.Node{
-				namedTable("first", alignedCell("", "one", "center"), alignedCell("a", "two changed", "left")),
-				namedTable("second", alignedCell("b", "three", "left"), alignedCell("c", "four changed", "left")),
-			},
-			[]string{"left", "left", "left", "left"},
-			1,
-		},
-		{
-			"a cell id that the edit repeats",
-			[2]*pmdoc.Node{
-				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two", "left")),
-				namedTable("second", alignedCell("b", "three", "left"), alignedCell("c", "four", "left")),
-			},
-			[2]*pmdoc.Node{
-				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two changed", "left")),
-				namedTable("second", alignedCell("b", "three", "left"), alignedCell("shared", "one", "center")),
-			},
-			[]string{"center", "left", "left", "center"},
-			0,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
+	for _, test := range pmdoctest.TablesWithUnclearCellIDs() {
+		t.Run(test.Name, func(t *testing.T) {
 			t.Parallel()
-			before := &pmdoc.Node{Type: "doc", Children: test.before[:]}
-			after := &pmdoc.Node{Type: "doc", Children: test.after[:]}
+			before := &pmdoc.Node{Type: "doc", Children: test.Before[:]}
+			after := &pmdoc.Node{Type: "doc", Children: test.After[:]}
 			for _, doc := range []*pmdoc.Node{before, after} {
 				if _, err := pmdoc.ValidateDocument(doc, "SettleDerived"); err != nil {
 					t.Fatalf("a document cannot hold these tables: %v", err)
 				}
 			}
 			backs := map[*pmdoc.Node]pmdoc.BlockReadBack{}
-			pairs := pmdoc.TablePairs(before, after)
+			distinct := pmdoc.BlockIDRepairCount(before) == 0
+			pairs := pmdoc.TablePairs(before, after, distinct)
+			if whole := pmdoc.TablePairs(before, after, false); !slices.Equal(pairs, whole) {
+				t.Errorf("the tables to read by their changed rows are %v where the ids are known to be distinct, want %v", pairs, whole)
+			}
 			for _, pair := range pairs {
 				backs[pair.Before], backs[pair.After] = pmdoc.ReadBackBlockPair(pair.Before, pair.After, pmdoc.ReadBackBlock)
 			}
-			if len(pairs) != test.pairs {
-				t.Errorf("%d tables may be read by their changed rows, want %d", len(pairs), test.pairs)
+			if len(pairs) != test.Pairs {
+				t.Errorf("%d tables may be read by their changed rows, want %d", len(pairs), test.Pairs)
 			}
 
 			want := pmdoc.SettleDerived(before, after, pmdoc.ReadBackBlock)
-			if got := bodyAlignments(t, want); !slices.Equal(got, test.want) {
-				t.Errorf("the whole tables settle the cells as %q, want %q", got, test.want)
+			if got := bodyAlignments(t, want); !slices.Equal(got, test.Settled) {
+				t.Errorf("the whole tables settle the cells as %q, want %q", got, test.Settled)
 			}
 			got := pmdoc.SettleDerived(before, after, func(block *pmdoc.Node) pmdoc.BlockReadBack {
 				if back, paired := backs[block]; paired {
@@ -262,39 +292,10 @@ func TestTablePairsSettleAsTheWholeTables(t *testing.T) {
 				return pmdoc.ReadBackBlock(block)
 			})
 			if !got.EqualWithBlockIDs(want) {
-				t.Errorf("the pairs settle the cells as %q, want %q as the whole tables do", bodyAlignments(t, got), test.want)
+				t.Errorf("the pairs settle the cells as %q, want %q as the whole tables do", bodyAlignments(t, got), test.Settled)
 			}
 		})
 	}
-}
-
-func namedTable(id string, cells ...*pmdoc.Node) *pmdoc.Node {
-	named := func(kind, part string, children ...*pmdoc.Node) *pmdoc.Node {
-		return &pmdoc.Node{Type: kind, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id + part)}, Children: children}
-	}
-	header := alignedCell(id+"-heading", "State", "left")
-	header.Type = "table_header"
-	table := named("table", "", named("table_header_row", "-header", header))
-	for index, cell := range cells {
-		table.Children = append(table.Children, named("table_row", fmt.Sprintf("-row-%d", index+1), cell))
-	}
-	return table
-}
-
-func alignedCell(id, text, alignment string) *pmdoc.Node {
-	cell := &pmdoc.Node{
-		Type: "table_cell",
-		Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
-			Alignment: pmdoc.Some(alignment), Colspan: pmdoc.Some(1.0), Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
-		}},
-		Children: []*pmdoc.Node{{
-			Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("text " + text)}, Children: []*pmdoc.Node{{Type: "text", Text: text}},
-		}},
-	}
-	if id != "" {
-		cell.Attrs.BlockID = pmdoc.Some(id)
-	}
-	return cell
 }
 
 func bodyAlignments(t *testing.T, doc *pmdoc.Node) []string {

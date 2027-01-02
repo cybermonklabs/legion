@@ -1,6 +1,6 @@
+import type { PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { useMemo } from "react";
-import type { PriorityRow } from "../../api/types";
-import type { IssueStatus } from "../project/board-model";
+import type { IssueStatus } from "../../lib/issue-status";
 import { ageOf, AGES as ISSUE_AGES, runningIssueStatuses } from "../project/issues-table-model";
 import { columnsById, phoneHidden, type TableColumn, tableLayout } from "./priority-table-model";
 
@@ -85,7 +85,7 @@ export const PRIORITY_COLUMNS: readonly TableColumn<PriorityItem>[] = [
     id: "title",
     header: "Priority",
     size: 420,
-    min: 180,
+    min: 140,
     pinned: true,
     text: (item) => `${item.priority.title} ${item.priority.description}`,
   },
@@ -123,10 +123,6 @@ export const PRIORITY_LINK_ATTRIBUTE = "data-priority-link";
 export const PRIORITY_LAYOUT = {
   ...tableLayout(PRIORITY_COLUMNS, "title", PRIORITY_ROW_ATTRIBUTE),
   fills: "title",
-};
-export const PRIORITY_TOUCH_LAYOUT = {
-  ...PRIORITY_LAYOUT,
-  minimums: { ...PRIORITY_LAYOUT.minimums, title: 140 },
 };
 export const PRIORITY_PHONE_HIDDEN = phoneHidden(PRIORITY_COLUMNS);
 export const PRIORITY_SORTING = [{ id: "order", desc: false }];

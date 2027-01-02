@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,9 +28,9 @@ const splitReadersRegisterEnv = "DISPATCH_TEST_SPLIT_READERS_REGISTER"
 func TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	splitting := func(admitted func(nodeKind, visibility string) bool) []string {
-		return api.IndexesSplittingReadersForTest(store.MeaningGraphKinds, core.SearchRowNodeKinds, graphstore.Visibilities(), admitted)
+		return requestkit.IndexesSplittingReaders(store.MeaningGraphKinds, searchkit.SearchRowNodeKinds, graphstore.Visibilities(), admitted)
 	}
-	if got := splitting(api.RowVisibilityAdmittedForTest); len(got) != 0 {
+	if got := splitting(requestkit.RowVisibilityAdmitted); len(got) != 0 {
 		t.Errorf("with what the store admits today the refusal names %q, want nothing", got)
 	}
 	for _, row := range []struct {
@@ -39,7 +41,7 @@ func TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt(t *testing.T) 
 		{"artifact", []string{"document graph: artifact at author", "word counts: artifact at author"}},
 		{"ask", []string{"ask graph: ask at author", "word counts: ask at author"}},
 		{"comment", []string{"comment graph: comment at author", "word counts: comment at author"}},
-		{"message", []string{"message graph: message at author", "word counts: message at author"}},
+		{"message", []string{"message graph: message at author"}},
 		{"block", []string{"document graph: block at author"}},
 		{"comment_block", []string{"comment graph: comment_block at author"}},
 		{graphstore.KindLens, nil},
@@ -53,22 +55,22 @@ func TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt(t *testing.T) 
 	}
 }
 
-// TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor: Register refuses. It runs in a
+// TestTheServerDoesNotStartWhereACommentCanBeReservedForItsAuthor: Register refuses. It runs in a
 // child process, since what the store admits is fixed for a process's life.
-func TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor(t *testing.T) {
+func TestTheServerDoesNotStartWhereACommentCanBeReservedForItsAuthor(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(splitReadersRegisterEnv) == "" {
 		stdout, stderr, err := testwait.RunChild(t, os.Args[0], 30*time.Second,
-			"^TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor$", splitReadersRegisterEnv+"=1")
+			"^TestTheServerDoesNotStartWhereACommentCanBeReservedForItsAuthor$", splitReadersRegisterEnv+"=1")
 		if err != nil {
-			t.Fatalf("the server's start with message reservable for its author: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+			t.Fatalf("the server's start with comment reservable for its author: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
 		}
 		return
 	}
-	graphstore.AdmitAuthorOnly("message")
+	graphstore.AdmitAuthorOnly("comment")
 	defer func() {
 		refusal, _ := recover().(string)
-		for _, index := range []string{"message graph: message at author", "word counts: message at author"} {
+		for _, index := range []string{"comment graph: comment at author", "word counts: comment at author"} {
 			if !strings.Contains(refusal, index) {
 				t.Errorf("Register refused with %q, want a refusal that names %q", refusal, index)
 			}

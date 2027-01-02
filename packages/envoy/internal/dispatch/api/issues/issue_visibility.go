@@ -2,29 +2,16 @@ package issues
 
 import (
 	"context"
-
-	"strings"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSummary) {
-	if !core.ViewerHidesRows(ctx) {
-		return
+func otherIssueText(ctx context.Context, refused error) string {
+	var other *workflowstore.OtherIssueError
+	if errors.As(refused, &other) && !core.IssueKeySeen(ctx)(other.Issue) {
+		return other.Naming("another issue")
 	}
-	sees := core.ProjectSeen(ctx)
-	hidden := func(key string) bool {
-		project, _, _ := strings.Cut(key, "-")
-		return !sees(project)
-	}
-	for i := range issues {
-		issue := &issues[i]
-		if issue.Parent != nil && hidden(*issue.Parent) {
-			issue.Parent = nil
-		}
-		if issue.PriorityFrom != nil && hidden(*issue.PriorityFrom) {
-			issue.PriorityFrom = nil
-		}
-	}
+	return refused.Error()
 }

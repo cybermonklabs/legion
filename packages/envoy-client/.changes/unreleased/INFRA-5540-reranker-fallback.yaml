@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch search says when the server kept the original result order because reranking failed or timed out.
+time: 2026-12-23T19:39:55Z
+custom:
+  Issue: INFRA-5540

@@ -1,17 +1,10 @@
-import {
-  Icon,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "@legion/design/ui";
+import type { Member } from "@legion/contracts/dispatch-api-v2";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@legion/design/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
 import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Member } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { StepButton } from "../../components/StepButton";
 import {
@@ -24,7 +17,8 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 const pageSize = 100;
 
@@ -55,7 +49,6 @@ function MemberKind({
     >
       <SelectTrigger aria-disabled={held || undefined} aria-label={label} sizing="content">
         <SelectValue />
-        <Icon name="chevron-down" />
       </SelectTrigger>
       <SelectPopup align="start" aria-label={label}>
         <SelectItem value="full">{MEMBER_KINDS.full}</SelectItem>
@@ -104,6 +97,14 @@ export function MembersSection(): ReactNode {
     ? apiErrorMessage(members.error, "Could not load members.")
     : undefined;
   const held = busy || members.isError;
+  const failure = writeFailure(
+    save,
+    "the member change",
+    "saved",
+    save.error instanceof ApiError && save.error.code === "RESTRICTED_MEMBER_UNAVAILABLE"
+      ? `Limited members are not available yet. ${save.variables?.email ?? "This person"} is still a full member.`
+      : apiErrorMessage(save.error, "Could not change the member kind.")
+  );
   return (
     <section aria-labelledby="members-heading">
       <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="members-heading">
@@ -111,6 +112,7 @@ export function MembersSection(): ReactNode {
       </h2>
       {unread === undefined ? null : (
         <QueryError
+          error={members.error}
           message={unread}
           onRetry={() => members.refetch()}
           retrying={members.isFetching}
@@ -171,12 +173,9 @@ export function MembersSection(): ReactNode {
       )}
       {save.isError ? (
         <QueryError
-          message={
-            stoppedNote(save, "the member change", "saved") ??
-            (save.error instanceof ApiError && save.error.code === "RESTRICTED_MEMBER_UNAVAILABLE"
-              ? `Limited members are not available yet. ${save.variables?.email ?? "This person"} is still a full member.`
-              : apiErrorMessage(save.error, "Could not change the member kind."))
-          }
+          message={failure.message}
+          onRetry={endedWithoutVerdict(save.error) && failure.retryable ? save.retry : undefined}
+          retrying={save.isPending}
         />
       ) : null}
     </section>

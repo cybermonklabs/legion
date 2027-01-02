@@ -42,8 +42,8 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with the daemon stopped and before the earlier image is
 -- pinned, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. Run it in
--- reverse recorded application order with the other ways back, as "The ways back a rollback runs"
--- in docs/kubernetes/the-ways-back-a-rollback-runs.md describes. This table's foreign key stands on issue_plans, so this way
+-- reverse recorded application order with the other ways back.
+-- This table's foreign key stands on issue_plans, so this way
 -- back must run before the issue plans' tables are dropped. The operator removes the models key from
 -- legion.yaml before the way back, since the release before refuses a file that sets it.
 --

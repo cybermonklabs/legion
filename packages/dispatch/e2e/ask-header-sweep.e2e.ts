@@ -16,6 +16,7 @@ import {
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
 } from "../web/src/features/margin/margin-width";
+import { expectAgentNamed } from "./agent-name";
 import {
   answerAsk,
   createAsk,
@@ -39,8 +40,8 @@ import {
   WIDEST,
 } from "./ask-header-reader";
 import {
-  ANSWERED_BLOCK,
   ASK_BODY_WIDE,
+  answeredBlockLayout,
   asker,
   BYLINE,
   CARD_HEADER,
@@ -53,9 +54,10 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
-import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
+import { changeItems } from "./hand-written-rows";
+import { askCard, DONE, headMenu, pressChangeAnswer } from "./inbox-pane";
 import { marginResizeHandle } from "./issue-page";
-import { sql } from "./psql";
+import { openView } from "./issue-views";
 import { isPhone } from "./reading-pane";
 import { asUser } from "./users";
 
@@ -331,11 +333,8 @@ test("an open ask's narrow header clears a long question, for a person and a tok
     await page.goto("/");
     const ownedCard = await askCard(page, owned.id);
     const ownedName = ownedCard.locator("[data-ask-byline] [data-byline-name]");
-    await expect(
-      ownedCard.locator("[data-ask-card-head] [data-ask-more-menu]").getByText("Copy ID", {
-        exact: true,
-      })
-    ).toHaveCount(1);
+    await expect((await openMore(ownedCard)).getByText("Copy ID", { exact: true })).toHaveCount(1);
+    await page.keyboard.press("Escape");
     await expect(ownedName).toContainText(`${planner.title} (for alice)`);
     const shown = await ownedName.evaluate((element) => {
       const part = element.querySelector<HTMLElement>("[data-agent-attribution]");
@@ -412,7 +411,7 @@ test("the margin card's narrow header holds its layout, whoever's turn it is and
   const { alice, page } = await alicePage(browser);
   try {
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     const changingHeader = await changing(marginCard(page, answered.id));
     await holdsNarrow([
@@ -451,19 +450,23 @@ test("narrowing the review margin to its minimum and widening it keeps the heade
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await changeItems(
+    `update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`
+  );
   const person = await createAsk(issue.key, {
     anchor: { artifact: "spec", quote: "the budget holds" },
     question: "Which budget?",
   });
-  await sql(`update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`);
+  await changeItems(
+    `update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`
+  );
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now());
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
@@ -574,7 +577,7 @@ test("a decision block's narrow headers hold their layout, open, answered, decli
     await expect(resolvedBlock.getByTestId("ask-resolution-badge")).toBeVisible();
     await holdsNarrow([
       {
-        drawn: ANSWERED_BLOCK,
+        drawn: await answeredBlockLayout(page),
         header: answeredBlock.locator("header[data-ask-header]"),
         what: "a closed issue's answered block",
       },
@@ -633,8 +636,13 @@ async function failCopies(page: Page): Promise<void> {
 
 const FAILED_COPY = '[data-copy-status="failed"]';
 
+function expectPlannerNamed(header: Locator, what: string): Promise<void> {
+  return expectAgentNamed(header, planner.session_id, planner.title, `${what}: the asker's name`);
+}
+
 async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
+  await expectPlannerNamed(header, what);
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
   await header.locator("[data-copy-ref] button").first().click();
   const words = header.locator(FAILED_COPY);
@@ -735,7 +743,7 @@ function expectSameBoxes(is: PartBoxes, was: PartBoxes, what: string): void {
 async function openMore(card: Locator): Promise<Locator> {
   const head = card.locator("[data-ask-card-head]").first();
   await head.locator("[data-ask-more]").click();
-  const menu = head.locator("[data-ask-more-menu]");
+  const menu = headMenu(card.page());
   await expect(menu).toBeVisible();
   return menu;
 }
@@ -746,14 +754,14 @@ async function holdsFailedCopyInMore(card: Locator, issueKey: string, what: stri
   await holdsAt(head, drawn, [NARROWEST, WIDEST], `${what}'s head, before its copy`);
   const before = await headParts(head, drawn);
   const menu = await openMore(card);
-  const copy = menu.locator("[data-copy-ref] button");
+  const copy = menu.getByRole("menuitem", { name: /^Copy reference / });
   await copy.click();
   const words = menu.locator(FAILED_COPY);
   await expect(words).toContainText("Copy failed");
   expectSameBoxes(await headParts(head, drawn), before, `${what}, its copy failed`);
   const place = await words.evaluate((failure) => {
     const own = failure.getBoundingClientRect();
-    const menu = failure.closest("[data-ask-more-menu]");
+    const menu = failure.closest('[role="menu"]');
     const beside: string[] = [];
     for (const item of menu?.querySelectorAll("button, a, [role='menuitem']") ?? []) {
       if (failure.contains(item) || item.contains(failure)) continue;
@@ -763,7 +771,7 @@ async function holdsFailedCopyInMore(card: Locator, issueKey: string, what: stri
         beside.push((item.getAttribute("aria-label") ?? item.textContent ?? "").trim());
       }
     }
-    const control = menu?.querySelector("[data-copy-ref] button")?.getBoundingClientRect();
+    const control = menu?.querySelector('[aria-label^="Copy reference "]')?.getBoundingClientRect();
     return { below: control === undefined ? -1 : own.top - control.bottom, beside };
   });
   expect(place.beside, `${what}: what stands beside the failed copy's words`).toEqual([]);
@@ -789,7 +797,7 @@ async function holdsCopiedInMore(card: Locator, issueKey: string, what: string):
   await holdsAt(head, drawn, [NARROWEST, WIDEST], `${what}'s head, before its copy`);
   const before = await headParts(head, drawn);
   const menu = await openMore(card);
-  const control = menu.locator("[data-copy-ref] button");
+  const control = menu.getByRole("menuitem", { name: /^Copy reference / });
   const boxes = async () => ({
     control: await control.boundingBox(),
     menu: await menu.boundingBox(),
@@ -799,7 +807,7 @@ async function holdsCopiedInMore(card: Locator, issueKey: string, what: string):
   const status = menu.locator('[data-copy-status="copied"]');
   await expect(status).toHaveText("Copied");
   await expect(
-    control.locator("[data-copy-mark]"),
+    control.locator('[data-icon="check"]'),
     `${what}: the copy control draws its check mark while it says Copied`
   ).toBeVisible();
   const is = await boxes();
@@ -824,8 +832,7 @@ async function holdsCopiedInMore(card: Locator, issueKey: string, what: string):
   }
 }
 
-// SLOW(>=2s): six asks and two issues of decision blocks seeded, the Inbox, three issue pages and
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): seeds ask states and reads copy failures on the Inbox and three issue pages.
 test("a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone", async ({
   browser,
 }, testInfo) => {
@@ -838,7 +845,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     await holdsFailedCopyInMore(card, issue.key, "the Inbox card");
 
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     await holdsFailedCopy(
       marginCard(page, yours.id).locator("[data-ask-header]").first(),
@@ -859,7 +866,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     const answeredBlock = await loadedAnsweredBlock(page);
     await holdsFailedCopy(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 
@@ -893,6 +900,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
     expect.soft(host.failures, `${what}, ${when}, at its host's width`).toEqual([]);
     return [host, ...(await holdsAt(header, drawn, widths, `${what}, ${when}`))];
   };
+  if (drawn !== PERSON_CARD) await expectPlannerNamed(header, what);
   const before = await read("before its copy");
   await header.locator("[data-copy-ref] button").first().click();
   const status = header.locator('[data-copy-status="copied"]');
@@ -935,8 +943,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   }
 }
 
-// SLOW(>=2s): six asks, a person's ask and two issues of decision blocks seeded, the Inbox,
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): seeds ask states and reads successful copies on the Inbox and three issue pages.
 test("a press of the copy control changes no line of the header and moves no part of it, and confirms in the control's own box, in the Inbox card, the margin card, a decision block and the records, for a person and an agent asker @phone", async ({
   browser,
 }, testInfo) => {
@@ -966,7 +973,7 @@ test("a press of the copy control changes no line of the header and moves no par
     }
 
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     for (const [who, ask, drawn] of [
       ["an agent", yours, CARD_HEADER],
@@ -992,7 +999,7 @@ test("a press of the copy control changes no line of the header and moves no par
     const answeredBlock = await loadedAnsweredBlock(page);
     await holdsCopied(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 
@@ -1026,14 +1033,16 @@ test("the narrowest review margin fits the German time label and keeps the copy 
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await changeItems(
+    `update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`
+  );
   const alice = await asUser(browser, "alice", { locale: "de-DE" });
   try {
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now());
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));

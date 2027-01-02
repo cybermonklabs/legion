@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The reviewer, pod and common role texts call a review's outcome a `pass` or a `fail`, and no
+  longer say approve or request for changes. Two kinds of sentence keep the word approve: those on
+  the approvals that Dispatch records for a spec or a plan, and the reviewer's rule for a merge of
+  the base, which keeps its GitHub review words until the verdict change of INFRA-4192 rewrites it.
+  "Review approvals" in the common text is now "Standing decisions".
+time: 2027-01-01T08:36:21Z
+custom:
+  Issue: INFRA-4192

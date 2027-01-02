@@ -1,7 +1,8 @@
-# Each row is one scheduled form at 1 request/s while it runs; --requests 102, the rows' rates
+# Each row is one scheduled form at 1 request/s while it runs; --requests 104, the rows' rates
 # summed, drives each row at its rate. A row ending group=<n> is in group n: groups 1, 2 and 3 run
 # one after another, each for its warm-up (loadgen run -group-warmup) and then its judged minutes,
-# and a row with no marker (the plain, ancestor, changed_after and key forms) runs throughout.
+# and a row with no marker (the plain, ancestor, changed_after, key and check_in forms) runs
+# throughout.
 # Each reader's form is in the group of the form it repeats; the groups hold 30 forms each.
 # Value sets share their form's slots, never add scheduled load, and retain independent pagers.
 # cycle-priority repeats [0,none,0,all,0,levels,0,3]; cycle-advances repeats [id,none].
@@ -31,6 +32,7 @@
 1 v2-ancestor token GET /api/v2/issues?ancestor={il_largest_subtree}&limit=250&offset={il_page_offset} identity
 1 v2-changed-after token GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity
 1 v2-keys token GET /api/v2/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity
+1 v2-check-in token GET /api/v2/issues?check_in={il_check_in_session}&limit=250&offset={il_page_offset} identity
 1 v2-ref token GET /api/v2/issues?ref={il_leaf}&limit=250&offset={il_page_offset} identity group=3
 1 v2-in-project token GET /api/v2/issues?project={il_big_project}&limit=250&offset={il_page_offset} identity group=3
 
@@ -50,6 +52,7 @@
 1 v2-project-ancestor token GET /api/v2/projects/{il_big_project}/issues?ancestor={il_largest_subtree}&limit=250&offset={il_page_offset} identity
 1 v2-project-changed-after token GET /api/v2/projects/{il_big_project}/issues?changed_after={il_page_cursor}&limit=250 identity
 1 v2-project-keys token GET /api/v2/projects/{il_big_project}/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity
+1 v2-project-check-in token GET /api/v2/projects/{il_big_project}/issues?check_in={il_check_in_session}&limit=250&offset={il_page_offset} identity
 
 1 v2-listed-priority person:person-7 GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority group=1
 1 v2-listed-advances person:person-7 GET /api/v2/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances group=2

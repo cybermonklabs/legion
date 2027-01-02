@@ -2,6 +2,8 @@
 
 package pmdoc
 
+import "slices"
+
 type readingEventKind uint8
 
 const (
@@ -50,11 +52,27 @@ func (h *readingHooks) skipsShortcuts() bool { return h.noShortcuts }
 
 func (h *readingHooks) skipsCertainPairs() bool { return h.noCertainPairs }
 
-func (h *readingHooks) dropsPreset() bool { return h.unrestricted }
+func (h *readingHooks) afterPartOrder(parts []*readingPart) []*readingPart {
+	if h.reverseParts {
+		slices.Reverse(parts)
+	}
+	return parts
+}
 
-func (h *readingHooks) reversesParts() bool { return h.reverseParts }
+func (h *readingHooks) afterPooledRow(row, rows int) int {
+	if h.reversePooled {
+		return rows - 1 - row
+	}
+	return row
+}
 
-func (h *readingHooks) reversesPooled() bool { return h.reversePooled }
+func (r *readings) afterPreset(part *readingPart, preset []int) []int {
+	if r.unrestricted {
+		return nil
+	}
+	r.tracePreset(part, preset)
+	return preset
+}
 
 func (r *readings) emit(event readingEvent) {
 	if r.trace != nil {

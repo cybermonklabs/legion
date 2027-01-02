@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -125,7 +126,7 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 			return attempts[attempt-1].State
 		}},
 		{name: "a message", retryMode: "aside", keys: func(id string) [2]string {
-			return [2]string{id + ":steer", id + ":aside"}
+			return [2]string{id + ":session:s1:steer", id + ":session:s1:steer:2"}
 		}, post: func(t *testing.T, handler http.Handler, issue string) (string, string) {
 			id := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/messages", map[string]any{
 				"body": long, "target": "session:s1", "delivery": "steer",
@@ -195,7 +196,7 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 	}
 }
 
-func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
+func TestADefinitionsQuestionIsSentForItsProject(t *testing.T) {
 	t.Parallel()
 	for _, form := range []subjectnames.SessionCopyForm{false, true} {
 		t.Run(fmt.Sprintf("the form %t", form), func(t *testing.T) {
@@ -205,10 +206,10 @@ func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
 			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{
 				Envoy: envoy.New(listener.URL, envoy.WithSessionCopyForm(form), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))),
 			}})
-			if err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
+			if err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?", "TEST")); err != nil {
 				t.Fatalf("send the question: %v", err)
 			}
-			requireSentProject(t, sends(), form, "_")
+			requireSentProject(t, sends(), form, "TEST")
 		})
 	}
 }
@@ -232,7 +233,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 		for _, form := range []subjectnames.SessionCopyForm{false, true} {
 			t.Run(fmt.Sprintf("%s, the form %t", tc.name, form), func(t *testing.T) {
 				t.Parallel()
-				recorder := api.NewAgentPublishRecorder()
+				recorder := conversations.NewAgentPublishRecorder()
 				handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
 					EnvoyURL: apitest.StoppedAndLive(t).Url, Relay: true, AgentPublisher: recorder, SessionCopyForm: form,
 				})
@@ -255,12 +256,12 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 				if len(stored) != 2 {
 					t.Fatalf("the queue holds %+v, want one copy of each attempt", stored)
 				}
-				for index, mode := range []string{"steer", "aside"} {
+				for index, sent := range []string{"steer", "steer:2"} {
 					held := stored[index]
 					if held.Subject != subject || held.Envelope.Topic != topic {
 						t.Errorf("attempt %d's copy is on %s with topic %s, want %s with topic %s", index+1, held.Subject, held.Envelope.Topic, subject, topic)
 					}
-					if want := contracts.AgentSendDedupeKey("ghost", message.ID+":"+mode) + ":" + agent; held.MsgID != want {
+					if want := contracts.AgentSendDedupeKey("ghost", message.ID+":session:ghost:"+sent) + ":" + agent; held.MsgID != want {
 						t.Errorf("attempt %d's message id is %q, want %q, the one of its agent subject", index+1, held.MsgID, want)
 					}
 				}

@@ -1,7 +1,8 @@
+import { repeatUntil, saysAgain } from "./confirming";
 import { LONGEST_PART } from "./elsewhere";
-import { type Facts, PUT_OFF_MS, UNANSWERED_MS, UNREAD } from "./facts";
+import { type Facts, PUT_OFF_MS, UNREAD, unansweredMs } from "./facts";
 import { isUnread } from "./mailbox";
-import type { Row } from "./overtaken";
+import type { ListsInRow, Row } from "./overtaken";
 import { isPassed } from "./page-place";
 import { type Moment, savedSince } from "./removals";
 import { callKey } from "./types";
@@ -18,6 +19,16 @@ const rowText = (row: Row): unknown => ({
   ...row,
   tries: Math.min(row.tries, 5),
   least: Math.min(row.least, 5),
+});
+
+const inRowText = (
+  { asked, answers, rests, since = Infinity }: ListsInRow,
+  now: number
+): unknown => ({
+  asked: [...asked].sort(),
+  answers: Math.min(answers, 3),
+  rests: Math.min(rests, 3),
+  since: since + LONGEST_PAUSE_MS * 1.25 <= now ? 0 : since,
 });
 
 /** @internal All facts enter the key; running call numbers stand by their order among calls still referenced. */
@@ -55,6 +66,7 @@ export function textOf(
       known: [...facts.overtaken.known].sort(),
       changed: rowText(facts.overtaken.changed),
       lost: rowText(facts.overtaken.lost),
+      inRow: inRowText(facts.overtaken.inRow, now),
     },
     doubts: [...facts.doubts].sort(byName).map(([name, at]) => [name, newerThan(at)]),
     reached: facts.reached < facts.highestHeard && facts.reached,
@@ -93,6 +105,7 @@ export function textOf(
       again: [...asked.again].sort(),
       call: names.get(call),
       link: asked.link === facts.link,
+      rights: asked.rights === facts.rights,
     })),
     waits: [...facts.waits]
       .filter(([, wait]) => waitUntil(wait) > now)
@@ -124,6 +137,7 @@ export function textOf(
         newerThan(last),
       ]),
     bad: [...facts.bad].sort(byName).map(([key, call]) => [key, newerThan(call)]),
+    isListMalformed: facts.isListMalformed,
     freed: [...facts.freed].sort(),
     answeredCalls: [...facts.answeredCalls]
       .filter(([key]) => openKeys.has(key))
@@ -134,8 +148,10 @@ export function textOf(
     openAt: facts.openAt === undefined ? undefined : newerThan(facts.openAt),
     receipts: {
       sent: facts.receipts.sent,
+      isAnswered: facts.receipts.isAnswered,
       lower: Math.min(facts.receipts.lower, 4),
       lowerAt: facts.receipts.lower > 0 ? facts.receipts.lowerAt : undefined,
+      lowerSince: facts.receipts.lower > 0 ? facts.receipts.lowerSince : undefined,
       isBeforeAnew: [...facts.open.values()].flatMap(({ at, request }) =>
         request.verb === "receipt" ? [at < facts.receipts.anewAt] : []
       ),
@@ -193,6 +209,9 @@ export function textOf(
       .filter(([, { id }]) => matters(id))
       .sort(byName)
       .map(([name, { at, ...one }]) => [name, { ...one, at: newerThan(at) }]),
+    shownAway: [...facts.shownAway]
+      .filter(([, { seq, store }]) => store !== facts.store || seq > facts.confirmedPlace)
+      .sort(byName),
     passed: [...facts.passed].filter(matters).sort(),
     had: {
       store: facts.had.store,
@@ -201,6 +220,7 @@ export function textOf(
         .filter(([call]) => call >= facts.had.since && call > facts.had.last)
         .map(([, name]) => name),
     },
+    leftOut: facts.leftOut.filter(({ at }) => at + PUT_OFF_MS >= now),
     putOff: [...facts.putOff].map(([name, at]) => [name, Math.max(at, now - PUT_OFF_MS)]),
     newestRead: newerThan(facts.newestRead - 1),
     newestListCall: newerThan(facts.newestListCall),
@@ -210,12 +230,13 @@ export function textOf(
     droppedThrough: facts.droppedThrough > 0 && newerThan(facts.droppedThrough - 1),
     forgottenThrough: undefined,
     gaps: [...facts.gaps].sort(byName),
+    namedGaps: [...facts.namedGaps].sort(),
     sent: [...facts.sent]
       .filter(
-        ([, sent]) =>
+        ([name, sent]) =>
           sent.causes === facts.causes &&
           sent.progress === facts.progress &&
-          now - sent.at < UNANSWERED_MS
+          now - sent.at < unansweredMs(name)
       )
       .map(([name, sent]) => ({ verb: name.split("/")[0], request: sent.request, at: sent.at })),
     slept: {
@@ -223,6 +244,7 @@ export function textOf(
       after: facts.slept.after !== undefined && newerThan(facts.slept.after),
       from: facts.slept.from !== undefined && newerThan(facts.slept.from),
       gaps: [...facts.slept.gaps].filter(([name, word]) => word === "has to" || isGapOpen(name)),
+      early: [...facts.slept.early].filter(isGapOpen).sort(),
     },
     refusals: { due: facts.refusals.due, settled: [...facts.refusals.settled].sort() },
     removals: {
@@ -249,21 +271,41 @@ export function textOf(
     broughtGaps: [...facts.broughtGaps].filter(isGapOpen).sort(),
     fullGaps: [...facts.fullGaps].sort(),
     fullOn: facts.fullOn === undefined ? undefined : facts.fullOn === facts.link,
+    signedInOn: facts.signedInOn === facts.link,
     confirming: {
       tries: Math.min(facts.confirming.tries, 4),
       at: Math.max(facts.confirming.at, now - LONGEST_PAUSE_MS),
       link: facts.confirming.link === facts.link,
+      isForeign: facts.confirming.isForeign,
+      hasChanged: facts.confirming.hasChanged,
+      isFree: facts.confirming.isFree,
+      repeats: [...facts.confirming.repeats]
+        .flatMap(([topic, { tries }]) => {
+          const until = repeatUntil(facts, topic);
+          return until > now ? [[topic, { tries: Math.min(tries, 4), until }] as const] : [];
+        })
+        .sort(byName),
       newer: [...facts.removals.words].flatMap(([topic, { savedAt }]) =>
         savedAt > facts.confirming.through ? [topic] : []
       ),
+      again: [...facts.removals.words.keys()].filter((topic) => saysAgain(facts, [topic])).sort(),
     },
     otherNamedAt: facts.otherNamedAt === undefined ? undefined : newerThan(facts.otherNamedAt),
     lacking: {
       open: [...facts.lacking.open].sort(),
       saved: [...facts.lacking.saved].sort(),
       due: facts.lacking.due,
+      lost: [...facts.lacking.lost].sort(),
     },
-    burst: facts.burst.at === now ? facts.burst.calls : 0,
+    burst:
+      facts.burst.at === now
+        ? {
+            calls: facts.burst.calls,
+            lists: facts.burst.causes === facts.causes ? facts.burst.lists : 0,
+            carried: [...facts.burst.carried].sort(),
+            parts: [...facts.burst.parts].sort(),
+          }
+        : 0,
   };
 }
 

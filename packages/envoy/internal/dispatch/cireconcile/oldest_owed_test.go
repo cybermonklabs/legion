@@ -63,7 +63,7 @@ func (h *harness) seedUndatedHead(number int64, sha string) {
 func recorded(t *testing.T, h *harness) string {
 	t.Helper()
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	instance := registerProcess(t, h.pool, 0)
+	instance := registerProcess(t, h.pool)
 	h.reconciler.Instance = func() string { return instance }
 	return instance
 }

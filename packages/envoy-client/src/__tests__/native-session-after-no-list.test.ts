@@ -56,6 +56,30 @@ for (const tries of [1, 4])
     expect(reads(rig)).toBe(count + 1);
   });
 
+test("rule 11: a whole list that is out when a read hears no_list answers that too, and no further sign-in goes", () => {
+  const rig = bothOut(1);
+  const read = rig.last("mail").call;
+  saveAll(rig.answer("list", { status: "no_list", last_write: null }));
+  saysNoList(rig, read);
+  const sent = rig.calls("list").length;
+  saveAll(rig.answer("list", { ...STORED, list: { ...list, list_id: "list2", list_seq: 2n } }));
+  const next = rig.calls("list").slice(sent);
+  expect(next).toMatchObject([{ request: { request: { start: false, add: ["A"] } } }]);
+});
+
+test("rule 7: a change goes again at once after the whole list that its no_list asked for, also where a read has heard no_list as well", () => {
+  const rig = bothOut(1);
+  const read = rig.last("mail").call;
+  rig.answer("list", { status: "no_list", last_write: null });
+  saysNoList(rig, read);
+  const { now } = rig;
+  signsIn(rig);
+  expect(rig.now).toBe(now);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, whole: false, add: ["A"] },
+  });
+});
+
 function signsInAgain(rig: Rig): void {
   expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: false } });
   saveAll(rig.answer("list", STORED));

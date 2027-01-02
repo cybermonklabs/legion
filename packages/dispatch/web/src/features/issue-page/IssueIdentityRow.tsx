@@ -1,88 +1,77 @@
 import { CONTROL_CLEARANCE, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-
-import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath } from "../refs/page-routes";
+import { useMediaQuery } from "../../hooks/useDialog";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
+import { DetailsControl } from "./DetailsControl";
+import { HeaderPath } from "./HeaderPath";
+import type { HeaderAncestor } from "./header-ancestors";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
-import { PageButton } from "./PageButton";
+import { DETAILS_IN_VIEW_ROW_QUERY } from "./identity-block";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
+
+export const SCROLLED_TITLE_ATTRIBUTE = "data-scrolled-title";
 
 export function IssueIdentityRow({
+  children: acts,
   actions,
+  ancestors,
   issueKey,
-  parent,
+  note,
   project,
+  title,
+  titleGone,
 }: {
-  actions: readonly IssueAction[];
-  issueKey: string;
-  parent: string | null;
-  project: string;
+  readonly children?: ReactNode;
+  readonly actions: readonly IssueAction[];
+  readonly ancestors: readonly HeaderAncestor[];
+  readonly issueKey: string;
+  readonly note: string | null;
+  readonly project: string;
+  readonly title: string;
+  readonly titleGone: boolean;
 }): ReactNode {
-  const details = useMarginDrawer();
+  const detailsInViewRow = useMediaQuery(DETAILS_IN_VIEW_ROW_QUERY);
   return (
     <div
-      className={`flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${CONTROL_CLEARANCE}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 any-pointer-coarse:max-[761px]:pt-1 ${CONTROL_CLEARANCE}`}
+      data-testid="issue-identity"
     >
       <PaletteScope name="page">
-        <ShellNavigationButton variant="secondary-small" />
+        <ShellNavigationButton variant="ghost" />
       </PaletteScope>
-      <div
-        className={`flex min-w-0 flex-wrap items-center gap-1 text-xs font-medium ${pageQuietText}`}
-      >
-        <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
-          {project}
-        </span>
-        <span aria-hidden="true" className="shrink-0" {...pageChrome}>
-          ›
-        </span>
-        {parent === null ? null : (
-          <>
-            {}
-            <Link
-              className={`min-w-0 underline underline-offset-2 [overflow-wrap:anywhere] ${linkHoverText}`}
-              to={buildIssuePath({ key: parent, kind: "issue" })}
-              {...authorText}
-            >
-              {parent}
-            </Link>
-            <span aria-hidden="true" className="shrink-0" {...pageChrome}>
-              ›
-            </span>
-          </>
-        )}
-        <span className={`shrink-0 font-semibold ${pageInkText}`} {...authorText}>
-          {issueKey}
-        </span>
-        {}
-        <CopyRefButton
-          className="size-6 min-h-6! min-w-6!"
-          primary={{ label: `issue key ${issueKey}`, value: issueKey }}
-          route={{ key: issueKey, kind: "issue" }}
-        />
-      </div>
-      <IssueActionsMenu actions={actions} />
-      <span className="flex-1" />
-      {details === undefined ? null : (
-        <PageButton
-          aria-expanded={details.open}
-          data-dd-action-name="Issue details"
-          data-testid="issue-details-control"
-          {...{ [DETAILS_ATTRIBUTE]: "" }}
-          onClick={() => {
-            const opening = !details.open;
-            if (opening) details.page?.leaveFocusOnNextOpen();
-            details.setOpen(opening, "reader");
-          }}
-          onMouseDown={(event) => event.preventDefault()}
+      <div className="grid min-w-0 flex-[1_1_5rem] items-center">
+        <div
+          aria-hidden={titleGone || undefined}
+          className={`[grid-area:1/1] min-w-0 ${titleGone ? "invisible" : ""}`}
+          inert={titleGone}
         >
-          {CONTROL_LABELS.details}
-        </PageButton>
-      )}
+          <HeaderPath ancestors={ancestors} issueKey={issueKey} project={project} />
+        </div>
+        <p
+          aria-hidden={titleGone ? undefined : true}
+          className={`[grid-area:1/1] flex min-w-0 items-baseline gap-2 text-sm ${titleGone ? "" : "invisible"}`}
+          inert={!titleGone}
+          {...{ [SCROLLED_TITLE_ATTRIBUTE]: titleGone ? "shown" : "hidden" }}
+        >
+          <span className={`shrink-0 text-xs font-semibold ${pageQuietText}`} {...authorText}>
+            {issueKey}
+          </span>
+          <span className={`min-w-0 truncate font-semibold ${pageInkText}`} {...authorText}>
+            {title}
+          </span>
+        </p>
+      </div>
+      {acts}
+      {detailsInViewRow ? null : <DetailsControl variant="quiet" />}
+      <IssueActionsMenu actions={actions} />
+      <span
+        aria-live="polite"
+        className={`shrink-0 text-xs empty:hidden ${pageMutedText}`}
+        {...pageChrome}
+      >
+        {note}
+      </span>
     </div>
   );
 }

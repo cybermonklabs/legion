@@ -1,7 +1,9 @@
+//go:build testhooks
+
 package main
 
 import (
-	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,7 +24,7 @@ func stopRig(t *testing.T, prefix string, setup func(*sessionRelays)) (*relayRig
 	ends := &flushEnds{}
 	rig.deps.consumers.consumers.SetFlushObserver(ends.add)
 	setup(rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	sessionID := prefix + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -52,9 +54,13 @@ func (f *flushEnds) require(t *testing.T, want bus.SessionPullFlushEnd) {
 	}
 }
 
-func stopRelays(t *testing.T, rig *relayRig) {
+func (f *flushEnds) requireEach(t *testing.T, want bus.SessionPullFlushEnd, most int) {
 	t.Helper()
-	testwait.Returns(t, "the relays' stop to return", func() { rig.relays.stop(context.Background()) })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.ends) == 0 || len(f.ends) > most || slices.ContainsFunc(f.ends, func(end bus.SessionPullFlushEnd) bool { return end != want }) {
+		t.Fatalf("the pull's flushes ended %v, want from one to %d, each %s", f.ends, most, want)
+	}
 }
 
 func requireStopEndedHandOver(t *testing.T, rig *relayRig, sessionID string, reason relayCancelReason) {
@@ -90,12 +96,12 @@ func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 		}
 	})
 	t.Cleanup(srv.Freeze(t))
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	if got := testwait.Receive(t, "the hand-over the ended receive term began", began); got != sessionID {
 		t.Fatalf("the ended receive term began the hand-over of session %s, want %s", got, sessionID)
 	}
 	stopRelays(t, rig)
-	ends.require(t, bus.SessionPullFlushEndedByCaller)
+	ends.requireEach(t, bus.SessionPullFlushEndedByCaller, 2)
 	requireStopEndedHandOver(t, rig, sessionID, relayCancelTermEnded)
 }
 

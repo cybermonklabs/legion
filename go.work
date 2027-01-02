@@ -1,6 +1,8 @@
 go 1.27.5
 
 use (
+	./dispatch/internal
+	./packages/atefake
 	./packages/daemon
 	./packages/daemon/stockgit
 	./packages/envoy

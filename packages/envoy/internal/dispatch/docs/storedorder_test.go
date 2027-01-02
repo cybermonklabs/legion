@@ -201,6 +201,17 @@ func TestStoredOrderChecker(t *testing.T) {
 		}
 	})
 
+	t.Run("a change that leaves the text as it was", func(t *testing.T) {
+		history := newCraftedHistory(t, seed)
+		marks := history.doc.GetMap(marksMapName)
+		history.store(history.change(func(txn *crdt.Transaction, _ *crdt.YXmlFragment) {
+			marks.Set(txn, "m1", map[string]any{"kind": "comment"})
+		}), true)
+		if report := history.check(time.Time{}); !report.Clean() || report.UpdatesChecked != 1 || report.UpdatesWithSameText != 1 {
+			t.Fatalf("report = %+v, want a clean check that counts the update", report)
+		}
+	})
+
 	t.Run("a version at the wrong update", func(t *testing.T) {
 		history := newCraftedHistory(t, seed)
 		history.store(history.edit(replaceRun("Second.", "Second, edited.")), true)
@@ -635,9 +646,7 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	var done sync.WaitGroup
-	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
-	typing := value.(*atomic.Int64)
-	typing.Add(1)
+	stoppedTyping := registerTypist(artifactID)
 	done.Go(func() {
 		for {
 			var paragraph *crdt.YXmlElement
@@ -688,10 +697,9 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 		close(stopped)
 		done.Wait()
 		awaitPeerApplied(t, service, artifactID, peer)
-		if typing.Add(-1) > 0 {
+		if !stoppedTyping() {
 			return
 		}
-		typists.Delete(artifactID)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {

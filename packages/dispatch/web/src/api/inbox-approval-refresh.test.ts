@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test";
+import type {
+  ApprovalGateLine,
+  DispatchEvent,
+  IssueDetails,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { issue as issueFixture } from "../features/margin/margin-fixture";
 import { replyRow } from "../features/threads/replies-fixture";
 import { eventRefreshTargets } from "./event-refresh";
 import { dismissedThreadsQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
-import type { ApprovalGateLine, DispatchEvent, IssueDetails, MyRepliesResponse } from "./types";
 
 const VIEWER = "alice@example.com";
 const ISSUE_KEY = "CORE-1";
@@ -196,6 +200,35 @@ for (const type of ["artifact.approved", "artifact.changes_requested"] as const)
 test("artifact.version of a gate document refreshes both reads of rows that hold a row of its issue, and neither for another issue", () => {
   expect(refreshed(version(ISSUE_KEY))).toMatchObject(MOVED);
   expect(refreshed(version("CORE-2"))).toMatchObject(UNCHANGED);
+});
+
+test("a document version invalidates its active comment position read, leaving ordinary comment reads fresh", async () => {
+  const client = new QueryClient();
+  const position = ["comment", "positioned"] as const;
+  const ordinary = ["comment", "previewed"] as const;
+  const other = ["comment", "elsewhere"] as const;
+  const comment = { comment: { anchor: { artifact_id: SPEC_ID } } };
+  try {
+    await Promise.all([
+      client.fetchQuery({
+        queryKey: position,
+        queryFn: async () => comment,
+        meta: { positionArtifactId: SPEC_ID },
+      }),
+      client.fetchQuery({ queryKey: ordinary, queryFn: async () => comment }),
+      client.fetchQuery({
+        queryKey: other,
+        queryFn: async () => ({ comment: { anchor: { artifact_id: "CORE-2-spec" } } }),
+        meta: { positionArtifactId: "CORE-2-spec" },
+      }),
+    ]);
+    refreshQueries(client, eventRefreshTargets(version(ISSUE_KEY), VIEWER));
+    expect(client.getQueryState(position)).toMatchObject({ isInvalidated: true });
+    expect(client.getQueryState(ordinary)).toMatchObject({ isInvalidated: false });
+    expect(client.getQueryState(other)).toMatchObject({ isInvalidated: false });
+  } finally {
+    client.clear();
+  }
 });
 
 test("a version of a document no cached gate names refreshes no Inbox read", () => {

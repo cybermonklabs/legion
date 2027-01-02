@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The daemon no longer asks Dispatch to close a task slot that a new plan cancelled. When an
+  architect's plan replaces the default plan, Dispatch cancels the default planner's slot and keeps
+  its attempt, and it refuses every close of a cancelled slot. Each reconcile then sent one more
+  refused `POST /api/v2/issues/{key}/tasks/default%2Fplanner/release/close`: 122 in one 50-second
+  test run, and more on every reconcile for the life of the issue. The daemon still ends a
+  cancelled slot's local launches, as before.
+time: 2026-12-31T09:33:06Z
+custom:
+    Issue: INFRA-10405

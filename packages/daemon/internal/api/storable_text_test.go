@@ -124,7 +124,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/claims/release-records":                 noBody,
 		"POST /legion/v1/claims/wait":                            reads("waitingOn"),
 		"POST /legion/v1/claims/wait-news":                       reads("waitId"),
-		"POST /legion/v1/repositories/visibility":                reads("bootToken"),
+		"POST /legion/v1/repositories/visibility":                noBody,
 		"POST /legion/v1/grants":                                 reads("sessionId"),
 		"POST /legion/v1/controller/secret":                      noString,
 		"POST /legion/v1/controller/notice":                      noString,
@@ -140,12 +140,14 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/agents/suspend":                         noBody,
 		"POST /legion/v1/agents/resume":                          noBody,
 		"POST /legion/v1/issues/pod-update":                      reads("issue"),
+		"POST " + issueRetryPath:                                 reads("issue"),
+		"POST " + issuePodDeletePath:                             reads("reason"),
 		"POST /legion/v1/project/pause":                          reads("reason"),
 		"POST /legion/v1/project/resume":                         reads("grantId"),
 		"POST /legion/v1/project/p0-bound":                       reads("reason"),
 		"POST /legion/v1/project/p0-bound/clear":                 reads("reason"),
 		"POST " + checkRescheduleRoute:                           reads("issue"),
-		"POST /legion/v1/gates/register":                         reads("artifactId"),
+		"POST /legion/v1/gates/register":                         noBody,
 		"POST /legion/v1/plans/register":                         reads("artifactId"),
 		"POST /legion/v1/tasks/take":                             reads("task"),
 		"POST /legion/v1/tasks/stop":                             noBody,
@@ -183,6 +185,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
 		"POST " + OperatorCheckRescheduleRoute:                   reads("issue"),
+		"POST " + OperatorActorDeleteRoute:                       reads("issue"),
 	}
 
 	served := (&server{}).routes()

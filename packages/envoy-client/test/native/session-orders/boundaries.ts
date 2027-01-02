@@ -10,14 +10,13 @@ export const BOUNDARIES = [
   "a named wait's one-day bound",
 ] as const;
 
-export function boundaryFaults(name: string): readonly string[] | undefined {
+export function boundaryFaults(name: (typeof BOUNDARIES)[number]): readonly string[] {
   if (name === BOUNDARIES[1]) {
     const day = 86_400_000;
     return [0, 0.5, 0.999999].some((value) => pause(30 * day, 0, () => value).until > day)
       ? ["boundary: a service-named wait exceeds one day after jitter"]
       : [];
   }
-  if (name !== BOUNDARIES[0]) return undefined;
   const faults: string[] = [];
   const child = taskSubagentAddress(SESSION, "child");
   if (child === undefined) throw new Error("invalid boundary fixture");

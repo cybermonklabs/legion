@@ -1,5 +1,5 @@
+import type { DisplayTree } from "@legion/contracts";
 import { memo, type ReactNode } from "react";
-import type { DisplayTree } from "../../api/types";
 import { usePaintMark } from "../../components/list/paint-mark";
 import type { PageWords } from "../../components/tooltips";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -16,7 +16,10 @@ export type AskTextSurface =
   | "resolved-ask";
 
 export interface AskText {
+  readonly inheritBlockProse?: boolean;
+  readonly keepsPlace?: boolean;
   readonly markdown: string;
+  readonly onCurrentRendered?: () => void;
   readonly pictures?: "framed" | undefined;
   readonly source?: TextSource;
   readonly surface: AskTextSurface;
@@ -86,7 +89,10 @@ function DrawAskText(text: AskText): ReactNode {
 const StableAskText = memo(
   DrawAskText,
   (before, after) =>
+    before.inheritBlockProse === after.inheritBlockProse &&
+    before.keepsPlace === after.keepsPlace &&
     before.markdown === after.markdown &&
+    before.onCurrentRendered === after.onCurrentRendered &&
     before.tree === after.tree &&
     before.pictures === after.pictures &&
     before.surface === after.surface &&

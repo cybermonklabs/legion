@@ -10,6 +10,7 @@ go_library(
         "roles/architect-operations.md",
         "roles/architect-root.md",
         "roles/architect.md",
+        "roles/checker.md",
         "roles/implementer.md",
         "roles/merger.md",
         "roles/planner.md",

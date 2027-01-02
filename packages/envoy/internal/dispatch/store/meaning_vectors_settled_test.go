@@ -1,9 +1,12 @@
+//go:build testhooks
+
 package store
 
 import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -13,7 +16,9 @@ func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *te
 	ctx := testwait.Context(t)
 	settled := func(stage string, want bool) {
 		t.Helper()
-		got, err := db.MeaningVectorWorkSettled(ctx)
+		got, err := meaningwork.Settled(ctx, db.Pool, meaningwork.Conditions{
+			PartitionOwed: MeaningPartitionOwedSQL, PartitionMustGo: MeaningPartitionMustGoSQL, AwaitsGraph: MeaningPartitionAwaitsGraphSQL,
+		})
 		if err != nil || got != want {
 			t.Fatalf("%s: settled = %t (%v), want %t", stage, got, err, want)
 		}

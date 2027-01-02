@@ -11,7 +11,7 @@ import (
 
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")
 
-var ErrNotFromLeader = errors.New("kvwatch: a copy other than the stream's leader answered the stream read")
+var ErrNotFromLeader = fmt.Errorf("kvwatch: %w", bus.ErrNotFromLeader)
 
 const defaultStaleBound = 2 * time.Minute
 
@@ -101,6 +101,15 @@ func (w *Watcher) Following() bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.following
+}
+
+// Unread returns the keys whose records the stream's leader listed and could not read when the cache was
+// last read whole, without those that the watch delivered since. The cache can lack their rows, so a key's
+// absence there does not show that the bucket lacks it.
+func (w *Watcher) Unread() []string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.unreadKeys.list()
 }
 
 // Progress reports the leader's sampled state and how far the watch got before returning.

@@ -13,18 +13,32 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
+// Parser lets test callers choose a libpg_query backend while sharing the walk and its error handling.
+// ParseSQL returns *pgparser.Error for PostgreSQL parse errors.
+type Parser struct {
+	ParseSQL     func(string) (string, error)
+	ParsePLpgSQL func(string) (string, error)
+	Scan         func(string) (*pganalyze.ScanResult, error)
+}
+
+var wasmParser = Parser{
+	ParseSQL:     pgparser.ParseToJSON,
+	ParsePLpgSQL: pgparser.ParsePlPgSqlToJSON,
+	Scan:         pgquery.Scan,
+}
+
 type parsedStatement struct {
 	stmt     json.RawMessage
 	location int
 	length   int
 }
 
-func walkSQL(sql string, visitor *Visitor) error {
-	statements, err := parseStatements(sql)
+func (p *Parser) walkSQL(sql string, visitor *Visitor) error {
+	statements, err := p.parseStatements(sql)
 	if err != nil {
 		return err
 	}
-	walker := sqlWalker{visitor: visitor}
+	walker := sqlWalker{parser: p, visitor: visitor}
 	for _, statement := range statements {
 		walker.statement, walker.location = statementText(sql, statement)
 		if err := walker.walkSQLValue(statement.stmt); err != nil {
@@ -49,14 +63,6 @@ func isFatalParserError(err error) bool {
 	return fatal
 }
 
-func parseSQLJSON(sql string) (string, error) {
-	return parseWithRecovery(pgparser.ParseToJSON, sql)
-}
-
-func parsePLpgSQLJSON(source string) (string, error) {
-	return parseWithRecovery(pgparser.ParsePlPgSqlToJSON, source)
-}
-
 func parseWithRecovery(parse func(string) (string, error), input string) (tree string, err error) {
 	defer func() {
 		if value := recover(); value != nil {
@@ -66,8 +72,8 @@ func parseWithRecovery(parse func(string) (string, error), input string) (tree s
 	return parse(input)
 }
 
-func parseStatements(sql string) ([]parsedStatement, error) {
-	tree, err := parseSQLJSON(sql)
+func (p *Parser) parseStatements(sql string) ([]parsedStatement, error) {
+	tree, err := parseWithRecovery(p.ParseSQL, sql)
 	if err != nil {
 		return nil, err
 	}
@@ -113,14 +119,14 @@ type sqlWalker struct {
 	// integerVars is each variable name of the PL/pgSQL routine being walked whose every
 	// declaration there is of an integer type (formatOfIntegers).
 	integerVars map[string]bool
+	parser      *Parser
 	visitor     *Visitor
-	plpgsqlTree json.RawMessage
 }
 
 // readNestedSQL walks the nested text sql. An ordinary error leaves the caller free to choose its
 // fallback; a parserPanicError must be returned without retrying or reporting unreadable SQL.
 func (w *sqlWalker) readNestedSQL(sql string) error {
-	walk := func() error { return walkSQL(sql, w.visitor) }
+	walk := func() error { return w.parser.walkSQL(sql, w.visitor) }
 	if w.visitor.NestedSQL == nil {
 		return walk()
 	}
@@ -132,7 +138,7 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 		if terminalWalkError(err) {
 			return err
 		}
-		return w.unreadable(unreadable, sql, nil, false)
+		return w.unreadable(unreadable, sql)
 	}
 	return nil
 }
@@ -226,11 +232,11 @@ func holdsWholeName(text, name string) bool {
 func (w *sqlWalker) readQueryArgument(fields map[string]json.RawMessage, index int, name string) error {
 	args, _ := rawList(fields["args"])
 	if index >= len(args) {
-		return w.unreadable(name, "", nil, false)
+		return w.unreadable(name, "")
 	}
 	query, ok := plainStringConstant(args[index])
 	if !ok {
-		return w.unreadable(name, "", args[index], false)
+		return w.unreadable(name, "")
 	}
 	return w.readNestedSQLOrFlag(query, "unreadable "+name)
 }
@@ -250,12 +256,12 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 		// strings. walkSQLValue visits their nodes after this method returns, including every
 		// nested call or statement. Only SQL (the implicit language too) admits this body.
 		if language != "" && !strings.EqualFold(language, "sql") {
-			return w.unreadable("unreadable "+language+" routine", "", nil, false)
+			return w.unreadable("unreadable "+language+" routine", "")
 		}
 		return nil
 	}
 	if !ok {
-		return w.unreadable("unreadable routine", "", nil, false)
+		return w.unreadable("unreadable routine", "")
 	}
 	if isDo && language == "" {
 		language = "plpgsql"
@@ -269,11 +275,11 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 				}
 				continue
 			}
-			rewritten, err := rowtypeDeclarationsAsRecord(body)
+			rewritten, err := w.parser.rowtypeDeclarationsAsRecord(body)
 			if err != nil {
 				return err
 			}
-			at, found, err := dollarQuotedBody(w.statement, body, asLocation-w.location)
+			at, found, err := w.parser.dollarQuotedBody(w.statement, body, asLocation-w.location)
 			if err != nil {
 				return err
 			}
@@ -290,7 +296,7 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 				return err
 			}
 		default:
-			if err := w.unreadable("unreadable "+language+" routine", body, nil, false); err != nil {
+			if err := w.unreadable("unreadable "+language+" routine", body); err != nil {
 				return err
 			}
 		}
@@ -299,7 +305,7 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 }
 
 func (w *sqlWalker) readPLpgSQLBody(body string) error {
-	rewritten, err := rowtypeDeclarationsAsRecord(body)
+	rewritten, err := w.parser.rowtypeDeclarationsAsRecord(body)
 	if err != nil {
 		return err
 	}
@@ -317,11 +323,11 @@ func (w *sqlWalker) readPLpgSQLBody(body string) error {
 // offset in statement, where that string is dollar-quoted and holds exactly body. So the rewritten
 // body replaces the routine's own body and nothing else, such as a parameter default holding the
 // same text. Any other case is not found, and the routine is parsed as written.
-func dollarQuotedBody(statement, body string, from int) (int, bool, error) {
+func (p *Parser) dollarQuotedBody(statement, body string, from int) (int, bool, error) {
 	if from < 0 || from > len(statement) {
 		return 0, false, nil
 	}
-	scan, err := scanWithRecovery(statement)
+	scan, err := p.scanWithRecovery(statement)
 	if err != nil {
 		if isFatalParserError(err) {
 			return 0, false, err
@@ -357,16 +363,16 @@ func dollarQuotedBody(statement, body string, from int) (int, bool, error) {
 // scanner reads outside strings and comments to `record;`, in a declaration or anywhere else in
 // the body, before libpg_query parses the routine. libpg_query reads a routine with no catalog, so
 // it takes a relation's row type for a scalar and refuses the whole routine at an assignment to one
-// of its fields, as in the real migration 20261212052520_meaning_vectors.up.sql; a record's fields
-// resolve when the routine runs. The replaced text holds only names, dots, `%`, `rowtype` and the
-// comments between them, never a call or a string, so the rewrite takes away nothing the walk must
-// visit, in a declaration or in a statement such as `x := y % rowtype;`. Each line break of the
+// of its fields; a record's fields resolve when the routine runs. The replaced text holds only
+// names, dots, `%`, `rowtype` and the comments between them, never a call or a string, so the
+// rewrite takes away nothing the walk must visit, in a declaration or in a statement such as
+// `x := y % rowtype;`. Each line break of the
 // replaced text is kept, so the parsed routine's lines are the lines readRecordDefaults scans. A
 // declaration with a default is not rewritten and stays a scalar, whose default the walk reads. A
 // body the scanner cannot read is left as it is, for the parse and readRecordDefaults to report;
 // a scanner panic is returned.
-func rowtypeDeclarationsAsRecord(body string) (string, error) {
-	scan, err := scanWithRecovery(body)
+func (p *Parser) rowtypeDeclarationsAsRecord(body string) (string, error) {
+	scan, err := p.scanWithRecovery(body)
 	if err != nil {
 		if isFatalParserError(err) {
 			return "", err
@@ -424,12 +430,12 @@ func rowtypeDeclarationsAsRecord(body string) (string, error) {
 // readPLpgSQL parses source, a CREATE FUNCTION of one PL/pgSQL routine whose body is body, then
 // reports a record default the tree leaves out and walks the rest of the tree.
 func (w *sqlWalker) readPLpgSQL(source, body string) error {
-	tree, err := parsePLpgSQLJSON(source)
+	tree, err := parseWithRecovery(w.parser.ParsePLpgSQL, source)
 	if err != nil {
 		if isFatalParserError(err) {
 			return err
 		}
-		return w.unreadable("unreadable PL/pgSQL routine", body, nil, false)
+		return w.unreadable("unreadable PL/pgSQL routine", body)
 	}
 	var functions []struct {
 		Function plpgsqlFunction `json:"PLpgSQL_function"`
@@ -452,9 +458,9 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	if holdsWholeName(strings.ToLower(body), "alias") {
 		vars = nil
 	}
-	outer, outerTree := w.integerVars, w.plpgsqlTree
-	w.integerVars, w.plpgsqlTree = vars, json.RawMessage(tree)
-	defer func() { w.integerVars, w.plpgsqlTree = outer, outerTree }()
+	outer := w.integerVars
+	w.integerVars = vars
+	defer func() { w.integerVars = outer }()
 	return w.walkPLValue(json.RawMessage(tree))
 }
 
@@ -527,19 +533,19 @@ func (w *sqlWalker) readRecordDefaults(lines []int, body string) error {
 	if len(lines) == 0 {
 		return nil
 	}
-	scan, err := scanWithRecovery(body)
+	scan, err := w.parser.scanWithRecovery(body)
 	if err != nil {
 		if isFatalParserError(err) {
 			return err
 		}
-		return w.unreadable("unreadable PL/pgSQL routine", body, nil, false)
+		return w.unreadable("unreadable PL/pgSQL routine", body)
 	}
 	var tokens []lineToken
 	line, at := 1, 0
 	for _, token := range scan.GetTokens() {
 		start := int(token.GetStart())
 		if start < at || start > len(body) {
-			return w.unreadable("unreadable PL/pgSQL routine", body, nil, false)
+			return w.unreadable("unreadable PL/pgSQL routine", body)
 		}
 		line += strings.Count(body[at:start], "\n")
 		at = start
@@ -551,7 +557,7 @@ func (w *sqlWalker) readRecordDefaults(lines []int, body string) error {
 	}
 	for _, recordLine := range lines {
 		if declaresDefault(tokens, recordLine) {
-			return w.unreadable("a PL/pgSQL record variable's default", body, nil, false)
+			return w.unreadable("a PL/pgSQL record variable's default", body)
 		}
 	}
 	return nil
@@ -632,13 +638,13 @@ func cursorLoopRecords(raw json.RawMessage, records map[int]bool) {
 	}
 }
 
-func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
+func (p *Parser) scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 	defer func() {
 		if value := recover(); value != nil {
 			err = &parserPanicError{value: value}
 		}
 	}()
-	return pgquery.Scan(input)
+	return p.Scan(input)
 }
 
 func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
@@ -682,7 +688,7 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute bool) error {
 	fields, ok := objectFields(raw)
 	if !ok {
-		return w.unreadable("unreadable execute", "", nil, execute)
+		return w.unreadable("unreadable execute", "")
 	}
 	value, present := fields[name]
 	if execute || (present && string(value) != "null") {
@@ -708,13 +714,13 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute b
 func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) error {
 	body, ok := namedNode(raw, "PLpgSQL_expr")
 	if !ok {
-		return w.unreadable("unreadable execute", "", nil, execute)
+		return w.unreadable("unreadable execute", "")
 	}
 	fields, ok := objectFields(body)
 	if !ok {
-		return w.unreadable("unreadable execute", "", nil, execute)
+		return w.unreadable("unreadable execute", "")
 	}
-	value, ok, err := selectedValue(rawString(fields["query"]))
+	value, ok, err := w.parser.selectedValue(rawString(fields["query"]))
 	if err != nil {
 		return err
 	}
@@ -722,14 +728,14 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) err
 	if ok && !readable && execute {
 		statement, readable = w.formatOfIntegers(value)
 		if !readable {
-			statement, readable, err = formatOfSessionNames(value)
+			statement, readable, err = w.parser.formatOfSessionNames(value)
 			if err != nil {
 				return err
 			}
 		}
 	}
 	if !ok || !readable {
-		return w.unreadable("execute", rawString(fields["query"]), value, execute)
+		return w.unreadable("execute", rawString(fields["query"]))
 	}
 	return w.readNestedSQLOrFlag(statement, "unreadable execute")
 }
@@ -747,12 +753,12 @@ func (w *sqlWalker) readPLExpression(raw json.RawMessage) error {
 	}
 	query := rawString(fields["query"])
 	if rawInt(fields["parseMode"]) >= 3 {
-		target, value, found, err := splitAssignment(query)
+		target, value, found, err := w.parser.splitAssignment(query)
 		if err != nil {
 			if isFatalParserError(err) {
 				return err
 			}
-			return w.unreadable("unreadable PL/pgSQL expression", query, nil, false)
+			return w.unreadable("unreadable PL/pgSQL expression", query)
 		}
 		if found {
 			if err := w.readExpressionText(target); err != nil {
@@ -766,8 +772,8 @@ func (w *sqlWalker) readPLExpression(raw json.RawMessage) error {
 
 // splitAssignment answers the text before and after the first COLON_EQUALS token of an
 // assignment, and whether it holds one.
-func splitAssignment(query string) (target, value string, found bool, err error) {
-	scan, err := scanWithRecovery(query)
+func (p *Parser) splitAssignment(query string) (target, value string, found bool, err error) {
+	scan, err := p.scanWithRecovery(query)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -792,7 +798,7 @@ func (w *sqlWalker) readExpressionText(query string) error {
 		return w.readNestedSQLOrFlag("select "+query, "unreadable PL/pgSQL expression")
 	}
 	if err != nil && !terminalWalkError(err) {
-		return w.unreadable("unreadable PL/pgSQL expression", query, nil, false)
+		return w.unreadable("unreadable PL/pgSQL expression", query)
 	}
 	return err
 }
@@ -831,8 +837,8 @@ func routineParts(raw json.RawMessage) (language string, bodies []string, asLoca
 // else, false where it is not: another target, or any FROM, WHERE, GROUP BY, HAVING, WINDOW, ORDER
 // BY, LIMIT, OFFSET, DISTINCT, locking clause or set operation, each of which PostgreSQL runs with
 // the expression and none of which the walker reads.
-func selectedValue(expression string) (json.RawMessage, bool, error) {
-	statements, err := parseStatements("select " + expression)
+func (p *Parser) selectedValue(expression string) (json.RawMessage, bool, error) {
+	statements, err := p.parseStatements("select " + expression)
 	if isFatalParserError(err) {
 		return nil, false, err
 	}
@@ -931,7 +937,7 @@ func formatCall(value json.RawMessage) (string, []json.RawMessage, bool) {
 
 const sessionNamePlaceholder = "eventidtest_session_name"
 
-func formatOfSessionNames(value json.RawMessage) (string, bool, error) {
+func (p *Parser) formatOfSessionNames(value json.RawMessage) (string, bool, error) {
 	template, args, ok := formatCall(value)
 	if !ok {
 		return "", false, nil
@@ -954,15 +960,15 @@ func formatOfSessionNames(value json.RawMessage) (string, bool, error) {
 	if !ok || specifiers != len(args) {
 		return "", false, nil
 	}
-	owners, err := sessionNamesOnlyOwnSettings(statement)
+	owners, err := p.sessionNamesOnlyOwnSettings(statement)
 	if err != nil || !owners {
 		return "", false, err
 	}
 	return statement, true, nil
 }
 
-func sessionNamesOnlyOwnSettings(statement string) (bool, error) {
-	tree, err := parseSQLJSON(statement)
+func (p *Parser) sessionNamesOnlyOwnSettings(statement string) (bool, error) {
+	tree, err := parseWithRecovery(p.ParseSQL, statement)
 	if err != nil {
 		if isFatalParserError(err) {
 			return false, err

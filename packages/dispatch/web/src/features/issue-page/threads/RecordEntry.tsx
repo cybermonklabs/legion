@@ -1,14 +1,9 @@
+import type { CommentWithTrees } from "@legion/contracts";
 import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
-import type { CSSProperties, ReactNode, Ref } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
-import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { postDeletion } from "../../refs/post-marks";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
@@ -63,10 +58,9 @@ export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): React
 
 export function RecordEntry({
   author,
+  children,
   depth,
   edit,
-  focusRef,
-  kind,
   markRef,
   onEdit,
   onQuote,
@@ -74,25 +68,22 @@ export function RecordEntry({
   post,
 }: {
   readonly author: string;
+  readonly children?: ReactNode;
   readonly depth: number;
   readonly edit?: ReactNode;
-  readonly focusRef?: Ref<HTMLLIElement>;
-  readonly kind: "comment" | "message";
   readonly markRef?: DwellRef;
   readonly onEdit?: () => void;
   readonly onQuote?: (blocks: readonly string[]) => void;
   readonly onReply: () => void;
-  readonly post: CommentWithTrees | MessageWithTrees;
+  readonly post: CommentWithTrees;
 }): ReactNode {
   const deleted = postDeletion(post);
   return (
     <li
-      className={`min-w-0 space-y-1 ${ENTRY_INDENT} ${focusRef === undefined ? "" : `rounded-md ${focusVisibleRing}`}`}
+      className={`min-w-0 space-y-1 ${ENTRY_INDENT}`}
       data-depth={depth}
       data-thread-entry={post.id}
-      ref={focusRef}
       style={depthStyle(depth)}
-      tabIndex={focusRef === undefined ? undefined : -1}
     >
       <p className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs ${pageQuietText}`}>
         <span className={`font-medium ${pageMutedText} [overflow-wrap:anywhere]`} {...authorText}>
@@ -109,7 +100,7 @@ export function RecordEntry({
               <RowText
                 markdown={post.body}
                 source={textSourceOf(
-                  kind,
+                  "comment",
                   post.id,
                   post.issue_key,
                   post.question_document,
@@ -122,6 +113,7 @@ export function RecordEntry({
           </QuotableText>
         ))
       )}
+      {children}
       {deleted !== null || edit !== undefined ? null : (
         <EntryActs id={post.id} onEdit={onEdit} onReply={onReply} />
       )}
