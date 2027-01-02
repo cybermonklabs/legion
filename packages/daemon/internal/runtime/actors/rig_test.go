@@ -200,9 +200,10 @@ type rig struct {
 	tokens       *fakeTokens
 	leakCheckTag string
 
-	// keepChildren makes each role launcher keep the generation it runs across its actor's suspend
-	// and resume, as a suspended actor's processes are kept, and tell it in its first state on its
-	// new link; children holds that generation for each actor UID and role slot.
+	// keepChildren keeps an actor's processes across its suspend and resume, as a suspended actor
+	// keeps them: its PID 1 then says hello for the adoption it holds, and each role launcher tells
+	// the generation it runs in its first state on its new link; children holds that generation for
+	// each actor UID and role slot.
 	keepChildren atomic.Bool
 	children     map[string]uint64
 	// ignoreStops makes each role launcher answer a stop OK and keep its child running, as a stop
@@ -420,8 +421,9 @@ func (g *rig) helloTo(resolve stream.LauncherResolver, hello shimwire.LauncherHe
 	return client, ""
 }
 
-// launch plays the resumed actor's PID 1: it says hello on the actor link, answers each adoption,
-// starts the role launchers of the first, and answers each saved-report list.
+// launch plays the resumed actor's PID 1: it says hello on the actor link (with keepChildren, for
+// the adoption it kept across a suspend), answers each adoption, starts the role launchers of the
+// first, and answers each saved-report list.
 func (g *rig) launch(actor substrate.Actor) {
 	g.mu.Lock()
 	if g.launched[actor.UID] {
@@ -431,10 +433,18 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.launched[actor.UID] = true
 	rolesUp := make(chan struct{})
 	g.rolesUp[actor.UID] = rolesUp
+	hello := shimwire.LauncherHello{Actor: true, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID,
+		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles}
+	if kept := g.adoptions[actor.UID]; g.keepChildren.Load() && len(kept) != 0 {
+		// A suspended actor keeps its PID 1's process: after the resume, it says hello for the
+		// adoption it holds, and the daemon sends that adoption again on the new link (readopt).
+		last := kept[len(kept)-1]
+		hello.AdoptedIssue, hello.AdoptedRoles = last.Issue, slices.Sorted(maps.Keys(last.Roles))
+	}
 	g.mu.Unlock()
-	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
-	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
-		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles})
+	hello.Token = g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
+	token := hello.Token
+	conn, refusal := g.hello(hello)
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
