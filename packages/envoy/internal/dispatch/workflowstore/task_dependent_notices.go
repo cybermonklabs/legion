@@ -265,7 +265,7 @@ func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttemp
 		return nil
 	}
 	stated := PlanTask(a.Definition).Testing() && a.Report.Verdict == "fail"
-	if w.byAttempt[a.ID].decision != report.TaskFail && !stated {
+	if !stated {
 		return nil
 	}
 	targets, valid := w.reportFailureTargets(a)
