@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -407,13 +408,9 @@ func (w *CallerWorld) freshGETValue(t *testing.T, name string) string {
 		if err != nil {
 			t.Fatalf("encode alice's actor: %v", err)
 		}
-		var going string
-		facts.Row(t, w.Database.Pool, &going, `
-			insert into going_requests (author, project, words, created_at, ends_at)
-			values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
-			returning id::text
-		`, author)
-		return going
+		return facts.AddRequest(t, w.Database.Pool, facts.Request{
+			Author: string(author), Words: "what happened to the pod?", CreatedAt: time.Now().Add(-2 * time.Minute), EndsAt: time.Now().Add(-90 * time.Second),
+		})
 	}
 	if name == "taskSession" {
 		session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
