@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -137,7 +136,7 @@ func killTheRelay(t *testing.T, test, point string, wantSends []string) {
 		t.Fatalf("the copy ended (%v) rather than being killed at %s:\nstdout:\n%s\nstderr:\n%s", err, point, stdout, stderr)
 	}
 	killed, ok := markedLine(stdout, relayKillAt)
-	if want := point + " " + attempts.KeyOf(intent).Wait(); !ok || killed != want {
+	if want := point + " " + intent.ID; !ok || killed != want {
 		t.Fatalf("the copy was killed at %q, want %q:\nstdout:\n%s\nstderr:\n%s", killed, want, stdout, stderr)
 	}
 	t.Logf("the copy's relay was killed at %s holding intent %s; the stand-in took %v", point, intent.ID, listener.allSends())

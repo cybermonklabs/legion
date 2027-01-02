@@ -15,7 +15,6 @@ go_library(
         "clock.go",
         "clones.go",
         "commit_times.go",
-        "delivery_intents.go",
         "document_storage.go",
         "elsewhere.go",
         "event_recipients.go",

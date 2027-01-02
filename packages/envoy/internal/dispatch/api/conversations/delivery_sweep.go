@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -138,7 +139,7 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			return core.ErrSweepCutoff
 		}
 		rows, err := s.Deps.Store.Pool.Query(ctx, `
-			select `+attempts.Columns+`
+			select `+inboxsql.CommentDeliveryColumns+`
 			from comment_deliveries d
 			where `+supersededCommentAttempt+`
 			order by d.created_at
@@ -148,7 +149,7 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
 		}
 		overtaken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-			return attempts.Scan(row)
+			return conversationkit.ScanCommentDelivery(row)
 		})
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
@@ -188,7 +189,8 @@ func (s *Server) settleSupersededMention(ctx context.Context, attempt model.Comm
 	if err != nil {
 		return false, err
 	}
-	settled, err := s.supersedeCommentDelivery(ctx, comment, attempt, comment.Author)
+	settled, err := s.supersedeCommentDelivery(
+		ctx, comment, attempt, comment.Author, AttemptClaim{attempt: attempt.Attempt})
 	if err != nil {
 		return false, err
 	}
@@ -241,9 +243,12 @@ func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable U
 	err = s.runDeliverySettlement(ctx, comment.ID, commentDeliveryReceipt(comment, comment.Author,
 		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt},
 	), func(ctx context.Context, tx pgx.Tx) error {
-		failed, err := attempts.FailUndeliverable(ctx, tx,
-			attempts.Key{PostID: comment.ID, Target: undeliverable.target, Number: undeliverable.attempt},
-			undeliverable.cause, commentAttemptMentionGone+` or `+commentAttemptDocumentGone)
+		failed, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
+			update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
+			where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
+			  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
+			returning `+inboxsql.CommentDeliveryColumns,
+			comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

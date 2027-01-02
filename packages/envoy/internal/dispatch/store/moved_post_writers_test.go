@@ -565,7 +565,7 @@ const (
 func writeOlderDirectPosts(t *testing.T, database *Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step
-		where exists (select from key_fills where table_name = 'comments' and done_at is not null) on conflict (table_name) do nothing`, stepsThatLeft()); err != nil {
+		where exists (select from key_fills where done_at is not null) on conflict (table_name) do nothing`, stepsThatLeft()); err != nil {
 		t.Fatalf("end the steps of the tables that left the key fill: %v", err)
 	}
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1::uuid, $2, 'DIRPUB', 'words', now() + interval '1 hour')`, olderRequest, carolWrites)
@@ -599,6 +599,7 @@ var namesDirectPost = []struct{ name, table, where string }{
 	{"the event of its edit", "events", "type = 'comment.edited' and payload ->> 'id' = '" + olderPost + "'"},
 	{"the event of its taking", "events", "type = 'comment.accepted' and payload ->> 'comment_id' = '" + olderPost + "'"},
 	{"its attempt", "comment_deliveries", "comment_id = '" + olderPost + "'"},
+	{"its intent", "delivery_intents", "post_id = '" + olderPost + "'"},
 	{"its older words", "post_body_history", "comment_id = '" + olderPost + "'"},
 	{"the answer kept for the broadcast", "request_keys", "idempotency_key = 'broadcast'"},
 	{"the answer kept for the post", "request_keys", "idempotency_key = 'post'"},
@@ -664,7 +665,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 					requireDirectPostsStep(t, database, "without "+without, without == "no step")
 				}
 				if without == "no step" {
-					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
+					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
 					if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
 						t.Errorf("a second pass over every step writes %d rows, want none", written)
 					}

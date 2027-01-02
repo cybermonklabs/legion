@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
@@ -121,18 +122,13 @@ const stampFilesInAPart = 60
 
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
 // key. A new row and a changed older one get the project of their issue. The files run in parts side by side: the older rows
-// of each part are written before the first file of all, and the files before the part run without a write. The release before
-// ends its copy of the old messages before the step that stops where the copy is open.
+// of each part are written before the first file of all, and the files before the part run without a write.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	t.Parallel()
 	const first, want = 20261229080204, "SEEDA SEEDB"
 	before := migrationBefore(t, first)
 	migrations := shippedMigrations(t)
 	start := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version >= first })
-	asks := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Name == readyForOneRowFile })
-	if asks < 0 {
-		t.Fatalf("no migration is named %s", readyForOneRowFile)
-	}
 	for part := range slices.Chunk(migrations[start:], stampFilesInAPart) {
 		t.Run("from "+part[0].Name, func(t *testing.T) {
 			t.Parallel()
@@ -151,23 +147,11 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 				}
 				return held
 			}
-			migrateThrough := func(version int) {
-				t.Helper()
-				if err := database.MigrateThrough(t.Context(), version); err != nil {
-					t.Fatal(err)
-				}
-			}
-			endTheCopy := func() { changeRow(t, database, `update moved_posts_copy set done = true`) }
 			write("older")
-			if ask := migrations[asks].Version; part[0].Version > ask {
-				migrateThrough(migrationBefore(t, ask))
-				endTheCopy()
+			if _, err := database.applyPending(t.Context(), migrations, pgmigratetest.Through(migrations, migrationBefore(t, part[0].Version))); err != nil {
+				t.Fatal(err)
 			}
-			migrateThrough(migrationBefore(t, part[0].Version))
 			for _, migration := range part {
-				if migration.Name == readyForOneRowFile {
-					endTheCopy()
-				}
 				if err := database.applyMigration(t.Context(), migrations, migration); err != nil {
 					t.Fatalf("apply %s: %v", migration.Name, err)
 				}

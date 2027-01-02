@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -477,7 +476,7 @@ const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::t
 	`null::timestamptz, null::text, null::boolean, null::text, null::boolean`
 
 var scopedCommentSideTablesQuery = `
-	select ` + attempts.Columns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
+	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
 	from comment_deliveries
 	where comment_id = any((select $1::uuid[])::uuid[])
 	union all
@@ -558,7 +557,7 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]CommentSideRows, error) {
 			side.Mentions = append(side.Mentions, mention)
 			sides[commentID] = side
 		default:
-			delivery, err := attempts.Scan(rows, afterDelivery...)
+			delivery, err := ScanCommentDelivery(rows, afterDelivery...)
 			if err != nil {
 				return nil, err
 			}

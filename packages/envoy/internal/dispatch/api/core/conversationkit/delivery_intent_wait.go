@@ -3,12 +3,12 @@ package conversationkit
 import (
 	"context"
 	"log/slog"
+
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -21,11 +21,7 @@ func (s *Server) AwaitRelayOutcome(
 	if s.SettleNotices == nil || len(intents) == 0 || ctx.Err() != nil {
 		return
 	}
-	notices := make([]string, len(intents))
-	for index, intent := range intents {
-		notices[index] = attempts.Notice(intent)
-	}
-	signal, forget := s.SettleNotices.WaitFor(notices)
+	signal, forget := s.SettleNotices.WaitFor(intents)
 	defer forget()
 	bound := s.Clock().NewTimer(relayOutcomeBound)
 	defer bound.Stop()
@@ -57,11 +53,10 @@ func (s *Server) AwaitRelayOutcome(
 
 func (s *Server) relayReceipts(ctx context.Context, write core.DeliveryWrite, intents []string) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select send_receipt_event_id from comment_deliveries
-		where comment_id = $1 and delivery_attempt_wait_key(comment_id, target, attempt) = any($2::text[])
-		  and send_receipt_event_id is not null
-		order by send_receipt_event_id
-	`, write.PostID, intents)
+		select receipt_event_id from delivery_intents
+		where id = any($1::uuid[]) and receipt_event_id is not null
+		order by receipt_event_id
+	`, intents)
 	if err == nil {
 		var receipts []int64
 		if receipts, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err == nil {

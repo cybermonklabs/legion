@@ -166,7 +166,7 @@ func TestAFirstTryThatCannotBeWrittenMakesNoSend(t *testing.T) {
 	rig := testserver.NewIntentRig(t, "UNW", listener, nil, testserver.TestServerOptions{})
 	for _, statement := range []string{
 		`create function refuse_first_try() returns trigger language plpgsql as $$ begin raise exception 'no first try'; end $$`,
-		`create trigger refuse_first_try before update of send_first_tried_at on comment_deliveries
+		`create trigger refuse_first_try before update of first_tried_at on delivery_intents
 			for each row execute function refuse_first_try()`,
 	} {
 		if _, err := rig.Database.Pool.Exec(t.Context(), statement); err != nil {
@@ -289,7 +289,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 					"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 				}, nil)
-				fake, stamp, queued := apitest.NewFixedStartFake(), storetest.NewBatchGate(), conversations.NewAgentPublishRecorder()
+				fake, stamp, queued := apitest.NewFixedStartFake(), storetest.NewStatementGate(), conversations.NewAgentPublishRecorder()
 				options := testserver.TestServerOptions{Clock: fake, Tracer: stamp}
 				options.AgentPublisher = queued
 				rig := testserver.NewIntentRig(t, "WAIT", listener, nil, options)
@@ -369,7 +369,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 				"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 			}, nil)
-			fake, stamp := apitest.NewFixedStartFake(), storetest.NewBatchGate()
+			fake, stamp := apitest.NewFixedStartFake(), storetest.NewStatementGate()
 			rig := testserver.NewIntentRig(t, "LTK", listener, nil, testserver.TestServerOptions{Clock: fake, Tracer: stamp})
 			if api.ServerDepsForTest(rig.Served).RoleSender != nil {
 				t.Fatal("the listener regression requires no role sender")
@@ -560,7 +560,7 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 }
 
 func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
-	return strings.Contains(data.SQL, "set send_first_tried_at = coalesce(")
+	return strings.Contains(data.SQL, "comment_relay_first_tried_at = coalesce(")
 }
 
 func readsTheSendClock(data pgx.TraceQueryStartData) bool { return data.SQL == "select now()" }
@@ -785,7 +785,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		requireTimes(t, "the message", world.ReadNow(t, messageAt+takenMessage), takenMessage, takes, 1, attemptTimesLeftOut)
 	})
 	t.Run("an attempt with no intent", func(t *testing.T) {
-		exec(t, storetest.LeaveTheQueueSQL+`where comment_id = any($1::uuid[])`, refused)
+		exec(t, `delete from delivery_intents where post_id = any($1::uuid[])`, refused)
 		requireTimes(t, "the comment", world.ReadNow(t, commentAt+comment), comment, refuses, 1, attemptTimesLeftOut)
 		for _, message := range []string{refusedMessage, refusedCopy} {
 			requireTimes(t, "the message", world.ReadNow(t, messageAt+message), message, refuses, 1, attemptTimesLeftOut)
@@ -843,9 +843,9 @@ func TestAnOvertakenMentionSaysWhetherItMayHaveBeenDelivered(t *testing.T) {
 				t.Fatalf("retry the mention: status=%d body=%s", retried.Code, retried.Body.String())
 			}
 			exec(t, `update comment_deliveries set state = 'sent', envelope_id = 'envelope-later' where comment_id = $1 and attempt = 2`, comment)
-			exec(t, storetest.LeaveTheQueueSQL+`where comment_id = $1 and attempt = 2`, comment)
+			exec(t, `delete from delivery_intents where post_id = $1 and attempt = 2`, comment)
 			if row.noIntent {
-				exec(t, storetest.LeaveTheQueueSQL+`where comment_id = $1`, comment)
+				exec(t, `delete from delivery_intents where post_id = $1`, comment)
 			}
 			if row.swept {
 				exec(t, `update comment_deliveries set claimed_at = null where comment_id = $1 and attempt = 1`, comment)
@@ -961,7 +961,6 @@ func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing
 				for _, statement := range []string{
 					`alter table comment_deliveries disable trigger user`,
 					`update comment_deliveries set requested_by = '` + requester + `'`,
-					`alter table comment_deliveries enable trigger user`,
 				} {
 					if _, err := rig.Database.Pool.Exec(t.Context(), statement); err != nil {
 						t.Fatalf("%s: %v", statement, err)

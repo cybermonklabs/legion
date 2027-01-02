@@ -77,7 +77,12 @@ filegroup(
 
 filegroup(
     name = "envoy_srcs",
-    srcs = glob(["packages/envoy/internal/contracts/dispatch_frame*.go"]),
+    srcs = glob([
+        "packages/envoy/internal/contracts/dispatch_frame*.go",
+        "packages/envoy/internal/dispatch/api/conversations/*.go",
+        "packages/envoy/internal/dispatch/model/posts_model.go",
+        "packages/envoy/internal/dispatch/outbox/*.go",
+    ]),
     visibility = ["//visibility:public"],
 )
 

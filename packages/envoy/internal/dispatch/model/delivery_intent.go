@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// DeliveryIntent is the sending of one attempt to deliver a post. The attempt's row holds its
-// place in the queue, which the post's write commits and the outbox's relay sends after that commit.
-// ID is the attempt's wait key: its post id, number and the MD5 of its target, joined by colons.
-// PostKind is comment for every post, including a message carried into comments.
+// DeliveryIntent is one row of delivery_intents: one delivery of one post to one addressee, which
+// the write that makes the delivery commits in its own transaction and the outbox's relay sends
+// after the commit. It settles one attempt row, the one its post, target and attempt name
+// (IntentAttemptSQL).
 //
 // EventID is nil only for an attempt that an older build left and whose event the relay did not find.
 // EventOwner and EventSeq are the event's ordering key: the owner key that events.Broker locks, and
@@ -42,8 +42,8 @@ import (
 // keeps both through the tries after it. They serve the decision on the comment's other copies alone: they give
 // nobody the right to reply, and no answer names that session as a recipient.
 //
-// PastBound is computed rather than stored: the outbox reads it from the database's clock when it
-// selects an intent (SendBoundSQL), and the relay sets it where it cannot decode the intent's post,
+// PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
+// selects an intent (IntentBoundSQL), and the relay sets it where it cannot decode the intent's post,
 // attempt or event IntentMaxRetryAge after its commit. The relay decides expiry (RetryDeadline) from
 // the first-try time that its claim returns, since an unsent try may have cleared the time that the
 // selection read.
@@ -82,8 +82,7 @@ func (intent DeliveryIntent) GivesUp() bool {
 
 // WindowBound is the end of the window in which intent may be sent at all, with attemptCreatedAt
 // its attempt row's creation: IntentSendWindow after the earlier of its commit and its attempt's
-// creation. An older build queued an attempt that it found without a place long after the attempt's
-// creation, so its window runs from there.
+// creation. An adopted intent's commit is its adoption, so its window runs from its attempt's.
 func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
 	from := intent.CreatedAt
 	if !attemptCreatedAt.IsZero() && attemptCreatedAt.Before(from) {
@@ -106,7 +105,7 @@ func (intent DeliveryIntent) DayEnd() time.Time {
 // A nil FirstTriedAt means the first try is now. The relay of a message meant only for a session
 // running now ends it at the end of that day, tried or not (relayAttemptState.deadline in
 // internal/dispatch/api): the longer window would send it to a session it no longer concerns.
-// Pending at its bound, an intent settles failed without another send, tried or not. SendBoundSQL
+// Pending at its bound, an intent settles failed without another send, tried or not. IntentBoundSQL
 // is this rule on the database, without the earlier end of a message for a running session, which
 // the relay alone knows.
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
@@ -163,14 +162,29 @@ const RoleSendMargin = 30 * time.Second
 // The texts that name the limit say that window.
 const RoleMaxTryAge = contracts.DeliveryDuplicateWindow - RoleSendMargin
 
-// SendBoundSQL is RetryDeadline over the attempt in row, as the database holds it. An attempt that was never tried has
-// its window bound, the moment when its relay gives it up, since least passes over a null.
-func SendBoundSQL(row string) string {
+// IntentBoundSQL is RetryDeadline over the delivery_intents row named row as the database holds it,
+// so an intent never tried has its window bound: the moment its relay gives it up. Its attempt's
+// creation is read from comment_deliveries, which holds every attempt of every post kind (a
+// message's and a broadcast copy's under its target, by the bridge). least passes over a null, so
+// an attempt that is gone and a first try outside IntentMaxRetryAge shorten nothing.
+func IntentBoundSQL(row string) string {
 	day, window := secondsInterval(IntentMaxRetryAge), secondsInterval(IntentSendWindow)
-	return `case when ` + row + `.target like 'role:%' and ` + row + `.send_first_tried_at is not null
-		then ` + row + `.send_first_tried_at + ` + secondsInterval(RoleMaxTryAge) + `
-		else least(` + row + `.send_queued_at + ` + window + `, ` + row + `.created_at + ` + window + `,
-		case when ` + row + `.send_first_tried_at < ` + row + `.send_queued_at + ` + day + ` then ` + row + `.send_queued_at + ` + day + ` end) end`
+	return `case when ` + row + `.target like 'role:%' and ` + row + `.first_tried_at is not null
+		then ` + row + `.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + `
+		else least(` + row + `.created_at + ` + window + `,
+		(select bound_attempt.created_at + ` + window + ` from comment_deliveries bound_attempt
+		 where ` + IntentAttemptSQL(row, "bound_attempt") + `),
+		case when ` + row + `.first_tried_at < ` + row + `.created_at + ` + day + ` then ` + row + `.created_at + ` + day + ` end) end`
+}
+
+// IntentAttemptSQL is whether the comment_deliveries row named attempt is the one the
+// delivery_intents row named intent settles, whatever the intent's post kind: a message's attempt
+// is its comment's at the message's target, under the same number. It names each kind, the first
+// key of delivery_intents_attempt, so a read of an attempt's intents is a probe of that index.
+func IntentAttemptSQL(intent, attempt string) string {
+	return intent + `.post_kind in ('` + IntentPostComment + `', '` + IntentPostMessage + `', '` + IntentPostBroadcast + `') and ` +
+		attempt + `.comment_id = ` + intent + `.post_id and ` + attempt + `.target = ` + intent + `.target and ` +
+		attempt + `.attempt = ` + intent + `.attempt`
 }
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
@@ -181,10 +195,11 @@ const (
 )
 
 // Why a delivery intent's post goes to its addressee (DeliveryIntent.Reason): a comment's mention,
-// or a direct message to a session or a role.
+// a direct message to a session or a role, and one recipient's copy of a broadcast.
 const (
-	IntentReasonMention = "mention"
-	IntentReasonDirect  = "direct"
+	IntentReasonMention   = "mention"
+	IntentReasonDirect    = "direct"
+	IntentReasonBroadcast = "broadcast"
 )
 
 // The states of a delivery intent (DeliveryIntent.State). IntentPending is every intent the relay
@@ -200,8 +215,22 @@ const (
 	IntentRefused = "refused"
 )
 
-// DeliverySettledChannel wakes requests waiting for the end of an attempt's sending. Its payload
-// is attempts.Notice, or the mirrored row's id for a request in the build before.
+// IntentPostKinds is every post_kind that an intent of a comment can hold: IntentPostBroadcast on a
+// post of a broadcast, and IntentPostMessage on a comment that a build before release 1 wrote as a
+// message.
+var IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
+
+// DeliveryIntentInsertColumns is the delivery_intents column list every writer of an intent
+// inserts: the six delivery writers of internal/dispatch/api and the outbox's adoption of an
+// attempt a build before the delivery intents left. The remaining columns take their defaults -
+// the row's id, its pending state, no try counted, no next attempt, no first try, no error and
+// the transaction's now() as its creation (dispatch://INFRA-7343, plan v9 W2).
+const DeliveryIntentInsertColumns = `post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
+			addressee, reason, delivery, connected_only, dedupe_id, claimed_at`
+
+// DeliverySettledChannel is the Postgres LISTEN/NOTIFY channel the relay notifies at the end of
+// its settle transaction with the settled intent's id, so requests waiting for a message create or
+// a Retry to settle wake at once (dispatch://INFRA-7343, Decision 4).
 const DeliverySettledChannel = "dispatch_delivery_settled"
 
 // IntentOutcome is what one relay of one delivery intent ended in: the intent's state when the
@@ -243,6 +272,12 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // destination that a send of the relay reached. OnTakenByRoleService follows it where Envoy's role
 // service took that send: its answer does not say when the bus acknowledged the copy.
 //
+// Guard is the outbox's guard against two of its relays of one intent at once: it reports
+// whether no other relay of the outbox runs the intent, and answers the release of the take where
+// none does. The relay of a pair's later intent takes the pair's first intent through it before
+// it relays that one, as the outbox takes every intent it relays itself; nil takes every intent,
+// a relay a test runs with no outbox.
+//
 // Deadline is when the hold ends, nil for a relay that a test runs with no outbox: a send that waited
 // before it left reads it, and the relay answers ErrFencePassed where it had passed.
 type Fence struct {
@@ -250,6 +285,7 @@ type Fence struct {
 	Hold                 func(ctx context.Context, tx pgx.Tx) error
 	OnDelivered          func(destination string)
 	OnTakenByRoleService func()
+	Guard                func(intent DeliveryIntent) (release func(), taken bool)
 	Deadline             func() time.Time
 	// OnAcknowledged takes the time from the relay's send to the answer that accepted it.
 	OnAcknowledged func(roundTrip time.Duration)
@@ -265,6 +301,14 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	return f.Hold(ctx, tx)
+}
+
+// Take takes intent through f.Guard, and takes every intent where f has none.
+func (f Fence) Take(intent DeliveryIntent) (release func(), taken bool) {
+	if f.Guard == nil {
+		return func() {}, true
+	}
+	return f.Guard(intent)
 }
 
 // Delivered calls f.OnDelivered, where it is set.

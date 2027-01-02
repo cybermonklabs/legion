@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -61,7 +60,7 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	deps.Publisher = nil
 	deps.Intents = func(ctx context.Context, in model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
 		outcome, err := rig.relay(ctx, in, turn, fence)
-		if attempts.KeyOf(in) == attempts.KeyOf(intent) && completed.Add(1) == 1 {
+		if in.ID == intent.ID && completed.Add(1) == 1 {
 			firstAnswer <- relayAnswer{outcome: outcome, err: err}
 		}
 		return outcome, err

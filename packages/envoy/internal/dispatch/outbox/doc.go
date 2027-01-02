@@ -2,17 +2,17 @@
 // process that holds the publisher hold (Outbox).
 //
 // Event delivery values live in event_delivery_state; event_delivery_queue holds outstanding
-// schedules and event_delivery_publications the publication keys that the positions
-// of the agents' answers read (sessionanswers.PositionAt).
+// schedules and event_delivery_publications the publication keys used by recipient catch-up.
 // Triggers on the state keep the other two. A record changes no committed event row.
 //
 // The record of the destinations that an event reached (published_destinations) is written by
-// recordBatch, and by nameSessions for a session's copy whose answer came too late for it. GET
-// /api/v1/agents/{session_id}/answers
+// recordBatch, and by nameSessions for a session's copy whose answer came too late for it. It is
+// read outside this package too: the store's recipients' catch-up pass (store.CatchUpRecipients)
+// writes from it the rows of what an older build published. GET /api/v1/agents/{session_id}/answers
 // (sessionanswers.List) lists what a person wrote to a session from two sources. One is the
 // session's event_recipients rows, which the write that appends an event records for it
-// (events.Broker). The other is the attempts to deliver the session's mentions and messages, those
-// that wait in the queue and those that Envoy took. A reader with commandOutcomes also gets each
+// (events.Broker). The other is the session's mentions and messages: their intents while
+// pending, and their attempts once Envoy took them. A reader with commandOutcomes also gets each
 // command that the session accepted and that failed with a recorded outcome or the exact stopped
 // receipt; any other reader gets such a command only where another source lists it. The Claude Code
 // plugin shows that list to its agents when a session starts and when a subagent starts, and the

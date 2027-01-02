@@ -964,7 +964,9 @@ exports_files(
     ["dispatch-build-pins.txt"],
     visibility = [
         "//:__pkg__",
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
     ],
 )
 
@@ -1044,6 +1046,17 @@ filegroup(
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
+
+dispatch_release_build(
+    name = "dispatch_release_one_base_release",
+    commit = PINS["RELEASE_ONE_BASE_COMMIT"],
+    source = "@dispatch_release_one_source//:release",
+    tags = ["manual"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
 
 dispatch_release_listener_build(
     name = "dispatch_release_one_listener_release",

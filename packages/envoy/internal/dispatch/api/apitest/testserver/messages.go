@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -30,8 +31,8 @@ func NewTargetedMessageHandlerOn(t *testing.T, envoyURL string, clock *clocktest
 
 func ReadMessageDelivery(t *testing.T, database *store.Store, messageID string, attempt int) model.MessageDelivery {
 	t.Helper()
-	row, err := attempts.Scan(database.Pool.QueryRow(context.Background(),
-		`select `+attempts.Columns+` from comment_deliveries where comment_id = $1 and attempt = $2`,
+	row, err := conversationkit.ScanCommentDeliveryForTest(database.Pool.QueryRow(context.Background(),
+		`select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 and attempt = $2`,
 		messageID, attempt,
 	))
 	if err != nil {

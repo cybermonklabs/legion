@@ -121,6 +121,11 @@ func retryableDeliveryFailure(failure string) bool {
 	return false
 }
 
+type AttemptClaim struct {
+	attempt   int
+	claimedAt time.Time
+}
+
 func deliveryOutcome(deliveryError string, queued bool) (string, *string) {
 	switch {
 	case deliveryError != "":

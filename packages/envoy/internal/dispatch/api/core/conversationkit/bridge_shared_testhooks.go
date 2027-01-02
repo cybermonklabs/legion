@@ -27,6 +27,8 @@ const RelayOutcomeBoundForTest = relayOutcomeBound
 
 type ReviewerCallForTest = ReviewerCall
 
+var ScanCommentDeliveryForTest = ScanCommentDelivery
+
 var ScopedCommentSideTablesQueryForTest = scopedCommentSideTablesQuery
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it

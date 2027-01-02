@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -35,6 +34,10 @@ func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyFo
 	}
 	return copies
 }
+
+func AttemptClaimClaimedAtForTest(v *AttemptClaim) *time.Time { return &v.claimedAt }
+
+var CommentAttemptsReadForTest = commentAttemptsRead
 
 type CommentBodyBlockV2ForTest = commentBodyBlockV2
 
@@ -66,8 +69,8 @@ type IntentWriteForTest struct {
 	Run  func(ctx context.Context) error
 }
 
-// IntentWritesForTest is what the relay writes of intent, whose first try is over, from the stamp of a try on, each in a
-// transaction of its own. The claim of the attempt and its resolution, which come before the stamp, are not among them.
+// IntentWritesForTest is each write by which the relay changes the row of intent, whose first try is over, in a
+// transaction of its own.
 func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWriteForTest {
 	server, failure := &Server{Server: s}, "the listener did not answer"
 	relay := func(write func(ctx context.Context, relay *CommentRelay) error) func(ctx context.Context) error {
@@ -81,6 +84,7 @@ func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWr
 	}
 	settle := func(settle RelaySettle) func(ctx context.Context) error {
 		return relay(func(ctx context.Context, relay *CommentRelay) error {
+			settle.claim = AttemptClaim{attempt: intent.Attempt, claimedAt: *intent.ClaimedAt}
 			_, err := server.SettleRelayIntent(ctx, intent, relay, settle, model.Fence{})
 			return err
 		})
@@ -91,8 +95,13 @@ func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWr
 			return err
 		})},
 		{"the undo of a stamp", relay(func(ctx context.Context, relay *CommentRelay) error {
-			return relay.undoStamp(ctx, attempts.Try{FirstTriedAt: *intent.FirstTriedAt, Changed: true}, model.Fence{})
+			relay.Intent.FirstTriedAt = nil
+			return relay.undoStamp(ctx, stampedTry{firstTried: *intent.FirstTriedAt, changed: true}, model.Fence{})
 		})},
+		{"the next time of an intent that another sender holds", func(ctx context.Context) error {
+			_, err := server.deferHeldIntent(ctx, intent, time.Now().Add(time.Hour), model.Fence{})
+			return err
+		}},
 		{"the record of a retry", relay(func(ctx context.Context, relay *CommentRelay) error {
 			_, err := server.recordIntentRetry(ctx, intent, relay, SendOutcome{failure: failure}, model.Fence{})
 			return err
@@ -111,6 +120,8 @@ func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWr
 const LateStopAnswerWindowForTest = lateStopAnswerWindow
 
 const ListenerUnreachablePrefixForTest = listenerUnreachablePrefix
+
+var LoadPendingIntentForTest = loadPendingIntent
 
 func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *CommentListWarmPlan {
 	return &CommentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
@@ -132,6 +143,10 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
 }
 
+var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
+
+type PendingAttemptsReadForTest = pendingAttemptsRead
+
 func PressTimeDoneForTest(v *PressTime) chan struct{} { return v.done }
 
 type PressTimeFieldsForTest struct {
@@ -140,6 +155,8 @@ type PressTimeFieldsForTest struct {
 }
 
 type PressTimeForTest = PressTime
+
+var QueueDeletedPostSettlementForTest = queueDeletedPostSettlement
 
 type RecordedCopyForTest struct {
 	Subject, MsgID string

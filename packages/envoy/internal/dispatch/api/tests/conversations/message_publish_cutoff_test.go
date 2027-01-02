@@ -388,7 +388,7 @@ func TestTwoRelaysOfOneAnsweredDirectMessageLeaveOneDeliveryLine(t *testing.T) {
 				attempt := false
 				gate.Arm(func(data pgx.TraceQueryStartData) bool {
 					settles := attempt && strings.HasPrefix(data.SQL, "begin")
-					attempt = attempt || strings.HasPrefix(data.SQL, "select ") && strings.Contains(data.SQL, "from comment_deliveries where comment_id = $1")
+					attempt = attempt || strings.Contains(data.SQL, "from comment_deliveries d") && strings.Contains(data.SQL, "for update")
 					return settles
 				},
 					func(context.Context, *pgx.Conn) {
@@ -601,7 +601,7 @@ func TestARelayOfAnAttemptTwoIntentsNameSaysWhetherItMadeASend(t *testing.T) {
 				values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, post)
 			for _, kind := range []string{model.IntentPostMessage, model.IntentPostComment} {
 				apitest.SeedExec(t, database, "the "+kind+" intent", `
-					insert into delivery_intents (`+storetest.DeliveryIntentColumns+`)
+					insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 					values ($1, $2::uuid, $3, 1, null, 'agent:s1', 0, 's1', 'direct', 'steer', false, $2::uuid::text || ':steer', null)`, kind, post, target)
 			}
 			if row.before != "" {

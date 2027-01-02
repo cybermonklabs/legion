@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "base_payload_reader.go",
         "base_payload_schema.go",
+        "base_senders.go",
+        "guard_skips.go",
         "pin.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/releaseonepin",
@@ -22,10 +24,12 @@ go_test(
     data = [
         "base_payload_reader.go",  # keep
         "base_payload_schema.go",  # keep
+        "base_senders.go",  # keep
         "testdata/archived-readers-sha256.txt",  # keep
         "//bazel:archives.MODULE.bazel",  # keep
         "//packages/contracts:fixtures/base-dispatch-frame-schema.json.txt",  # keep
         "//packages/envoy-client:test/base-release-reader.ts",  # keep
+        "//packages/envoy/scripts:dispatch-build-pins.txt",  # keep
         "@legion_release_one_base_7619cffb//:envoy_srcs",  # keep
         "@legion_release_one_base_7619cffb//:root_package_json",  # keep
         "@legion_release_one_base_7619cffb//:srcs",  # keep

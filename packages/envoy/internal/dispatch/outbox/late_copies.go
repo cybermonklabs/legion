@@ -6,9 +6,11 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -18,10 +20,15 @@ type lateCopyKey struct {
 	session string
 }
 
+type lateCopy struct {
+	subject   string
+	delivered []graphstore.Tuple
+}
+
 type lateCopies struct {
 	store *store.Store
 	mu    sync.Mutex
-	kept  map[lateCopyKey]string
+	kept  map[lateCopyKey]lateCopy
 }
 
 func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
@@ -30,6 +37,7 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	at := time.Now()
 	for _, event := range events {
 		written := slices.Contains(updated, event.event.ID)
 		for _, subject := range event.outcome.reached {
@@ -44,7 +52,12 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 			if _, held := l.kept[key]; held {
 				continue
 			}
-			l.kept[key] = subject
+			late := lateCopy{subject: subject}
+			kind, id, delivers := deliveredItem(event.event)
+			if delivers && graphstore.AddressFits(id) && graphstore.AddressFits(session) {
+				late.delivered = []graphstore.Tuple{deliveredTo(kind, id, graphstore.KindSession, session, at, event.event.ID)}
+			}
+			l.kept[key] = late
 		}
 	}
 }
@@ -77,7 +90,7 @@ func (l *lateCopies) record(ctx context.Context) error {
 	return nil
 }
 
-func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]string) ([]lateCopyKey, error) {
+func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]lateCopy) ([]lateCopyKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
 	ofEvent := map[int64][]lateCopyKey{}
@@ -110,6 +123,7 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]stri
 	var settled []lateCopyKey
 	var named []int64
 	var subjects []string
+	var delivered []graphstore.Tuple
 	var event int64
 	var gone bool
 	var published, refused []string
@@ -120,9 +134,15 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]stri
 		}
 		for _, key := range ofEvent[event] {
 			settled = append(settled, key)
-			if subject := kept[key]; !gone && !recorded.has(subject) {
-				named, subjects = append(named, event), append(subjects, subject)
+			late := kept[key]
+			if gone {
+				continue
 			}
+			if recorded.has(late.subject) {
+				continue
+			}
+			named, subjects = append(named, event), append(subjects, late.subject)
+			delivered = append(delivered, late.delivered...)
 		}
 		return nil
 	}); err != nil {
@@ -142,6 +162,11 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]stri
 		where s.id = n.id
 	`, named, subjects); err != nil {
 		return nil, err
+	}
+	if len(delivered) != 0 {
+		if err := graphstore.Write(ctx, tx, nil, delivered); err != nil {
+			return nil, err
+		}
 	}
 	return settled, tx.Commit(ctx)
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
@@ -23,7 +22,7 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''),
-		       exists (select from event_delivery d where d.id = e.id and `+store.RecipientsMayBeGoneSQL("d", model.PersonWordsSQL("d"))+`),
+		       exists (select from event_recipients_written w where w.event_id = e.id),
 		       `+eventRecipientsSQL+`,
 		       `+access.AnyPrivateProjectSQL+`, `+access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`,
 		       `+access.ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys")+`,
@@ -44,7 +43,7 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
 			&item.event.CreatedAt, &payload, &item.slug,
-			&item.recipientsGone, &recorded, &item.anyPrivate, &item.somebodyMisses,
+			&item.marked, &recorded, &item.anyPrivate, &item.somebodyMisses,
 			&item.protected.Keys, &item.protected.Undecided, &item.protected.Login, &item.protected.Own); err != nil {
 			return nil, err
 		}
@@ -72,9 +71,9 @@ func storedPayload(deps Deps, event model.Event, stored []byte) any {
 
 // SelectWriteDestinations reads where the stored events ids go, without publishing them. It reads
 // who holds each role within the context that envoy returns, every role at once, and the database
-// within ctx. It asks for that context only when an event goes to a role. An event of which a
-// recorded recipient may be deleted (store.RecipientsMayBeGoneSQL) gives an error beside the
-// destinations that are known, its own and those of the other events.
+// within ctx. It asks for that context only when an event goes to a role. An event whose recorded
+// recipients are gone gives an error beside the destinations that are known, its own and those of
+// the other events.
 func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
 	items, err := readEvents(ctx, deps, ids)
 	if err != nil {
@@ -98,8 +97,8 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 		if item.owner == "" {
 			continue
 		}
-		if item.recipientsGone {
-			failures = append(failures, fmt.Errorf("the recorded recipients of event %d (%s) may be deleted, so whom else it reached is unknown", item.event.ID, item.event.Type))
+		if !item.marked {
+			failures = append(failures, fmt.Errorf("the recorded recipients of event %d (%s) are gone, so whom else it reached is unknown", item.event.ID, item.event.Type))
 		}
 		chosen := eventDestinations(item)
 		item.destinationsOf = chosen.list

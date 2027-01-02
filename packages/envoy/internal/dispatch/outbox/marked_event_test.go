@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"reflect"
@@ -20,11 +21,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -52,7 +55,7 @@ func requireRecordedRecipients(t *testing.T, unreadable bool) {
 			IssueKey: new("T-1"), Type: eventType, Actor: alice, Payload: declaredVariants(t, eventType)[0].payload,
 		})
 		rows := listedRowsOf(eventType)
-		storetest.WriteRecipientRows(t, database, event.ID, model.PersonWordsEventTypesSQL, rows)
+		storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, rows)
 		if unreadable {
 			makePayloadUnreadable(t, database, event.ID)
 		}
@@ -136,7 +139,7 @@ func TestAnUndecodedEventReachesItsRecordedRecipients(t *testing.T) {
 				event, written.kind, written.payload); err != nil {
 				t.Fatalf("make the event a %s of a later build: %v", written.kind, err)
 			}
-			storetest.WriteRecipientRows(t, database, event, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
+			storetest.MarkWithRows(t, database, event, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
 				{Kind: model.RecipientKindSession, Addressee: recorded, Reason: model.RecipientReasonRoute, Place: 1},
 			})
 			setRoute(t, database, "session:session-present-route")
@@ -334,7 +337,7 @@ func TestALostHoldKeepsTheRowAndSubjectOfARoleItReached(t *testing.T) {
 	}
 }
 
-func TestAnEventWhoseWriteRecordedNoRecipientsReachesNoSession(t *testing.T) {
+func TestAnEventWhoseWriteRecordedNoRecipientsIsNamedOnceItIsPublished(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const routed = "session-route"
@@ -345,8 +348,9 @@ func TestAnEventWhoseWriteRecordedNoRecipientsReachesNoSession(t *testing.T) {
 	}
 	unrecorded := insertUnmarkedEvent(t, database, message("message-1")).ID
 	recorded := writeEvent(t, database, message("message-2")).ID
+	logs := &logtest.Buffer{}
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), Logger: slog.New(slog.NewTextHandler(logs, nil))}
 	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
@@ -365,6 +369,10 @@ func TestAnEventWhoseWriteRecordedNoRecipientsReachesNoSession(t *testing.T) {
 	if want := []string{strconv.FormatInt(recorded, 10)}; !slices.Equal(told, want) {
 		t.Errorf("the route's session got the events %v, want %v alone", told, want)
 	}
+	lines := slices.Collect(strings.Lines(logs.Lines("recorded no recipients")))
+	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d\n", unrecorded)) {
+		t.Errorf("the log holds the lines %q, want one that names event %d", lines, unrecorded)
+	}
 }
 
 func TestABatchThatLosesItsTakeLeavesTheRecordedRecipientsToTheNext(t *testing.T) {
@@ -372,11 +380,13 @@ func TestABatchThatLosesItsTakeLeavesTheRecordedRecipientsToTheNext(t *testing.T
 	scene := newLaneScene(t)
 	scene.routeToReader(t)
 	written := make([]model.Event, 5)
+	comments := make([]string, len(written))
 	ids := make([]int64, len(written))
 	for index := range written {
+		comments[index] = uuid.NewString()
 		written[index] = writeEvent(t, scene.database, model.Event{
 			IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": uuid.NewString(), "body": "copied"},
+			Payload: map[string]any{"id": comments[index], "body": "copied"},
 		})
 		ids[index] = written[index].ID
 	}
@@ -420,6 +430,10 @@ func TestABatchThatLosesItsTakeLeavesTheRecordedRecipientsToTheNext(t *testing.T
 		if row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil || !slices.Equal(row.destinations, wantDestinations) {
 			t.Errorf("event %d after take loss is %+v, want it unpublished and unscheduled with destinations %v", event.ID, row, wantDestinations)
 		}
+		deliveries := history(t, scene.database, graphstore.KindComment, comments[index], graphstore.TupleDeliveredTo)
+		if want := map[bool]int{true: 1, false: 0}[index == 0]; len(deliveries) != want {
+			t.Errorf("event %d after take loss has deliveries %+v, want %d", event.ID, deliveries, want)
+		}
 	}
 	if got := snapshot(); got != before {
 		t.Fatalf("take loss changed the recorded recipients from %s to %s", before, got)
@@ -456,6 +470,10 @@ func TestABatchThatLosesItsTakeLeavesTheRecordedRecipientsToTheNext(t *testing.T
 			}) {
 				t.Errorf("the next holder did not send event %d alone to %s", event.ID, subject)
 			}
+		}
+		deliveries := history(t, scene.database, graphstore.KindComment, comments[index], graphstore.TupleDeliveredTo)
+		if len(deliveries) != 1 || deliveries[0].ToKind != graphstore.KindSession || deliveries[0].ToID != laneReader || deliveries[0].SourceEvent != event.ID {
+			t.Errorf("recovered event %d has deliveries %+v, want one to %s", event.ID, deliveries, laneReader)
 		}
 	}
 	if got := snapshot(); got != before {

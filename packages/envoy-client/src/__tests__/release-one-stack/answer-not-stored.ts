@@ -4,7 +4,7 @@ import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type Block, type Cleanup, toolResultsIn } from "../../../../pi-shared/test/omp-harness";
-import { commandOf, noRouteAnswer } from "../../../test/direct-reply-stand-in";
+import { commandOf } from "../../../test/direct-reply-stand-in";
 import {
   type ModelTurn,
   newInputText,
@@ -15,7 +15,7 @@ import {
 } from "../../../test/release-one-stack";
 import { running, type StackHarness } from "./stack-harness";
 
-export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 25_000;
+export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 30_000;
 
 const LONGER_THAN_AN_IDLE_CODEX_LEAVES_ITS_QUEUE_MS = 12_000;
 
@@ -44,15 +44,20 @@ async function sessionWhoseAnswersAreHeld(
 ) {
   const { cleanup, directPost, phase, repliesTo, stand, turnsOf } = harness;
   const dispatch = running(harness.stack, "the Dispatch stack");
+  const older = await phase("the older build beside release 1", () =>
+    dispatch.startProcess({ binary: harness.baseBinary() })
+  );
   const released = Promise.withResolvers<void>();
   const answersRoute = (post: string): string => `/api/v1/comments/${post}/direct-replies`;
   const held = new Map<string, string>();
-  let verdict: (route: string) => ProxyVerdict = () => "forward";
-  const proxy = startRecordingProxy(() => dispatch.url, {
+  let serving = dispatch.url;
+  let asPerson = harness.signedInAt(serving);
+  let verdict: () => ProxyVerdict = () => "forward";
+  const proxy = startRecordingProxy(() => serving, {
     before: ({ path: route, body }) => {
       if (!route.endsWith("/direct-replies")) return undefined;
       held.set(route, body);
-      return released.promise.then(() => verdict(route));
+      return released.promise.then(() => verdict());
     },
   });
   cleanup.push(() => proxy.stop());
@@ -125,14 +130,14 @@ async function sessionWhoseAnswersAreHeld(
       await released.promise;
       return [{ type: "text", text: answer }];
     });
-    const { id } = await directPost(session.sid, { body: question, delivery: "btw" });
+    const { id } = await directPost(session.sid, { body: question, delivery: "btw" }, asPerson);
     await until(`${label}'s side question at the stand-in model`, () =>
       turnsOf(label, 0).some((turn) => newInputText(turn).includes(question))
     );
     return { post: id, text: answer };
   };
   const typedCommand = async (): Promise<Answered> => {
-    const { id } = await directPost(session.sid, { body: command });
+    const { id } = await directPost(session.sid, { body: command }, asPerson);
     const outcome = await until(`${label}'s outcome of ${command}`, () =>
       held.get(answersRoute(id))
     );
@@ -148,9 +153,21 @@ async function sessionWhoseAnswersAreHeld(
     askedAside,
     typedCommand,
     resultsRead: () => ran,
-    answersGet(next: (route: string) => ProxyVerdict): void {
-      verdict = next;
+    async olderServesAlone(): Promise<void> {
+      await phase("release 1's stop", () => dispatch.stopFirst());
+      serving = older.url;
       released.resolve();
+    },
+    async releaseOneServesAgain(): Promise<void> {
+      const { url } = await phase("release 1 serves again", async () =>
+        dispatch.startProcess({ binary: await harness.dispatchServer() })
+      );
+      serving = url;
+      asPerson = harness.signedInAt(url);
+      await phase("the older build's stop", () => older.stop());
+    },
+    answersGet(next: () => ProxyVerdict): void {
+      verdict = next;
     },
     async expectOneStoredAnswer({ post, text }: Answered, why: string): Promise<void> {
       expect(
@@ -170,7 +187,7 @@ async function expectOwnAnswerRefused(
 ): Promise<void> {
   expect(
     await runs(["comment", "--reply-to", post, "--body", `My own answer ${randomUUID()}.`]),
-    `the result of ${label}'s own answer while the server knows no route of it`
+    `the result of ${label}'s own answer while the older build alone serves`
   ).toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
 }
 
@@ -195,15 +212,16 @@ export async function storesWhatWaited(
     );
 
   scene.answersGet(() => "drop");
+  await scene.olderServesAlone();
   await triedWith(503);
-  scene.answersGet(noRouteAnswer);
+  scene.answersGet(() => "forward");
   await expectOwnAnswerRefused(scene, label, first.post);
   await triedWith(404);
   for (const { post } of waiting) {
     expect(await repliesTo(post), `the stored answers to ${post}`).toEqual([]);
   }
 
-  scene.answersGet(() => "forward");
+  await scene.releaseOneServesAgain();
   await triedWith(201);
   for (const answered of waiting) {
     await scene.expectOneStoredAnswer(answered, `that ${label}'s plugin kept`);

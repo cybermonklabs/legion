@@ -375,27 +375,6 @@ func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pg
 	}
 }
 
-// BatchGate is a StatementGate that also meets a statement sent in a batch, as the writes of an attempt are. Its step
-// runs before the batch goes out.
-type BatchGate struct{ *StatementGate }
-
-// NewBatchGate is a BatchGate with no step yet (Arm).
-func NewBatchGate() BatchGate { return BatchGate{NewStatementGate()} }
-
-// TraceBatchStart meets each statement of the batch in its order.
-func (g BatchGate) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	for _, queued := range data.Batch.QueuedQueries {
-		ctx = g.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL, Args: queued.Arguments})
-	}
-	return ctx
-}
-
-// TraceBatchQuery does nothing.
-func (BatchGate) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-// TraceBatchEnd does nothing.
-func (BatchGate) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
 // RunningStatements is a tracer (Traced, TracedStore) that names the backends of the pool it
 // traces that run, at this moment, a statement it matches: from the start pgx reports of that
 // statement, sent on its own or in a batch (it is a pgx.BatchTracer too), to the end of that

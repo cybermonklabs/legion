@@ -47,6 +47,17 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 		return count
 	}
 
+	lastEventMarks := func() int {
+		t.Helper()
+		var marks int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from event_recipients_written where event_id = (select max(id) from events where project_key = 'WID')
+		`).Scan(&marks); err != nil {
+			t.Fatalf("count the recipients' marks of WID's last event: %v", err)
+		}
+		return marks
+	}
+
 	if got := owner(); got != "olga@example.com" {
 		t.Fatalf("WID's owner before the command = %q, want olga@example.com, its default assignee", got)
 	}
@@ -59,6 +70,9 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	}
 	if after := eventCount(); after != before+1 {
 		t.Fatalf("events moved from %d to %d, want one project.access_changed", before, after)
+	}
+	if marks := lastEventMarks(); marks != 1 {
+		t.Errorf("WID's last event has %d recipients' marks, want 1", marks)
 	}
 	var eventType string
 	var actorJSON, payloadJSON []byte

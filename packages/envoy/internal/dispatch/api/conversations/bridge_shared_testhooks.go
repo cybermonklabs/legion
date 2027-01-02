@@ -3,6 +3,8 @@
 package conversations
 
 import (
+	"time"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -22,6 +24,11 @@ type AgentInterruptResponseForTest = agentInterruptResponse
 type AgentMessageV2ForTest = agentMessageV2
 
 var AnswersDeliveryForTest = AnswersDelivery
+
+type AttemptClaimFieldsForTest struct {
+	Attempt   int
+	ClaimedAt time.Time
+}
 
 type BroadcastCreatedForTest = broadcastCreated
 
@@ -74,6 +81,10 @@ type MessageReadV2ForTest = messageReadV2
 
 func MessageReadV2ShapedMessageForTest(v *messageReadV2) core.ShapedMessage { return v.ShapedMessage }
 
+func NewAttemptClaimForTest(f AttemptClaimFieldsForTest) *AttemptClaim {
+	return &AttemptClaim{attempt: f.Attempt, claimedAt: f.ClaimedAt}
+}
+
 func NewBroadcastTargetForTest(f BroadcastTargetFieldsForTest) *BroadcastTarget {
 	return &BroadcastTarget{sessionID: f.SessionID, title: f.Title}
 }
@@ -81,7 +92,7 @@ func NewBroadcastTargetForTest(f BroadcastTargetFieldsForTest) *BroadcastTarget 
 var NewCommentListCacheForTest = NewCommentListCache
 
 func NewRelaySettleForTest(f RelaySettleFieldsForTest) *RelaySettle {
-	return &RelaySettle{attemptState: f.AttemptState, envelopeID: f.EnvelopeID, intentState: f.IntentState, updateAttempt: f.UpdateAttempt}
+	return &RelaySettle{attemptState: f.AttemptState, claim: f.Claim, envelopeID: f.EnvelopeID, intentState: f.IntentState, updateAttempt: f.UpdateAttempt}
 }
 
 const ReceiptTimeoutTextForTest = receiptTimeoutText
@@ -96,12 +107,15 @@ func RelaySettleFailureForTest(v *RelaySettle) **string { return &v.failure }
 
 type RelaySettleFieldsForTest struct {
 	AttemptState  string
+	Claim         AttemptClaim
 	EnvelopeID    *string
 	IntentState   string
 	UpdateAttempt bool
 }
 
 func RelaySettleIntentStateForTest(v *RelaySettle) *string { return &v.intentState }
+
+type RelayedAttemptForTest = RelayedAttempt
 
 type ResolvedMentionFieldsForTest struct {
 	Delivery         string
