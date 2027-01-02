@@ -65,6 +65,23 @@ func (r *moveReads) RequestWithContext(ctx context.Context, subject string, data
 	return answer, err
 }
 
+func (r *moveReads) answerAgainSlowly(reads int64) {
+	var held atomic.Int64
+	wait := func(ctx context.Context) {
+		if held.Add(1) > reads {
+			return
+		}
+		slow := time.NewTimer(300 * time.Millisecond)
+		defer slow.Stop()
+		select {
+		case <-slow.C:
+		case <-ctx.Done():
+		}
+	}
+	r.wait.Store(&wait)
+	r.fail.Store(false)
+}
+
 func (r *moveReads) holdUntil(released <-chan struct{}) {
 	wait := func(ctx context.Context) {
 		select {
@@ -463,7 +480,7 @@ func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	records.reads.fail.Store(true)
 	requireRefused("a new socket of a session that moves, while the records cannot be read")
 	rig.openWith(t, stays, "access-token-of-"+stays).stillOpen(10*relaySocketTestCheck, "a session that stays, while the records cannot be read")
-	records.reads.fail.Store(false)
+	records.reads.answerAgainSlowly(1)
 
 	records.put(t, moves, moveEnded(native.SideLegacy, true))
 	rig.openWith(t, moves, "access-token-of-"+moves).stillOpen(10*relaySocketTestCheck, "a session that is back")
@@ -762,7 +779,7 @@ func TestALossOfMessagesIsRepairedOnceTheSideIsKnownAgain(t *testing.T) {
 				t.Fatalf("the relay restarted %d times while its restart can repair nothing", len(lines))
 			}
 
-			records.reads.fail.Store(false)
+			records.reads.answerAgainSlowly(1)
 			clk.askAgain(t)
 			requireFrames(t, standIn.receive(t, len(handled)), handled...)
 			if rig.created(t, session).Equal(created) {
@@ -905,7 +922,7 @@ func TestAConsumerThatFollowsMoreServesWhileTheSideIsNotKnown(t *testing.T) {
 	if !slices.Contains(filter(), otherTopic) {
 		t.Fatalf("the filter is %v, want the one that stood, with %s", filter(), otherTopic)
 	}
-	records.reads.fail.Store(false)
+	records.reads.answerAgainSlowly(2)
 	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
 	if !slices.Equal(filter(), asked) {
 		t.Fatalf("the filter is %v once the side is known, want %v", filter(), asked)
