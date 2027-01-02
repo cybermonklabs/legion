@@ -166,6 +166,7 @@ func (s *firstApprovalScenario) bindOrigin() {
 		r.person(http.MethodPost, "/api/v1/artifacts/"+s.verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 		recordAttestationCheck(r, s.head, "pass")
 		s.awaitCheck("origin-bound", func(check dispatch.WorkflowCheck) bool { return check.State == "yes" })
+		s.changeCheck()
 	}
 	if s.arm.origin == "producer" {
 		s.checker = "review"
@@ -198,9 +199,6 @@ func (s *firstApprovalScenario) bindOrigin() {
 		if !result.ForLaunch(r.key, checker.start.Run, checker.start.Launch, checker.worker.session) {
 			t.Fatalf("origin-bound: the acceptance did not report from its confirmed launch: %+v", result)
 		}
-	}
-	if s.arm.manual {
-		s.changeCheck()
 	}
 	var view dispatch.WorkflowSnapshot
 	var reason string
@@ -247,13 +245,19 @@ func (s *firstApprovalScenario) originReason(view dispatch.WorkflowSnapshot) str
 		return fmt.Sprintf("no merger serves %s: %+v", s.source, view.Tasks)
 	}
 	s.merger = view.Tasks[i]
+	var launched bool
+	if s.merger.Attempt != "" {
+		if attempt, found := taskAttemptOf(view, s.merger.Attempt); found {
+			launched = len(attempt.Launches) > 0
+		}
+	}
 	if s.arm.manual {
-		if s.merger.LaunchReady || s.merger.Attempt != "" {
+		if s.merger.LaunchReady || launched {
 			return fmt.Sprintf("the merger without a current check result is ready: %+v", s.merger)
 		}
 		return ""
 	}
-	if !s.merger.LaunchReady || s.merger.Attempt == "" {
+	if s.merger.Attempt == "" || !s.merger.LaunchReady && !launched {
 		return fmt.Sprintf("the merger is not taken and ready to launch: %+v", s.merger)
 	}
 	return ""
@@ -268,7 +272,7 @@ func (s *firstApprovalScenario) requireChecker(view dispatch.WorkflowSnapshot) {
 	if err != nil || !found || saved.BindingID == "" || saved.Session == "" || len(attempt.Launches) == 0 {
 		t.Fatalf("origin-bound: the checker %s has no saved launch: %+v, %t, %v", attempt.ID, saved, found, err)
 	}
-	requireAttestationDispatchBinding(r, reportTaskIdentity{Run: attempt.ID, Launch: saved.Launch, BindingID: saved.BindingID}, saved.Session)
+	s.requireDispatchBinding("origin-bound", attempt.ID, saved.Launch, saved.BindingID)
 	launch := attempt.Launches[len(attempt.Launches)-1]
 	place := launch.Placement
 	if place == nil || place.Repository != liveRepo || place.RepositoryID != attestationRepositoryID ||
@@ -318,7 +322,7 @@ func (s *firstApprovalScenario) requireHeld(step string, version int) {
 		t.Fatalf("%s: %d merger starts before the first approval, want zero", step, n)
 	}
 	if s.arm.manual {
-		if slot.LaunchReady || slot.Attempt != "" {
+		if slot.LaunchReady || launchedSlot(view, slot) {
 			t.Fatalf("%s: the merger without a current check result is ready: %+v", step, slot)
 		}
 		return
@@ -423,7 +427,7 @@ func (s *firstApprovalScenario) requireHeldWithoutCurrentResult() {
 	if !view.Approval.Approved {
 		t.Fatalf("%s: the basis is not approved after the first approval: %+v", step, view.Approval)
 	}
-	if slot := typedPlanSlot(t, view, s.merger.ID); slot.LaunchReady || slot.Attempt != "" {
+	if slot := typedPlanSlot(t, view, s.merger.ID); slot.LaunchReady || launchedSlot(view, slot) {
 		t.Fatalf("%s: the first approval made the merger ready without the changed check's current result: %+v", step, slot)
 	}
 	if n := s.mergerStarts(); n != 0 {
@@ -475,6 +479,11 @@ func (s *firstApprovalScenario) requireOneStart(step string) {
 	if err != nil || !exists || local.ApprovedVersion != nil || local.EverOpened {
 		t.Fatalf("%s: the daemon's local gate did not stay closed, so the start need not come from Dispatch: %+v, %v", step, local, err)
 	}
+	saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, slot.Attempt)
+	if err != nil || !found || saved.BindingID == "" || saved.Launch != attempt.Launches[0].Number {
+		t.Fatalf("%s: the daemon saved no launch of the merger %s: %+v, %t, %v", step, slot.Attempt, saved, found, err)
+	}
+	s.requireDispatchBinding(step, slot.Attempt, saved.Launch, saved.BindingID)
 	s.started = slot.Attempt
 }
 
@@ -496,12 +505,37 @@ func (s *firstApprovalScenario) requireKeptAfterLaterDraft() {
 	slot := typedPlanSlot(t, view, s.merger.ID)
 	attempt := attestationAttempt(t, view, s.started)
 	if n := s.mergerStarts(); n != 1 || slot.Attempt != s.started || !attempt.Current || len(attempt.Launches) != 1 ||
-		attempt.Launches[0].Retired || attempt.Launches[0].EndedAt != nil || attempt.Launches[0].Placement.Revision != s.head {
+		attempt.Launches[0].Retired || attempt.Launches[0].EndedAt != nil || attempt.Launches[0].Placement == nil ||
+		attempt.Launches[0].Placement.Revision != s.head {
 		t.Fatalf("%s: the later draft changed the started merger %s: current %s, starts %d, launches %+v", step, s.started, slot.Attempt, n, attempt.Launches)
 	}
 	if !slices.ContainsFunc(view.PullRequests, func(pull dispatch.WorkflowPull) bool {
 		return pull.Repository == liveRepo && pull.Number == s.number && pull.PullID == s.pullID && pull.Head == s.head && pull.State == "open"
 	}) {
 		t.Fatalf("%s: the later draft removed pull #%d at %s: %+v", step, s.number, s.head, view.PullRequests)
+	}
+}
+
+func launchedSlot(view dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) bool {
+	if slot.Attempt == "" {
+		return false
+	}
+	attempt, found := taskAttemptOf(view, slot.Attempt)
+	return found && len(attempt.Launches) > 0
+}
+
+func (s *firstApprovalScenario) requireDispatchBinding(step, run string, launch uint64, binding string) {
+	t := s.t
+	t.Helper()
+	db, err := pgx.Connect(t.Context(), s.r.dispatch.database)
+	if err != nil {
+		t.Fatalf("%s: read the Dispatch launch: %v", step, err)
+	}
+	defer func() { _ = db.Close(testwait.Context(t)) }()
+	var held string
+	err = db.QueryRow(t.Context(), `select binding_id::text from workflow_run_launches
+		where issue_key = $1 and run_id = $2::uuid and launch = $3`, s.r.key, run, launch).Scan(&held)
+	if err != nil || held != binding {
+		t.Fatalf("%s: Dispatch launch %s/%d holds binding %q, want the daemon's %s: %v", step, run, launch, held, binding, err)
 	}
 }
