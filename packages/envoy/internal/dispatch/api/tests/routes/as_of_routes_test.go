@@ -126,12 +126,13 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // decode 400 INVALID_QUERY, and its handler never runs. Where Huma reads the query (HumaReads), it
 // does so inside the handler, so those requests go to the server's own route, which answers a query
 // that does not decode 400 INVALID_INPUT. Each request to a row that declares no as_of has an
-// Idempotency-Key of its own: a write refuses a second query under the key of the first, and one that
-// demands a key refuses a request without it, both before Huma reads the query. A write to an issue's
-// project refuses a daemon where the issue of the path stands in no project, before that too, so
-// asOfProbes creates the issue that each probe names. Every row of kind
-// answers runs its handler once, with the cut on its context, rounded down to the microsecond; sent
-// again with no as_of, it runs its handler with no cut. The test identity records the person it resolves, a write, and the
+// Idempotency-Key of its own: a write that demands a key refuses a request without one before Huma
+// reads the query, and under one key the kept answer of a write that passes over as_of would have the
+// next write refused for the key. A write to an issue's project refuses a daemon where the issue of the
+// path stands in no project, before Huma reads the query too, so asOfProbes creates the issue that each
+// probe names. Every row of kind answers runs its handler
+// once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
+// runs its handler with no cut. The test identity records the person it resolves, a write, and the
 // cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
 // (GET /api/v1/inbox) runs its handler only when the caller gate resolved the caller before the
 // as_of gate put the cut on the context. Each row is counted once its assertions have run, and the
