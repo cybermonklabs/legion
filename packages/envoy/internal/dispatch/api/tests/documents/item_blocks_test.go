@@ -738,8 +738,8 @@ func describeRevision(revision *int) string {
 // The blocks routes list a comment's or message's current blocks in body order: each block's id,
 // type, whole text, reference, and where it stands in the stored body in UTF-16 code units (an
 // emoji counts two, as a JavaScript string index does); a comment's revision and each block's
-// changed revision and time, which a message has none of. An item owed an index, or indexed from
-// another body than it stores, reads indexed false with no blocks, and the read leaves it owed. A
+// changed revision and time, which a message has none of. A message owed an index, or an item
+// indexed from another body than it stores, reads indexed false with no blocks, and the read leaves it owed. A
 // message is read under GET /api/v1/messages/{id}'s rule: a session reads a direct message's
 // blocks only in a conversation it is in, and they have no reference.
 func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
@@ -829,12 +829,11 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		t.Fatalf("owe the comment an index: %v", err)
 	}
 	owed, _ := read("an owed comment", "/api/v1/comments/"+comment.ID+"/blocks", true)
-	requireRead("an owed comment", owed, "comment", comment.ID, new(2), false, "")
+	requireRead("an owed comment", owed, "comment", comment.ID, new(2), true, apitest.DescribeItemBlocks(edited.Blocks))
 	stillOwed("an owed comment", "comment_block_state", "comment_id", comment.ID)
-	if _, err := database.Pool.Exec(context.Background(),
-		`update comment_block_state set owed_at = null, body_sha256 = $2 where comment_id = $1`, comment.ID, itemblocks.BodySHA256("another body")); err != nil {
-		t.Fatalf("index the comment from another body: %v", err)
-	}
+	apitest.SeedExec(t, database, "save the comment as a build that indexes none", `
+		with kept as (insert into post_body_history (comment_id, body, edited_by) select id, body, author from comments where id = $1::uuid)
+		update comments set body = 'Another body.' where id = $1::uuid`, comment.ID)
 	stale, _ := read("a comment indexed from another body", "/api/v1/comments/"+comment.ID+"/blocks", true)
 	requireRead("a comment indexed from another body", stale, "comment", comment.ID, new(2), false, "")
 

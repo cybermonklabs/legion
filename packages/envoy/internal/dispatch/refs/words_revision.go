@@ -13,12 +13,20 @@ import (
 // whose uuid the expression item gives, as text: the count of its indexed revisions (IndexItem),
 // which each write of its words raises in its own transaction, and 0 where no index has counted
 // it. It is null for a message, which counts none.
+//
+// Words that no edition holds yet, as after a save that the triggers left to the copy's job, count as the next
+// revision. An edit made over the words before them is refused then, and one made over them is not.
 func WordsRevisionSQL(kind ItemKind, item string) string {
 	tables, err := kind.tables()
 	if err != nil || !tables.revisions() {
 		return `null::text`
 	}
-	return presentEditionSQL(tables, item) + `::text`
+	held := `text_edition_words(present) is not null`
+	if kind == ItemAsk {
+		held = `text_edition_part_words(present, 1) is not null`
+	}
+	return `coalesce((select present.number + case when ` + held + ` then 0 else 1 end from text_editions present
+		where present.` + tables.item + ` = ` + item + ` and present.words_in = 'item'), 0)::text`
 }
 
 // WordsRevision is the revision of the words of the comment or the ask itemID (WordsRevisionSQL).
