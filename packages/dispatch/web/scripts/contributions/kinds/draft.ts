@@ -29,5 +29,6 @@ export const kind: ContributionKind = {
       module: MODULE,
     },
   ],
-  sets: async (contributions) => contributions.map(({ fields }) => `draft-store ${fields.id}`),
+  sets: async (contributions) =>
+    contributions.map(({ fields }) => `draft-store ${fields.id} ${fields.names}`.trimEnd()),
 };
