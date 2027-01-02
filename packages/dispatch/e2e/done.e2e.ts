@@ -1250,3 +1250,128 @@ for (const by of ["wheel", "touch"] as const) {
     }
   });
 }
+
+for (const at of ["split", "phone"] as const) {
+  test(`zz late scroll probe ${at}`, async ({ browser }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Mirror retries" });
+    await seedBulkReplyThreads({
+      count: INBOX_DISMISSED_PAGE + 1,
+      issueKey: issue.key,
+      prefix: "Mirror",
+    });
+    await sql(
+      `UPDATE user_threads SET dismissed_at = now() WHERE issue_key = ${sqlLiteral(issue.key)}`
+    );
+    const { context, page } = await aliceAt(browser, WIDE);
+    try {
+      await page.addInitScript(() => {
+        const w = window as unknown as Record<string, unknown>;
+        const original = window.fetch.bind(window);
+        w.__order = [];
+        window.fetch = async (input, init) => {
+          const url = new URL(
+            input instanceof Request ? input.url : String(input),
+            window.location.href
+          );
+          if (
+            url.pathname !== "/api/v1/me/replies" ||
+            url.searchParams.get("state") !== "dismissed" ||
+            !url.searchParams.has("cursor")
+          ) {
+            return original(input, init);
+          }
+          const response = await original(input, init);
+          const body = await response.text();
+          await new Promise<void>((resolve) => {
+            w.__release = resolve;
+          });
+          return new Response(body, {
+            headers: response.headers,
+            status: response.status,
+            statusText: response.statusText,
+          });
+        };
+      });
+      await page.goto("/?show=done");
+      const rows = inboxList(page).locator("[data-inbox-row]");
+      const more = page.locator('[data-inbox-show-more="done"]');
+      await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE));
+      await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+      await page.keyboard.press("Enter");
+      await expect(more).toHaveText("Loading…");
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => typeof (window as unknown as Record<string, unknown>).__release === "function"
+          )
+        )
+        .toBe(true);
+      if (at === "phone") {
+        await page.setViewportSize({ height: 844, width: 390 });
+        await expect(more).toBeFocused();
+      }
+      const where = () =>
+        page.evaluate(() => {
+          const list = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
+          return { list: Math.round(list?.scrollTop ?? -1), page: Math.round(window.scrollY) };
+        });
+      const before = await settledValue("before", async () => JSON.stringify(await where()));
+      await page.evaluate(() => {
+        const w = window as unknown as Record<string, unknown>;
+        const order = w.__order as string[];
+        const list = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
+        const at = () =>
+          `${Math.round(window.scrollY)}/${Math.round(list?.scrollTop ?? -1)} t=${Math.round(performance.now())}`;
+        window.addEventListener(
+          "scroll",
+          (event) => {
+            const target = event.target;
+            const name =
+              target === document
+                ? "page"
+                : target instanceof HTMLElement
+                  ? (target.getAttribute("data-testid") ?? target.tagName)
+                  : String(target);
+            order.push(`scroll ${name} ${at()}`);
+          },
+          { capture: true, passive: true }
+        );
+        window.addEventListener(
+          "wheel",
+          () => {
+            order.push(`wheel ${at()}`);
+            (w.__release as () => void)();
+          },
+          { capture: true, once: true, passive: true }
+        );
+        new MutationObserver((_records, observer) => {
+          if (document.querySelector('[data-inbox-show-more="done"]') !== null) return;
+          const focused = document.activeElement;
+          order.push(
+            `commit ${at()} focus ${focused?.getAttribute("aria-posinset") ?? focused?.tagName}`
+          );
+          observer.disconnect();
+        }).observe(document.body, { childList: true, subtree: true });
+      });
+      await inboxList(page).hover({ position: { x: 100, y: 100 } });
+      await page.mouse.wheel(0, 530);
+      await expect(more).toHaveCount(0);
+      const after = await settledValue("after", async () => JSON.stringify(await where()));
+      const order = await page.evaluate(
+        () => (window as unknown as Record<string, unknown>).__order as string[]
+      );
+      const focused = await page.evaluate(
+        () =>
+          document.activeElement?.closest("[data-inbox-row]")?.getAttribute("aria-posinset") ??
+          document.activeElement?.tagName
+      );
+      console.log(
+        `LATEPROBE ${at} ${JSON.stringify({ after, before, focused, order: order.slice(0, 8) })}`
+      );
+    } finally {
+      await context.close();
+    }
+  });
+}
