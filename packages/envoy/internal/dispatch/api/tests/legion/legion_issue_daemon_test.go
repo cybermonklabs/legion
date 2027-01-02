@@ -259,16 +259,18 @@ func TestAnIssuesLegionReadSaysWhetherAWorkerIsInATurn(t *testing.T) {
 		apitest.SeedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"implementing"`, at)
 		apitest.SeedLegionObservation(t, database, "INFRA", key, legion.ClaimFieldPrefix+"implementer", `"running"`, at)
 		apitest.SeedLegionObservation(t, database, "INFRA", key, legion.InTurnFieldPrefix+"implementer", fmt.Sprint(inTurn), at)
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/legion", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=legion", nil, "alice")
 		var answer struct {
-			State struct {
-				Roles []legion.RoleClaim `json:"roles"`
-			} `json:"state"`
+			Legion struct {
+				State struct {
+					Roles []legion.RoleClaim `json:"roles"`
+				} `json:"state"`
+			} `json:"legion"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &answer); response.Code != http.StatusOK || err != nil {
-			t.Fatalf("GET /api/v1/issues/%s/legion: status=%d body=%s (%v), want 200", key, response.Code, response.Body.String(), err)
+			t.Fatalf("GET /api/v2/issues/%s?include=legion: status=%d body=%s (%v), want 200", key, response.Code, response.Body.String(), err)
 		}
-		if roles := answer.State.Roles; len(roles) != 1 || roles[0] != (legion.RoleClaim{Role: "implementer", State: "running", InTurn: inTurn}) {
+		if roles := answer.Legion.State.Roles; len(roles) != 1 || roles[0] != (legion.RoleClaim{Role: "implementer", State: "running", InTurn: inTurn}) {
 			t.Errorf("%s's read answers the roles %+v, want the implementer running, in a turn %t", key, roles, inTurn)
 		}
 	}

@@ -95,72 +95,64 @@ func TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 }
 
 // TestALegionIssueReadHoldsItsIssueToTheGrantsOfItsOwnSnapshot takes the issue's own project from the reader between the sight gate's
-// read of what it sees and the snapshot of the Legion read. The reader is refused with a 404 that holds nothing of the issue: at v2 the
-// code is the one of an issue that does not exist, and at v1 it is NOT_FOUND. The owner, who still reads the project, gets the phase and
-// the failure of the daemon's read by the same request.
+// read of what it sees and the snapshot of the Legion read. The reader is refused as for an issue that does not exist, and the 404 holds
+// nothing of the issue. The owner, who still reads the project, gets the phase and the failure of the daemon's read by the same request.
 func TestALegionIssueReadHoldsItsIssueToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, version := range []struct{ name, path, query, lost string }{
-		{"v1", "/legion", "", "NOT_FOUND"}, {"v2", "", "?include=legion", "ISSUE_NOT_FOUND"},
-	} {
-		t.Run(version.name, func(t *testing.T) {
-			t.Parallel()
-			hook := &apitest.AfterTheViewerRead{}
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
-			apitest.SeedSnapshotReader(t, rig.Database)
-			apitest.RequireTaken(t, "name "+apitest.BrokerTestProject+"'s daemon", rig.AsPerson(t, http.MethodPut,
-				"/api/v1/projects/"+apitest.BrokerTestProject+"/legion/daemon", map[string]any{"state_url": "http://legion-brk.invalid:13370"}),
-				http.StatusOK)
-			const title = "Snapshot issue title marker"
-			const failure = "Snapshot issue daemon failure marker"
-			key := rig.Issue(t, apitest.BrokerTestProject, title, nil)
-			at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-			apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldPhase, `"implementing"`, at)
-			apitest.SeedLegionRead(t, rig.Database, apitest.BrokerTestProject, at, failure)
-			pathOf := func(issue string) string {
-				return "/api/" + version.name + "/issues/" + issue + version.path + version.query
-			}
-			path := pathOf(key)
-			control := func() int {
-				response := rig.AsPerson(t, http.MethodGet, path, nil)
-				apitest.RequireTaken(t, "the owner reads the issue", response, http.StatusOK)
-				for _, marker := range []string{key, "implementing", failure} {
-					if !strings.Contains(response.Body.String(), marker) {
-						t.Errorf("the owner's answer lacks %q: %s", marker, response.Body)
-					}
-				}
-				return response.Code
-			}
-			requireTwoViewerReads(t, rig.Served, hook, "the owner's read", control)
-			hook.Act = func() {
-				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
-			}
-			testserver.AwaitBackgroundWrites(t, rig.Served)
-			hook.Armed.Store(true)
-			asReader := func(path string) *httptest.ResponseRecorder {
-				return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
-			}
-			response := asReader(path)
-			if !hook.Ran.Load() {
-				t.Fatalf("%s read nothing of what its caller sees, so nothing was taken from it", path)
-			}
-			for _, refused := range []struct {
-				what, code string
-				response   *httptest.ResponseRecorder
-			}{
-				{"the read that lost its project", version.lost, response},
-				{"a missing issue", "ISSUE_NOT_FOUND", asReader(pathOf(apitest.BrokerTestProject + "-9999"))},
-			} {
-				if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, refused.response); refused.response.Code != http.StatusNotFound || answer.Code != refused.code {
-					t.Errorf("%s: %d %s, want 404 %s", refused.what, refused.response.Code, refused.response.Body, refused.code)
-				}
-			}
-			for _, marker := range []string{title, "implementing", failure} {
-				if strings.Contains(response.Body.String(), marker) {
-					t.Errorf("the read that lost its project exposes %q: %s", marker, response.Body)
-				}
-			}
-			requireTwoViewerReads(t, rig.Served, hook, "the owner's read after the loss", control)
-		})
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	apitest.RequireTaken(t, "name "+apitest.BrokerTestProject+"'s daemon", rig.AsPerson(t, http.MethodPut,
+		"/api/v1/projects/"+apitest.BrokerTestProject+"/legion/daemon", map[string]any{"state_url": "http://legion-brk.invalid:13370"}),
+		http.StatusOK)
+	const title = "Snapshot issue title marker"
+	const failure = "Snapshot issue daemon failure marker"
+	key := rig.Issue(t, apitest.BrokerTestProject, title, nil)
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldPhase, `"implementing"`, at)
+	apitest.SeedLegionRead(t, rig.Database, apitest.BrokerTestProject, at, failure)
+	pathOf := func(issue string) string {
+		return "/api/v2/issues/" + issue + "?include=legion"
 	}
+	path := pathOf(key)
+	control := func() int {
+		response := rig.AsPerson(t, http.MethodGet, path, nil)
+		apitest.RequireTaken(t, "the owner reads the issue", response, http.StatusOK)
+		for _, marker := range []string{key, "implementing", failure} {
+			if !strings.Contains(response.Body.String(), marker) {
+				t.Errorf("the owner's answer lacks %q: %s", marker, response.Body)
+			}
+		}
+		return response.Code
+	}
+	requireTwoViewerReads(t, rig.Served, hook, "the owner's read", control)
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
+	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	hook.Armed.Store(true)
+	asReader := func(path string) *httptest.ResponseRecorder {
+		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	}
+	response := asReader(path)
+	if !hook.Ran.Load() {
+		t.Fatalf("%s read nothing of what its caller sees, so nothing was taken from it", path)
+	}
+	for _, refused := range []struct {
+		what     string
+		response *httptest.ResponseRecorder
+	}{
+		{"the read that lost its project", response},
+		{"a missing issue", asReader(pathOf(apitest.BrokerTestProject + "-9999"))},
+	} {
+		if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, refused.response); refused.response.Code != http.StatusNotFound || answer.Code != "ISSUE_NOT_FOUND" {
+			t.Errorf("%s: %d %s, want 404 ISSUE_NOT_FOUND", refused.what, refused.response.Code, refused.response.Body)
+		}
+	}
+	for _, marker := range []string{title, "implementing", failure} {
+		if strings.Contains(response.Body.String(), marker) {
+			t.Errorf("the read that lost its project exposes %q: %s", marker, response.Body)
+		}
+	}
+	requireTwoViewerReads(t, rig.Served, hook, "the owner's read after the loss", control)
 }

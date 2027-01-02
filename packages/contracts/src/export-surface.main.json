@@ -228,7 +228,6 @@
     "DeliveryLiveSnapshot": "type",
     "DeliveryLiveView": "type",
     "DeliverySettings": "type",
-    "DeliveryWindowView": "type",
     "DispatchBlockReference": "type",
     "DispatchDocumentSubject": "type",
     "DispatchEvent": "type",
