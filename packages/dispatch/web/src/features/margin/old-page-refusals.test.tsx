@@ -45,7 +45,10 @@ const ROWS_OF_TAB = {
   decisions: [["decisions", "CORE-1"]],
   plan: [["artifact", PLAN.id, "blocks"]],
   spec: [],
-  threads: [issueCommentThreadsQuery("CORE-1", { person: "in" }).queryKey, commentQuery("head-a").queryKey],
+  threads: [
+    issueCommentThreadsQuery("CORE-1", { person: "in" }).queryKey,
+    commentQuery("head-a").queryKey,
+  ],
   verification: [[...ISSUE, "results", "standing", true]],
 } satisfies Record<string, readonly (readonly unknown[])[]>;
 

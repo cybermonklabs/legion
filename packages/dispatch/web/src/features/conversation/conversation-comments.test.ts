@@ -305,7 +305,10 @@ test("retained comments belong to their issue query rather than the next issue",
   }
 });
 
-test("an open thread keeps its reply field across a page boundary and a failed next-page read", async () => {
+test.each([
+  { end: "refused", status: 400 },
+  { end: "unanswered", status: 503 },
+])("an open thread keeps its reply field when its next page is $end", async ({ status }) => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
   const oldest = {
@@ -348,7 +351,7 @@ test("an open thread keeps its reply field across a page boundary and a failed n
     expect(document.activeElement).toBe(field);
 
     await act(async () => {
-      nextPage.reject(new ApiError(400, { error: "The next page was refused" }));
+      nextPage.reject(new ApiError(status, { error: "The next page failed" }));
     });
     await screen.findByText("Could not load 1 older comment thread.");
     expect(screen.queryByText(/the comments\./)).toBeNull();
