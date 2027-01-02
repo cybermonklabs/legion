@@ -9,8 +9,9 @@ body: |-
   A give-up of an event of an issue the daemon records in a Legion tree goes to that issue's
   architect as a `message-refused` notice and keeps its record for `legion intake replay` and
   `legion intake discard`. A give-up of an event of an issue that no Legion tree records keeps only
-  its log line, with `record_kept=false`. Any other give-up, such as one of a GitHub event, keeps
-  its record for an operator, and nobody is told.
+  its log line, with `record_kept=false`. A failed GitHub event keeps no record and tells nobody:
+  no Legion issue owns one, so the daemon drops it at once. Any other give-up, such as one of a
+  wake report, keeps its record for an operator, and nobody is told.
 time: 2026-12-31T07:40:12Z
 custom:
   Issue: INFRA-3570
