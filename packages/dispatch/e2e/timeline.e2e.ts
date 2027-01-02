@@ -1006,19 +1006,15 @@ test("Back from the Inbox keeps the second address's two-line reply draft with t
       await expect(details, "Shift+M does not open Details again after Back").toBeVisible();
     }
     await expect(field, "the first Back drops the draft's lines").toHaveValue(draft);
-    if (phone) {
-      await expect(
-        field,
-        "the box took a focus it did not hold when the reader left"
-      ).not.toBeFocused();
-    } else {
-      await expect(field, "the first Back takes the focus off the draft").toBeFocused();
-    }
+    await expect(
+      field,
+      phone
+        ? "Details opened again does not give back the focus the box held when Details was shut"
+        : "the first Back takes the focus off the draft"
+    ).toBeFocused();
     inboxCode.resolve();
     await inboxLoaded;
-    if (!phone) {
-      await expect(field, "the Inbox's code takes the focus off the draft").toBeFocused();
-    }
+    await expect(field, "the Inbox's code takes the focus off the draft").toBeFocused();
     await page.goBack();
     await lands("t1", "the second Back");
   } finally {
