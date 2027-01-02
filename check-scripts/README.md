@@ -22,3 +22,15 @@ These stacks run inside the pod of the issue and end with it: none of them is a 
 - c-races: `node races.ts <base> <database url> <out.json> both`. Each half ran once at the head.
 - c-changes: `node changes.ts <base> <fake Envoy port> <out.json> 120 stream,family,priority,agent,sixty,last`. `agent` measures finding 12. It has never run to its end, so expect to repair it.
 - Controls: `controls.sh` builds both at the head of `control10588`. Start them with `up.sh control1 <database>`. They have not been run against a check.
+
+## Times on a machine of the build cluster (`cluster/`)
+
+`cluster/start.sh <new full sha> <old full sha> <log file> "<round> <case>" …` builds both versions, fills one database and runs each case on the old and the new build in turn, all on one machine (`build-timing-c4d`, 6 CPUs, and 2 for PostgreSQL). Both commits must be on GitHub. Start it from a pod or box that has `$LEGION_REMOTE_TEST`. The log ends with a summary, and names the address of `artifacts.tar.gz`, which holds `<case>-<before|after>-<round>.json`. `tails.py <directory>` reads those: percentiles, slow changes, and the same change on both builds.
+
+Cases (`cluster/proof/run.sh`):
+
+- `changes`: one change a second for 120 seconds in a project's table, six kinds in turn. `long`: the same for 300 seconds.
+- `list`: 90 new titles, one a second, in a priority's list of 5,000 issues. Ninety, because the first background whole read starts about a minute after the page opened. For 20 titles, change `90` to `20` in `run.sh`; such a run ends before that whole read.
+- `agent`: the time until a list shows that an agent ended, 12 samples. `picker`, `single`, `rest`: see the files.
+
+Any other list: set `PROOF_LIST` to its address and `PROOF_KINDS` to the kinds of change, such as `PROOF_KINDS=title`, before `node changes.ts <base> <fake Envoy port> <out.json> <seconds> stream`.

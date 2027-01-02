@@ -1,0 +1,234 @@
+import { writeFileSync } from "node:fs";
+import { launch, median, signedIn } from "./lib.ts";
+
+const [base, envoyPort, out, secondsText = "120", partsText = "stream,family,priority,agent,sixty,last"] = process.argv.slice(2);
+const seconds = Number(secondsText);
+const parts = new Set(partsText.split(","));
+const all = "9007199254740991";
+const browser = await launch();
+const reader = await signedIn(browser, base!);
+const writer = await signedIn(browser, base!, "bob@example.com");
+const call = async (method: string, path: string, data?: unknown, headers: Record<string, string> = {}): Promise<any> => {
+  for (let attempt = 0; ; attempt += 1) {
+    const answer = await writer.request.fetch(base + path, { method, data: data as any, headers: { origin: base!, "content-type": "application/json", ...headers } });
+    if (answer.ok()) return answer.json().catch(() => undefined);
+    if (attempt < 3 && [409, 503].includes(answer.status())) { await pause(100); continue; }
+    throw new Error(`${method} ${path}: ${answer.status()} ${(await answer.text()).slice(0, 300)}`);
+  }
+};
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+const patch = (key: string, data: unknown) => call("PATCH", `/api/v1/issues/${key}`, data);
+const fixture = async (path: string, method: string, body: unknown) => {
+  const answer = await fetch(`http://127.0.0.1:${envoyPort}${path}`, { method, body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+  if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
+};
+const session = "11111111-1111-4111-8111-111111111111";
+await fixture("/__fixture/sessions", "PUT", [{ capabilities: [], dir: "/workspaces/planner", last_seen: Date.now() - 1000, machine_id: "planner-host", roles: ["planner"], session_id: session, title: "Planner" }]);
+
+interface Ask { at: number; path: string; whole: boolean }
+const everything: { at: number; path: string }[] = [];
+const watched = async (path: string) => {
+  const page = await reader.newPage();
+  const asked: Ask[] = [];
+  page.on("request", (request: any) => { const url = new URL(request.url()); if (url.pathname.startsWith("/api/") && request.method() === "GET") everything.push({ at: Date.now(), path: url.pathname + url.search }); });
+  page.on("request", (request: any) => {
+    const url = new URL(request.url());
+    if (!["/api/v1/issues", "/api/v2/issues"].includes(url.pathname) || request.method() !== "GET") return;
+    const named = url.searchParams.has("key") || url.searchParams.has("ancestor");
+    const list = url.searchParams.get("project") === "CORE" || url.searchParams.has("advances");
+    if (list) asked.push({ at: Date.now(), path: url.pathname + url.search, whole: !named && (process.env.PROOF_COUNTS_TOO === "1" || url.searchParams.get("limit") !== "0") });
+  });
+  await page.goto(path);
+  await ready(page);
+  return { asked, page };
+};
+const ready = async (page: any) => {
+  await page.waitForFunction(() => { const text = (document.querySelector("main") ?? document.body).textContent ?? ""; return document.querySelector("[data-issue-row]") !== null && !/Loading (the rest|closed)/.test(text) && /\d of \d[\d,]* issues?|Page \d+ of \d+|\d issues?\b/.test(text); }, undefined, { timeout: 60_000 });
+  await page.waitForTimeout(500);
+};
+const rowText = (page: any, key: string): Promise<string | null> => page.evaluate((key: string) => document.querySelector(`[data-issue-row="${key}"]`)?.textContent ?? null, key);
+const visible = (page: any): Promise<{ key: string; text: string }[]> => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-issue-row]")]
+  .map((row) => ({ key: row.dataset.issueRow!, text: row.textContent ?? "", box: row.getBoundingClientRect() }))
+  .filter(({ box }) => box.top > 370 && box.bottom < 930).sort((a, b) => a.box.top - b.box.top).map(({ key, text }) => ({ key, text })));
+const until = (page: any, test: (argument: any) => boolean, argument: unknown, timeout = 30_000) => page.waitForFunction(test, argument, { timeout, polling: 20 });
+const has = ({key, text}: any) => [...document.querySelectorAll('[data-issue-row="' + key + '"]')].some((row) => row.textContent!.includes(text));
+const gone = ({key}: any) => document.querySelector('[data-issue-row="' + key + '"]') === null;
+const follows = ({key, after}: any) => { const rows = [...document.querySelectorAll('[data-issue-row]')].map((row) => ({ key: (row as HTMLElement).dataset.issueRow, top: row.getBoundingClientRect().top })).sort((a, b) => a.top - b.top).map((row) => row.key); return rows.indexOf(key) > 0 && rows[rows.indexOf(key) - 1] === after; };
+
+const walk = async (page: any): Promise<[string, string][]> => { await page.bringToFront(); return page.evaluate(async () => {
+  const held = new Map<string, string>();
+  const frame = () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  const box = (document.querySelector("[data-testid='issues-table-scroll']") ?? document.scrollingElement) as HTMLElement;
+  const scroller = (box.scrollHeight > box.clientHeight + 4 ? box : document.scrollingElement) as HTMLElement;
+  scroller.scrollTop = 0;
+  await frame();
+  const take = () => {
+    for (const { row } of [...document.querySelectorAll<HTMLElement>("[data-issue-row]")].map((row) => ({ row, top: row.getBoundingClientRect().top })).sort((a, b) => a.top - b.top))
+      if (!held.has(row.dataset.issueRow!)) held.set(row.dataset.issueRow!, [...row.children].map((cell) => cell.textContent ?? "").join("|").replace(/\b(just now|now|yesterday|last week|last month|\d+ ?(s|sec|secs|seconds?|m|min|mins|minutes?|h|hours?|d|days?|w|weeks?|mo|months?)( ago)?)\b/g, "~"));
+  };
+  for (;;) {
+    take();
+    const before = scroller.scrollTop;
+    scroller.scrollTop = before + Math.max(200, scroller.clientHeight * 0.8);
+    await frame();
+    if (scroller.scrollTop <= before + 1) { await frame(); take(); scroller.scrollTop = 0; return [...held]; }
+  }
+}); };
+const compared = async (page: any, path: string) => {
+  const live = await walk(page);
+  const fresh = await reader.newPage();
+  await fresh.goto(path);
+  await ready(fresh);
+  const loaded = await walk(fresh);
+  await fresh.close();
+  await page.bringToFront();
+  const places = new Map(loaded.map(([key], place) => [key, place]));
+  const texts = new Map(loaded);
+  const held = new Set(live.map(([key]) => key));
+  return {
+    live: live.length, fresh: loaded.length,
+    missing: loaded.filter(([key]) => !held.has(key)).map(([key]) => key).slice(0, 15),
+    extra: live.filter(([key]) => !places.has(key)).map(([key]) => key).slice(0, 15),
+    moved: live.filter(([key], place) => places.get(key) !== place).length,
+    unlike: live.filter(([key, text]) => texts.has(key) && texts.get(key) !== text).map(([key, text]) => ({ key, live: text, fresh: texts.get(key) })).slice(0, 5),
+    equal: JSON.stringify(live) === JSON.stringify(loaded),
+  };
+};
+
+const result: any = {};
+const save = () => writeFileSync(out!, JSON.stringify(result, null, 1));
+const path = process.env.PROOF_LIST ?? `/projects/CORE/issues?size=${all}`;
+const { page, asked } = await watched(path);
+type Mark = { kind: string; key: string; ms: number; at: number };
+const measured: Mark[] = [];
+const pending: Promise<void>[] = [];
+const note = (kind: string, key: string, sent: number, shown: Promise<unknown>) =>
+  pending.push(shown.then(() => void measured.push({ kind, key, ms: Date.now() - sent, at: sent }), () => void measured.push({ kind, key, ms: -1, at: sent })));
+const numbers = (marks: Mark[]) => {
+  const shown = marks.filter(({ ms }) => ms >= 0).map(({ ms }) => ms).sort((a, b) => a - b);
+  return { changes: marks.length, missed: marks.filter(({ ms }) => ms < 0), medianMs: median(shown), p90: shown[Math.floor(shown.length * 0.9)], maxMs: shown.at(-1) };
+};
+const starts = (since: number) => {
+  const wholes = asked.filter(({ at, whole }) => whole && at >= since).map(({ at }) => at);
+  return wholes.filter((at, place) => place === 0 || at - wholes[place - 1]! > 3_000).map((at) => at - since);
+};
+const kinds = (process.env.PROOF_KINDS ?? "title,rank,status,parent,priority,close").split(",");
+const recent: string[] = [];
+const one = async (index: number) => {
+  const kind = kinds[index % kinds.length]!;
+  const rows = await visible(page);
+  const free = rows.filter(({ key }) => !recent.includes(key));
+  const bare = free.filter(({ text }) => text.includes("No priority"));
+  const row = kind === "parent" ? bare[0] : free[(index * 5) % free.length];
+  if (!row) throw new Error(`no free row for ${kind}`);
+  const { key } = row;
+  recent.push(key);
+  if (recent.length > 6) recent.shift();
+  if (kind === "title") {
+    const title = `changed ${index} at ${Date.now() % 100000}`;
+    const sent = Date.now();
+    await patch(key, { title });
+    note(kind, key, sent, until(page, has, { key, text: title }));
+  } else if (kind === "priority") {
+    const level = /P0/.test(row.text) ? 1 : 0;
+    const sent = Date.now();
+    await patch(key, { priority: level });
+    note(kind, key, sent, until(page, has, { key, text: `P${level}` }));
+  } else if (kind === "status" || kind === "close") {
+    const sent = Date.now();
+    await patch(key, { status: kind === "close" ? "done" : "retro" });
+    note(kind, key, sent, until(page, gone, { key }));
+  } else if (kind === "rank") {
+    const others = rows.filter((other) => other.key !== key && !recent.includes(other.key));
+    const place = others.length - 3;
+    const sent = Date.now();
+    await patch(key, { rank: { after: others[place]!.key, before: others[place + 1]!.key } });
+    note(kind, key, sent, until(page, follows, { key, after: others[place]!.key }));
+  } else {
+    const sent = Date.now();
+    await patch(key, { parent: raised });
+    note(kind, key, sent, until(page, has, { key, text: "P3" }));
+  }
+};
+const raised = (await call("POST", "/api/v1/issues", { project: "CORE", title: `A parent of priority 3, ${Date.now()}`, priority: 3, force: true })).key;
+await pause(3_000);
+
+if (parts.has("stream")) {
+  const began = Date.now();
+  const errors: string[] = [];
+  for (let second = 0; second < seconds; second += 1) {
+    const due = began + second * 1000;
+    if (Date.now() < due) await pause(due - Date.now());
+    await one(second).catch((error) => errors.push(`${second} ${kinds[second % kinds.length]} ${String(error).slice(0, 200)}`));
+  }
+  await Promise.all(pending);
+  result.stream = { ...numbers(measured), errors, byKind: Object.fromEntries(kinds.map((kind) => [kind, numbers(measured.filter((mark) => mark.kind === kind))])), wholeStartsMs: starts(began), wholeRequests: asked.filter(({ at, whole }) => whole && at >= began).length, namedRequests: asked.filter(({ at, whole }) => !whole && at >= began).length, marks: measured.map((mark) => ({ ...mark, at: mark.at - began })), requests: everything.filter(({ at }) => at >= began).map(({ at, path }) => `${at - began} ${path}`) };
+  save();
+  console.log("stream", JSON.stringify({ ...result.stream, marks: undefined, requests: undefined, byKind: Object.fromEntries(kinds.map((kind) => [kind, result.stream.byKind[kind].medianMs])) }));
+}
+if (parts.has("family") || parts.has("priority")) {
+  const name = `family${Date.now() % 100000}`;
+  const made: string[] = [];
+  for (const place of ["top", "middle", "low"]) made.push((await call("POST", "/api/v1/issues", { project: "CORE", title: `${name} ${place}`, force: true, ...(made.length ? { parent: made.at(-1) } : {}) })).key);
+  const shown = async (title: string, path: string, change: () => Promise<unknown>, test: (argument: any) => boolean) => {
+    const seen = await watched(path).catch(async () => { const page = await reader.newPage(); await page.goto(path); await page.waitForTimeout(4_000); return { page, asked: [] }; });
+    await pause(1_000);
+    const sent = Date.now();
+    await change();
+    const times = await Promise.all(made.map((key) => until(seen.page, test, { key, text: "P0" }, 20_000).then(() => Date.now() - sent, () => -1)));
+    result[title] = { keys: made, ms: times };
+    await seen.page.close();
+    await page.bringToFront();
+    save();
+    console.log(title, JSON.stringify(result[title]));
+  };
+  await shown("family: priority 0 on the top issue", `/projects/CORE/issues?q=${name}`, () => patch(made[0]!, { priority: 0 }), has);
+  await shown("family: joins the priority's page", `/priorities/verify?w.q=${name}`, () => patch(made[0]!, { advances: ["verify"] }), ({key}: any) => document.querySelector('[data-issue-row="' + key + '"]') !== null);
+}
+if (parts.has("agent")) {
+  const row = (await visible(page))[2]!;
+  await call("POST", `/api/v1/issues/${row.key}/claim`, { actor: { kind: "session", id: session } }, { Authorization: "Bearer e2e-token" });
+  await pause(4_000);
+  const held = await rowText(page, row.key);
+  const sent = Date.now();
+  await fixture(`/__fixture/sessions/${session}`, "PATCH", { live: false });
+  const ms = await until(page, ({key, text}: any) => { const row = document.querySelector('[data-issue-row="' + key + '"]'); return row !== null && row.textContent !== text; }, { key: row.key, text: held }, 120_000).then(() => Date.now() - sent, () => -1);
+  result.agent = { key: row.key, free: row.text, held, ended: await rowText(page, row.key), ms };
+  save();
+  console.log("agent", JSON.stringify(result.agent));
+}
+if (parts.has("sixty")) {
+  const rows = (await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("[data-issue-row]")].map((row) => row.dataset.issueRow!))) as string[];
+  const keys = [...new Set([...rows, ...(await walk(page)).map(([key]) => key)])].slice(0, 60);
+  await pause(1_000);
+  const seenNow = (await visible(page)).map(({ key }) => key).filter((key) => keys.includes(key));
+  const sent = Date.now();
+  await Promise.all(keys.map((key) => patch(key, { title: `sixty ${key}` })));
+  const wrote = Date.now() - sent;
+  const times = await Promise.all(seenNow.map((key) => until(page, has, { key, text: `sixty ${key}` }, 20_000).then(() => Date.now() - sent, () => -1)));
+  await pause(4_000);
+  result.sixty = { wrote, visible: times, compared: await compared(page, path) };
+  save();
+  console.log("sixty", JSON.stringify({ ...result.sixty, visible: { n: times.length, max: Math.max(...times), missed: times.filter((ms) => ms < 0).length } }));
+}
+if (parts.has("last")) {
+  const before = asked.filter(({ whole }) => whole).length;
+  const began = Date.now();
+  while (asked.filter(({ whole }) => whole).length === before && Date.now() - began < 75_000) { await one(0).catch(() => undefined); await pause(1_000); }
+  await pause(2_500);
+  const wholeAt = asked.filter(({ whole }) => whole).at(-1)?.at;
+  measured.length = 0;
+  pending.length = 0;
+  const errors: string[] = [];
+  for (let index = 0; index < 10; index += 1) { await one(index).catch((error) => errors.push(String(error).slice(0, 200))); await pause(300); }
+  await Promise.all(pending);
+  await pause(2_000);
+  const at = Date.now();
+  const answer = await compared(page, path);
+  const again = asked.filter(({ whole, at: when }) => whole && when > wholeAt! + 3_000 && when < Date.now()).length;
+  result.last = { ...numbers(measured), errors, wholeReadsBetween: again, comparedMsAfterWhole: at - wholeAt!, compared: answer, marks: measured.map((mark) => ({ ...mark, at: mark.at - wholeAt! })), requests: everything.filter(({ at: when }) => when >= wholeAt! - 15_000).map(({ at: when, path }) => `${when - wholeAt!} ${path}`) };
+  save();
+  console.log("last", JSON.stringify({ ...result.last, requests: undefined }));
+}
+save();
+await browser.close();
