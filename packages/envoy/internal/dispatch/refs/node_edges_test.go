@@ -138,6 +138,11 @@ func TestNodeEdgesReadsTheLinksThatTheViewHolds(t *testing.T) {
 	if err := bulk.FillKeys(context.Background(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("give the copied rows the keys that a policy reads: %v", err)
 	}
+	if _, err := bulk.Pool.Exec(context.Background(), `
+		update ask_blocks set project_key = project_key;
+		update comment_blocks set project_key = project_key`); err != nil {
+		t.Fatalf("give the copied parts of the older tables, which the key fill passes by, their keys: %v", err)
+	}
 	request := storetest.Request(t, bulk)
 	readers := func(open bool, sees ...string) context.Context {
 		return store.WithViewer(context.Background(), store.Viewer{Person: "bob@example.com", Sees: sees, Open: open})
