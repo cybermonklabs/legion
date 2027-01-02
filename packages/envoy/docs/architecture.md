@@ -2750,6 +2750,7 @@ Each refusal site of the route passes its cause to the writer it calls (`cmd/lis
 The route's writer is wrapped in `v1API` (`registrationRefusals.countUncaused`), right under `checkRefusalCodes` and outside the request record, the startup gate and the auth middleware: an answer of status 400 or above written before any cause of the request is counted counts once under `other`, with a WARN that names the route and the status.
 The route runs through the request record, the startup gate, the API auth middleware (`apiAuth`), `subscribeHandler`, `registerSession`, `registerPass`, `sessionDelivery.consumerFor` and `answerRegistration`, and the auth middleware's refusals count for this route alone.
 Each item below names a cause, the function that writes its refusal, and how it arises.
+With `ENVOY_REGISTRATION_INSTALL` set, the 401 of `proxied_without_broker_token`, `broker_token_required` and `unauthorized` ends with that line, which says which versions of the plugins can sign in.
 A cause marked fault-only is one no listener process makes without a fault: a test makes it on the listener's own handler chain in its own process, with the store or the connection the fault needs failing.
 
 <!-- registration-refusal-causes:begin -->

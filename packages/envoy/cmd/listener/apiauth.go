@@ -74,6 +74,7 @@ type listenerAPIAuth struct {
 	logger         *logging.Logger
 	requests       *metrics.Counter
 	refusals       *registrationRefusals
+	install        string
 	route          func(*http.Request) string
 	clock          clock.Clock
 }
@@ -83,6 +84,26 @@ func (a listenerAPIAuth) clk() clock.Clock {
 		return clock.Real()
 	}
 	return a.clock
+}
+
+const registrationInstallEnvVar = "ENVOY_REGISTRATION_INSTALL"
+
+const maxRegistrationInstall = 512
+
+func resolveRegistrationInstall(getenv func(string) string) (string, error) {
+	install := strings.TrimSpace(getenv(registrationInstallEnvVar))
+	if len(install) > maxRegistrationInstall || strings.ContainsFunc(install, unicode.IsControl) {
+		return "", fmt.Errorf("%s must be one line of at most %d bytes with no control character, got %d bytes",
+			registrationInstallEnvVar, maxRegistrationInstall, len(install))
+	}
+	return install, nil
+}
+
+func (a listenerAPIAuth) withInstall(r *http.Request, refused string) string {
+	if a.install == "" || !isRegistration(r) {
+		return refused
+	}
+	return refused + ": " + a.install
 }
 
 func (a listenerAPIAuth) requiresCredential() bool {
@@ -513,10 +534,10 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			path := routeOf(r)
 			auth.directRefusals.Inc([2]string{"path", path})
 			warnings.refused(auth.logger, path, r)
-			auth.refusals.writeError(w, r, refusal.BrokerTokenRequired, http.StatusUnauthorized, "unauthorized")
+			auth.refusals.writeError(w, r, refusal.BrokerTokenRequired, http.StatusUnauthorized, auth.withInstall(r, "unauthorized"))
 			return
 		}
-		auth.refusals.writeError(w, r, refusal.Unauthorized, http.StatusUnauthorized, "unauthorized")
+		auth.refusals.writeError(w, r, refusal.Unauthorized, http.StatusUnauthorized, auth.withInstall(r, "unauthorized"))
 	})
 }
 
@@ -550,7 +571,7 @@ const proxiedNeedsBrokerToken = "a request through a trusted proxy (ENVOY_TRUSTE
 
 func (a listenerAPIAuth) refuseProxiedWithoutBrokerToken(w http.ResponseWriter, r *http.Request, path string) {
 	a.recordProxyRefusal(r, path, "no_broker_token")
-	a.refusals.writeError(w, r, refusal.ProxiedWithoutBrokerToken, http.StatusUnauthorized, proxiedNeedsBrokerToken)
+	a.refusals.writeError(w, r, refusal.ProxiedWithoutBrokerToken, http.StatusUnauthorized, a.withInstall(r, proxiedNeedsBrokerToken))
 }
 
 func (a listenerAPIAuth) recordProxyRefusal(r *http.Request, path, reason string) {

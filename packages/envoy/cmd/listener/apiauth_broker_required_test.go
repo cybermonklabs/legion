@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {
@@ -107,6 +109,73 @@ func TestAListenerThatRequiresABrokerTokenRefusesEveryOtherCredential(t *testing
 				}
 			}
 		})
+	}
+}
+
+func TestARegistrationRefusedForItsCredentialNamesWhatToInstall(t *testing.T) {
+	t.Parallel()
+	const install = "install example-plugin 2.0.0 or later"
+	brokers := listenerBrokerTokens(t, ciphertokentest.NewStubBroker(t))
+	const proxied = "10.129.0.7:40001"
+	for _, row := range []struct {
+		name, authorization, peer, refused string
+		auth                               listenerAPIAuth
+	}{
+		{name: "no credential where a broker token is required", refused: "unauthorized",
+			auth: listenerAPIAuth{brokers: brokers, brokerRequired: true}},
+		{name: "a shared token that the listener no longer takes", authorization: "Bearer former-token", refused: "unauthorized",
+			auth: listenerAPIAuth{brokers: brokers, brokerRequired: true}},
+		{name: "no credential where a bearer is taken too", refused: "unauthorized",
+			auth: listenerAPIAuth{brokers: brokers, token: "expected-token"}},
+		{name: "no credential through a trusted proxy", peer: proxied, refused: proxiedNeedsBrokerToken,
+			auth: listenerAPIAuth{brokers: brokers, trustedProxies: []netip.Prefix{trustedProxyRange}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, sent := range []struct{ path, install, want string }{
+				{subscribeRoute, install, row.refused + ": " + install},
+				{subscribeRoute, "", row.refused},
+				{"/v1/sessions", install, row.refused},
+			} {
+				request := bearerRequest(sent.path, row.authorization)
+				if row.peer != "" {
+					request.RemoteAddr = row.peer
+					request.Header.Set("X-Forwarded-For", forwardedFor("198.51.100.1"))
+				}
+				auth := row.auth
+				auth.install, auth.logger = sent.install, logging.NewWithWriter("test-machine", &logtest.Buffer{})
+				recorder := httptest.NewRecorder()
+				apiAuth(auth, served).ServeHTTP(recorder, request)
+				var answer listenerwire.APIError
+				if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+					t.Fatalf("%s: body %s: %v", sent.path, recorder.Body, err)
+				}
+				if recorder.Code != http.StatusUnauthorized || answer.Error != sent.want {
+					t.Errorf("%s with the line %q answered %d %q, want 401 %q", sent.path, sent.install, recorder.Code, answer.Error, sent.want)
+				}
+			}
+		})
+	}
+}
+
+func TestTheInstallLineIsOneShortLine(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, value, want string
+		refused           bool
+	}{
+		{name: "unset"},
+		{name: "a line with space around it", value: " example-plugin 2.0.0\n", want: "example-plugin 2.0.0"},
+		{name: "the longest line", value: strings.Repeat("a", maxRegistrationInstall), want: strings.Repeat("a", maxRegistrationInstall)},
+		{name: "a line past the bound", value: strings.Repeat("a", maxRegistrationInstall+1), refused: true},
+		{name: "two lines", value: "example-plugin 2.0.0\nanother 3.0.0", refused: true},
+	} {
+		got, err := resolveRegistrationInstall(func(string) string { return row.value })
+		if got != row.want || (err != nil) != row.refused {
+			t.Errorf("%s: got %q and %v, want %q and a refusal: %t", row.name, got, err, row.want, row.refused)
+		}
+		if row.refused && !strings.Contains(err.Error(), registrationInstallEnvVar) {
+			t.Errorf("%s: the refusal %q does not name %s", row.name, err, registrationInstallEnvVar)
+		}
 	}
 }
 

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The listener takes a new setting, `ENVOY_REGISTRATION_INSTALL`: one line that says which versions of the agent plugins can sign in.
+  It adds the line to the `401` of a registration that presents no credential it takes. So an old plugin logs what to install once a listener stops taking the shared token or requests without a login.
+  Without the setting, each answer stays as it was.
+time: 2027-01-02T14:15:00Z
+custom:
+  Issue: INFRA-7201

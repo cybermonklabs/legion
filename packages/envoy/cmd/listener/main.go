@@ -805,6 +805,10 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
+	registrationInstall, err := resolveRegistrationInstall(os.Getenv)
+	if err != nil {
+		fatalListener(err)
+	}
 	allowUnauthenticated := os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")
 	apiAuthConfig := listenerAPIAuth{
 		token:          apiToken,
@@ -815,6 +819,7 @@ func main() {
 		edgeProjects:   cfg.EdgeProjects,
 		trustedProxies: trustedProxies,
 		allowedHosts:   cfg.AllowedHosts,
+		install:        registrationInstall,
 		logger:         logger,
 	}
 	apiAuthConfig.brokerRequired = listenerRequiresBrokerToken(cfg, apiAuthConfig, allowUnauthenticated)
