@@ -382,7 +382,7 @@ func joinedMergeBranch(t *testing.T, worker attestationTask) string {
 	return ""
 }
 
-var joinedMergeRequired = regexp.MustCompile(`(?m)^Required result from \S+ \(([^)]+)\) at ([0-9a-f]{40})\.$`)
+var joinedMergeRequired = regexp.MustCompile(`(?m)^Required result from \S+ \(([^)]+)\)(?: in \S+)? at ([0-9a-f]{40})\.$`)
 
 const joinedMergeStartWait = 20 * time.Second
 
