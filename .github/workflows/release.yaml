@@ -276,7 +276,7 @@ jobs:
       - *credential_tripwire
 
   pi_dispatch_build:
-    needs: *needs_plan
+    needs: *needs_cli
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_dispatch_state == 'reserved'
@@ -287,16 +287,20 @@ jobs:
       - *ref_check
       - *plugin_checkout
       - *setup_bun
+      - uses: *setup_cli
       - *plugin_install
       - name: Write the release into the manifest
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch.version }}
         run: .github/scripts/release-pi-dispatch-manifest.sh
+      - env: *carry_cli
+        run: legion-cli-release release-carry pi-dispatch plugins/pi-dispatch
       - name: Pack plugin
         run: *bun_pack
         working-directory: plugins/pi-dispatch
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh plugins/pi-dispatch
+      - run: legion-cli-release check-packed pi-dispatch plugins/pi-dispatch/*.tgz
       - uses: *upload_archive_action
         with:
           name: pi-dispatch-tarball

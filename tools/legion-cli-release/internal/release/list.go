@@ -55,7 +55,7 @@ type releaseList struct {
 
 var safeName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
-var carriers = []string{"claude-envoy", "codex-envoy", "pi-envoy"}
+var carriers = []string{"claude-envoy", "codex-envoy", "pi-dispatch", "pi-envoy"}
 
 func parseTarget(raw string) (target, bool) {
 	osName, arch, found := strings.Cut(raw, "/")

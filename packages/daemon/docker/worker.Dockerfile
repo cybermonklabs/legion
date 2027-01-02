@@ -197,6 +197,8 @@ ARG PI_DISPATCH_VERSION
 WORKDIR /repo/plugins/pi-dispatch
 RUN jq --arg v "$PI_DISPATCH_VERSION" '(if $v != "" then .version = $v else . end) | .omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
     && mv tmp.json package.json \
+    && { set --; if [ -n "$LEGION_CLI_VERSION" ]; then set -- --version "$LEGION_CLI_VERSION"; fi; \
+      legion-cli-release --repo /repo carry pi-dispatch "$PWD" "$@"; } \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-dispatch \
     && tar xzf ./*.tgz -C /out/pi-dispatch --strip-components=1

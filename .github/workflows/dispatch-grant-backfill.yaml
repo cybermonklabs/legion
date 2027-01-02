@@ -409,7 +409,7 @@ jobs:
           plan_family legion_envoy legion-envoy-v packages/envoy
           plan_plugin pi_envoy pi-envoy-v packages/pi-envoy pi-envoy
           plan_family pi_legion pi-legion-v packages/pi-legion
-          plan_family pi_dispatch pi-dispatch-v plugins/pi-dispatch
+          plan_plugin pi_dispatch pi-dispatch-v plugins/pi-dispatch pi-dispatch
           plan_plugin claude_envoy claude-envoy-v packages/claude-envoy claude-envoy
           plan_plugin codex_envoy codex-envoy-v packages/claude-envoy/codex codex-envoy
           plan_family pi_cipher pi-cipher-v plugins/pi-cipher
