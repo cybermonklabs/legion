@@ -23,7 +23,7 @@ var controllerDuties = map[string]string{
 	"Requests closed today":                     "read outcomes",
 	"Admission":                                 "admit work into a free slot",
 	"Status writes":                             "move a board issue at its sequence",
-	"Parked roots":                              "keep a parked root parked until its person moves it",
+	"Roots on the backlog or in the icebox":     "keep such a root stopped until its person moves it",
 	"Agent recovery":                            "act on an operator's request or an architect's escalation only",
 	"Pod that cannot start":                     "delete the pod, retire its node and tell the people of the issue",
 	"Architect that cannot start":               "find the cause and tell the people of the issue",

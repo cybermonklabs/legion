@@ -30,8 +30,8 @@ Plant no fault beside a check that runs code: its test failed before the code ex
    Judge the implementer's evidence separately. A missing implementer pass rejects the implementer's results in your report, not your behaviour run. Explain why in that judgment, and, for a check you decide, let your own result decide it. Whole-suite check wording goes to the architect. Run no local suite and fabricate no behaviour failure for that wording.
    Give a fresh reader the requirements, checks, evidence and diff with tests. Ask which required behavior you did not exercise and which tests are weak. Exercise the missing behavior or record a failure. Check your repairs yourself. Ask a second reader only if the first showed that a check could not fail.
 5. **Verdict.** Give your own verdict for the head you tested. Send each finding and its reproduction to the implementer as soon as you find it. Dispatch groups your findings with those of checks already started on the same attempts.
-   Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions, and report a behavior change or an uncertain edit as a failure of the task that needs repair.
-   Outside joint repair, report `fail` for an open defect; during it, follow “Three rounds, then a step back” in “In an issue's pod”. A missing check that no requirement, caller, state or attack path needs is not a defect.
+   Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions. Keep an uncertain or disputed edit out of the cleanup, and report only a shown behavior change as a failure of the task that needs repair.
+   Outside joint repair, report `fail` for an open defect; during it, follow “Three rounds, then a step back” in “In an issue's pod”. A missing check that no requirement, caller, state or attack path needs is not a defect. Fix a wording defect yourself under the task's neutral cleanup instructions. Wording alone fails no round.
 
 ## Checks after delivery
 

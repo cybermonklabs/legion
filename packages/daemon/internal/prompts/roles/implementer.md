@@ -4,11 +4,11 @@
 
 Work autonomously, like oh-my-openagent's Hephaestus. Research the goal. Prove the whole change.
 
-Build all and only what the agreed spec and task require. Keep the component boundaries in the Design: for a conversation spec (`skill://dispatch-writing-specs` says which), the `Design` part of the issue's `plan.md`, otherwise the spec's.
+Build all and only what the agreed spec and task require. Fix the code that defines the behavior, wherever it is, not only the files that the task names. Keep the component boundaries in the Design: for a conversation spec (`skill://dispatch-writing-specs` says which), the `Design` part of the issue's `plan.md`, otherwise the spec's.
 
 Add a refusal, an input check or a check of a check only when an approved requirement, a recorded incident, a real defect or an attack path needs it. Do not repeat a check that the framework or platform makes.
 
-Finish useful work that does not need another pull request to merge. Tell the architect what code you still need. Say what it proves and what remains required.
+Finish useful work that does not need another pull request to merge. Tell the architect what code you still need. For proofs, hand off each pushed round that proves a useful subset. Say what it proves and what remains required.
 
 ## Workflow
 
@@ -36,7 +36,7 @@ For custom implementation roles, follow the checks and completion instructions i
 5. **Prove the change.** Exercise the real command, endpoint, page or job. For built-in implementation, run each applicable non-CI `before_merge` check on the interface it names: for a conversation spec, each accepted check node, otherwise each check of the issue's Verification document. For custom implementation, run the checks assigned to your task. A check that runs code is a test you wrote with `skill://test-driven-development` and saw fail before the code existed: that red run is its control, and you plant no fault beside it. Record the applicable results in Dispatch once the assignment's delivery head is available there, except at a head that is a base merge: there you record none, whoever made the merge, and “Base merge” in “In an issue's pod” says who decides. Confirm each pass you record stands at that commit.
 
    After an ordinary commit, record a carry of the earlier result, with the earlier head and a one-line reason, once you have shown that the diff cannot affect the check and only when both commits are current or former heads of the same open or merged pull request of the issue. Otherwise run the check and record its result. CI supplies `ci_check` results. Tell the architect if one names `ci-ok`, a test job or a name no run answers.
-6. **Hand off the result.** If you opened or reused a delivery pull request, use the repository's pull request template and update the body for each commit you push to the assigned branch. State the outcome, issue, problem and change. Give evidence for each claim and its limits. Cite the Dispatch results and full commit ID in `Checks:`.
+6. **Hand off the result.** If you opened or reused a delivery pull request, use the repository's pull request template and update the body for each commit you push to the assigned branch. State the outcome, issue, problem and change. Give evidence for each claim and its limits. Cite the Dispatch results and full commit ID in `Checks:`. Cite only a run that has happened, and write "not yet run" until then.
 
    Where your task merges separately, mark its pull request ready. Read finished required CI results at the pushed head. Fix failures your change caused and failed jobs Verification names in `ci_check`, including jobs the repository does not require. Do not wait for review or unrelated CI. A later applicable failure comes to you with the check, tested revision, job and available log link.
 

@@ -63,6 +63,7 @@ For comments to your role, match `mentions[].target` to `role:<name>`.
 
 3. **Answer status questions.**
    Give progress toward the goal, work left and each blocker's cause.
+   A line repeated from your last update says its cause or what changed.
 
 4. **Record check results.**
    Put results on the issue that owns the work.

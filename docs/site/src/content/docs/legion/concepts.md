@@ -456,7 +456,7 @@ the words of its reason. From a Dispatch that sends no `carries_version`, the da
 as your own approval, which queues the root. Those two approvals, a request for changes, and an
 answer or a reply on one of its asks go to the
 controller, which reads the decision. If the controller parked the root for a hold of its own, which
-it marks with a comment that begins `Parked by Legion while it waits on:`, and the decision gives
+it marks with a comment that begins `Moved to backlog by Legion while it waits on:`, and the decision gives
 the work a next step, the controller sets the root back to `todo`, and the architect starts by
 reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
 that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every

@@ -711,7 +711,7 @@ the root's status changed again, because it reached the daemon late or the opera
 or, when the controller parked it for a hold of its own, once the controller judges that a
 person's decision gives its work a next step or its walk finds the hold's cause gone or its event
 happened. The controller marks such a park with a comment on the root that begins
-`Parked by Legion while it waits on:`. First find whether the daemon kept the decision for the
+`Moved to backlog by Legion while it waits on:`. First find whether the daemon kept the decision for the
 tree's next architect. Its JSON log names the issue and the root on each of these lines but one,
 which the list says:
 
@@ -790,7 +790,7 @@ Then read the controller's comment that begins `Parked decision read:`, on the r
 where the decision was made. For a question, it is a reply on the question's own ask, which answers
 it or says that `todo` on the root brings the architect back to answer. It says what the controller
 judged. The tree stays parked when the park is not the controller's own hold, the park with its
-`Parked by Legion while it waits on:` comment beside it: a person's park, or another agent's
+`Moved to backlog by Legion while it waits on:` comment beside it: a person's park, or another agent's
 session's (the comment names who, and the tree runs when a person sets it to `todo` or approves its
 spec when it has no parent or a parent of another project). It stays
 parked too when the decision is older than the park, when the root is `done` or `triage`, or when

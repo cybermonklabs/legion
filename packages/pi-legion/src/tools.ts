@@ -738,7 +738,7 @@ export function createLegionTool(deps: {
         "Give the source issue and the original task key or slug. Use `@plan` to take work on its plan. " +
         "The result gives the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue.\n" +
         "- Moving an issue to `backlog` in Dispatch stops its local team and keeps its tasks in the plan. " +
-        "Ask a person or the project's controller to park a root. To park an active child you manage, follow the child instructions below.\n" +
+        "Ask a person or the project's controller to move a root to `backlog`. To move an active child you manage to `backlog`, follow the child instructions below.\n" +
         "- `read_goal_context (part, after)`: Read the goal context's omitted task lines, requirement headlines, or unlinked requirements. " +
         "The root architect can read the omitted records by naming `part` and copying `after` if the goal context gives a cursor.\n" +
         "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
@@ -775,7 +775,7 @@ export function createLegionTool(deps: {
         "\n#### Children\n\n" +
         "- Before you end a child, preserve its work and tell its architect why. If another issue takes over the work, move the dependents as described below. " +
         "To stop an active child you manage, use `dispatch issue-update --issue <child> --status backlog` from your proven architect session. " +
-        "The child stays open for verified close. You can return a child parked by your session to `todo` if it can run and the parent is unchanged. " +
+        "The child stays open for verified close. You can return a child that your session moved to `backlog` to `todo` if it can run and the parent is unchanged. " +
         "To request verified close for a child you own, use `close_root`.\n" +
         "  - If the child's work was abandoned or superseded, close it as ended. " +
         "Use the proven session of the architect of its current parent, or of the nearest issue above it in its tree that has a proven architect when the child has no other proven architect. " +
@@ -838,9 +838,9 @@ export function createLegionTool(deps: {
         "- To restart a root:\n" +
         "  1. Move it to `backlog`.\n" +
         "  2. Call `read_state` with `issue` to check every architect and worker claim on the root.\n" +
-        "  3. When all those claims are queued, failed to start or exhausted, ask a person to set it to `todo`. You do not move a root you parked back to `todo`.\n" +
+        "  3. When all those claims are queued, failed to start or exhausted, ask a person to set it to `todo`. You do not move a root that you moved to `backlog` back to `todo`.\n" +
         "  4. If a claim has not stopped, comment within 10 minutes of the `backlog` write. " +
-        "Start with `Parked by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
+        "Start with `Moved to backlog by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
         "\n#### Pods\n\n" +
         "- `replace_pod (issue)`: Request replacement of an issue pod in your project. " +
         "Use this instead of deleting the Sandbox, which gives no role time to push. " +

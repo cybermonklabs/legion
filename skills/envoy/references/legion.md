@@ -9,7 +9,7 @@
 - **Token inputs.** The `roleToken` helper of `@legion/contracts` in cybermonklabs/legion builds the token from the project token, the issue key and the role.
   Do not build it from an issue number or title.
 - **Keep the claim lifecycle with Legion.** For these plugin claims, the last claim wins.
-  Legion keeps the role assigned across parking and worker re-creation and through the issue's linger after close (`linger_hours`).
+  Legion keeps the role assigned when it releases or re-creates the worker, and through the issue's linger after close (`linger_hours`).
 
 ## Publish results
 
