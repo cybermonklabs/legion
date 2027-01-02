@@ -117,7 +117,8 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, rows)
 }
 
-// SeenAgents answers the sessions of roster that the caller of ctx sees, and the context to read their rows with.
+// SeenAgents answers the sessions of roster that the caller of ctx sees with the fields of their rows (shownRosterRows),
+// and the context to read their rows with.
 func (s *Server) SeenAgents(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, order core.QuerySort) (context.Context, []string, error) {
 	sessionIDs := roster.SessionIDsIn(order)
 	if len(sessionIDs) == 0 {
@@ -127,7 +128,81 @@ func (s *Server) SeenAgents(ctx context.Context, w http.ResponseWriter, roster c
 	if err != nil {
 		return ctx, nil, err
 	}
-	return ctx, slices.DeleteFunc(sessionIDs, func(sessionID string) bool { return !visibility.Seen[sessionID] }), nil
+	shown, err := s.ShownAgents(ctx, roster, sessionIDs, visibility)
+	return ctx, shown, err
+}
+
+// ShownAgents answers those of ids that visibility shows the caller of ctx, in their order: each that roster lists
+// only where the caller also sees the fields of its row (shownRosterRows), and each that it does not list.
+func (s *Server) ShownAgents(ctx context.Context, roster core.RouteRoster, ids []string, visibility core.RosterVisibility) ([]string, error) {
+	shown, err := s.shownRosterRows(ctx, roster.SessionsOf(ids), visibility)
+	if err != nil {
+		return nil, err
+	}
+	fields := make(map[string]bool, len(shown))
+	for _, session := range shown {
+		fields[session.SessionID] = true
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		return !visibility.Seen[id] || roster.Lists(id) && !fields[id]
+	}), nil
+}
+
+// shownRosterRows keeps the roster rows the viewer may see with their current fields. The
+// session's identity must pass visibility (core.Server.AgentRosterVisibility). The row's verified
+// projects must pass access.RosterFieldsClause, except for the viewer's own pod session while its
+// registration names no project (core.AgentRosterScope).
+func (s *Server) shownRosterRows(ctx context.Context, sessions []envoy.Session, visibility core.RosterVisibility) ([]envoy.Session, error) {
+	admitted := slices.DeleteFunc(slices.Clone(sessions), func(session envoy.Session) bool { return !visibility.Seen[session.SessionID] })
+	fields, err := s.rosterFieldsVisible(ctx, rosterCandidates(admitted))
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(admitted, func(session envoy.Session) bool {
+		ownUnprojected := visibility.Owned[session.SessionID] && session.Projects == nil
+		return !fields[session.SessionID] && !ownUnprojected
+	}), nil
+}
+
+type rosterCandidate struct {
+	ID       string    `json:"id"`
+	Projects *[]string `json:"projects,omitempty"`
+}
+
+func rosterCandidates(sessions []envoy.Session) []rosterCandidate {
+	candidates := make([]rosterCandidate, len(sessions))
+	for i, session := range sessions {
+		candidates[i] = rosterCandidate{ID: session.SessionID, Projects: session.Projects}
+	}
+	return candidates
+}
+
+var rosterFieldsStatement = `select candidate.id
+	from jsonb_to_recordset($1::jsonb) as candidate(id text, projects jsonb)
+	where ` + access.RosterFieldsClause("candidate.id", "candidate.projects", "$2")
+
+// rosterFieldsVisible applies access.RosterFieldsClause to rows whose identity the viewer already sees.
+func (s *Server) rosterFieldsVisible(ctx context.Context, candidates []rosterCandidate) (map[string]bool, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.Database().Query(ctx, rosterFieldsStatement, candidates, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("query the roster rows whose fields the caller sees: %w", err)
+	}
+	visible := make(map[string]bool, len(candidates))
+	var id string
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		visible[id] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the roster rows whose fields the caller sees: %w", err)
+	}
+	return visible, nil
 }
 
 // NamedSessions answers the sessions that ids name or that hold one of roles, each once: those of the
@@ -228,7 +303,7 @@ func (s *Server) AgentRows(ctx context.Context, roster core.RouteRoster, session
 		}
 		session.Host = cmp.Or(session.Host, session.MachineID)
 		row := core.AgentResponse{
-			Session:      session,
+			AgentSession: core.AgentSessionOf(session),
 			OpenAsks:     openAsks[session.SessionID],
 			LastActivity: lastActivity,
 		}
@@ -289,7 +364,7 @@ type agentStateRow struct {
 	MachineLabel string             `json:"machine_label,omitempty"`
 	Roles        []string           `json:"roles"`
 	Capabilities []string           `json:"capabilities"`
-	State        string             `json:"state" enum:"live,unresponsive"`
+	State        string             `json:"state" enum:"live,unresponsive,suspended"`
 	FromRecord   bool               `json:"from_record,omitempty"`
 	LastSeen     *int64             `json:"last_seen"`
 	HeldMessages *core.HeldMessages `json:"held_messages,omitempty"`
@@ -337,15 +412,15 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	if err == nil && ctx != r.Context() {
 		matched, err = matching(ctx)
 	}
+	if err == nil {
+		matched, err = s.shownRosterRows(ctx, matched, visibility)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	rows := []agentStateRow{}
 	for _, session := range matched {
-		if !visibility.Seen[session.SessionID] {
-			continue
-		}
 		row := agentStateRow{
 			SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
 			Host: cmp.Or(session.Host, session.MachineID), MachineLabel: session.MachineLabel, Roles: session.Roles,

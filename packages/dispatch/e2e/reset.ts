@@ -168,6 +168,7 @@ const tables = [
   "request_keys",
   "request_invocations",
   "session_moves",
+  "owner_session_records",
   "session_owners",
   "session_projects",
   "session_reached_projects",

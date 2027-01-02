@@ -1474,6 +1474,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			return
 		}
 		list, held := sessions.List, d.heldRoles().at(r)
+		showProjects := d.dispatchPrincipal != "" && verifiedPrincipal(r) == d.dispatchPrincipal
 		readRoles := held.bySession
 		if query.IDs != nil {
 			list = func(include ...session.ListOption) ([]session.ListEntry, error) {
@@ -1532,6 +1533,13 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 				return
 			}
 			info := listedSessionInfo(registry, entry, roles)
+			if showProjects && entry.BrokerToken && entryScope(entry.SessionEntry).known {
+				projects := slices.Clone(entry.Projects)
+				if projects == nil {
+					projects = []string{}
+				}
+				info.Projects = &projects
+			}
 			if info.Topics, err = hold.topics(entry.SessionID, scope.topics(entry.SessionID, info.Topics)); err != nil {
 				privateProjectsUnknownRefusal().write(w)
 				return

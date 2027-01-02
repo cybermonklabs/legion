@@ -37,9 +37,10 @@ const includeUnresponsiveAndStopped = includeUnresponsive + "," + StateStopped
 // SessionIncludingStopped's answer alone, stopped. It is built from the listener's own answers,
 // listenerwire.SessionInfo for a registry read or the list (sessionOf) and listenerwire.RoleHolder
 // for a role lookup (Role), and keeps what Dispatch uses of them. Its JSON names are Dispatch's:
-// its route roster stores the rows (api/core/issue_route_status.go) and GET /api/v1/agents answers them.
-// HolderEpoch is the epoch of the role's claim in an answer of Role, 0 where that answer told none, and no part
-// of the JSON.
+// its route roster stores the rows (api/core/issue_route_status.go) and GET /api/v1/agents answers them, all but
+// Projects (sightkit.AgentSession). Projects is what the listener verified of the registration's credential, given to
+// Dispatch's principal alone: nil where it gave none. HolderEpoch is the epoch of the role's claim in an answer of Role,
+// 0 where that answer told none, and no part of the JSON.
 type Session struct {
 	SessionID    string                  `json:"session_id"`
 	Title        string                  `json:"title"`
@@ -52,6 +53,7 @@ type Session struct {
 	Capabilities []string                `json:"capabilities"`
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
+	Projects     *[]string               `json:"projects,omitempty"`
 	FromRecord   bool                    `json:"from_record,omitempty"`
 	HolderEpoch  uint64                  `json:"-"`
 }
@@ -84,6 +86,7 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		Capabilities: info.Capabilities,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
+		Projects:     info.Projects,
 		FromRecord:   info.FromRecord,
 	}
 	session.normalize(sessionID)

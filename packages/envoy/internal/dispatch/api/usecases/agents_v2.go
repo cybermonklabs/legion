@@ -178,7 +178,9 @@ func (s *Server) decideAgents(ctx context.Context, w http.ResponseWriter, roster
 		if err != nil {
 			return ctx, page, visibility, err
 		}
-		named = slices.DeleteFunc(named, func(id string) bool { return !visibility.Seen[id] })
+		if named, err = agents.ShownAgents(ctx, roster, named, visibility); err != nil {
+			return ctx, page, visibility, err
+		}
 		page = core.SessionPage(named, position, sessionID)
 	} else {
 		var seen []string

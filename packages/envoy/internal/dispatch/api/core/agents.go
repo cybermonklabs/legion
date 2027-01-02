@@ -60,6 +60,7 @@ func (s *Server) WriteUnansweredRoster(w http.ResponseWriter, r *http.Request, r
 
 type RosterVisibility struct {
 	Seen         map[string]bool            `json:"-" dispatch:"private"`
+	Owned        map[string]bool            `json:"-" dispatch:"private"`
 	Bindings     map[string]podview.Binding `json:"-" dispatch:"private"`
 	BindingErr   error                      `json:"-" dispatch:"private"`
 	bindingsRead bool
@@ -91,7 +92,8 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 		}
 		return ctx, result, err
 	}
-	return ctx, result, s.addOwnPodSessions(ctx, podCanAdd, result)
+	err = s.addOwnPodSessions(ctx, podCanAdd, &result)
+	return ctx, result, err
 }
 
 // ReadPodBindings brings the pod bindings into visibility, where it does not hold them yet, and says whether that took a
@@ -129,6 +131,7 @@ func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVi
 		return RosterVisibility{}, nil, err
 	}
 	result = before
+	result.Owned = nil
 	if result.Seen, err = s.ListenerVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
 		return RosterVisibility{}, nil, err
 	}
@@ -138,17 +141,22 @@ func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVi
 		return result, nil, nil
 	}
 	if before.bindingsRead {
-		return result, nil, s.addOwnPodSessions(ctx, ids, result)
+		err = s.addOwnPodSessions(ctx, ids, &result)
+		return result, nil, err
 	}
 	podCanAdd, err = s.ownPodSessions(ctx, ids, result)
 	return result, podCanAdd, err
 }
 
 // addOwnPodSessions adds to visibility those of ids that its bindings show to be the caller's own.
-func (s *Server) addOwnPodSessions(ctx context.Context, ids []string, visibility RosterVisibility) error {
-	own, err := s.ownPodSessions(ctx, ids, visibility)
+func (s *Server) addOwnPodSessions(ctx context.Context, ids []string, visibility *RosterVisibility) error {
+	own, err := s.ownPodSessions(ctx, ids, *visibility)
 	for _, id := range own {
+		if visibility.Owned == nil {
+			visibility.Owned = map[string]bool{}
+		}
 		visibility.Seen[id] = true
+		visibility.Owned[id] = true
 	}
 	return err
 }
