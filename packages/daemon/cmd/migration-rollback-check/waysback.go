@@ -22,10 +22,10 @@ const replayWaysBack = ".rollback-ways-back.json"
 // writeReplayWaysBack writes, beside the candidate migrations, the way back of each one the previous
 // release lacks, newest first: the ways back an operator runs before the previous release's own. It
 // marks each way back that keeps its migration's schema_version row. The template's applier reads the
-// whole candidate set through migrations.Load; this reads only its new files. pending is the number of
-// new migrations that the check found in git; a directory that gives another number stops the replay,
-// so that no candidate way back is left out without a word.
-func writeReplayWaysBack(candidateDir, previousDir string, pending int) error {
+// whole candidate set through migrations.Load; this reads only its new files. pending names each new
+// migration that the check found in git; a directory whose new migrations are not those stops the
+// replay, so that no candidate way back is left out without a word.
+func writeReplayWaysBack(candidateDir, previousDir string, pending []string) error {
 	previous, err := migrationFileNames(previousDir)
 	if err != nil {
 		return err
@@ -34,6 +34,7 @@ func writeReplayWaysBack(candidateDir, previousDir string, pending int) error {
 	if err != nil {
 		return err
 	}
+	var names []string
 	var added []migrations.Migration
 	for _, name := range candidate {
 		path := filepath.Join(candidateDir, name)
@@ -49,10 +50,11 @@ func writeReplayWaysBack(candidateDir, previousDir string, pending int) error {
 		if err != nil {
 			return err
 		}
+		names = append(names, name)
 		added = append(added, migrations.Migration{Version: version, Name: name, SQL: string(sql)})
 	}
-	if len(added) != pending {
-		return fmt.Errorf("the candidate's migrations directory and the check disagree on the new migrations: the directory holds %d that the previous release lacks, and the check found %d", len(added), pending)
+	if found := slices.Sorted(slices.Values(pending)); !slices.Equal(names, found) {
+		return fmt.Errorf("the candidate's migrations directory and the check disagree on the new migrations: the directory holds %q that the previous release lacks, and the check found %q", names, found)
 	}
 	slices.SortFunc(added, func(a, b migrations.Migration) int { return cmp.Compare(b.Version, a.Version) })
 	type wayBack struct {

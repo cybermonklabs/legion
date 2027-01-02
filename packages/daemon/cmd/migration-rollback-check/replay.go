@@ -183,7 +183,7 @@ func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int
 	return nil
 }
 
-func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, added []string) error {
+func replayMigrations(out io.Writer, previous, release, candidate string, pending []string, indexes []indexCheck, added []string) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
 	}
@@ -244,7 +244,7 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	}
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
-	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added)
+	return replaySchemas(out, release, tree, base, binary, migrationsDir, len(pending), added)
 }
 
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
