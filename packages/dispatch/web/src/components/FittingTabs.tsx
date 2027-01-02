@@ -16,6 +16,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { borderTransparent } from "../theme/shell-classes";
 import { usePanelNesting } from "./panel-nesting";
 import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords } from "./Tabs";
 import { MENU_BUTTON } from "./tab-in-reach";
@@ -101,7 +102,7 @@ function TabsMenu<Id extends string>({
   const empty = tabs.length === 0;
   const line = alone
     ? "min-w-0 py-1"
-    : `-mb-px border-b-2 ${active ? "border-focus" : "border-transparent"}`;
+    : `-mb-px border-b-2 ${active ? "border-focus" : borderTransparent}`;
   return (
     <div
       className={`flex ${alone ? "" : "shrink-0"} ${line} ${empty ? OFF_THE_ROW : ""}`}

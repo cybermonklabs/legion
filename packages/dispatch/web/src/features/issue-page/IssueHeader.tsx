@@ -1,6 +1,12 @@
 import type { IssueDetails, UserIssueState } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -119,8 +125,7 @@ export function IssueHeader({
   const status = pendingStatus ?? issue.status;
 
   const checkIn = useIssueCheckIn(issue.key);
-  const { search } = useLocation();
-  const navigate = useNavigate();
+  const toCheckIn = useRef<(() => void) | null>(null);
   const actions: IssueAction[] = [
     {
       id: "parent",
@@ -149,7 +154,7 @@ export function IssueHeader({
       : [
           {
             id: "check-in",
-            run: () => navigate(checkInThreadPath(issue.key, checkIn.thread_id, search)),
+            run: () => toCheckIn.current?.(),
             text: CONTROL_LABELS.see_check_in,
           } as const,
         ]),
@@ -329,8 +334,31 @@ export function IssueHeader({
           statusMove={writes.statusMove}
         />
       </div>
+      {checkIn === undefined ? null : (
+        <CheckInRoute go={toCheckIn} issueKey={issue.key} threadId={checkIn.thread_id} />
+      )}
     </header>
   );
+}
+
+function CheckInRoute({
+  go,
+  issueKey,
+  threadId,
+}: {
+  go: RefObject<(() => void) | null>;
+  issueKey: string;
+  threadId: string;
+}): null {
+  const { search } = useLocation();
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    go.current = () => navigate(checkInThreadPath(issueKey, threadId, search));
+    return () => {
+      go.current = null;
+    };
+  }, [go, issueKey, navigate, search, threadId]);
+  return null;
 }
 
 function RefusalLine({
