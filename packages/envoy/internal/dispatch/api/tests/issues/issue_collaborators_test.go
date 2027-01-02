@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +27,7 @@ import (
 )
 
 type collaboratorsAnswer struct {
-	issues.IssueCollaboratorsForTest
+	nodes.IssueCollaboratorsForTest
 }
 
 func (a collaboratorsAnswer) person(t *testing.T, login string) (reasons []string, lastAt *string) {
@@ -81,18 +82,18 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 		IssueKey       string `json:"issue_key"`
 		LegionRegistry string `json:"legion_registry"`
 		Items          []struct {
-			issues.CollaboratorAgent
+			nodes.CollaboratorAgent
 			Login string `json:"login"`
 		} `json:"items"`
 	}](t, response)
 	if read.IssueKey != key {
 		t.Fatalf("collaborators issue_key = %q, want %q", read.IssueKey, key)
 	}
-	answer := collaboratorsAnswer{issues.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
+	answer := collaboratorsAnswer{nodes.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
 	for _, row := range read.Items {
 		switch row.Kind {
 		case "user":
-			answer.People = append(answer.People, issues.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
+			answer.People = append(answer.People, nodes.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
 		case "session":
 			answer.Agents = append(answer.Agents, row.CollaboratorAgent)
 		default:
@@ -156,7 +157,7 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	apitest.WantStatus(t, "alice's answer", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"text": "Yes",
 	}, "alice"), http.StatusOK)
-	apitest.WantStatus(t, "document edit", apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	apitest.WantStatus(t, "document edit", apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "quick", "with": "slow"}}, "actor": map[string]any{"kind": "session", "id": "ses-editor"},
 	}), http.StatusOK)
 

@@ -258,7 +258,8 @@ func TestARunningDependentHearsOfTheFixThatAMergersReleaseStarts(t *testing.T) {
 			m.ConfirmAt(t, tester, worker, apitest.TaskWorkflowHead)
 			fixNotices := func() []string {
 				t.Helper()
-				rows, err := m.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
+				rows, err := m.Database.Pool.Query(t.Context(), `select c.body from comments c join comment_mentions m on m.comment_id = c.id
+					where c.issue_key = $1 and m.target = $2 order by c.created_at, c.id`,
 					m.Issue.Key, "session:"+worker.Token)
 				if err != nil {
 					t.Fatal(err)
