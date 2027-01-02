@@ -157,7 +157,7 @@ func (s *EntraTokenSource) exchange(ctx context.Context) (string, time.Duration,
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Accept", "application/json")
-	// arch: sends id=dispatch-azure-auth in="Dispatch server" to="Other outside services" via="HTTPS OAuth" crosses="Workload identity assertion and Microsoft Entra access token for Azure model calls" direction="two-way" when="DISPATCH_EMBEDDER=azure or DISPATCH_RERANKER=azure"
+	// arch: sends id=dispatch-azure-auth in="Dispatch server" to="Other outside services" via="HTTPS OAuth" crosses="Workload identity assertion and Microsoft Entra access token for Azure model calls" direction="two-way" when="DISPATCH_AZURE_FEDERATED_TOKEN_FILE for keyless Azure embedding, reranking, Rewrite/Define or ask comparison"
 	response, err := s.http.Do(request)
 	if err != nil {
 		return "", 0, fmt.Errorf("embed: entra token exchange: %w", err)

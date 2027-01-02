@@ -309,7 +309,6 @@ func (i CodexInstall) ArgvWith(legion, base string, model CodexModel, prompt str
 	for index, arg := range roleArgs {
 		roleArgs[index] = codexTOMLString(arg)
 	}
-	// arch: sends id=agent-provider-codex in="Agents (their plugins and worker shim)" to="Model providers" via="HTTP or HTTPS Responses API" crosses="Agent prompts, tool context, and streamed model output" direction="two-way" when="worker_backends names codex, or codex_issues"
 	config := fmt.Sprintf(`model = %s
 %smodel_provider = "legion"
 model_instructions_file = %s

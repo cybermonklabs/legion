@@ -41,7 +41,6 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 	}
 	if err == nil {
 		var settings claudelaunch.ModelRouteSettings
-		// arch: sends id=agent-provider-claude in="Agents (their plugins and worker shim)" to="Model providers" via="HTTP or HTTPS Anthropic Messages API" crosses="Agent prompts, tool context, and streamed model output" direction="two-way" when="worker_backends names claude"
 		settings, cfg.Env, err = claudelaunch.PrepareModelRoute(ctx, cfg.Env)
 		arg := settings.Inline
 		if settings.File != "" {

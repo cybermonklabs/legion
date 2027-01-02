@@ -260,6 +260,7 @@ func eventStoreBackupPod(s eventStoreSettings, env corev1.EnvVarArray) corev1.Po
 		EnableServiceLinks:           pulumi.Bool(false),
 		RestartPolicy:                pulumi.String("Never"),
 		SecurityContext:              security,
+		// arch: sends id=ch-storage-backup in="ClickHouse" to="Cloud Storage" via="Google Cloud Storage XML API (S3-compatible) over HTTPS" crosses="Scheduled full backups of the events database and ClickHouse roles" direction="two-way" when="envoy-infra:gcp:EventStore.backup"
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
 			Name:      pulumi.String("backup"),
 			Image:     pulumi.String(s.image),
@@ -295,7 +296,6 @@ func refuseBackupBucket(value pulumi.StringInput, store string) pulumi.StringOut
 
 func eventStoreBackupFiles(s eventStoreSettings, cloud *eventStoreBackupCloud, password pulumi.StringOutput) (endpoint, users pulumi.StringOutput) {
 	endpoint = cloud.bucket.ApplyT(func(bucket string) string {
-		// arch: sends id=ch-storage-backup in="ClickHouse" to="Cloud Storage" via="Google Cloud Storage XML API (S3-compatible) over HTTPS" crosses="scheduled backups of event data and ClickHouse roles" direction="two-way" when="envoy-infra:gcp:EventStore.backup"
 		return eventstore.BackupEndpointXML(s.backup.url(bucket), gcpOAuthSigning)
 	}).(pulumi.StringOutput)
 	users = pulumi.All(cloud.bucket, password).ApplyT(func(v []any) string {

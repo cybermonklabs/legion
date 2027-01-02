@@ -295,6 +295,11 @@ box["scrollTop"] = 0;
 `,
   },
   {
+    path: "packages/dispatch/web/src/api/carriage-return.ts",
+    source: `const a = 1;\r// Remove this prose.\r// ${archLabel}\rconst b = 2;\r`,
+    want: `const a = 1;\r// ${archLabel}\rconst b = 2;\r`,
+  },
+  {
     path: "packages/dispatch/web/src/api/near-miss.ts",
     source: `export function load() {
   // ${archProse}
