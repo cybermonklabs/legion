@@ -178,37 +178,37 @@ func TestV2Retries(t *testing.T) {
 		}
 	})
 
-	for _, put := range []struct {
-		name, pattern string
-		request       func(t *testing.T) (testserver.TourRequest, testserver.TourCaller)
+	for _, change := range []struct {
+		name, method, pattern string
+		request               func(t *testing.T) (testserver.TourRequest, testserver.TourCaller)
 	}{
-		{"an issue's claim by its holder", "/issues/{key}/claim", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+		{"an issue's claim by its holder", http.MethodPut, "/issues/{key}/claim", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			return testserver.TourRequest{Path: map[string]string{"key": tour.Issue(t).Key}, Body: map[string]any{}, As: alice}, alice
 		}},
-		{"an ask's follower by any caller", "/asks/{id}/followers/{session_id}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+		{"an ask's follower by any caller", http.MethodPut, "/asks/{id}/followers/{session_id}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			return testserver.TourRequest{Path: map[string]string{"id": tour.Ask(t, tour.Issue(t)), "session_id": apitest.TourSession}, As: alice}, bob
 		}},
-		{"a comment thread's follower by any caller", "/comments/{id}/followers/{session_id}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+		{"a comment thread's follower by any caller", http.MethodPut, "/comments/{id}/followers/{session_id}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			return testserver.TourRequest{Path: map[string]string{"id": tour.Comment(t, tour.Issue(t)), "session_id": apitest.TourSession}, As: alice}, bob
 		}},
-		{"an architecture source by any caller", "/projects/{key}/architecture-sources/{owner}/{repo}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+		{"an architecture source by any caller", http.MethodPut, "/projects/{key}/architecture-sources/{owner}/{repo}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			owner, name, _ := strings.Cut(tour.ArchitectureRepo(t), "/")
 			return testserver.TourRequest{
 				Path: map[string]string{"key": tour.Project(t), "owner": owner, "repo": name}, Body: map[string]any{"branch": "main"}, As: alice,
 			}, bob
 		}},
-		{"a spec source by any caller", "/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+		{"a spec source by any caller", http.MethodPut, "/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			owner, name, _ := strings.Cut(tour.ArchitectureRepo(t), "/")
 			return testserver.TourRequest{
 				Path: map[string]string{"key": tour.Project(t), "owner": owner, "repo": name}, Body: map[string]any{"branch": "main"}, As: alice,
 			}, bob
 		}},
-		{"a suggestion's accept by the person who accepted it", "/comments/{id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+		{"a suggestion's accept by the person who accepted it", http.MethodPut, "/comments/{id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			return testserver.TourRequest{
 				Path: map[string]string{"id": tour.Suggestion(t, tour.Issue(t), true)}, Body: map[string]any{"state": "accepted"}, As: alice,
 			}, alice
 		}},
-		{"a delivery's accept by the session that accepted it", "/messages/{id}/deliveries/{attempt}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+		{"a delivery's accept by the session that accepted it", http.MethodPut, "/messages/{id}/deliveries/{attempt}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			recipient := testserver.TourBearer("agent-token")
 			return testserver.TourRequest{
 				Path: map[string]string{"id": tour.DirectMessage(t), "attempt": "1"},
@@ -216,33 +216,39 @@ func TestV2Retries(t *testing.T) {
 				As:   recipient,
 			}, recipient
 		}},
-		{"a decision's keep by the person who kept it", "/issues/{key}/decisions/{block_id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+		{"a decision's keep by the person who kept it", http.MethodPut, "/issues/{key}/decisions/{block_id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			issue := tour.Issue(t)
 			block, sum := tour.Decision(t, issue)
 			return testserver.TourRequest{
 				Path: map[string]string{"key": issue.Key, "block_id": block}, Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
 			}, alice
 		}},
-		{"a result's retraction by the caller who retracted it", "/results/{id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+		{"a result's retraction by the caller who retracted it", http.MethodPut, "/results/{id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			return testserver.TourRequest{
 				Path: map[string]string{"id": tour.Result(t, tour.Issue(t))},
 				Body: map[string]any{"state": "retracted", "reason": "Recorded at the wrong commit."}, As: alice,
 			}, alice
 		}},
+		{"a result's retraction at its own address by the caller who retracted it", http.MethodPatch, "/results/{id}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+			return testserver.TourRequest{
+				Path: map[string]string{"id": tour.Result(t, tour.Issue(t))},
+				Body: map[string]any{"retracted": true, "reason": "Recorded at the wrong commit."}, As: alice,
+			}, alice
+		}},
 	} {
-		t.Run(put.name, func(t *testing.T) {
-			route := tour.RequireMounted(t, http.MethodPut, put.pattern)
-			request, repeater := put.request(t)
+		t.Run(change.name, func(t *testing.T) {
+			route := tour.RequireMounted(t, change.method, change.pattern)
+			request, repeater := change.request(t)
 			if first := tour.Send(t, route, request, ""); first.Code != http.StatusOK {
-				t.Fatalf("the PUT: %d %s, want 200", first.Code, first.Body.String())
+				t.Fatalf("the %s: %d %s, want 200", change.method, first.Code, first.Body.String())
 			}
 			events := tour.EventCount(t, "", "")
 			request.As = repeater
 			if again := tour.Send(t, route, request, ""); again.Code != http.StatusOK {
-				t.Fatalf("the equal PUT again: %d %s, want 200 with the object", again.Code, again.Body.String())
+				t.Fatalf("the equal %s again: %d %s, want 200 with the object", change.method, again.Code, again.Body.String())
 			}
 			if after := tour.EventCount(t, "", ""); after != events {
-				t.Fatalf("the equal PUT again appended %d events, want none", after-events)
+				t.Fatalf("the equal %s again appended %d events, want none", change.method, after-events)
 			}
 		})
 	}

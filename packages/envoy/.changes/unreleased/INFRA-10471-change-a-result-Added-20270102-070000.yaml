@@ -1,0 +1,5 @@
+kind: Added
+body: "`PATCH /api/v2/results/{id}` changes a recorded result: `retracted: true` with a `reason` retracts it, and `supersedes` with a `reason` and the two contexts makes it replace an earlier one. It answers with the result as `GET /api/v2/results/{id}` gives it. `PUT /api/v2/results/{id}/state` and `PUT /api/v2/results/{id}/supersession` stay as they are."
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-10471
