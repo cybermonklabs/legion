@@ -1249,11 +1249,12 @@
 #       copy's search_items_unwritten is empty, where the database has one, and refuses a copy on
 #       which it is not within 30 minutes, and one with a long text that has no stored words in
 #       search_items_bm25_terms. Where a Dispatch of the copy runs the job that sets compaction = manual
-#       on the keyword indexes of search_items, by its line 'dispatch: jobs', it waits at most 90 minutes
+#       on the keyword indexes of search_items, by its line 'dispatch: jobs', and its pod has
+#       DISPATCH_SEARCH_INDEX_JOINS=steps, without which the job sets nothing, it waits at most 90 minutes
 #       for the option on all of them and refuses a copy without it. With --expect-keyword-option it does so
-#       whatever that line says, and refuses a copy whose search_items has no keyword index. prepare.json's
-#       keyword_index_option says whether it was expected, whether prepare waited and how many keyword
-#       indexes there are. Then, as the last read,
+#       whatever the servers say, and refuses a copy whose search_items has no keyword index. prepare.json's
+#       keyword_index_option says whether it was expected, how many servers run the job and how many of
+#       these join in steps, whether prepare waited and how many keyword indexes there are. Then, as the last read,
 #       --copy-check-sql FILE, a read-only file that prints ITEM|WHAT|OF|DIFFER lines of counts, once on
 #       dispatch in the SQL pod, with the psql variable percent at --copy-check-percent, 1 to 100
 #       (copy-check; prepare.json's copy_check: result, the file's sha256, percent, psql's exit and the

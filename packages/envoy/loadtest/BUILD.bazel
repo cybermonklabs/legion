@@ -4871,6 +4871,7 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "prepare-index-builds",
     "prepare-instance-checks",
     "prepare-keyword-option-none",
+    "prepare-keyword-option-writes",
     "prepare-m1-life",
     "prepare-multiplied-paused",
     "prepare-multiplied-resume-failed",
