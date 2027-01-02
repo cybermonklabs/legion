@@ -67,8 +67,8 @@ names an npm registry, the first of its three Bun installs reads that registry, 
 the registry that Bun's configuration names (npm's by default), as bun.lock's entries name none.
 
 dispatch_release_image: the released envoy image of a published legion-envoy release, by its commit,
-in extract-envoy-image.sh's layout (release-image.sh): its broker, its Dispatch server and web app,
-COMMIT and the image's DIGEST.
+in extract-envoy-image.sh's layout (release-image.sh): its broker, its listener, its Dispatch server
+and web app, COMMIT and the image's DIGEST.
 
 Those three are actions of their own, and the only ones with the network. Where the remote cache holds
 the result of one of them, Bazel takes its outputs' digests from that result and does not run it.

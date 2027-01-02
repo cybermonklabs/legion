@@ -36,6 +36,9 @@ case $1 in
     case $2 in
       *:/usr/local/bin/envoy-dispatch) printf '%s dispatch\n' "$platform" >"$3" ;;
       *:/usr/local/bin/envoy-broker) printf '%s broker\n' "$platform" >"$3" ;;
+      *:/usr/local/bin/envoy-listener)
+        [[ -z "${STUB_NO_LISTENER:-}" ]] || exit 1
+        printf '%s listener\n' "$platform" >"$3" ;;
       *:/srv/dispatch-web/.) printf '<html>%s</html>\n' "$platform" >"$3/index.html" ;;
       *) exit 64 ;;
     esac
@@ -46,6 +49,32 @@ esac
 STUB
 chmod +x "$work/bin/docker"
 
+cat >"$work/bin/crane" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$DOCKER_CALLS"
+case $1 in
+  config) printf '{"config":{"Labels":{"org.opencontainers.image.revision":"%s"}}}\n' "$STUB_COMMIT" ;;
+  export)
+    [[ -z "${STUB_EXPORT_FAILS:-}" ]] || { echo 'stub crane: the registry refused the export' >&2; exit 1; }
+    root=$(mktemp -d)
+    mkdir -p "$root/usr/local/bin" "$root/srv/dispatch-web"
+    for part in envoy-dispatch envoy-broker envoy-listener; do
+      [[ $part == envoy-listener && -n "${STUB_NO_LISTENER:-}" ]] || printf 'crane %s\n' "$part" >"$root/usr/local/bin/$part"
+    done
+    printf '<html>crane</html>\n' >"$root/srv/dispatch-web/index.html"
+    tar -cf - -C "$root" usr srv
+    rm -rf -- "$root"
+    ;;
+  *) exit 64 ;;
+esac
+STUB
+cat >"$work/bin/jq" <<'STUB'
+#!/usr/bin/env bash
+echo "$STUB_COMMIT"
+STUB
+chmod +x "$work/bin/crane" "$work/bin/jq"
+
 image="ghcr.io/example/envoy@sha256:$(printf 'a%.0s' {1..64})"
 commit=$(printf 'c%.0s' {1..40})
 
@@ -53,13 +82,23 @@ extract() {
   : >"$work/calls"
   set +e
   out=$(PATH="$work/bin:$PATH" EXTRACT_TOOL=docker DOCKER_CALLS="$work/calls" STUB_STATE="$work/state" \
-    STUB_COMMIT="$commit" bash "$script" --image "$image" "$@" 2>&1)
+    STUB_COMMIT="$commit" STUB_NO_LISTENER="${STUB_NO_LISTENER:-}" bash "$script" --image "$image" "$@" 2>&1)
   status=$?
   set -e
   calls=$(<"$work/calls")
 }
 
 read_file() { if [[ -f $1 ]]; then cat -- "$1"; else echo missing; fi; }
+
+extract_crane() {
+  : >"$work/calls"
+  set +e
+  out=$(PATH="$work/bin:$PATH" EXTRACT_TOOL=crane DOCKER_CALLS="$work/calls" STUB_COMMIT="$commit" \
+    STUB_NO_LISTENER="${STUB_NO_LISTENER:-}" STUB_EXPORT_FAILS="${STUB_EXPORT_FAILS:-}" \
+    bash "$script" --image "$image" "$@" 2>&1)
+  status=$?
+  set -e
+}
 
 echo "case: a fresh directory gets the requested platform's files and records that platform"
 extract --platform linux/arm64 --out "$work/arm64"
@@ -91,6 +130,7 @@ extract --platform linux/amd64 --out "$work/amd64"
 check "it exits 0" "$(is "$status" 0)"
 check "it copies the amd64 server" "$(is "$(read_file "$work/amd64/envoy-dispatch")" 'linux/amd64 dispatch')"
 check "it copies the amd64 broker" "$(is "$(read_file "$work/amd64/envoy-broker")" 'linux/amd64 broker')"
+check "it copies the amd64 listener" "$(is "$(read_file "$work/amd64/envoy-listener")" 'linux/amd64 listener')"
 check "it records linux/amd64" "$(is "$(read_file "$work/amd64/PLATFORM")" linux/amd64)"
 
 echo "case: an extraction made with no platform is reused only with no platform"
@@ -108,5 +148,39 @@ rm -f -- "$work/amd64/PLATFORM"
 extract --platform linux/amd64 --out "$work/amd64"
 check "it fails" "$(is "$status" 1)"
 check "it calls docker no time" "$(is "$calls" '')"
+
+echo "case: an image without the listener fails, and its extraction is not reused"
+STUB_NO_LISTENER=1 extract --platform linux/amd64 --out "$work/nolistener"
+check "it fails" "$(is "$status" 1)"
+check "it names the missing part" "$(contains "$out" 'The image lacks /usr/local/bin/envoy-listener')"
+check "it writes no extraction" "$(is "$(read_file "$work/nolistener/envoy-dispatch")" missing)"
+
+echo "case: an extraction that lacks the listener is not reused"
+extract --platform linux/amd64 --out "$work/listener-gone"
+check "it exits 0 first" "$(is "$status" 0)"
+rm -f -- "$work/listener-gone/envoy-listener"
+extract --platform linux/amd64 --out "$work/listener-gone"
+check "it fails" "$(is "$status" 1)"
+check "it names the incomplete extraction" "$(contains "$out" 'holds no complete extraction')"
+check "it calls docker no time" "$(is "$calls" '')"
+
+echo "case: crane extracts the three binaries and the web app"
+extract_crane --platform linux/amd64 --out "$work/crane"
+check "it exits 0" "$(is "$status" 0)"
+check "it copies the listener" "$(is "$(read_file "$work/crane/envoy-listener")" 'crane envoy-listener')"
+check "it makes the listener executable" "$(is "$([[ -x "$work/crane/envoy-listener" ]] && echo yes)" yes)"
+check "it records the image's commit" "$(is "$(read_file "$work/crane/COMMIT")" "$commit")"
+
+echo "case: crane fails on an image without the listener"
+STUB_NO_LISTENER=1 extract_crane --platform linux/amd64 --out "$work/crane-nolistener"
+check "it fails" "$(is "$status" 1)"
+check "it names the missing part" "$(contains "$out" 'The image lacks /usr/local/bin/envoy-listener')"
+check "it writes no extraction" "$(is "$(read_file "$work/crane-nolistener/envoy-dispatch")" missing)"
+
+echo "case: a crane export that fails is not reported as a missing part"
+STUB_EXPORT_FAILS=1 extract_crane --platform linux/amd64 --out "$work/crane-refused"
+check "it fails" "$(is "$status" 1)"
+check "it names crane's export" "$(contains "$out" 'crane could not export')"
+check "it names no missing part" "$(is "$(contains "$out" 'The image lacks')" false)"
 
 summary "extract-envoy-image.sh keys a reused extraction on its digest and platform"
