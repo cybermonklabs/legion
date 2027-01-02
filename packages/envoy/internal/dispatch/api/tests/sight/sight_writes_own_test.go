@@ -181,7 +181,7 @@ func (w *sightWalk) made(maker sightCaller, write sightWrite) *httptest.Response
 	w.t.Helper()
 	response := w.send(maker, write)
 	if sightMadeID(response) == "" {
-		w.t.Errorf("%s, for %s: %d %.300s, want it made", write.step, maker.who, response.Code, response.Body.String())
+		w.t.Errorf("%s, for %s: %d %.300s, want it made", write.step, cmp.Or(maker.who, maker.login, "a token"), response.Code, response.Body.String())
 	}
 	return response
 }

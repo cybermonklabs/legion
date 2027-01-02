@@ -3,6 +3,7 @@
 package sight_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -61,6 +62,7 @@ func (w *sightWalk) getsInside(inside sightInside) *sightGets {
 	if inside.person != "" {
 		words = append(words, inside.person)
 	}
+	slices.Sort(words)
 	gets := newSightGets(words, slices.Concat(inside.seen, w.ofOthers(inside)), w.routes)
 	gets.inside = &inside
 	return gets
@@ -128,7 +130,7 @@ func (in *sightInside) pastOthers(row map[string]any) map[string]any {
 }
 
 func (in *sightInside) anothers(target string) bool {
-	return in != nil && !slices.ContainsFunc(in.agents, func(own string) bool { return strings.Contains(target, own) })
+	return in != nil && strings.Contains(target, "/agents/") && !slices.ContainsFunc(in.agents, func(own string) bool { return strings.Contains(target, own) })
 }
 
 func (in *sightInside) pastUnseen(answer any) any {
@@ -195,13 +197,20 @@ func (in *sightInside) pastUnseenLanes(mapped map[string]any) {
 }
 
 func (in *sightInside) shows(name string, call apitest.SightCall, response *httptest.ResponseRecorder) {
-	if !taken(response) {
-		return
+	show := func(word, field string) {
+		in.shown[fmt.Sprintf("%s as %s, %s", name, in.reader.who, field)] = fmt.Sprintf("%q at %s", word, call.Target)
+	}
+	for header, values := range response.Header() {
+		for _, word := range sightHeld(in.seen, call, strings.Join(values, "\n")) {
+			if !strings.Contains(call.Target, word) {
+				show(word, "(header "+header+")")
+			}
+		}
 	}
 	body := response.Body.String()
 	for _, word := range sightHeld(in.seen, call, body) {
 		for _, field := range sightFieldsShowing("", sightDecoded(body), word) {
-			in.shown[fmt.Sprintf("%s as %s, %s", name, in.reader.who, field)] = fmt.Sprintf("%q at %s", word, call.Target)
+			show(word, field)
 		}
 	}
 }
@@ -250,8 +259,8 @@ func sightLinksAsToNobodys(links []any, link any) bool {
 
 func (j *sightJudge) reportInside(t *testing.T, mine map[string]bool) {
 	t.Helper()
-	telling := map[string]bool{}
-	for _, who := range slices.Sorted(maps.Keys(j.inside)) {
+	readers := slices.Sorted(maps.Keys(j.inside))
+	for _, who := range readers {
 		gets := j.inside[who]
 		for _, key := range slices.Sorted(maps.Keys(gets.lacks)) {
 			one := gets.lacks[key]
@@ -260,13 +269,14 @@ func (j *sightJudge) reportInside(t *testing.T, mine map[string]bool) {
 		for _, key := range slices.Sorted(maps.Keys(gets.inside.shown)) {
 			t.Errorf("%s: shows %s, and the reader sees HIDDEN alone", key, gets.inside.shown[key])
 		}
-		for name := range mine {
-			telling[name] = telling[name] || gets.telling[name] || gets.own[name]
-		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(mine)) {
-		if route, mounted := j.gets.routes[name]; mounted && route.Method == http.MethodGet && !telling[name] {
-			fmt.Println("NOTHING OF HIDDEN TO COMPARE\t" + name)
+		if route, mounted := j.gets.routes[name]; !mounted || route.Method != http.MethodGet {
+			continue
+		}
+		without := slices.DeleteFunc(slices.Clone(readers), func(who string) bool { return j.inside[who].telling[name] || j.inside[who].own[name] })
+		if len(without) > 0 {
+			fmt.Printf("NOTHING OF HIDDEN TO COMPARE\t%s\t%s\n", name, strings.Join(without, " "))
 		}
 	}
 }
@@ -388,6 +398,7 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		{"a row of a bare list beside a closed route", "/api/v1/issues/HIDDEN-1/comments", `[{"id":"comment-1"}]`, guest, 200, `[]`, []string{"comment-1"}},
 		{"a closed part less to an agent that is no limited member's", "/api/v2/issues/HIDDEN-1/runs", attested("attestations"), agent, 200, `{"runs":[]}`, []string{"comment-1"}},
 		{"the check-ins of somebody else's agent", "/api/v2/agents/" + others + "/check-ins", page(`{"id":"comment-1"}`), guest, 403, scope, nil},
+		{"the refusal of a session's read at an issue", "/api/v2/issues/HIDDEN-1", `{"key":"HIDDEN-1"}`, guest, 403, scope, []string{"HIDDEN-1"}},
 		{"the check-ins of the reader's agent", "/api/v2/agents/" + own + "/check-ins", page(`{"id":"comment-1"}`), guest, 403, scope, []string{"comment-1"}},
 		{"the history of somebody else's agent", "/api/v2/agents/" + others + "/stream/history", history, guest, 409, unanswered, nil},
 		{"the history of the reader's agent", "/api/v2/agents/" + own + "/stream/history", history, guest, 409, unanswered, []string{"planted"}},
@@ -411,24 +422,32 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 }
 
 // TestAReaderOfHiddenIsShownOnlyATypedKeyOfSeen judges what a reader who sees HIDDEN alone gets of SEEN. A key that somebody typed
-// stays in the text, and in the link made from it only if a key that nobody has gives the same link.
+// stays in the text, and in the link made from it only if a key that nobody has gives the same link. A header and a refusal count too.
 func TestAReaderOfHiddenIsShownOnlyATypedKeyOfSeen(t *testing.T) {
 	t.Parallel()
 	const link, nobodys = `{"kind":"issue","to_id":"SEEN-1"}`, `{"kind":"issue","to_id":"` + sightNobodysKey + `"}`
 	for _, row := range []struct {
 		name, body string
 		shown      []string
+		code       int
+		header     string
 	}{
-		{"a key in a text", `{"body":"See SEEN-1.","body_tree":{"content":[{"text":"See SEEN-1."}]}}`, nil},
-		{"a title in a text", `{"body":"See SEEN-1, shown."}`, []string{"body"}},
-		{"a key in a title", `{"title":"After SEEN-1"}`, []string{"title"}},
-		{"a key in a field of its own", `{"parent":"SEEN-1"}`, []string{"parent"}},
-		{"a link as to a key that nobody has", `{"items":[` + link + `,` + nobodys + `]}`, nil},
-		{"a link alone", `{"items":[` + link + `]}`, []string{"items[].to_id"}},
-		{"a link that says more than one to a key that nobody has", `{"items":[{"kind":"issue","to_id":"SEEN-1","state":"done"},` + nobodys + `]}`, []string{"items[].to_id"}},
+		{name: "a header", body: `{}`, header: "SEEN-1", shown: []string{"(header X-Shown)"}},
+		{name: "a refusal", body: `{"error":"SEEN-1 is closed"}`, code: http.StatusConflict, shown: []string{"error"}},
+		{name: "a key in a text", body: `{"body":"See SEEN-1.","body_tree":{"content":[{"text":"See SEEN-1."}]}}`},
+		{name: "a title in a text", body: `{"body":"See SEEN-1, shown."}`, shown: []string{"body"}},
+		{name: "a key in a title", body: `{"title":"After SEEN-1"}`, shown: []string{"title"}},
+		{name: "a key in a field of its own", body: `{"parent":"SEEN-1"}`, shown: []string{"parent"}},
+		{name: "a link as to a key that nobody has", body: `{"items":[` + link + `,` + nobodys + `]}`},
+		{name: "a link alone", body: `{"items":[` + link + `]}`, shown: []string{"items[].to_id"}},
+		{name: "a link that says more than one to a key that nobody has", body: `{"items":[{"kind":"issue","to_id":"SEEN-1","state":"done"},` + nobodys + `]}`, shown: []string{"items[].to_id"}},
 	} {
 		inside := &sightInside{reader: sightCaller{who: "guest"}, seen: []string{apitest.SightSeen, "SEEN-1", "shown"}, shown: map[string]string{}}
-		inside.shows("GET /api/v2/a-row", apitest.SightCall{}, sightAnswerOf(http.StatusOK, row.body))
+		response := sightAnswerOf(cmp.Or(row.code, http.StatusOK), row.body)
+		if row.header != "" {
+			response.Header().Set("X-Shown", row.header)
+		}
+		inside.shows("GET /api/v2/a-row", apitest.SightCall{}, response)
 		var want []string
 		for _, field := range row.shown {
 			want = append(want, "GET /api/v2/a-row as guest, "+field)
