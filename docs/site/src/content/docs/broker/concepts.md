@@ -3302,8 +3302,10 @@ What the airlock does not stop is as much of the design as what it does:
   closes such a path.
 
 - A proxy password opens connections for its grant until that grant ends.
-  The password is separate from the application placeholders.
-  Its Basic authentication credentials fit on a single Base64 line even in clients that wrap at 76 characters.
+  A stored secret's release mints the password as a random value of its own.
+  An approval or results grant derives its password from the grant's application placeholder, so whoever holds that placeholder can open the proxy.
+  `agent-secrets NAME -- command` writes `agent-secrets:<password>` into `HTTPS_PROXY` and the other proxy variables, a Basic credential of at most 57 bytes that fits on one Base64 line even in a client that wraps at 76 characters.
+  The git proxy pairs that the command writes carry the longer `agent-secrets+<session>+<machine>+<invocation>:<password>`, which git sends on one line.
 
 - Once the grant ends, every call through the proxy gets `407`, to any host: each request reads
   its grant for itself, so the next request of a revoked grant is refused at once. A call still
