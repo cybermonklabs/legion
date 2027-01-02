@@ -1,6 +1,7 @@
 import { defaultHandlers, type Handle, type State } from "mdast-util-to-markdown";
 import {
   directiveLikeLineHandlers,
+  lastLineOf,
   paragraphLineReadsAsDirective,
 } from "./directive-like-lines.js";
 import { changesParagraph } from "./hard-break-before-html.js";
@@ -32,14 +33,19 @@ function endsParagraph(line: string, above: string, quoted: boolean): boolean {
   );
 }
 
-function withCodeBreaksSettled(written: string, state: State): string {
+function withCodeBreaksSettled(
+  written: string,
+  paragraph: unknown,
+  parent: Parent | undefined,
+  state: State
+): string {
   const [first = "", ...later] = written.split(UNSETTLED_BREAK);
   const quoted = state.stack.includes("blockquote");
   let settled = first;
   for (const part of later) {
     const [lineEnding = ""] = /^\r?\n?/.exec(part) ?? [];
     const line = part.slice(lineEnding.length);
-    const above = settled.slice(Math.max(settled.lastIndexOf("\n"), settled.lastIndexOf("\r")) + 1);
+    const above = lastLineOf(settled, paragraph, parent);
     const [next = ""] = line.split(/[\n\r]/, 1);
     settled += endsParagraph(next, above, quoted) ? ` ${line}` : lineEnding + line;
   }
@@ -47,7 +53,12 @@ function withCodeBreaksSettled(written: string, state: State): string {
 }
 
 const paragraphHandler: Handle = (node, parent, state, info) =>
-  withCodeBreaksSettled(directiveLikeLineHandlers.paragraph(node, parent, state, info), state);
+  withCodeBreaksSettled(
+    directiveLikeLineHandlers.paragraph(node, parent, state, info),
+    node,
+    parent,
+    state
+  );
 
 export const codeSpanHandlers = {
   inlineCode: inlineCodeHandler,

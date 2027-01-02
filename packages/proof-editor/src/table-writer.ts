@@ -2,6 +2,7 @@ import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { NodeSchema } from "@milkdown/transformer";
 import { gfmTableToMarkdown } from "mdast-util-gfm-table";
 import type { Handle, Info, State } from "mdast-util-to-markdown";
+import { lastLineOf } from "./directive-like-lines.js";
 import { changesParagraph } from "./hard-break-before-html.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
@@ -84,14 +85,11 @@ function lineAbove(
   parent: Parent | undefined,
   state: State,
   info: Info
-): string | undefined {
-  if (parent?.type !== "listItem" || parent.spread) return undefined;
+): string {
+  if (parent?.type !== "listItem" || parent.spread) return "";
   const before = parent.children[parent.children.indexOf(node) - 1];
-  if (before?.type !== "paragraph") return undefined;
-  return state
-    .handle(before, parent, state, info)
-    .split(/[\n\r]/)
-    .at(-1);
+  if (before?.type !== "paragraph") return "";
+  return lastLineOf(state.handle(before, parent, state, info), before, parent);
 }
 
 function tableHandler(node: Table, parent: Parent | undefined, state: State, info: Info): string {
@@ -99,7 +97,7 @@ function tableHandler(node: Table, parent: Parent | undefined, state: State, inf
   const [heading = ""] = written.split("\n", 1);
   if (!DASHED_ROW.test(heading)) return written;
   const above = lineAbove(node, parent, state, info);
-  return above !== undefined && changesParagraph(heading, above, false)
+  return above !== "" && changesParagraph(heading, above, false)
     ? written.replace("-", "\\-")
     : written;
 }

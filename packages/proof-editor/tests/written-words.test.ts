@@ -68,6 +68,8 @@ const TEXTS: Record<string, readonly string[]> = {
     "[^a]: a `b\n    --c` d",
     "**a `b\n--c`** d",
     "a `b\n--|--\nc` d",
+    "- [x] <!-- --> a `b\n  c` d",
+    "- [ ] <div> a `\n        ` b",
   ],
   "blank-code-line": [
     "[^f]:\n       ```\n     ",
@@ -149,6 +151,18 @@ test("carriage-return: one inside words or a title is written as its code", asyn
     const doc = engine.parseMarkdown(text);
     await expectReadsBack(doc);
     expect(engine.serializeMarkdown(doc)).not.toContain("\r");
+  }
+});
+
+test("table-after-pipes: a heading row of dashes keeps its dashes where no line above takes it", async () => {
+  for (const text of [
+    "1.\n   | - | - |\n   | - | - |\n",
+    "* a\n  | - | - |\n  | - | - |\n",
+    "* [x] <!-- --> a\n  | - | - |\n  | - | - |\n",
+  ]) {
+    const doc = engine.parseMarkdown(text);
+    expect(engine.serializeMarkdown(doc)).toBe(text);
+    await expectReadsBack(doc);
   }
 });
 

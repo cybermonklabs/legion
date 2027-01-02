@@ -19,6 +19,23 @@ interface BlockParent {
   readonly children: readonly unknown[];
 }
 
+function opensWithCheckbox(paragraph: unknown, parent: BlockParent | undefined): boolean {
+  return (
+    parent?.type === "listItem" &&
+    typeof parent.checked === "boolean" &&
+    parent.children[0] === paragraph
+  );
+}
+
+export function lastLineOf(
+  written: string,
+  paragraph: unknown,
+  parent: BlockParent | undefined
+): string {
+  const line = written.slice(Math.max(written.lastIndexOf("\n"), written.lastIndexOf("\r")) + 1);
+  return line === written && opensWithCheckbox(paragraph, parent) ? `[x] ${line}` : line;
+}
+
 function refusedParagraphLines(
   lines: readonly string[],
   state: State,
@@ -26,13 +43,10 @@ function refusedParagraphLines(
   parent: BlockParent | undefined
 ): boolean[] {
   const quoted = state.stack.includes("blockquote");
-  const opensWithCheckbox =
-    parent?.type === "listItem" &&
-    typeof parent.checked === "boolean" &&
-    parent.children[0] === paragraph;
+  const underCheckbox = opensWithCheckbox(paragraph, parent);
   return lines.map(
     (line, index) =>
-      !(index === 0 && opensWithCheckbox) &&
+      !(index === 0 && underCheckbox) &&
       paragraphLineReadsAsDirective(line, index > 0 && quoted)
   );
 }
