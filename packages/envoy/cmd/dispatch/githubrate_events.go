@@ -116,6 +116,19 @@ func (s *githubRateScopes) see(app, installation, account string) {
 	s.seen[id] = seenInstallation{scope: githubrateevents.InstallationScope(appID, id, account), at: s.now()}
 }
 
+func (s *githubRateScopes) installationApp(installation string) int64 {
+	if s == nil {
+		return 0
+	}
+	id, err := strconv.ParseInt(installation, 10, 64)
+	if err != nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seen[id].scope.AppID
+}
+
 func (s *githubRateScopes) scopes() []githubrateevents.Scope {
 	s.mu.Lock()
 	scopes := slices.Clone(s.installations)

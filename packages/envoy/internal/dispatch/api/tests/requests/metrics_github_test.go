@@ -600,7 +600,7 @@ func TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, status, _, err := client.ReadPastHold(t.Context(), token, "/repos/fixture/private"); err != nil || status != http.StatusForbidden {
+	if _, status, _, err := client.Read(t.Context(), token, "/repos/fixture/private"); err != nil || status != http.StatusForbidden {
 		t.Fatalf("read status = %d, error = %v; want an upstream 403", status, err)
 	}
 	if got := counter.SecondaryUntil("101"); !got.IsZero() {
@@ -646,7 +646,7 @@ func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, _, err := client.ReadPastHold(t.Context(), token, "/repos/fixture/private"); err == nil {
+			if _, _, _, err := client.Read(t.Context(), token, "/repos/fixture/private"); err == nil {
 				t.Fatal("interrupted read lost its error")
 			}
 			text := scrapeGitHubQuota(t, registry)

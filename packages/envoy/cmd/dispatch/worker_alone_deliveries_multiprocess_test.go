@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -508,23 +509,8 @@ func (r *workerAloneRig) checkArchitecture() {
 }
 
 func (r *workerAloneRig) checkRateReading() {
-	reading := logLine("github_rate_reading")
-	r.waitFor("the GitHub rate reading JSON line", func() bool { return r.p.loggedLine(reading) })
-	lines := r.p.linesMatching(reading)
-	for i, line := range lines {
-		var got struct {
-			ID            string `json:"installation_id"`
-			Installations int    `json:"installations"`
-			Error         string `json:"error"`
-			BeforeReset   bool   `json:"before_reset"`
-		}
-		if err := json.Unmarshal([]byte(line.Raw), &got); err != nil || got.ID != "1" || got.Installations != 1 || got.Error != "" {
-			r.t.Fatalf("GitHub rate reading %d = %s (%v), want one successful installation reading", i, line.Raw, err)
-		}
-		if got.BeforeReset != (i > 0) {
-			r.t.Fatalf("GitHub rate reading %d has before_reset=%t, want the boot reading first and only pre-reset readings after it: %v", i, got.BeforeReset, rawLines(lines))
-		}
-	}
+	reading := logLine(githubrate.Msg, "installation_id", "77", "owner", "acme", "installations", "1", "core_used", "19")
+	r.waitFor("a GitHub rate reading from an architecture import reply", func() bool { return r.p.loggedLine(reading) })
 }
 
 func (r *workerAloneRig) seedDeliverySettings() {

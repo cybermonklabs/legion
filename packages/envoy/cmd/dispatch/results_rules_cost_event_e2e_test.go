@@ -255,8 +255,6 @@ func costTreePathEvent(commit, directory string) string {
 	return "/repos/" + rulesRepoEvent + "/git/trees/" + commit + ":" + directory
 }
 
-var costRateReadingEvent = []string{"GET /app", "GET /app/installations"}
-
 type costReadEvent struct {
 	issue, body, logged string
 	calls               int
@@ -275,6 +273,7 @@ type costBuildEvent struct {
 func (b *costBuildEvent) run(t *testing.T) {
 	t.Helper()
 	b.server = startRulesServerEvent(t)
+	b.server.process.awaitLoggedLine(t, logLine(rateInstallationsListed, "installations", "0"))
 	b.steps = &costStepsEvent{github: b.server.github}
 	b.reads = map[string]costReadEvent{}
 	b.steps.during(costStepFixtureEvent, func() { b.fixture(t) })
@@ -389,16 +388,15 @@ func (b *costBuildEvent) restart(t *testing.T) {
 	})
 	logOutputOnFailure(t, "the second envoy-dispatch", s.process)
 	s.process.waitHealthy(t)
-	testwait.Until(t, "the rate reading to ask for "+strings.Join(costRateReadingEvent, " and ")+
-		" and the architecture import's mark at its start", func() (string, bool) {
+	s.process.awaitLoggedLine(t, logLine(rateInstallationsListed, "installations", "0"))
+	testwait.Until(t, "the architecture import's mark at its start", func() (string, bool) {
 		var calls []string
 		for _, served := range s.github.served()[since:] {
 			calls = append(calls, costRequestOfEvent("", served).call())
 		}
-		read := slices.Contains(calls, costRateReadingEvent[0]) && slices.Contains(calls, costRateReadingEvent[1])
-		imported := slices.ContainsFunc(calls, func(call string) bool { return !slices.Contains(costRateReadingEvent, call) })
+		imported := slices.ContainsFunc(calls, func(call string) bool { return call != "GET /app" && call != "GET /app/installations" })
 		marked := s.process.loggedLine(logLine("dispatch architecture: marked each source no answer of GitHub reached for a day"))
-		return strings.Join(calls, ", "), read && (marked || imported)
+		return strings.Join(calls, ", "), marked || imported
 	})
 }
 
@@ -632,12 +630,16 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 		}
 	})
 
-	t.Run("outside the test's steps the loopback GitHub answered only the rate reading's GET /app and GET /app/installations", func(t *testing.T) {
+	t.Run("outside the marked steps GitHub saw one installation list and one App lookup per boot", func(t *testing.T) {
 		head.requireRan(t)
+		var got []string
 		for _, request := range head.steps.of("") {
-			if !slices.Contains(costRateReadingEvent, request.call()) {
-				t.Errorf("the loopback GitHub answered %s", request)
-			}
+			got = append(got, request.call())
+		}
+		slices.Sort(got)
+		want := []string{"GET /app", "GET /app", "GET /app/installations", "GET /app/installations"}
+		if !slices.Equal(got, want) {
+			t.Errorf("GitHub calls outside the marked steps = %q, want %q", got, want)
 		}
 	})
 

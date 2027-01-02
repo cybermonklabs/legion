@@ -269,6 +269,7 @@ func (g *bootReadsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/installation/repositories":
 		bootReadsWrite(w, http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{bootReadsRepositoryObject(bootReadsRepo)}})
 	case r.Method == http.MethodGet && path == "/rate_limit":
+		// The CI repair reads its own budget here (cievents repair_budget.go); the rate reading does not.
 		bootReadsWrite(w, http.StatusOK, bootReadsRateLimit(5000))
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)

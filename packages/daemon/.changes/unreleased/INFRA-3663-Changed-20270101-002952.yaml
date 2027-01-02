@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+    The daemon reads GitHub rate limits from replies to its ordinary requests. It
+    lists App installations at startup and refreshes when a reply names an unlisted
+    installation whose App is readable or unknown. Quiet installations produce no
+    counter readings.
+time: 2027-01-01T00:29:52Z
+custom:
+    Issue: INFRA-3663

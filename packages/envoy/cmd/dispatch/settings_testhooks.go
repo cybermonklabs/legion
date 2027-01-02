@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
@@ -238,8 +237,6 @@ var testSettingRows = []setting{
 		Description: fmt.Sprintf("How often a test process's overdue check reads the owed index builds, in place of a deployment's interval, whose default is 1 hour; a positive Go duration of at most `%s`, so a test shortens the interval and never lengthens it, for an end-to-end test that waits for several reads.", platform.IndexBuildOverdueEvery)},
 	{Name: "DISPATCH_TEST_RETIRED_INDEXES", Required: "no",
 		Description: "Indexes a test process retires beside the ones its binary retires, comma-separated `schema.table.index` entries such as `public.my_table.my_index`: the process neither builds nor reports such an index, and once it serves it drops the index and deletes its declaration, as it does for a retired index. For an end-to-end test only and never a real deployment."},
-	{Name: "DISPATCH_TEST_RATE_READING_BEFORE_RESET", Default: "`45s`", Required: "no",
-		Description: "How long before a counter's reset a test process's GitHub rate reading takes its before-reset pass, in place of the forty-five seconds a deployment leads by; a positive Go duration of at most `60s`, the last minute before a reset, since a pass due earlier than that marks no reset tried and the process would read GitHub again at once, for an end-to-end test that waits for the before-reset reading."},
 	{Name: "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD", Default: "`1m`", Required: "no",
 		Description: "How often a test process publishes its GitHub API use. Accepts a positive Go duration up to one minute."},
 	{Name: "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", Default: "`1s` first wait, `5s` spacing", Required: "no",
@@ -336,7 +333,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_BOOT_PROBE_TIMEOUT", &boot.BootProbe},
 		{"DISPATCH_TEST_STOP_GRACE", &boot.StopGrace},
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
-		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD", &boot.GitHubRatePublishPeriod},
 		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
 		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
@@ -456,10 +452,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	if boot.SearchFillReleaseTimeout > textversions.MaxReleaseTimeout {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT=%q (expected at most %s, a deployment's release: the keyword fill's hold renewal interval, which bounds every release whatever the setting)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT")), textversions.MaxReleaseTimeout))
-	}
-	if boot.RateReadingBeforeReset > githubrate.LastMinute {
-		problems.invalid("DISPATCH_TEST_RATE_READING_BEFORE_RESET", fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute))
 	}
 	if boot.GitHubRatePublishPeriod > githubrateevents.Interval {
 		const name = "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"

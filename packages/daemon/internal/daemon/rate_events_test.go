@@ -3,13 +3,14 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -340,60 +342,59 @@ func TestATokenCommandDaemonsStopReadsItsSetWithoutAFailedRead(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestAKeyedDaemonsSetIsTheRateReadingsLastList(t *testing.T) {
-	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
-	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
-	globex := rateInstallation{id: "79", owner: "globex", repository: "globex/gizmos"}
-	github := rateStandIn(t, acme, initech)
-	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+	t.Parallel()
+	start := time.Now()
+	clock := &rateClock{at: start}
+	app := config.GitHubApp{AppID: "1"}
 	apps := config.GitHubApps{Implement: app, Review: app}
-	rig := newRateRig(t, github, apps)
-	events := newRateEvents(rig.counter, nil, apps, "ACME", rig.reader.listedScopes, quietLogger())
-	tail := []githubrateevents.Scope{githubrateevents.AppScope(1), githubrateevents.NoneScope(githubrateevents.ProgramDaemon)}
-
-	var afterFirst []githubrateevents.Scope
-	rig.passes(t, 2, func(int) {
-		afterFirst = events.scopes(t.Context())
-		github.list("1", initech, globex)
-	})
-	afterSecond := events.scopes(t.Context())
-
-	if want := slices.Concat([]githubrateevents.Scope{githubrateevents.InstallationScope(1, 77, "acme"), githubrateevents.InstallationScope(1, 78, "initech")}, tail); !slices.Equal(afterFirst, want) {
-		t.Errorf("the set after the first pass = %+v, want %+v", afterFirst, want)
-	}
-	if want := slices.Concat([]githubrateevents.Scope{githubrateevents.InstallationScope(1, 78, "initech"), githubrateevents.InstallationScope(1, 79, "globex")}, tail); !slices.Equal(afterSecond, want) {
-		t.Fatalf("the set after the second pass = %+v, want %+v", afterSecond, want)
-	}
-}
-
-//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
-func TestAKeyedDaemonsSetTakesEachListBeforeItsReads(t *testing.T) {
-	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
-	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
-	github := rateStandIn(t, acme, initech)
-	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
-	rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
-	var mu sync.Mutex
-	var during [][]githubrateevents.Scope
-	github.whenRateLimitIsRead(func() {
-		mu.Lock()
-		defer mu.Unlock()
-		during = append(during, rig.reader.listedScopes())
-	})
-	rig.passes(t, 1, nil)
-
-	want := []githubrateevents.Scope{githubrateevents.InstallationScope(1, 77, "acme"), githubrateevents.InstallationScope(1, 78, "initech")}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(during) != 2 {
-		t.Fatalf("the first pass read %d GraphQL counters, want 2, one of each installation", len(during))
-	}
-	for i, set := range during {
-		if !slices.Equal(set, want) {
-			t.Errorf("the set as the pass read its GraphQL counter number %d = %+v, want %+v", i+1, set, want)
+	counter := githubrate.NewCounter()
+	logs := &testlog.Buffer{}
+	var calls int
+	reader := newRateReader(rateListFunc(func(context.Context, appauth.AppRole) (appauth.AppInstallations, error) {
+		calls++
+		switch calls {
+		case 1:
+			return appauth.AppInstallations{Slug: "example-implement", Installations: []appauth.ListedInstallation{
+				{ID: "78", Owner: "initech"}, {ID: "77", Owner: "acme"},
+			}}, nil
+		case 2:
+			return appauth.AppInstallations{}, errors.New("fixture refused the re-list")
+		default:
+			return appauth.AppInstallations{Slug: "example-implement", Installations: []appauth.ListedInstallation{
+				{ID: "78", Owner: "initech"}, {ID: "79", Owner: "globex"},
+			}}, nil
 		}
+	}), counter, apps, "ACME", slog.New(slog.NewJSONHandler(logs, nil)))
+	reader.now = clock.now
+	events := newRateEvents(counter, nil, apps, "ACME", reader.listedScopes, quietLogger())
+	startTestRateReader(t, reader)
+	tail := []githubrateevents.Scope{githubrateevents.AppScope(1), githubrateevents.NoneScope(githubrateevents.ProgramDaemon)}
+	want := slices.Concat([]githubrateevents.Scope{githubrateevents.InstallationScope(1, 77, "acme"), githubrateevents.InstallationScope(1, 78, "initech")}, tail)
+	if got := events.scopes(t.Context()); !slices.Equal(got, want) {
+		t.Fatalf("boot scopes before any installation reply = %+v, want %+v", got, want)
 	}
+
+	beforeFailure := reader.listed.Load()
+	clock.set(start.Add(githubrate.Interval))
+	rateReply(t, counter, "79")
+	testwait.Eventually(t, "the failed refresh to finish", func() bool { return reader.listed.Load() != beforeFailure })
+	if got := events.scopes(t.Context()); !slices.Equal(got, want) {
+		t.Fatalf("scopes after a failed refresh = %+v, want the boot scopes %+v", got, want)
+	}
+	rateReply(t, counter, "77")
+	if lines := rateLines(t, logs.String()); len(lines) != 2 || lines[0].InstallationID != "" ||
+		lines[0].AppSlug != "example-implement" || !strings.Contains(lines[0].Error, "fixture refused the re-list") ||
+		lines[1].InstallationID != "77" || lines[1].Owner != "acme" || lines[1].Installations != 2 {
+		t.Errorf("after the failed refresh, want an App error and a reply under the kept identity, got %+v", lines)
+	}
+
+	clock.set(start.Add(2 * githubrate.Interval))
+	rateReply(t, counter, "79")
+	want = slices.Concat([]githubrateevents.Scope{githubrateevents.InstallationScope(1, 78, "initech"), githubrateevents.InstallationScope(1, 79, "globex")}, tail)
+	testwait.Eventually(t, "the event scopes from the latest successful list", func() bool {
+		return slices.Equal(events.scopes(t.Context()), want)
+	})
 }
 
 func TestADaemonThatCannotPublishTakesTheAccumulatorOffItsCounter(t *testing.T) {

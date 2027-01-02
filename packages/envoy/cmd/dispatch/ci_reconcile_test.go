@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -78,7 +77,6 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 		return false
 	})
 	awaitCIReconcileHeadRecord(t, bucket, key)
-	process.awaitLoggedLine(t, logLine(githubrate.Msg))
 	process.awaitLoggedLine(t, logLine(accesslog.Message, "method", http.MethodGet, "path", "/api/v1/whoami", "user_agent", userAgent, "status", "200"))
 }
 

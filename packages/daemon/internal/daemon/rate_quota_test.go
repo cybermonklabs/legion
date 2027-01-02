@@ -28,7 +28,6 @@ import (
 
 //nolint:paralleltest // run sets the process-wide GitHub REST transport.
 func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
-	allowSecondary := make(chan struct{})
 	var startupReads atomic.Int32
 	github := rateStandInWithAnswer(t, quotaFixtureInstallations(), func(w http.ResponseWriter, r *http.Request, installation rateInstallation, reset time.Time) bool {
 		if installation.id != "77" {
@@ -54,12 +53,7 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 		case "/graphql":
 			counterHeaders(w, "graphql", 5000, reset)
 			fmt.Fprint(w, `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`)
-		case "/repos/acme/widgets/actions/workflows":
-			select {
-			case <-allowSecondary:
-			case <-r.Context().Done():
-				return true
-			}
+		case "/repos/acme/widgets/pulls/74":
 			counterHeaders(w, "core", 1200, reset)
 			w.Header().Set("Retry-After", "3600")
 			w.WriteHeader(http.StatusForbidden)
@@ -154,17 +148,9 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 		t.Errorf("GraphQL refusal time = %v, want a timestamp from this boot", at)
 	}
 
-	close(allowSecondary)
-	testwait.Eventually(t, "the rate reader to handle installation 77's secondary refusal", func() bool {
-		for _, line := range rateLines(t, logs.String()) {
-			if line.InstallationID == "77" && strings.Contains(line.Error, "secondary rate limit holds installation 77") {
-				return true
-			}
-		}
-		return false
-	})
-	if got := github.callsTo("77", "/rate_limit"); got != 0 {
-		t.Errorf("the local hold let the reader make %d GET /rate_limit calls, want none", got)
+	var secondary *githubrest.Answer
+	if err := client.Get(testwait.Context(t), "/pulls/74", nil); !errors.As(err, &secondary) || secondary.Budget != githubrest.BudgetSecondary {
+		t.Fatalf("ordinary REST read's secondary refusal = %v, want GitHub's rate-limit answer", err)
 	}
 	text = scrapeDaemonQuota(t, d, address)
 	if at := quotaMetric(t, text, "last_refusal_timestamp_seconds", `installation="77"`, `resource="core"`, `source="response"`, `class="secondary"`); at < float64(github.start.Unix()) || at > float64(time.Now().Unix()) {

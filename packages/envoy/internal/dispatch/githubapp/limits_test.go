@@ -1381,10 +1381,6 @@ func TestAHoldAClientLearnsStopsItsCallsThatWaitForARESTTurn(t *testing.T) {
 		_, _, _, err := client.Read(ctx, token, fmt.Sprintf("/repos/acme/web/issues/%d", number))
 		return err
 	}
-	readPastPrimary := func(ctx context.Context, client *Client, token string, number int) error {
-		_, _, _, err := client.ReadPastHold(ctx, token, fmt.Sprintf("/repos/acme/web/issues/%d", number))
-		return err
-	}
 	lookUp := func(ctx context.Context, client *Client, _ string, _ int) error {
 		_, err := client.Installation(ctx, "acme", "web")
 		return err
@@ -1423,10 +1419,6 @@ func TestAHoldAClientLearnsStopsItsCallsThatWaitForARESTTurn(t *testing.T) {
 		},
 		passed: 11 * time.Minute,
 		call:   read, scope: installation, message: "7",
-	}, {
-		name:  "GitHub's secondary limit stops the reads sent past a primary limit",
-		learn: learnRESTLimit(secondaryLimitFor(stagedRetryAfter)),
-		call:  readPastPrimary, scope: installation, message: "7",
 	}, {
 		name:  "GitHub answers a token mint with the App's limit",
 		learn: learnAppLimit,
@@ -1582,7 +1574,6 @@ func TestAReadIsSentAtItsRESTTurnUnlessAHoldItsClientLearnedStopsIt(t *testing.T
 		learn   learnHold
 		dropped bool
 		passed  time.Duration
-		read    func(*Client, context.Context, string, string) ([]byte, int, http.Header, error)
 	}{{
 		name: "the limit is another installation's",
 		learn: func(t *testing.T, fake *limitGitHub, limits *countedLimits, client *Client, _ string) {
@@ -1592,29 +1583,20 @@ func TestAReadIsSentAtItsRESTTurnUnlessAHoldItsClientLearnedStopsIt(t *testing.T
 			}
 			learnRESTLimit(nil)(t, fake, limits, client, eight)
 		},
-		read: (*Client).Read,
 	}, {
 		name:  "the limit is the App's",
 		learn: learnAppLimit,
-		read:  (*Client).Read,
 	}, {
 		name:  "the limit is the installation's GraphQL points",
 		learn: learnQueryLimit(pointsSpent, GraphQLInstallationScope(7)),
-		read:  (*Client).Read,
-	}, {
-		name:  "the read goes past a REST primary limit",
-		learn: learnRESTLimit(nil),
-		read:  (*Client).ReadPastHold,
 	}, {
 		name:   "the limit has ended",
 		learn:  learnRESTLimit(nil),
 		passed: time.Hour,
-		read:   (*Client).Read,
 	}, {
 		name:    "the ledger had dropped the limit when the read looked",
 		learn:   learnRESTLimit(nil),
 		dropped: true,
-		read:    (*Client).Read,
 	}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1629,7 +1611,7 @@ func TestAReadIsSentAtItsRESTTurnUnlessAHoldItsClientLearnedStopsIt(t *testing.T
 					time.Sleep(time.Second)
 				}
 				turn, answers := waitForRESTTurn(t, func(ctx context.Context) error {
-					_, _, _, err := row.read(client, ctx, token, path)
+					_, _, _, err := client.Read(ctx, token, path)
 					return err
 				})
 				if !row.dropped {

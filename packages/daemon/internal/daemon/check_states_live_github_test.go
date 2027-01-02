@@ -278,7 +278,7 @@ func (g *statesGitHub) since(from time.Time) []statesLoggedRequest {
 	g.mu.Unlock()
 	var out []statesLoggedRequest
 	for _, request := range logged {
-		if !request.at.Before(from) && request.path != "/rate_limit" {
+		if !request.at.Before(from) {
 			out = append(out, statesLoggedRequest{statesGitHubRequest: request, maker: request.asked})
 		}
 	}

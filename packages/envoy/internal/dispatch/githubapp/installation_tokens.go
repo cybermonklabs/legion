@@ -162,6 +162,10 @@ func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) 
 
 func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
 	return readInstallation(ctx, c.grants, id, func(ctx context.Context) (map[string]string, error) {
+		c.relistForGrant(ctx)
+		if granted, ok := c.grants.fresh(id); ok {
+			return granted, nil
+		}
 		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
 		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: c.appScope})
 		if err != nil {

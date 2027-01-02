@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -282,20 +283,19 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 
 func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 	t.Parallel()
-	reset := time.Now().Add(time.Hour)
-	_, base := newRateReadingGitHub(t, reset, reset, rateInstallation{id: 101, owner: "acme", repository: "acme/widgets",
-		coreUsed: 1, coreLimit: 5000, graphQLUsed: 1, graphQLLimit: 5000,
-		permissions: map[string]string{"contents": "read", "metadata": "read"}})
+	fake := &serverRateGitHub{reset: time.Now().Add(time.Hour)}
+	base := githubtest.Server(t, githubtest.Spec{Handle: fake.serve})
+	_, pem := githubtest.Key(t)
 	stderr := &gatedWriter{gate: make(chan struct{}), log: &logtest.Buffer{}}
 	t.Cleanup(stderr.open)
 	state := &startupState{diagnostics: accesslog.NewLines(stderr, slog.NewTextHandler(stderr, nil), nil, queuedWriteCap, queuedByteCap)}
 	counter := state.countGitHubCalls()
-	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
+	client := newTestGitHubClient(t, base, pem, githubapp.WithRateCounter(counter))
 	testwait.Returns(t, "GitHub calls behind a checkpoint, with standard error held", func() {
 		counter.ReceiptStream().Checkpoint()
-		token, err := client.Token(githubrate.WithCaller(t.Context(), "api"), 101)
+		token, err := client.Token(githubrate.WithCaller(t.Context(), "api"), 1)
 		if err != nil {
-			t.Errorf("mint installation 101's token: %v", err)
+			t.Errorf("mint installation 1's token: %v", err)
 			return
 		}
 		if _, status, _, err := client.GraphQL(t.Context(), token, "query { viewer { login } }", nil); err != nil || status != http.StatusOK {

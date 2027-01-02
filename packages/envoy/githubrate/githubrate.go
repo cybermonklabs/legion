@@ -98,6 +98,7 @@ type Counter struct {
 	recorder         atomic.Pointer[func(Call)]
 	accumulator      atomic.Pointer[Accumulator]
 	installationSeen atomic.Pointer[func(app, installation, account string)]
+	replied          atomic.Pointer[func(Reply)]
 	secondaryHolds   atomic.Bool
 	quota            atomic.Pointer[QuotaObserver]
 	receipts         *ReceiptStream
@@ -192,6 +193,27 @@ func (c *Counter) OnInstallation(see func(app, installation, account string)) {
 		return
 	}
 	c.installationSeen.Store(&see)
+}
+
+// Reply is an answer GitHub gave a counted call under an installation's token on the core or
+// GraphQL counter, with a count in its headers (a used count of at least 0, a limit above 0 and a
+// reset): the answer as GitHub named it, and the reading the counter takes from it as Observe
+// would have returned it, with its conflict, at the counter's time of the answer.
+type Reply struct {
+	Installation, Resource string
+	Answer, Reading        Bucket
+	Conflict               error
+	At                     time.Time
+}
+
+// OnReply names the function told of each Reply, after the counter has counted it, on the
+// calling goroutine, so it must not block.
+func (c *Counter) OnReply(replied func(Reply)) {
+	if replied == nil {
+		c.replied.Store(nil)
+		return
+	}
+	c.replied.Store(&replied)
 }
 
 func (c *Counter) SeeInstallation(app, installation, account string) {
@@ -428,15 +450,22 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	held, registered := c.tokens[digest.sum]
 	var key window
 	rose := false
+	var reply *Reply
 	switch {
 	case digest.present && registered && held.installationAt(now):
 		call.Installation = held.installation
 		key = window{installation: held.installation, counter: call.Resource}
 		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
 			before, had := c.liveAtLocked(key, answer.Reset, now)
-			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
+			var counts *counted
+			var accepted bool
+			call.Points, counts, accepted = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
 			after, has := c.liveAtLocked(key, answer.Reset, now)
 			rose = has && (!had || after > before)
+			if answer.Used >= 0 && answer.Limit > 0 && !answer.Reset.IsZero() {
+				reply = &Reply{Installation: held.installation, Resource: call.Resource, Answer: answer, At: now}
+				reply.Reading, reply.Conflict = c.reading(held.installation, call.Resource, answer, counts, accepted)
+			}
 		}
 	case app != "":
 		call.Installation = app
@@ -474,16 +503,21 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	if accumulator := c.accumulator.Load(); accumulator != nil && !span.free {
 		accumulator.Record(call)
 	}
+	if reply != nil {
+		if tell := c.replied.Load(); tell != nil {
+			(*tell)(*reply)
+		}
+	}
 }
 
-func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) (points int) {
+func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) (int, *counted, bool) {
 	counts, accepted := c.observe(installation, resource, answer, now)
 	if !accepted || counts == nil {
-		return 0
+		return 0, counts, accepted
 	}
 	counts.byKind[kind]++
 	if resource != GraphQL || answer.Used <= counts.ownUsed {
-		return 0
+		return 0, counts, accepted
 	}
 	rise := answer.Used - counts.ownUsed
 	measured := counts.ownUsed > 0
@@ -493,13 +527,13 @@ func (c *Counter) countWindow(installation, resource, kind string, answer Bucket
 			counts.bound = map[string]int{}
 		}
 		counts.bound[kind] += rise
-		return 0
+		return 0, counts, accepted
 	}
 	if counts.points == nil {
 		counts.points = map[string]int{}
 	}
 	counts.points[kind] += rise
-	return rise
+	return rise, counts, accepted
 }
 
 func statusClass(status int) string {
@@ -593,6 +627,12 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	counts, accepted := c.observe(installation, resource, bucket, c.now())
+	return c.reading(installation, resource, bucket, counts, accepted)
+}
+
+// reading is what Observe returns for bucket, given what observe answered of it. It reads the
+// counter and changes nothing: the caller holds c.mu.
+func (c *Counter) reading(installation, resource string, bucket Bucket, counts *counted, accepted bool) (Bucket, error) {
 	if counts == nil {
 		return bucket, nil
 	}
@@ -686,6 +726,18 @@ func (c *Counter) own(installation, counter string) map[string]int {
 	return maps.Clone(counts.byKind)
 }
 
+// graphQLPoints is the GraphQL points installation's established GraphQL window measured and the
+// bound of the points it could not measure, each by caller kind: both empty, never nil, when no
+// window is established. The caller holds c.mu.
+func (c *Counter) graphQLPoints(installation string) (points, bound map[string]int) {
+	points, bound = map[string]int{}, map[string]int{}
+	if counts := c.established(installation, GraphQL); counts != nil {
+		maps.Copy(points, counts.points)
+		maps.Copy(bound, counts.bound)
+	}
+	return points, bound
+}
+
 func (c *Counter) established(installation, counter string) *counted {
 	counts := c.counts[window{installation: installation, counter: counter}]
 	if counts == nil || (!counts.reset.IsZero() && !c.now().Before(counts.reset)) {
@@ -697,11 +749,7 @@ func (c *Counter) established(installation, counter string) *counted {
 func (c *Counter) OwnWithPoints(installation string, includeCore bool) (core, graphql, points, bound map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	points, bound = map[string]int{}, map[string]int{}
-	if counts := c.established(installation, GraphQL); counts != nil {
-		maps.Copy(points, counts.points)
-		maps.Copy(bound, counts.bound)
-	}
+	points, bound = c.graphQLPoints(installation)
 	if includeCore {
 		core = c.own(installation, Core)
 	}

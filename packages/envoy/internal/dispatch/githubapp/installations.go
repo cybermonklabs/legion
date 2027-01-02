@@ -244,9 +244,7 @@ func (c *Client) ListInstallations(ctx context.Context) ([]Installation, error) 
 
 // ReadInstallations is ListInstallations as GitHub answers it now, read past the list cache and
 // leaving that cache as it was. Like every installation lookup, it refreshes the grants a token
-// mint can reuse. The rate reading lists the App's installations at every pass: the list cache's
-// ten minutes are the reading's whole interval, so through it a pass could miss a change for up
-// to a pass and name a count GitHub no longer answers.
+// mint can reuse.
 func (c *Client) ReadInstallations(ctx context.Context) ([]Installation, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -255,6 +253,11 @@ func (c *Client) ReadInstallations(ctx context.Context) ([]Installation, error) 
 }
 
 func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) {
+	defer func() {
+		c.mu.Lock()
+		c.listedAt = c.now()
+		c.mu.Unlock()
+	}()
 	jwt, err := c.appJWT()
 	if err != nil {
 		return nil, err
@@ -293,7 +296,58 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 			c.grants.remember(installation.ID, installation.Granted)
 		}
 	}
+	c.mu.Lock()
+	listed := c.onListed
+	c.mu.Unlock()
+	if listed != nil {
+		listed(installations)
+	}
 	return installations, nil
+}
+
+// OnInstallationsListed has listed hear each list of the App's installations that GitHub answers
+// this client, whichever caller asked for it.
+func (c *Client) OnInstallationsListed(listed func([]Installation)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.onListed = listed
+	c.mu.Unlock()
+}
+
+// ListedRecently reports whether this client asked GitHub for the App's installations within the
+// list cache's ten minutes, answered or not.
+func (c *Client) ListedRecently() bool {
+	_, recently := c.listed()
+	return recently
+}
+
+func (c *Client) listed() (ever, recently bool) {
+	if c == nil {
+		return false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.listedAt.IsZero(), !c.listedAt.IsZero() && c.now().Sub(c.listedAt) < installationsCacheTTL
+}
+
+// relistWait bounds how long a mint waits for the list relistForGrant starts. The list goes on
+// without the mint, and the mint reads its own installation's grant in the time its lookup has left.
+const relistWait = 5 * time.Second
+
+// relistForGrant lists the App's installations again for a token mint whose installation's grant
+// has aged out of the grant cache, when this client has listed them before but not within the
+// list cache's ten minutes. One list refreshes every live installation's grant, as the ten-minute
+// list of the rate sampler it replaces did; a grant read at each mint would grow with the
+// installations. The list goes through the list cache, so mints at once with the same request
+// permit share one request, and a list that fails still counts as the ten minutes' list.
+func (c *Client) relistForGrant(ctx context.Context) {
+	if ever, recently := c.listed(); ever && !recently {
+		wait, cancel := context.WithTimeout(ctx, relistWait)
+		defer cancel()
+		_, _ = c.ListInstallations(wait)
+	}
 }
 
 // AppIdentity is the App's numeric id and its slug as GitHub's GET /app answers them to the App's

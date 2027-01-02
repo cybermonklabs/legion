@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/githubreceipts"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
@@ -41,10 +42,8 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	}
 	read("pass.json", &manifest)
 	read("membership.json", &membership)
-	reset := time.Now().Add(time.Hour)
-	_, base := newRateReadingGitHub(t, reset, reset, rateInstallation{id: 101, owner: "acme", repository: "acme/widgets",
-		coreUsed: 1, coreLimit: 5000, graphQLUsed: 1, graphQLLimit: 5000,
-		permissions: map[string]string{"metadata": "read", "contents": "read", "pull_requests": "read"}})
+	fake := &serverRateGitHub{reset: time.Now().Add(time.Hour)}
+	base := githubtest.Server(t, githubtest.Spec{Handle: fake.serve})
 	env := githubAppEnv(t, base)
 	env["DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT"] = quickShutdownProbe.String()
 	stepDone("fixtures, GitHub stand-in and App key")
@@ -54,10 +53,11 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	stepDone("process start: slot, connection ceiling, stamped build, exec")
 	process.waitHealthy(t)
 	stepDone("boot to healthy")
+	process.awaitLoggedLine(t, logLine(rateInstallationsListed, "installations", "1"))
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 	stepDone("API request")
-	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(dispatchlog.Line) bool { return true })
-	stepDone("sampled pass")
+	process.awaitLoggedLine(t, logLine(githubrate.Msg, "installation_id", "1", "core_used", "250"))
+	stepDone("rate reading from the API request's reply")
 	process.Terminate(t)
 	process.WaitExit(t, "draining native receipts")
 	stepDone("terminate and drain")
@@ -69,6 +69,12 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	}
 	manifest.Start, manifest.End, manifest.ApprovedAt, manifest.Caller = opened.At, closed.At, opened.At.Add(-time.Minute), "proxy"
 	manifest.Revision = natsDownCommit
+	// The GitHub stand-in (serverRateGitHub) answers as installation 1, so the population and the
+	// budgets are that installation's; the fixture names installation 101.
+	manifest.Installations = []string{"1"}
+	for i := range manifest.Budgets {
+		manifest.Budgets[i].Installation = "1"
+	}
 	membership.Start, membership.End = opened.At, closed.At
 	membership.Participants = []githubreceipts.NativeParticipant{{ProcessIdentity: opened.ProcessIdentity, Joined: opened.At}}
 	dir := t.TempDir()

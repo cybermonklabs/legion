@@ -23,8 +23,10 @@ The horizon is right only if each writer takes its transaction id before its ins
 The horizon cannot use its fast path while the attempt holds that id; a baseline inserts no event, so its run takes none early.
 
 GitHub does not announce a webhook that failed or never arrived, so the delivery reconcile, the architecture import and the webhook redelivery sweep keep a timer.
-It does not announce its rate counters either, so the GitHub rate reading keeps one too.
-A failed rate reading in a counter's last minute schedules no further reading for that reset, because retries could keep asking GitHub until the reset.
+The GitHub rate reading keeps no timer: GitHub names the rate counters in its replies, so each reading comes from a reply to the process's own calls.
+It lists the App's installations at boot, and again only when a reply names an installation the last list lacked.
+A token mint whose installation's grant is more than ten minutes old lists them again too, since one list refreshes every installation's grant where a grant read per mint would grow with the installations.
+Neither of the two lists within ten minutes of the process's last list.
 Every server with the App's private key, but one that runs `rooms` alone, takes its own rate readings without a lease, because each reading also reports the calls of that one process.
 
 The delivery reconcile and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.

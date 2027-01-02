@@ -19,61 +19,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, in the boot's countingTokens). The boot puts the process's REST client on its counter's transport; the next test of the binary starts from the default.
-func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing.T) {
-	t.Cleanup(func() { githubrest.SetTransport(nil) })
+//nolint:paralleltest // the daemon sets the process-wide GitHub REST transport.
+func TestADaemonBootReadsRateFromAnOrdinaryReply(t *testing.T) {
 	github := rateStandInFor(t, map[string][]rateInstallation{
-		"1": {{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}, {id: "79", owner: "globex", repository: "globex/gizmos", coreAhead: time.Hour}},
-		"2": {{id: "87", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}},
+		"1": {{id: "77", owner: "acme", repository: "acme/widgets"}, {id: "79", owner: "globex", repository: "globex/gizmos"}},
+		"2": {{id: "87", owner: "acme", repository: "acme/widgets"}},
 	})
-	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.GitHubApps = config.GitHubApps{
-		Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
-		Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
-	}
-	held := func(n, repo string) record.Issue {
-		issue := runningRoot(cfg.Project+"-"+n, phase.Held)
-		issue.Repo, issue.GitHubRepo = repo, repo
-		issue.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
-		return issue
-	}
-	putPreviousRun(t, cfg, previousRun{issues: []record.Issue{held("1", "acme/widgets")}})
+	cfg, o, runtime := quotaWorkflowFixture(t, github)
 	var logs testlog.Buffer
-	if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(&logs, nil)), quickAppMints()); err != nil {
-		t.Fatalf("boot = %v, want the daemon serving with a token manager of its own", err)
-	}
-
-	var lines []rateLine
-	testwait.Eventually(t, "a rate reading line for each of the three installations", func() bool {
-		lines = rateLines(t, logs.String())
-		return len(lines) >= 3
+	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
+	testwait.Eventually(t, "the daemon to finish its startup installation listing", func() bool {
+		return strings.Contains(logs.String(), rateReadingStarts)
 	})
-	want := map[string]struct {
-		app, owner    string
-		installations int
-	}{"77": {"1", "acme", 2}, "79": {"1", "globex", 2}, "87": {"2", "acme", 1}}
-	for _, line := range lines[:3] {
-		installation, listed := want[line.InstallationID]
-		if !listed || line.AppID != installation.app || line.Owner != installation.owner || line.Installations != installation.installations ||
-			line.Project != cfg.Project || line.Error != "" {
-			t.Errorf("the first pass wrote %+v, want one line for each of installations 77 and 79 of App 1 and 87 of App 2, read, of project %s", line, cfg.Project)
-			continue
-		}
-		delete(want, line.InstallationID)
-		maxReading := map[string]int{"77": 3, "79": 2, "87": 3}[line.InstallationID]
-		if reading := line.CoreOwn["rate_reading"]; reading < 2 || reading > maxReading {
-			t.Errorf("installation %s's core_own = %v, want rate_reading between 2 and %d: the reading's listing and workflows read, and on acme its App's bot-user read when the reading minted first", line.InstallationID, line.CoreOwn, maxReading)
+	ctx := githubrate.WithCaller(testwait.Context(t), callerOutbox)
+	lease, err := runtime.apps.ReadToken(ctx, appauth.Implement, "globex")
+	if err != nil || lease.Installation != "79" {
+		t.Fatalf("mint on the running daemon = installation %q, %v, want 79", lease.Installation, err)
+	}
+	for _, line := range rateLines(t, logs.String()) {
+		if line.InstallationID == "79" {
+			t.Fatalf("quiet installation already had a reading before the first repository call: %+v", line)
 		}
 	}
-	if len(want) != 0 {
-		t.Errorf("the first pass wrote no line for installations %v:\n%s", want, logs.String())
+	client := githubrest.Client{Token: lease.Token, API: github.url + "/repos/globex/gizmos"}
+	if err := client.Get(ctx, "/pulls/1", nil); err != nil {
+		t.Fatal(err)
 	}
+	for _, line := range rateLines(t, logs.String()) {
+		if line.InstallationID == "79" && line.AppID == "1" && line.Owner == "globex" && line.Installations == 2 &&
+			line.Project == cfg.Project && line.Error == "" && line.CoreOwn[callerOutbox] == 1 && line.CoreUsed != nil && *line.CoreUsed == 790 {
+			return
+		}
+	}
+	t.Fatalf("the running daemon wrote no globex reading from its pull request reply:\n%s", logs.String())
 }
 
 //nolint:paralleltest // the daemon sets the process-wide GitHub REST transport.
@@ -85,6 +68,9 @@ func TestTokenModeWithoutAppOperationsBootsAsBefore(t *testing.T) {
 	testwait.Eventually(t, "the reader reports the keyless App it cannot list", func() bool {
 		return strings.Contains(rig.logs.String(), rateReadingKeyless)
 	})
+	if log := rig.logs.String(); strings.Count(log, rateReadingKeyless) != 1 || strings.Contains(log, rateReadingStarts) {
+		t.Errorf("the daemon should report the shared keyless App once and skip reading its replies:\n%s", log)
+	}
 	if line := bootLine(t, rig.logs.String()); line["review_login"] != "example-implement[bot]" {
 		t.Errorf("the token's bot login did not reach the boot line: %v", line)
 	}
@@ -140,21 +126,29 @@ func TestTokenModeTransientAppOperationRetriesAtBoot(t *testing.T) {
 	if err := rig.boot(t); err != nil {
 		t.Fatalf("token-mode boot after transient App operation errors: %v", err)
 	}
-	want := []string{"getApp", "getApp", "listInstallations:1", "listInstallations:2", "listInstallations:1", "listInstallations:2"}
-	if calls := rig.operations(); !slices.Equal(calls[:min(len(calls), len(want))], want) {
-		t.Fatalf("App operation calls = %v, want boot calls %v before the rate pass", calls, want)
-	}
-	testwait.Eventually(t, "a rate line for each of the two installations", func() bool {
-		return len(rateLines(t, rig.logs.String())) >= 2
+	want := []string{"getApp", "getApp", "listInstallations:1", "listInstallations:2", "listInstallations:1", "listInstallations:2", "listInstallations:1", "listInstallations:2"}
+	testwait.Eventually(t, "the daemon to finish listing its Cipher App for reply readings", func() bool {
+		return strings.Contains(rig.logs.String(), rateReadingStarts)
 	})
-	lines := rateLines(t, rig.logs.String())
-	for i, owner := range []string{"acme", "globex"} {
-		line := lines[i]
-		if line.AppID != "5341240" || line.Owner != owner || line.Installations != 2 ||
-			line.Error != "" || line.CoreUsed == nil || line.GraphQLUsed == nil {
-			t.Errorf("rate line %d = %+v, want both counters for %s", i, line, owner)
+	if calls := rig.operations(); !slices.Equal(calls, want) {
+		t.Fatalf("App operation calls = %v, want %v", calls, want)
+	}
+	ctx := githubrate.WithCaller(testwait.Context(t), callerOutbox)
+	lease, err := rig.runtime.apps.ReadToken(ctx, appauth.Implement, "globex")
+	if err != nil || lease.Installation != "79" {
+		t.Fatalf("mint with token_command = installation %q, %v, want 79", lease.Installation, err)
+	}
+	client := githubrest.Client{Token: lease.Token, API: rig.githubURL + "/repos/globex/widgets"}
+	if err := client.Get(ctx, "/pulls/1", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range rateLines(t, rig.logs.String()) {
+		if line.AppID == "5341240" && line.Owner == "globex" && line.InstallationID == "79" && line.Installations == 2 &&
+			line.Error == "" && line.CoreUsed != nil && *line.CoreUsed == 790 && line.CoreOwn[callerOutbox] == 1 {
+			return
 		}
 	}
+	t.Fatalf("the daemon wrote no Cipher installation reading from its pull request reply:\n%s", rig.logs.String())
 }
 
 //nolint:paralleltest // the daemon sets the process-wide GitHub REST transport.
@@ -168,7 +162,7 @@ func TestTokenModeFailedInstallationListWritesARateError(t *testing.T) {
 		return true
 	})
 	if err := rig.boot(t); err != nil {
-		t.Fatalf("token-mode boot before the rate pass fails: %v", err)
+		t.Fatalf("token-mode boot before its rate reading's installation list fails: %v", err)
 	}
 	testwait.Eventually(t, "a rate line for the refused second page", func() bool {
 		logged := rig.logs.String()
@@ -186,6 +180,7 @@ type tokenModeBoot struct {
 	cfg       config.Config
 	githubURL string
 	logs      testlog.Buffer
+	runtime   built
 	mu        sync.Mutex
 	calls     []string
 }
@@ -193,7 +188,9 @@ type tokenModeBoot struct {
 func (r *tokenModeBoot) boot(t *testing.T) error {
 	t.Helper()
 	return bootsOrExitsOn(t, r.cfg, nil, r.githubURL, 60*time.Second,
-		slog.New(slog.NewJSONHandler(&r.logs, nil)), quickAppMints())
+		slog.New(slog.NewJSONHandler(&r.logs, nil)), quickAppMints(), func(o *overrides) {
+			o.runtime = fakeRuntime(fake.NewRuntime(), &r.runtime).runtime
+		})
 }
 
 func (r *tokenModeBoot) operations() []string {
@@ -208,7 +205,7 @@ func newTokenModeBoot(t *testing.T, appOps bool, fail func(http.ResponseWriter, 
 	const account = "fake-daemon-service-account-token"
 	const slug = "example-implement"
 	start := time.Now()
-	rates := &rateGitHub{start: start, graphQLReset: start.Add(time.Hour), calls: map[string]int{}}
+	rates := &rateGitHub{start: start, graphQLReset: start.Add(time.Hour)}
 	rig.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/v1/github/app-operations":
@@ -260,14 +257,21 @@ func newTokenModeBoot(t *testing.T, appOps bool, fail func(http.ResponseWriter, 
 		case "/apps/" + slug:
 			fmt.Fprint(w, `{"id":5341240,"slug":"`+slug+`"}`)
 		default:
+			var installation rateInstallation
 			switch req.Header.Get("Authorization") {
 			case "token ghs_fake_acme", "Bearer ghs_fake_acme":
-				rates.answer(t, w, req, rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"})
+				installation = rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
 			case "token ghs_fake_globex", "Bearer ghs_fake_globex":
-				rates.answer(t, w, req, rateInstallation{id: "79", owner: "globex", repository: "globex/widgets"})
+				installation = rateInstallation{id: "79", owner: "globex", repository: "globex/widgets"}
 			default:
 				githubtest.Unexpected(t, w, req)
+				return
 			}
+			if req.URL.Path == "/graphql" {
+				fmt.Fprint(w, `{"data":{"viewer":{"login":"example-implement[bot]"}}}`)
+				return
+			}
+			rates.answer(t, w, req, installation, start.Add(time.Hour))
 		}
 	}})
 	expires := start.Add(time.Hour).UTC().Format(time.RFC3339)

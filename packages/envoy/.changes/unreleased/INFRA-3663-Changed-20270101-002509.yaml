@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch records GitHub rate readings from replies to its regular requests. Quiet installations
+  produce no reading. Dispatch lists installations at startup and can refresh the list when it
+  receives a reply from an installation it has yet to list.
+time: 2027-01-01T00:25:09Z
+custom:
+    Issue: INFRA-3663

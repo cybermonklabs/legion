@@ -71,7 +71,6 @@ type bootConfig struct {
 	BootProbe                time.Duration
 	StopGrace                time.Duration
 	SearchFillReleaseTimeout time.Duration
-	RateReadingBeforeReset   time.Duration
 	GitHubRatePublishPeriod  time.Duration
 	OIDCDiscoveryRetry       time.Duration
 	ServedOrigins            []string

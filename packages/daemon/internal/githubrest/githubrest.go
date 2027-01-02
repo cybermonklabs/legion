@@ -75,11 +75,6 @@ func (c Client) Get(ctx context.Context, path string, into any) error {
 	return err
 }
 
-func (c Client) GetHeaders(ctx context.Context, path string, into any) (http.Header, error) {
-	_, headers, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
-	return headers, err
-}
-
 func (c Client) GetRaw(ctx context.Context, path string) (string, error) {
 	return c.getRaw(ctx, path, 0)
 }

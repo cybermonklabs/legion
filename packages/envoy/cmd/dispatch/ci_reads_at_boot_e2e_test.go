@@ -20,12 +20,14 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -62,7 +64,6 @@ type bootReadsLoop struct {
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
 	{"the webhook redelivery sweep", logLine("webhook redelivery sweep"), false},
-	{"the GitHub rate reading", logLine("github_rate_reading"), false},
 	{"the merge-group cancel, which writes its start and no pass", logLine("dispatch: merge group cancel on"), false},
 	{"the merge window reconcile", bootReadsWindowPassLine, true},
 	{"the merge window evaluator", logLine("dispatch: merge window pass"), true},
@@ -252,6 +253,14 @@ func (s *bootReadsServer) start(label string) *dispatchProcess {
 
 func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 	s.t.Helper()
+	process.awaitLoggedLine(s.t, logLine(rateInstallationsListed, "installations", "1"))
+	request := asUser(dispatchTestLogin)
+	request.Set(githubapi.SourceHeader, githubapi.SourceGitHub)
+	target := "/api/github/rest" + bootReadsRepoPath + "/pulls/" + strconv.Itoa(bootReadsPulls[0].number)
+	if answer := process.send(s.t, http.MethodGet, target, "", request); answer.status != http.StatusOK {
+		s.t.Fatalf("GET %s answered %s, want GitHub's ordinary pull request reply", target, answer)
+	}
+	process.awaitLoggedLine(s.t, logLine(githubrate.Msg, "installation_id", strconv.Itoa(bootReadsInstallation), "owner", bootReadsOwner))
 	for _, loop := range bootReadsLoops {
 		if loop.firstBootOnly && !firstBoot {
 			continue

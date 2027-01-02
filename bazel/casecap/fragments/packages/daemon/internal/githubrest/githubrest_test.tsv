@@ -6,7 +6,6 @@
 ["TestAnAnswerCarriesTheRateLimitHeadersGitHubSent"]	300
 ["TestBranchActivityReadsOnePageOfTheBranchsRef"]	300
 ["TestETagsDropsTheAnswerReadLeastRecently"]	300
-["TestGetHeadersReturnsARefusalsHeadersAndNoneWithoutAnAnswer"]	300
 ["TestGetListPagesRefusesAnAnswerWithoutTheField"]	300
 ["TestGetPageAnswersARedirectWhoseBodyIsCut"]	300
 ["TestGetPageDrainsARedirectsBodyOnlyUpToItsBound"]	300

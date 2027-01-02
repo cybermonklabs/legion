@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type fakeGitHub struct {
@@ -62,6 +63,12 @@ type fakeGitHub struct {
 	appInstallations                []map[string]any
 	appInstallationsCalls           int
 	appInstallationsRateLimitOnCall int
+	// listDelay holds each GET /app/installations answer back this long.
+	listDelay time.Duration
+	// appInstallationsFail answers each GET /app/installations with 502 while it is set.
+	appInstallationsFail bool
+	// grantReadIDs counts the grant reads of each installation id.
+	grantReadIDs map[string]int
 }
 
 func (f *fakeGitHub) handler() http.Handler {
@@ -99,6 +106,10 @@ func (f *fakeGitHub) handler() http.Handler {
 	mux.HandleFunc("GET /app/installations/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.verifyAppJWT(r)
 		f.grantReads++
+		if f.grantReadIDs == nil {
+			f.grantReadIDs = map[string]int{}
+		}
+		f.grantReadIDs[r.PathValue("id")]++
 		permissions := f.installationGranted
 		if permissions == nil {
 			permissions = map[string]string{
@@ -147,6 +158,11 @@ func (f *fakeGitHub) handler() http.Handler {
 	mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.verifyAppJWT(r)
 		f.appInstallationsCalls++
+		time.Sleep(f.listDelay)
+		if f.appInstallationsFail {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		if f.appInstallationsRateLimitOnCall != 0 && f.appInstallationsCalls == f.appInstallationsRateLimitOnCall {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("Retry-After", "60")
@@ -1597,7 +1613,8 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 	}
 
 	t.Run("refused: the token is counted under no installation", func(t *testing.T) {
-		fake, client := startRateGitHub(t, WithRateCounter(githubrate.NewCounter()))
+		counter := githubrate.NewCounter()
+		fake, client := startRateGitHub(t, WithRateCounter(counter))
 		fake.answerGrant(`{"contents":"read","metadata":"read"}`)
 		fake.answerPermissions(`{"contents":"read","metadata":"read","statuses":"read"}`)
 		if token, err := client.Token(ctx, 7); err == nil || token != "" {
@@ -1606,7 +1623,7 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, "ghs_rate_7_1", "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the refused token: status %d, %v", status, err)
 		}
-		if core, graphql, _, _ := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
+		if core, graphql := counter.Own("7"); len(core) != 0 || len(graphql) != 0 {
 			t.Fatalf("installation 7's own calls after a read with the refused token are core %v and GraphQL %v, want none", core, graphql)
 		}
 		fake.answerPermissions(`{"contents":"read","metadata":"read"}`)
@@ -1617,7 +1634,7 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the accepted token: status %d, %v", status, err)
 		}
-		if core, _, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[UNKNOWN:1]" {
+		if core, _ := counter.Own("7"); fmt.Sprint(core) != "map[UNKNOWN:1]" {
 			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[UNKNOWN:1]", core)
 		}
 	})
@@ -1681,6 +1698,160 @@ func TestTokenReusesFreshInstallationGrants(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A mint whose installation's grant aged out lists the App's installations again when the client
+// listed them before but not within ten minutes, so one list refreshes every installation's grant
+// and the next installation's mint reads none. A client that never listed, and an installation the
+// list does not name, read the grant alone, and no second list goes out within the ten minutes.
+// Each list GitHub answers reaches OnInstallationsListed.
+func TestAMintPastTheGrantCacheListsOnceForEveryInstallation(t *testing.T) {
+	key, pemText := githubtest.Key(t)
+	// The test runs in a synctest bubble, so the App JWT, the caches and the fake GitHub read one
+	// fake clock.
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		grant := map[string]string{"contents": "read", "metadata": "read"}
+		fake := &fakeGitHub{
+			t: t, installationID: 9, tokenExpiresAt: time.Now().Add(time.Hour), tokenPermissions: grant,
+			publicKey: &key.PublicKey, clientID: "Iv1.testclient",
+			appInstallations: []map[string]any{{"id": 9, "permissions": grant}, {"id": 10, "permissions": grant}},
+		}
+		handler := fake.handler()
+		transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			return w.Result(), nil
+		})
+		client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, "https://github.test",
+			WithHTTPClient(&http.Client{Transport: transport}))
+		if err != nil || client == nil {
+			t.Fatalf("new client: %v, %v", client, err)
+		}
+		heard := 0
+		client.OnInstallationsListed(func([]Installation) { heard++ })
+		mint := func(id int64, lists, grantReads int, why string) {
+			t.Helper()
+			client.mu.Lock()
+			delete(client.tokens, id)
+			client.mu.Unlock()
+			if token, err := client.Token(ctx, id); err != nil || token == "" {
+				t.Fatalf("Token(%d) = (%q, %v), want a token", id, token, err)
+			}
+			if fake.appInstallationsCalls != lists || fake.grantReads != grantReads {
+				t.Fatalf("%s: %d lists and %d grant reads so far, want %d and %d", why, fake.appInstallationsCalls, fake.grantReads, lists, grantReads)
+			}
+		}
+		mint(9, 0, 1, "a client that never listed")
+		if _, err := client.ListInstallations(ctx); err != nil {
+			t.Fatalf("list installations: %v", err)
+		}
+		time.Sleep(installationsCacheTTL)
+		mint(9, 2, 1, "a mint ten minutes after the list")
+		mint(10, 2, 1, "another installation's mint right after that list")
+		mint(11, 2, 2, "an installation the list does not name")
+
+		// A list slower than relistWait does not hold the mint: the mint reads its own grant while
+		// the list goes on, and the list, once answered, serves the next installation's mint.
+		fake.listDelay = 15 * time.Second
+		time.Sleep(installationsCacheTTL)
+		client.mu.Lock()
+		delete(client.tokens, 9)
+		client.mu.Unlock()
+		start := time.Now()
+		if token, err := client.Token(ctx, 9); err != nil || token == "" {
+			t.Fatalf("Token(9) during a slow list = (%q, %v), want a token", token, err)
+		}
+		if waited := time.Since(start); waited > relistWait {
+			t.Errorf("a mint waited %v for a slow list, want no more than %v", waited, relistWait)
+		}
+		time.Sleep(fake.listDelay)
+		synctest.Wait()
+		// The mint's Token call orders this read after the list's writes (the client's lock).
+		mint(10, 3, 3, "another installation's mint after the slow list answered, counting the slow mint's list and grant read")
+		if heard != 3 {
+			t.Errorf("OnInstallationsListed heard %d lists, want 3", heard)
+		}
+	})
+}
+
+// A failed list of the App's installations holds the relist for the list cache's ten minutes: each
+// mint in those ten minutes reads its own installation's grant once, and none lists again. So a
+// failed list costs at most one grant read per installation, and the first mint past the ten
+// minutes lists again.
+func TestAFailedListHoldsTheRelistForTenMinutes(t *testing.T) {
+	key, pemText := githubtest.Key(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		grant := map[string]string{"contents": "read", "metadata": "read"}
+		const installations = 10
+		var listed []map[string]any
+		for id := 1; id <= installations; id++ {
+			listed = append(listed, map[string]any{"id": id, "permissions": grant})
+		}
+		fake := &fakeGitHub{
+			t: t, installationID: 1, tokenExpiresAt: time.Now().Add(time.Hour), tokenPermissions: grant,
+			publicKey: &key.PublicKey, clientID: "Iv1.testclient", appInstallations: listed,
+		}
+		handler := fake.handler()
+		transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			return w.Result(), nil
+		})
+		client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, "https://github.test",
+			WithHTTPClient(&http.Client{Transport: transport}))
+		if err != nil || client == nil {
+			t.Fatalf("new client: %v, %v", client, err)
+		}
+		mint := func(id int64) {
+			t.Helper()
+			client.mu.Lock()
+			delete(client.tokens, id)
+			client.mu.Unlock()
+			if token, err := client.Token(ctx, id); err != nil || token == "" {
+				t.Fatalf("Token(%d) = (%q, %v), want a token", id, token, err)
+			}
+		}
+		if _, err := client.ListInstallations(ctx); err != nil {
+			t.Fatalf("list installations: %v", err)
+		}
+		time.Sleep(installationsCacheTTL)
+		fake.appInstallationsFail = true
+		if _, err := client.ListInstallations(ctx); err == nil {
+			t.Fatal("a list GitHub answers 502 succeeded")
+		}
+		fake.appInstallationsFail = false
+		failedAt, lists := time.Now(), fake.appInstallationsCalls
+		// Installations 1 to 9 mint twice in the ten minutes after the failed list, and installation
+		// 10 mints once, a second before they end.
+		for range 2 {
+			for id := int64(1); id < installations; id++ {
+				mint(id)
+				time.Sleep(20 * time.Second)
+			}
+		}
+		time.Sleep(time.Until(failedAt.Add(installationsCacheTTL - time.Second)))
+		mint(installations)
+		// Each Token call orders these reads after the fake's writes (the client's lock).
+		if fake.appInstallationsCalls != lists || fake.grantReads > installations {
+			t.Fatalf("%d mints of %d installations in the ten minutes after a failed list sent %d more lists and %d grant reads, want no list and at most %d grant reads",
+				2*installations-1, installations, fake.appInstallationsCalls-lists, fake.grantReads, installations)
+		}
+		for id, reads := range fake.grantReadIDs {
+			if reads > 1 {
+				t.Errorf("installation %s's grant was read %d times in the ten minutes after a failed list, want once", id, reads)
+			}
+		}
+		// Installation 1's grant, read right after the failed list, has aged out: its mint lists.
+		grantReads := fake.grantReads
+		time.Sleep(2 * time.Second)
+		mint(1)
+		if fake.appInstallationsCalls != lists+1 || fake.grantReads != grantReads {
+			t.Fatalf("the first mint past the ten minutes sent %d lists and %d grant reads, want one list and no grant read",
+				fake.appInstallationsCalls-lists, fake.grantReads-grantReads)
+		}
+	})
 }
 
 func TestARefusedMintReadsTheGrantAgain(t *testing.T) {

@@ -689,8 +689,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	})
 	architecture.holdBlobs(takeoverArchitecture)
 	pulls := newMergedPullRequestFake()
-	rate := &serverRateGitHub{graphQLReset: time.Now().Add(time.Hour).Unix(), coreResetReady: make(chan struct{})}
-	env, webhook := workerGitHub(t, architecture.server.URL, pulls, rate)
+	env, webhook := workerGitHub(t, architecture.server.URL, pulls, true)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
 	defer cancel()
 	r := workerAloneRig{
@@ -724,6 +723,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	}
 	r.p = startTaggedRole(t, db, "worker-alone", "worker", dispatchOptions{Binary: binary, NATSURL: natsURL, Env: env, SettleDelay: resumingSettleDelay})
 	r.p.waitHealthy(t)
+	r.p.awaitLoggedLine(t, logLine(rateInstallationsListed, "installations", "1"))
 	if fields := roleLogFields(t, r.p, roleBootLog); fields["roles"] != "worker" {
 		t.Fatalf("started roles %q, want worker alone", fields["roles"])
 	}

@@ -47,7 +47,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,12 +76,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	natsClient := connectDispatchPublisher(t, natsURL, natsURL)
 	eventPublisher := connectEventPublisher(t, natsURL)
 
-	fake := &serverRateGitHub{
-		graphQLReset:   time.Now().Add(time.Hour).Unix(),
-		coreReset:      time.Now().Add(time.Hour).Unix(),
-		coreResetReady: make(chan struct{}),
-	}
-	var answered, requests, checkRunListings, workflowReads atomic.Int64
+	fake := &serverRateGitHub{reset: time.Now().Add(time.Hour)}
+	var requests, checkRunListings, workflowReads atomic.Int64
 	var repair ciRepairCensus
 	var pathsMu sync.Mutex
 	paths := map[string]int{}
@@ -93,9 +88,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve, Record: func(r *http.Request) {
 		requests.Add(1)
-		if r.URL.Path != "/rate_limit" {
-			answered.Add(1)
-		}
 		workflow, single := strings.CutPrefix(r.URL.EscapedPath(), "/repos/acme/deploy/actions/workflows/")
 		if r.Method == http.MethodGet && single && !strings.Contains(workflow, "/") {
 			workflowReads.Add(1)
@@ -121,7 +113,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	settle := func(t *testing.T) {
 		t.Helper()
 		testwait.Until(t, "the counter to record every call the fake GitHub was sent", func() (string, bool) {
-			sent, recorded := answered.Load(), kinds.total()
+			sent, recorded := requests.Load(), kinds.total()
 			return fmt.Sprintf("the fake was sent %d calls and the counter recorded %d", sent, recorded), sent == recorded
 		})
 	}
@@ -380,8 +372,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Errorf("the delivery settings save read %d workflows, want two", read)
 			}
 		}},
-		{"rate_reading", "the rate reading's pass", "rate_reading", func(t *testing.T) {
-			readPasses(t, appCtx.GitHub(), &logtest.Buffer{}, &steppedClock{at: time.Now(), passes: 1})
+		{"rate_reading", "the boot installation listing for rate readings", "rate_reading", func(t *testing.T) {
+			before := requests.Load()
+			startGitHubReplyReadings(t.Context(), appCtx.GitHub(), counter, slog.New(slog.DiscardHandler), nil)
+			if got := requests.Load() - before; got != 1 {
+				t.Errorf("starting rate readings sent %d requests, want one installation listing", got)
+			}
 		}},
 		{"merge_state", "the merge-state reader's pass over a record that owes a read (mergeStateLoop)", "merge_state", func(t *testing.T) {
 			if err := mergestate.Open(t.Context(), natsClient, 1); err != nil {

@@ -15,7 +15,6 @@ import (
 type answeringTransport struct {
 	calls    atomic.Int32
 	read     atomic.Int64
-	err      error
 	status   int
 	location string
 	length   int64
@@ -25,9 +24,6 @@ type answeringTransport struct {
 
 func (a *answeringTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	a.calls.Add(1)
-	if a.err != nil {
-		return nil, a.err
-	}
 	status := a.status
 	if status == 0 {
 		status = http.StatusOK
@@ -138,37 +134,6 @@ func TestGetPageDrainsARedirectsBodyOnlyUpToItsBound(t *testing.T) {
 		if read := moving.read.Load(); read != tc.read {
 			t.Errorf("GetPage of a redirect whose body declares %d bytes read %d of them, want %d", tc.length, read, tc.read)
 		}
-	}
-}
-
-func TestGetHeadersReturnsARefusalsHeadersAndNoneWithoutAnAnswer(t *testing.T) {
-	t.Cleanup(func() { SetTransport(nil) })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-RateLimit-Resource", "core")
-		w.Header().Set("X-RateLimit-Used", "5000")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = io.WriteString(w, `{"message":"API rate limit exceeded"}`)
-	}))
-	defer server.Close()
-	client := Client{Token: "token", API: server.URL + "/repos/acme/widgets"}
-
-	headers, err := client.GetHeaders(context.Background(), "/actions/workflows?per_page=1", nil)
-	var refused *Answer
-	if !errors.As(err, &refused) || refused.Status != http.StatusForbidden {
-		t.Fatalf("GetHeaders of a 403 answered %v, want the *Answer naming 403", err)
-	}
-	if used := headers.Get("X-RateLimit-Used"); used != "5000" {
-		t.Fatalf("GetHeaders of a 403 returned X-RateLimit-Used %q, want the answer's 5000", used)
-	}
-
-	cut := errors.New("the connection was refused")
-	SetTransport(&answeringTransport{err: cut})
-	headers, err = client.GetHeaders(context.Background(), "/actions/workflows?per_page=1", nil)
-	if !errors.Is(err, cut) {
-		t.Fatalf("GetHeaders with no answer = %v, want the transport's error", err)
-	}
-	if headers != nil {
-		t.Fatalf("GetHeaders with no answer returned headers %v, want none", headers)
 	}
 }
 

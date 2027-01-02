@@ -490,8 +490,6 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 			}
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, ref.Ref, head)
-		case "/rate_limit":
-			fmt.Fprint(w, `{"resources":{"core":{"limit":5000,"remaining":4999},"graphql":{"limit":5000,"remaining":4999}}}`)
 		default:
 			http.Error(w, "fixture does not serve "+r.URL.Path, http.StatusNotFound)
 		}

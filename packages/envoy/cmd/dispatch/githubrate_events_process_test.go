@@ -25,15 +25,11 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
 	_, js := githubRateHubAt(t, natsURL, 0)
-	reset := time.Now().Add(time.Hour).Unix()
+	reset := time.Now().Add(time.Hour)
 	heldArrived, releaseHeld := make(chan struct{}, 1), make(chan struct{})
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		counter := func(resource string) {
-			w.Header().Set("X-RateLimit-Resource", resource)
-			w.Header().Set("X-RateLimit-Used", "3766")
-			w.Header().Set("X-RateLimit-Limit", "15000")
-			w.Header().Set("X-RateLimit-Remaining", "11234")
-			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset, 10))
+		counter := func() {
+			writeTestRateHeaders(w.Header(), githubrate.Core, 3766, 15000, reset)
 		}
 		switch {
 		case r.URL.Path == "/app":
@@ -47,12 +43,8 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens"):
 			w.WriteHeader(http.StatusCreated)
 			_, _ = fmt.Fprintf(w, `{"token":"ghs_e2e_101","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-		case r.URL.Path == "/installation/repositories":
-			counter(githubrate.Core)
-			_, _ = io.WriteString(w, `{"total_count":1,"repositories":[{"full_name":"acme/widgets"}]}`)
-		case r.URL.Path == "/rate_limit":
-			counter(githubrate.Core)
-			_, _ = fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":3766,"remaining":11234,"reset":%d},"graphql":{"limit":5000,"used":12,"remaining":4988,"reset":%d}}}`, reset, reset)
+		case r.URL.Path == "/repos/acme/widgets/installation":
+			_, _ = io.WriteString(w, `{"id":101,"app_id":4242,"app_slug":"example-app","account":{"login":"acme"},"permissions":{"metadata":"read","pull_requests":"read"}}`)
 		case r.URL.Path == "/repos/acme/held/installation":
 			select {
 			case heldArrived <- struct{}{}:
@@ -63,14 +55,14 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 			case <-r.Context().Done():
 				return
 			}
-			counter(githubrate.Core)
+			counter()
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-		case strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/workflows"):
-			counter(githubrate.Core)
-			_, _ = io.WriteString(w, `{"total_count":0,"workflows":[]}`)
+		case r.URL.Path == ordinaryRateRead:
+			counter()
+			_, _ = io.WriteString(w, `{"number":1,"state":"open"}`)
 		default:
-			counter(githubrate.Core)
+			counter()
 			_, _ = io.WriteString(w, `[]`)
 		}
 	}}).URL
@@ -81,6 +73,8 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
 
+	process.awaitLoggedLine(t, logLine(rateInstallationsListed, "installations", "1"))
+	process.call(t, http.MethodGet, "/api/github/rest"+ordinaryRateRead, "", http.StatusOK)
 	want := []string{"installation/101", "app/4242", "none/dispatch"}
 	callsOf := func(item storedGitHubRate, caller string) int {
 		n := 0
@@ -94,13 +88,14 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 		return n
 	}
 	var installationReading storedGitHubRate
+	var appListed, installationReadingCalls int
 	held := testwait.Until(t, "the first github_rate message of each scope and messages counting the App and installation reads", func() (map[string]storedGitHubRate, bool) {
 		info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil || info.State.Msgs == 0 {
 			return nil, false
 		}
 		found := map[string]storedGitHubRate{}
-		appListed := 0
+		appListed, installationReadingCalls = 0, 0
 		var hasInstallationReading bool
 		for _, item := range storedGitHubRates(t, js) {
 			key := string(item.payload.ScopeKind) + "/" + item.payload.ScopeID
@@ -110,9 +105,12 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 			if key == "app/4242" {
 				appListed += callsOf(item, rateReadingCaller)
 			}
-			if key == "installation/101" && len(item.payload.Windows) > 0 && callsOf(item, rateReadingCaller) > 0 {
-				installationReading = item
-				hasInstallationReading = true
+			if key == "installation/101" {
+				installationReadingCalls += callsOf(item, rateReadingCaller)
+				if len(item.payload.Windows) > 0 && callsOf(item, "proxy") > 0 {
+					installationReading = item
+					hasInstallationReading = true
+				}
 			}
 		}
 		for _, key := range want {
@@ -144,9 +142,6 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	if installation.payload.Account != "acme" || len(installation.payload.Windows) == 0 || installation.payload.Windows[0].Limit != 15000 {
 		t.Errorf("the installation's message: account %q, windows %+v; want acme and the core window GitHub named", installation.payload.Account, installation.payload.Windows)
 	}
-	if readings := callsOf(installation, rateReadingCaller); readings == 0 {
-		t.Errorf("the installation's message counts no call of the rate reading's: %+v", installation.payload.Callers)
-	}
 	answered := make(chan error, 1)
 	go func() {
 		_, err := process.tryCall(http.MethodGet, "/api/v1/github/app-installation/acme/held", "", http.StatusOK)
@@ -176,12 +171,17 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	process.WaitExit(t, "the github_rate publisher's final flush")
 	latest := map[string]storedGitHubRate{}
 	appLookups := 0
+	appListed, installationReadingCalls = 0, 0
 	for _, item := range storedGitHubRates(t, js) {
 		key := string(item.payload.ScopeKind) + "/" + item.payload.ScopeID
 		latest[key] = item
+		if key == "installation/101" {
+			installationReadingCalls += callsOf(item, rateReadingCaller)
+		}
 		if key != "app/4242" {
 			continue
 		}
+		appListed += callsOf(item, rateReadingCaller)
 		for _, listed := range item.payload.Callers {
 			for _, call := range listed.Calls {
 				if call.StatusClass == "4xx" {
@@ -198,6 +198,9 @@ func TestTheServerPublishesItsGitHubAPIUse(t *testing.T) {
 	}
 	if appLookups != 1 {
 		t.Errorf("the App's messages count %d 4xx calls, want 1: the installation lookup GitHub answered during the drain", appLookups)
+	}
+	if appListed != 1 || installationReadingCalls != 0 {
+		t.Errorf("rate_reading calls in every message up to the exit: App=%d, installation=%d, want one boot listing under the App and no installation read", appListed, installationReadingCalls)
 	}
 }
 

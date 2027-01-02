@@ -342,7 +342,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		}
 	})
 
-	t.Run("GET /metrics counts the results read's and the proxy's calls under their own callers, and the rate reading's first pass under the App", func(t *testing.T) {
+	t.Run("GET /metrics counts results and proxy calls by caller, and the boot listing and identity lookup under the App", func(t *testing.T) {
 		answer := server.direct(t, http.MethodGet, "/metrics", "", nil, "")
 		if answer.status != http.StatusOK {
 			t.Fatalf("GET /metrics answered %s", answer)
@@ -375,8 +375,8 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		const app = "app-4242"
 		reading := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": "rate_reading", "installation": app})
 		t.Logf("caller rate_reading: envoy_dispatch_github_requests_total{caller=\"rate_reading\",installation=%q} sums %v", app, reading)
-		if reading < 1 {
-			t.Errorf("envoy_dispatch_github_requests_total counts %v calls of the rate reading under %s, want its first pass's installation list at least", reading, app)
+		if reading != 2 {
+			t.Errorf("envoy_dispatch_github_requests_total counts %v rate_reading calls under %s, want one boot listing and one App identity lookup", reading, app)
 		}
 	})
 }

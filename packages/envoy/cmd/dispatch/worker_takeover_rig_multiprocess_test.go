@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -731,10 +732,10 @@ func publishEnvelope(t *testing.T, js natsgo.JetStreamContext, source, subject, 
 
 func takeoverGitHub(t *testing.T, architectureURL string) (map[string]string, *githubtest.Webhook) {
 	t.Helper()
-	return workerGitHub(t, architectureURL, newMergedPullRequestFake(), nil)
+	return workerGitHub(t, architectureURL, newMergedPullRequestFake(), false)
 }
 
-func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequestFake, rate *serverRateGitHub) (map[string]string, *githubtest.Webhook) {
+func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequestFake, rateReadings bool) (map[string]string, *githubtest.Webhook) {
 	t.Helper()
 	key, pem := githubtest.Key(t)
 	const clientID = "Iv1.multiprocess"
@@ -749,16 +750,24 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 	}
 	hookProxy, architectureProxy, ciProxy := proxy(webhook.URL()), proxy(architectureURL), proxy(ci.URL)
 	pullProxy := proxy(pulls.serve(t, "worker"))
+	reset := time.Now().Add(time.Hour)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
 		switch {
 		case strings.HasPrefix(path, "/app/hook/deliveries"):
 			hookProxy.ServeHTTP(w, req)
+		case rateReadings && req.Method == http.MethodPost && path == "/app/installations/77/access_tokens":
+			// The rig's default fake mints ghs_multiprocess for installation 1, and the counter names a
+			// reply's installation by its token, so a shared token would count 77's replies under 1.
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"token":"ghs_worker_alone_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case strings.HasPrefix(path, "/repos/acme/arch/"), strings.HasPrefix(path, "/app/installations/77/"):
+			if rateReadings && strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ghs_") {
+				writeTestRateHeaders(w.Header(), githubrate.Core, 19, 5000, reset)
+			}
 			architectureProxy.ServeHTTP(w, req)
-		case rate != nil && (path == "/app" || path == "/app/installations" ||
-			path == "/installation/repositories" || path == serverCoreReadPath || path == "/rate_limit"):
-			rate.serve(w, req)
+		case rateReadings && path == "/app/installations":
+			_, _ = io.WriteString(w, `[{"id":77,"app_id":4242,"app_slug":"example-app","account":{"login":"acme"},"permissions":{"contents":"read"}}]`)
 		case strings.HasPrefix(strings.ToLower(path), "/repos/"+strings.ToLower(ciReconcileRepository)+"/"):
 			ciProxy.ServeHTTP(w, req)
 		case req.Method == http.MethodPost && path == "/graphql":

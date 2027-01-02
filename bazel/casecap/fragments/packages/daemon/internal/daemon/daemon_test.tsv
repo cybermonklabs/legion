@@ -696,13 +696,7 @@
 ["TestProvisioningReusesTheInstallationReadingLeaseAcrossRepositories"]	120
 ["TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot"]	120
 ["TestPublishPresentsTheDaemonsBrokerToken"]	120
-["TestRateReadingBoundsTheErrorOfALongRefusal"]	120
 ["TestRateReadingIsOneJSONLine"]	120
-["TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails"]	120
-["TestRateReadingReadsEveryListedInstallationWithoutProjectRepositories"]	120
-["TestRateReadingRefusesAReadingThatSpansTwoRateWindows"]	120
-["TestRateReadingRejectsConflictingWindows"]	120
-["TestRateReadingWritesALineForEachHeldInstallationOfARefusedList"]	120
 ["TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun"]	120
 ["TestReadyzIsFalseUntilTheDaemonServes"]	120
 ["TestRebuiltProfileReachesEveryControllerAndWorkerLaunch"]	120
@@ -817,7 +811,6 @@
 ["TestTheEarlierCloneReadPassesEachEntryAPaneLeftOfItsOwn"]	120
 ["TestTheFactoryGivesTheRuntimeAReaderOfOriginWithTheImplementLease"]	120
 ["TestTheFailedClaimFactNamesTheFailure"]	120
-["TestTheFirstRateReadingStartsWithoutLiveRepositories"]	120
 ["TestTheGateIsToldTheOperatorsSpendAttributesAlone"]	120
 ["TestTheGateProbesWithTheProviderKeysAPaneGets"]	120
 ["TestTheGateRefusesAClaudeEnvoyRootOfAnotherContract"]	120

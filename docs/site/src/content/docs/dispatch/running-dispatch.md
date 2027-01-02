@@ -1302,43 +1302,38 @@ Both labels take a fixed set of values, though anyone who reaches the route writ
 
 ## GitHub rate reading
 
-A server with `api` or `worker` and the GitHub App's private key reads the App's rate counters: at
-start, every 10 minutes, and in the last minute before each counter reset of any installation.
-A reading is due 45 seconds before a reset, or at once when the reading before it ended inside that last minute. Each
-reading lists the App's installations, reads first the ones in a counter's last minute, and logs
-one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
-suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
-suspended GitHub App installation` once for it. The line is one JSON object, as each line that the
-server logs is, so a log store such as Cloud Logging keeps its fields. A reading sends each live installation
-one REST core request; an unchanged answer returned as `304` costs no rate-limit point.
-It sends one more request when the server lists the installation's repositories again: at
-its first reading, and after GitHub no longer has the repository it read before. It holds:
+An `api` or `worker` process with the GitHub App's private key lists the App's installations at startup.
+It writes a `github_rate_reading` JSON line to standard error using the rate headers on replies to its ordinary installation calls.
+Each installation writes at most one regular line every 10 minutes.
+The first reply in a counter's last minute before reset can write a `before_reset` line sooner.
+A quiet installation has no reading.
+If a reply names an installation missing from the list, the process can refresh the list in the background.
+A token mint whose installation's grant is more than 10 minutes old also lists the installations again, and the readings take that list too.
+Neither lists within 10 minutes of the process's last list.
+Replies to calls that use a known installation of another App, such as the merge-group cancel App, do not trigger a refresh.
+For an installation GitHub lists as suspended, the process writes `dispatch: skipped a suspended GitHub App installation` once and omits it from readings.
+Each reading holds these fields.
 
 - `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
   server's process started, in RFC 3339 with nanoseconds) and `project` (empty). A restarted
   server keeps its host name and counts its own calls from zero again, so `process` and
   `process_started_at` together name one run; a `github_rate_conflict` line carries both too.
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
-  `installations`, how many installations the list held, suspended ones included. The App's id and
-  slug come from the
-  fresh installation list, which names both for each installation, so a renamed App does not keep
-  its old slug until the server restarts. The reading asks GitHub's `GET /app` only when, after
-  reading the list, it still holds no App id or no slug, and a failure there fails no reading.
+  `installations`, how many installations the list held, suspended ones included.
+  The process takes the App's id and slug from the installation list when present and calls `GET /app` if it still lacks either value.
 - `permissions`: each permission the installation grants the App, with its access, as the
-  installation list named them. It is `{}` when the list named none, and it is on the line of a
-  reading that failed too. A permission the list names with a value that is not text is left out.
-- `before_reset`, true when the line was written in the last minute before a reset of one of this
-  installation's counters, including on a regular pass. A reading that failed there is a
-  `before_reset` line too, with its `error`: that minute was tried and read nothing. Once a line of
-  an installation is written in a counter's last minute, that reset schedules no further reading,
-  even when GitHub's next answer names the reset a second later, and even when that line failed. A
-  reading that another reset or the 10-minute timer schedules inside that minute still reads the
-  installation and writes another line.
+  installation list named them. It is `{}` when the list named none.
+  A permission with a value other than text is left out.
+- `before_reset` is true when a reply supplied a count during the last minute before that counter's reset.
+  For each counter, the first reply in that minute can write an extra line even if the last regular line was less than 10 minutes ago.
 - For the REST core counter and the GraphQL counter: `core_used`, `core_limit` and `core_reset`,
   and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
   used count is the largest that the server's answers named for the line's own exact reset, not
   necessarily the latest answer, and never a count of another reset, however near: GitHub can name
   one counter's reset a second apart across answers, and each such reset keeps its own count.
+  A counter is unknown (`limit` and `used` are 0) when it has had no qualifying reply in the last 10 minutes.
+  In the last minute before a reset, the count requires a reply from that minute.
+  A refusal carrying an exhausted counter can supply its reading.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
@@ -1351,7 +1346,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intake), `results` (results reads, including check-run listings only in legacy serving),
-  `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
+  `proxy` (the GitHub proxy) and `api` (every other route of the API).
   `ci_compare` (the [comparison](/legion/dispatch/server/ci-backfill/#comparing-the-record-with-github) an operator runs) is 0 on a server.
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
@@ -1375,51 +1370,26 @@ its first reading, and after GitHub no longer has the repository it read before.
   this server's answers named in that hour, so it bounds the points of every call of this server's
   that GitHub charged up to that answer.
 
-A reading of an installation that has used its whole budget still carries the counters. Its reads
-are sent even while every server holds back its other REST calls of that installation for that
-primary limit, and GitHub names the counter in a refusal too: about 6 + 2N core calls an hour of
-each such installation from each server, N being the App's installations. A secondary limit is
-different: GitHub asks a client to send nothing while one holds, and may ban an integration that
-goes on. So once GitHub answers one of this server's calls with an installation's token with a
-secondary limit, the server sends that installation's reading nothing for the full wait GitHub
-names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no requests remaining,
-else one minute. The line carries the hold as its `error`. While `github_rate_limits` keeps a hold
-on every transport of the installation, the reading sends nothing with the installation's token
-either, and its line carries that hold as its `error`: a secondary limit another server met, or a
-limit a release before migration `20261222194400` recorded, whose kind no server can tell. A
-reading that fails carries
-`error` in place of the counters: when the installation's token cannot be minted (a limit that
-GitHub's refusal of the mint names is still recorded in `github_rate_limits`, under the App's
-scope), the core read gets no answer or an answer without the counter, `GET /rate_limit` gets no
-answer, is refused or names no GraphQL counter it can read, or a counter resets before the server
-reads its own-call counts. A zero-used answer
-is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
-more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
-For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
-and `core_reset` (or the `graphql_` fields), and the reading's `program`, `process`, `app_id`,
-`owner` and `installation_id`. Its reason is in `conflict`; the diagnostic has no `error` field.
-Include those raw used counts when measuring an owner's hourly peak: they can exceed the held
-counters on the normal reading, which also has no error.
-Accepted resets cannot extend the window beyond five minutes after its first reset. Each
-accepted answer's own reset schedules its last-minute reading. A new window starts only after
-the stored reset passes. An `error` holds at
-most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
-from. So a reading logs a line for each live installation listed. A list that holds no live
-installation logs one line with its `error` and no installation: `GET /app/installations listed no
-installation of the App`, or `listed only suspended installations` with the list's count. A list
-that fails logs one line with its `error` for each installation the server holds from its last
-answered list, with that list's `owner`, `permissions` and `installations` and `before_reset` from
-the resets the server knows, or one line with no installation where it holds none. A reading that
-fails keeps the resets the server read before, so the reading before those resets is still taken.
+A zero-used answer is an idle counter. It starts no window and moves none.
+While a window is live, a non-idle reset more than five minutes from its first reset can produce
+a `github_rate_conflict` line when the reply supplies a reading.
+The line carries `counter`, the raw used count, limit and reset for that counter, and the reading's process and installation fields.
+Its `conflict` field gives the reason.
+Include those raw used counts when measuring an owner's hourly peak, since they can exceed the counts on the normal reading.
+Accepted resets can extend a window at most five minutes past its first reset.
+A new window starts after the stored reset passes.
+
+A failed installation list writes one App-level reading with `error` and an empty `installation_id`.
+An empty list or a list of suspended installations alone also writes an App-level error.
+The `error` field has a 1,024-byte limit and reports the original length when truncated.
 
 GitHub counts every caller of an installation together. Its used counts are REST requests or
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
-charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
-calls instead, every one GitHub answered since the server started, by the part of Dispatch that
-made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
+the webhook redelivery sweep or the installation listing (`rate_reading`, or the minting caller for a mint's list), spends the App's own budget.
+The line's `app_jwt_own` counts App calls GitHub answered since the process started, including installation lookups and token mints, by caller.
+`/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
 under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
 `error`. Neither own count, nor `app_jwt_own`, nor a count on `/metrics` holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
 `304 Not Modified`, which GitHub does not charge. A read of a repository that is named
@@ -1513,7 +1483,7 @@ and reading-only historical inputs remain `UNKNOWN`.
 
 Each server connected to NATS publishes its GitHub API use on Envoy's notification stream every minute, at each
 whole minute: one `github_rate` message for each scope of its set, also in a minute with no call.
-The set is each live installation the rate reading last listed (none until its first list; a list
+The set is each live installation the process's last installation list named (none until its first list; a list
 GitHub refuses keeps the installations listed before it), any that a repository-scoped mint or a
 broker write grant of this process used within 7 days, the App (its numeric id, `DISPATCH_APP_ID`;
 a server without it publishes no App message), the merge-group cancel's App

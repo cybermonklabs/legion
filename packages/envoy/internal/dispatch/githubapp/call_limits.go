@@ -214,19 +214,6 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 	return c.rate.Observe(strconv.FormatInt(installationID, 10), resource, bucket)
 }
 
-// OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
-// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls measured
-// and the bound of the points it could not measure, each by caller kind, all four read at once
-// (githubrate.Counter.OwnWithPoints): the calls of every client that counts on this client's
-// Counter, which in Dispatch is the whole process's. All four are empty, never nil, for a client
-// built without one (WithRateCounter).
-func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound map[string]int) {
-	if c == nil || c.rate == nil {
-		return map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
-	}
-	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
-}
-
 // RateReading gives a GET /rate_limit reading of installation id's counter of resource to the
 // client's Counter (githubrate.Counter.ObserveReading), whose count enters the Counter's live
 // observations even at 0 used. A client without a Counter keeps nothing.
@@ -295,16 +282,4 @@ func (c *Client) AppJWTCalls() map[string]int {
 		return map[string]int{}
 	}
 	return c.rate.AppJWT()
-}
-
-// SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation
-// id's tokens with, as the client's Counter noted it from GitHub's answer
-// (githubrate.Counter.SecondaryUntil), and the zero time when none was or the client has no
-// Counter. The Counter is the process's, so the limits every client of the process that counts
-// through it met are here, and another process's are not.
-func (c *Client) SecondaryUntil(installationID int64) time.Time {
-	if c == nil || c.rate == nil {
-		return time.Time{}
-	}
-	return c.rate.SecondaryUntil(strconv.FormatInt(installationID, 10))
 }
