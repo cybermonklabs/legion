@@ -15,12 +15,14 @@ func dispatchConfig() Declaration {
 				Path:     []string{"setting", "list"},
 				Fixed:    map[string]json.RawMessage{"action": json.RawMessage(`"list"`)},
 				Examples: []string{"dispatch setting list --project DSP"},
+				Right:    RightNone,
 			},
 			{
 				Path:     []string{"setting", "view"},
 				Operands: []Operand{{Name: "SETTING", Binding: "setting", Required: true}},
 				Fixed:    map[string]json.RawMessage{"action": json.RawMessage(`"get"`)},
 				Examples: []string{"dispatch setting view legion-daemon --project DSP"},
+				Right:    RightNone,
 			},
 			{
 				Path: []string{"setting", "set"},

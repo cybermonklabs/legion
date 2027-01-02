@@ -37,7 +37,7 @@ func dispatchResolveAsk() Declaration {
 				Name:      "list-project-artifact",
 				Role:      Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/projects/{key}/artifacts", Document: Public, QueryKeys: []string{"issue", "reference", "include_deleted", "limit", "offset"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"project", "issue", "reference", "include_deleted", "limit", "next"}}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"project", "issue", "reference", "include_deleted", "limit", "page_token"}}},
 				Condition: "when the project document lookup needs the artifact list, including retired candidates or the names for a refusal",
 			},
 			{
