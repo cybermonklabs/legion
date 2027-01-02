@@ -96,13 +96,6 @@ func GateReaderSForTest(v *apidelivery.GateReader) *server {
 
 var HeldV2AnswersForTest = &heldV2Answers
 
-type MessageRelayFieldsForTest struct {
-	Actor   model.Actor
-	Intent  model.DeliveryIntent
-	Message model.Message
-	S       *server
-}
-
 var MountedPolicyForTest = mountedPolicy
 
 func NewCommentRelayForTest(f CommentRelayFieldsForTest) *conversations.CommentRelay {
@@ -129,10 +122,6 @@ var NewEventStreamRelayForTest = func(s *server, lifetime apicontext.Context) *a
 
 func NewGateReaderForTest(f GateReaderFieldsForTest) *apidelivery.GateReader {
 	return &apidelivery.GateReader{S: f.S.Server}
-}
-
-func NewMessageRelayForTest(f MessageRelayFieldsForTest) *conversations.MessageRelay {
-	return &conversations.MessageRelay{Actor: f.Actor, Intent: f.Intent, Message: f.Message, S: f.S.Server}
 }
 
 func NewServerForTest(f core.ServerFieldsForTest) *server {
@@ -194,6 +183,8 @@ var RouteLayerTableForTest = routeLayerTable
 var RouteMountedAtForTest = routeMountedAt
 
 var RoutePolicyReportForTest = &routePolicyReport
+
+var ServerAddRecordedWriteRecipientsForTest = (*server).AddRecordedWriteRecipients
 
 func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
 
@@ -395,10 +386,6 @@ var ServerLoadCommentForTest = func(s *server, ctx context.Context, q core.Query
 	return conversationkit.Of(s.Server).LoadComment(ctx, q, id)
 }
 
-var ServerLoadMessageForTest = func(s *server, ctx context.Context, q core.Queryer, issueKey string, id string) (apimodel.Message, error) {
-	return conversationkit.Of(s.Server).LoadMessage(ctx, q, issueKey, id)
-}
-
 func ServerMeaningBoundForTest(v *server) *time.Duration { return &v.MeaningBound }
 
 func ServerNatsExitForTest(v *server) *core.NatsExitWait { return &v.NatsExit }
@@ -408,6 +395,8 @@ var ServerOptionalActorForTest = (*server).OptionalActor
 func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.Hooks.PrioritySide }
 
 func ServerProcessLiveWindowForTest(v *server) *time.Duration { return &v.ProcessLiveWindow }
+
+var ServerPublishForTest = (*server).Publish
 
 func ServerPublisherRefusalForTest(v *server) *string { return &v.PublisherRefusal }
 
@@ -523,6 +512,8 @@ var ServerRouteHandlerForTest = func(s *server, route core.ApiRoute) http.Handle
 	return s.routeHandler(route)
 }
 
+var ServerWithRequestValueForTest = (*server).withRequestValue
+
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
 
 func ServerRouteIndexV2ForTest(v *server) []core.RouteIndexV2Entry { return v.RouteIndexV2 }
@@ -557,6 +548,10 @@ var ServerSettleOwedDeliveriesForTest = func(s *server, arg0 apicontext.Context)
 
 var ServerSettleRelayIntentForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.DeliveryIntent, arg2 conversations.RelayedAttempt, arg3 conversations.RelaySettle, arg4 apimodel.Fence) (apimodel.IntentOutcome, error) {
 	return (&conversations.Server{Server: s.Server}).SettleRelayIntent(arg0, arg1, arg2, arg3, arg4)
+}
+
+var ServerSettleSupersededMentionsForTest = func(s *server, arg0 apicontext.Context) error {
+	return (&conversations.Server{Server: s.Server}).SettleSupersededMentions(arg0)
 }
 
 var ServerSettleRequestKeyForTest = func(s *server, ctx apicontext.Context, r *apihttp.Request, claim apicore.RequestKeyClaim, answer *apicore.KeyedAnswer, settlement apicore.KeySettlement) {

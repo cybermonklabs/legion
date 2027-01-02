@@ -16,7 +16,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { conversationTurn } from "./reference-surfaces";
+import { expandedComment } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -198,7 +198,7 @@ test("saved date links keep their day and written instant when copied or exporte
       await reader.grantPermissions(["clipboard-read", "clipboard-write"]);
       const page = await reader.newPage();
       await page.goto(`/issues/${issue.key}/conversation`);
-      const body = conversationTurn(page, "message", message.id).locator(".dispatch-markdown");
+      const body = (await expandedComment(page, message.id)).locator(".dispatch-markdown");
       await expect(body.getByText(`Calendar day: ${day}`, { exact: true })).toBeVisible();
       await expect(body.locator("time")).toHaveAttribute("datetime", instant);
       await expect(body.locator("time")).toHaveText(time);

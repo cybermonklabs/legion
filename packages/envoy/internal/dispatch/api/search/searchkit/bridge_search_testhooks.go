@@ -321,7 +321,7 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
-const SearchCommentKindForTest = searchCommentKind
+const SearchCommentKindForTest = SearchCommentKind
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -361,11 +361,7 @@ var SearchMeaningAskProjectionForTest = searchMeaningAskProjection
 
 var SearchMeaningIssueProjectionForTest = searchMeaningIssueProjection
 
-var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
-
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
-
-const SearchMessageKindForTest = searchMessageKind
 
 const SearchIssueKindForTest = searchIssueKind
 
@@ -802,8 +798,6 @@ func MeaningVectorArmKindKindForTest(v *meaningVectorArmKind) string { return v.
 
 func MeaningVectorArmKindNameForTest(v *meaningVectorArmKind) string { return v.name }
 
-var MeaningVectorParamsNextForTest = meaningVectorParams.next
-
 func MeaningVectorResidencyClockForTest(v *MeaningVectorResidency) *clock.Clock { return &v.clock }
 
 func MeaningVectorResidencyPassBudgetForTest(v *MeaningVectorResidency) *int64 { return &v.passBudget }
@@ -908,14 +902,6 @@ func NewMeaningVectorArmKindForTest(f MeaningVectorArmKindFieldsForTest) *meanin
 	return &meaningVectorArmKind{name: f.Name, kind: f.Kind, selection: f.Selection, live: f.Live, readable: f.Readable, filters: f.Filters, projection: f.Projection, exactWhenUnwalkable: f.ExactWhenUnwalkable, exactWhenShort: f.ExactWhenShort, graph: f.Graph}
 }
 
-type MeaningVectorParamsFieldsForTest struct {
-	First int
-}
-
-func NewMeaningVectorParamsForTest(f MeaningVectorParamsFieldsForTest) *meaningVectorParams {
-	return &meaningVectorParams{first: f.First}
-}
-
 func NewRelatedMeaningSlotForTest(f core.RelatedMeaningSlotFieldsForTest) *relatedMeaningSlot {
 	return &relatedMeaningSlot{slots: f.Slots}
 }
@@ -971,8 +957,6 @@ var CrossProjectDropReasonForTest = crossProjectDropReason
 var ErrMeaningSlotWaitForTest = errMeaningSlotWait
 
 var MeaningArmColumnNamesForTest = meaningArmColumnNames
-
-var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
 
@@ -1064,11 +1048,7 @@ var MeaningVectorIssueArmForTest = meaningVectorIssueArm
 
 const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
 
-var MeaningVectorMessageArmForTest = meaningVectorMessageArm
-
 const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
-
-var MeaningVectorReachedForTest = meaningVectorReached
 
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 
