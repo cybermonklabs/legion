@@ -414,7 +414,7 @@ func (c *storedComment) match(awake func() error) (textEditionsMatch, error) {
 		})
 	}
 	return matchTextEditions(storedWordings{
-		wordings: c.wordings, created: c.created, deleted: c.deletedAt != nil, moved: c.moved, ofTheMessage: c.replacedInTheMessage(),
+		wordings: c.wordings, created: c.created, deleted: c.deletedAt != nil, ofTheMessage: c.replacedInTheMessage(),
 	}, editions, awake)
 }
 

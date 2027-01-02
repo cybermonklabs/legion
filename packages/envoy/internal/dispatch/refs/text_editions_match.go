@@ -59,7 +59,6 @@ type storedWordings struct {
 	wordings []*wordingCut
 	created  *wordingCut
 	deleted  bool
-	moved    bool
 	// ofTheMessage is how many of the oldest wordings were replaced while the comment still was a message. Its
 	// editions begin with the words that the message had last.
 	ofTheMessage int
@@ -101,9 +100,6 @@ func (m *editionMatcher) numbersByOrder() []int {
 		if index >= m.ofTheMessage && !m.repeated(index) {
 			earlier = append(earlier, index)
 		}
-	}
-	if m.moved {
-		earlier = earlier[max(len(earlier)-(len(m.editions)-1), 0):]
 	}
 	without := max(len(m.editions)-1-len(earlier), 0)
 	for order, index := range earlier {

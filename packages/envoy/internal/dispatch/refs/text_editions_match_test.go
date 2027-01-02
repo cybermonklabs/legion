@@ -64,7 +64,6 @@ func TestTextEditionsMatch(t *testing.T) {
 		editions     [][]editionPart
 		created      *string
 		deleted      bool
-		moved        bool
 		ofTheMessage int
 		want         []string
 		gaveUp       int
@@ -322,19 +321,18 @@ func TestTextEditionsMatch(t *testing.T) {
 			want:     []string{`1 here w0`, `- next w1`, `- here w2`, `- here w3`, `2 item w4`},
 		},
 		{
-			name:     "a deleted comment that was a message had its oldest wording before its first edition",
-			wordings: []string{"one", "two", ""},
-			editions: make([][]editionPart, 2),
-			deleted:  true,
-			moved:    true,
-			want:     []string{`- here w0`, `1 here w1`, `2 item w2`},
+			name:         "a deleted comment that was a message had its oldest wording before its first edition",
+			wordings:     []string{"one", "two", ""},
+			editions:     make([][]editionPart, 2),
+			deleted:      true,
+			ofTheMessage: 1,
+			want:         []string{`- here w0`, `1 here w1`, `2 item w2`},
 		},
 		{
 			name:         "a deleted comment that was a message, whose words had two editions",
 			wordings:     []string{"one", "two", ""},
 			editions:     make([][]editionPart, 3),
 			deleted:      true,
-			moved:        true,
 			ofTheMessage: 1,
 			want:         []string{`- here w0`, `1 lost`, `2 here w1`, `3 item w2`},
 		},
@@ -342,7 +340,6 @@ func TestTextEditionsMatch(t *testing.T) {
 			name:         "a comment that was a message, whose words had two editions",
 			wordings:     []string{"one\n\nx", "two\n\nx"},
 			editions:     [][]editionPart{editionParts("b1", "b2=x"), editionParts("b1=two", "b2=x")},
-			moved:        true,
 			ofTheMessage: 1,
 			want:         []string{`- here w0`, `1 next b2:paragraph="x" b1:stored="?"`, `2 item w1 b1:stored="two" b2:stored="x"`},
 		},
@@ -350,7 +347,6 @@ func TestTextEditionsMatch(t *testing.T) {
 			name:         "the same comment after an edit",
 			wordings:     []string{"one\n\nx", "two\n\nx", "three\n\nx"},
 			editions:     [][]editionPart{editionParts("b1", "b2=x"), editionParts("b1=two", "b2=x"), editionParts("b1=three", "b2=x")},
-			moved:        true,
 			ofTheMessage: 1,
 			want:         []string{`- here w0`, `1 next b2:paragraph="x" b1:stored="?"`, `2 here w1 b1:paragraph="two" b2:paragraph="x"`, `3 item w2 b1:stored="three" b2:stored="x"`},
 		},
@@ -373,7 +369,7 @@ func TestTextEditionsMatch(t *testing.T) {
 			if tc.created != nil {
 				created, kept = wholeCut(*tc.created), append(slices.Clone(kept), *tc.created)
 			}
-			match, err := matchTextEditions(storedWordings{wordings: cuts, created: created, deleted: tc.deleted, moved: tc.moved, ofTheMessage: tc.ofTheMessage},
+			match, err := matchTextEditions(storedWordings{wordings: cuts, created: created, deleted: tc.deleted, ofTheMessage: tc.ofTheMessage},
 				tc.editions, func() error { return nil })
 			if err != nil {
 				t.Fatal(err)
