@@ -31,7 +31,7 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 	clock, args := `statement_timestamp()`, []any{scope.Session, since, scope.Project, credential}
 	inScope := access.OwnedRowClause(`coalesce(i.project_key, ar.project_key)`, `ar.session_id`, `(select arg from ask_visibility)`) + `
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3))`
+				or ($3 <> ''))`
 	ofScope := `
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
