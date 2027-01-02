@@ -584,7 +584,9 @@ func TestDispatchEventsThatAreNotForTheAgent(t *testing.T) {
 func TestTheControllerSeesEachDispatchEvent(t *testing.T) {
 	t.Parallel()
 	i := startMail(t)
-	i.cfg.EveryEvent, i.cfg.Unfollowed = true, func(topics []string) { t.Errorf("another session stopped following %q, and the controller left them too", topics) }
+	i.cfg.EveryEvent, i.cfg.Unfollowed = true, func(topics []string) {
+		t.Errorf("another session stopped following %q, and the controller left them too", topics)
+	}
 	for n, e := range eventsNotForTheAgent(t) {
 		e.EventID = fmt.Sprint("e", n+1)
 		i.Receive(frame(t, uint64(n+1), e))
