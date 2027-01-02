@@ -59,7 +59,7 @@ var issueKeyPathAnswers = map[string]issueKeyPathAnswer{}
 // that POST /api/v2/going-runs records. The window waits for the detached work of the servers that
 // answered, and for the relay and the outbox; work they do not track is not judged. The path parts
 // cover the wildcards of the routes' paths, test hooks' included, and the body parts the fields of
-// their bodies, each part a fixed slice of its cases; TestTheIssueKeyCensusPartsHoldEveryRow
+// their bodies, each part every eighth of its cases; TestTheIssueKeyCensusPartsHoldEveryRow
 // checks that the parts together run each case once and every row of the census.
 func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyPathCases, 1)
@@ -77,6 +77,22 @@ func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(
 	runIssueKeyCensusPart(t, issueKeyPathCases, 4)
 }
 
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart5(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 5)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart6(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 6)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart7(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 7)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart8(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 8)
+}
+
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyBodyCases, 1)
 }
@@ -91,6 +107,22 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3(
 
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyBodyCases, 4)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart5(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 5)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart6(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 6)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart7(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 7)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart8(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 8)
 }
 
 func TestAPlanlessWorkflowImportRefusesADifferentPlanIssue(t *testing.T) {
@@ -153,8 +185,10 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	for _, cases := range [][]issueKeyCase{issueKeyPathCases(t, tour), issueKeyBodyCases(t, tour)} {
 		ran := make([]int, len(cases))
 		for part := 1; part <= issueKeyCensusParts; part++ {
-			low, high := issueKeyCensusPartBounds(len(cases), part)
-			for index := low; index < high; index++ {
+			for index := range cases {
+				if issueKeyCensusPartOf(index) != part {
+					continue
+				}
 				ran[index]++
 				for _, row := range cases[index].rows {
 					held[row] = true
@@ -185,7 +219,7 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	}
 }
 
-const issueKeyCensusParts = 4
+const issueKeyCensusParts = 8
 
 type issueKeyCase struct {
 	name string
@@ -200,8 +234,10 @@ func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.Rout
 		tourCall: &issueKeyTourCall{parent: t},
 	}
 	cases := build(t, issues.tour)
-	low, high := issueKeyCensusPartBounds(len(cases), part)
-	for _, c := range cases[low:high] {
+	for index, c := range cases {
+		if issueKeyCensusPartOf(index) != part {
+			continue
+		}
 		if !t.Run(c.name, func(t *testing.T) { c.run(t, issues) }) {
 			if issues.tourCall != nil && issues.tourCall.cleanupIncomplete {
 				return
@@ -211,8 +247,8 @@ func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.Rout
 	}
 }
 
-func issueKeyCensusPartBounds(cases, part int) (int, int) {
-	return cases * (part - 1) / issueKeyCensusParts, cases * part / issueKeyCensusParts
+func issueKeyCensusPartOf(index int) int {
+	return index%issueKeyCensusParts + 1
 }
 
 func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase {
@@ -223,17 +259,16 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 		twins[row.route] = true
 	}
 	var cases []issueKeyCase
+	var markRows []string
+	var marks []func(t *testing.T, issues *unbornIssues) bool
 	for _, step := range testserver.TourSteps() {
 		if step.Method == http.MethodGet || !strings.HasPrefix(step.Pattern, "/issues/{key}") && step.Route() != issueKeyMarkRoute {
 			continue
 		}
 		param, setup := "key", step.Setup
-		if step.Route() == issueKeyMarkRoute {
-			marks := step.Setup(t, tour)
-			if marks.Path["kind"] != "issue" {
-				continue
-			}
-			param, setup = "id", func(*testing.T, *testserver.RouteTour) testserver.TourRequest { return marks }
+		marking := step.Route() == issueKeyMarkRoute
+		if marking {
+			param = "id"
 		}
 		route := tour.StepRoute(t, step)
 		row := issueKeyRow{route: route.Method + " " + route.Pattern, field: "{" + param + "}", status: http.StatusNotFound}
@@ -255,12 +290,11 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 				}
 			}
 		}
-		c := issueKeyCase{name: step.NameMethod(), rows: []string{row.Name()}}
+		rows := []string{row.Name()}
 		if v1 != nil {
-			c.rows = append(c.rows, twin.Name())
+			rows = append(rows, twin.Name())
 		}
-		c.run = func(t *testing.T, issues *unbornIssues) {
-			request := setup(t, issues.tour)
+		walk := func(t *testing.T, issues *unbornIssues, request testserver.TourRequest) {
 			unborn := apitest.NextIssueKey(t, issues.tour.Database, projectOfKey(t, request.Path[param]))
 			request.Path = maps.Clone(request.Path)
 			request.Path[param] = unborn
@@ -282,7 +316,36 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			request.Path[param] = unborn
 			issues.Run(t, issues.tour.Served, twin, *v1, request, unborn)
 		}
-		cases = append(cases, c)
+		if !marking {
+			cases = append(cases, issueKeyCase{name: step.NameMethod(), rows: rows, run: func(t *testing.T, issues *unbornIssues) {
+				walk(t, issues, setup(t, issues.tour))
+			}})
+			continue
+		}
+		for _, name := range rows {
+			if !slices.Contains(markRows, name) {
+				markRows = append(markRows, name)
+			}
+		}
+		marks = append(marks, func(t *testing.T, issues *unbornIssues) bool {
+			request := setup(t, issues.tour)
+			if request.Path["kind"] != "issue" {
+				return false
+			}
+			walk(t, issues, request)
+			return true
+		})
+	}
+	if len(marks) > 0 {
+		cases = append(cases, issueKeyCase{name: issueKeyMarkRoute, rows: markRows, run: func(t *testing.T, issues *unbornIssues) {
+			marked := false
+			for _, mark := range marks {
+				marked = mark(t, issues) || marked
+			}
+			if !marked {
+				t.Fatalf("no step of %s marks an issue, so the census walks none of its keys", issueKeyMarkRoute)
+			}
+		}})
 	}
 	for _, row := range pathRows {
 		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
