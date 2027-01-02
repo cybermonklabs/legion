@@ -274,17 +274,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ready.reach()
 		return nil
 	})
-	if replayer, ok := s.runtime.(actorReplayer); ok {
-		group.Go(func() error {
-			select {
-			case <-serverStarted:
-			case <-serving.Done():
-				return nil
-			}
-			replayActors(pg.Worker(serving, pg.ClassSupervise), replayer, actorReplayBound, actorReplayRetryFirst, s.log)
-			return nil
-		})
-	}
 	group.Go(func() error {
 		select {
 		case <-serverStarted:

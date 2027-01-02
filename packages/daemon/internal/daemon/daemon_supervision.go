@@ -212,6 +212,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if panes, ok := rt.(*tmux.Runtime); ok {
 		listener.SetLauncherResolver(panes.LauncherResolver(hello))
 	}
+	// Control: the replay at the runtime's build, before the API serves, as before.
+	if replayer, ok := rt.(actorReplayer); ok {
+		_ = replayer.ReplayTransitions(supervising, actorReplayBound)
+	}
 	var sessionStops sessionStopsInFlight
 	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
 	launches.runtime, launches.oldPods = rt, &sync.Map{}
