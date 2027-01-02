@@ -1997,14 +1997,15 @@ async function selfTest() {
 
   const program = join(daemonFiles, "omp");
   copyFileSync("/bin/sleep", program);
+  const barred = `selftest${process.pid}`;
   const agentOf = (role: string, start: string) =>
     Bun.spawn([program, "900"], { env: { LEGION_ROLE: role, LEGION_GENERATION: start } });
-  const spared = agentOf("architect", "1");
-  const killed = agentOf("implementer", "1");
+  const spared = agentOf(`${barred}x`, "1");
+  const killed = agentOf(barred, "1");
   const bars = join(daemonFiles, "bar");
-  await run(barring("implementer", 60, bars));
+  await run(barring(barred, 60, bars));
   await killed.exited;
-  const killedToo = agentOf("implementer", "2");
+  const killedToo = agentOf(barred, "2");
   await killedToo.exited;
   same(
     "who is barred",
@@ -2015,7 +2016,7 @@ async function selfTest() {
   same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+$/gm), [" 1", " 2"]);
   rmSync(bars);
   await Bun.sleep(500);
-  const later = agentOf("implementer", "3");
+  const later = agentOf(barred, "3");
   await Bun.sleep(500);
   same("who starts after the bar", later.signalCode, null);
   for (const each of [spared, later]) {
