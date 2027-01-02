@@ -155,7 +155,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
-//     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
+//     table's emitter reads) has that schema as a field, and as what a field lists or maps to. Where
+//     it states a type and null, as ["string","null"], the field can be null.
 //   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests := typeSet(sets.Requests)
@@ -341,12 +342,28 @@ func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 	schema := &huma.Schema{}
 	encoded, err := stated.JSONSchemaBytes()
 	if err == nil {
-		err = json.Unmarshal(encoded, schema)
+		err = readStated(encoded, schema)
 	}
 	if err != nil {
 		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
 	}
 	return schema
+}
+
+func readStated(encoded []byte, schema *huma.Schema) error {
+	members := map[string]json.RawMessage{}
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		return err
+	}
+	var types []json.RawMessage
+	if json.Unmarshal(members["type"], &types) == nil && len(types) == 2 && string(types[1]) == `"null"` {
+		members["type"], schema.Nullable = types[0], true
+	}
+	encoded, err := json.Marshal(members)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(encoded, schema)
 }
 
 func listedSet(field reflect.StructField, version int) (values []string, listed bool) {

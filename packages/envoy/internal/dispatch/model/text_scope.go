@@ -57,6 +57,8 @@ func (TextScope) JSONSchemaBytes() ([]byte, error) {
 	return []byte(`{"type":["string","null"]}`), nil
 }
 
+func (TextScope) InlineJSONSchema() {}
+
 // InlineJSONSchema writes the text scope at the member that holds it.
 func (TextScope) InlineJSONSchema() {}
 

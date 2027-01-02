@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's published document states `question_document` and `ask_question_document` as a text or null also where a Huma operation of a module answers them.
+time: 2027-01-02T08:30:00Z
+custom:
+  Issue: INFRA-10464
