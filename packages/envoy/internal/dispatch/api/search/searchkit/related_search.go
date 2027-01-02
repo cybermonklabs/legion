@@ -64,49 +64,34 @@ func (m RelatedMatches) arguments() []any {
 }
 
 func relatedMatchKeywords(
-	ctx context.Context, q core.Queryer, project string, viewer model.Viewer, picked RelatedTerms,
+	ctx context.Context, tx pgx.Tx, project string, viewer model.Viewer, picked RelatedTerms,
 ) (matches RelatedMatches, err error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return RelatedMatches{}, err
 	}
-	err = matchRelatedAsOwner(ctx, q, func(q store.Queryer) error {
-		matches, err = queryRelatedMatches(ctx, q, project, viewer, picked)
-		return err
+	err = store.AsOwner(ctx, tx, store.OwnerPicksSearchCandidates, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, relatedKeywordMatchesQuery,
+			append([]any{pgx.QueryExecModeCacheDescribe}, relatedMatchArguments(project, viewer, picked)...)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		matches = RelatedMatches{viewer: access.VisibilityArgument(viewer)}
+		for rows.Next() {
+			var (
+				kind, id string
+				written  time.Time
+				rank     float64
+			)
+			if err := rows.Scan(&kind, &id, &written, &rank); err != nil {
+				return err
+			}
+			matches.kinds, matches.ids = append(matches.kinds, kind), append(matches.ids, id)
+			matches.writtenAt, matches.ranks = append(matches.writtenAt, written), append(matches.ranks, rank)
+		}
+		return rows.Err()
 	})
 	if err != nil {
-		return RelatedMatches{}, err
-	}
-	return matches, nil
-}
-
-func matchRelatedAsOwner(ctx context.Context, q core.Queryer, read func(store.Queryer) error) error {
-	if tx, ok := q.(pgx.Tx); ok {
-		return store.AsOwner(ctx, tx, store.OwnerPicksSearchCandidates, func(tx pgx.Tx) error { return read(tx) })
-	}
-	return store.AsOwnerIn(ctx, q, store.OwnerPicksSearchCandidates, read)
-}
-
-func queryRelatedMatches(ctx context.Context, q store.Queryer, project string, viewer model.Viewer, picked RelatedTerms) (RelatedMatches, error) {
-	rows, err := q.Query(ctx, relatedKeywordMatchesQuery,
-		append([]any{pgx.QueryExecModeCacheDescribe}, relatedMatchArguments(project, viewer, picked)...)...)
-	if err != nil {
-		return RelatedMatches{}, err
-	}
-	defer rows.Close()
-	matches := RelatedMatches{viewer: access.VisibilityArgument(viewer)}
-	for rows.Next() {
-		var (
-			kind, id string
-			written  time.Time
-			rank     float64
-		)
-		if err := rows.Scan(&kind, &id, &written, &rank); err != nil {
-			return RelatedMatches{}, err
-		}
-		matches.kinds, matches.ids = append(matches.kinds, kind), append(matches.ids, id)
-		matches.writtenAt, matches.ranks = append(matches.writtenAt, written), append(matches.ranks, rank)
-	}
-	if err := rows.Err(); err != nil {
 		return RelatedMatches{}, err
 	}
 	return matches, nil

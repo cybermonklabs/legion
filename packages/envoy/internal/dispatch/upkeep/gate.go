@@ -33,8 +33,9 @@ func KeptTriggers(ctx context.Context, tx pgx.Tx) (bool, error) {
 
 // HoldUpkeepSwitchSQL keeps a removal of the older upkeep from committing until its transaction ends: a removal holds
 // the exclusive lock that this mode conflicts with, and an activation's insert does not. A repeatable-read transaction
-// that reads under it sends it in the settings of its begin (store.Pool.BeginSet), in front of the statement that takes
-// its snapshot, which on a request pool is the one that gives the transaction its reader: lock table takes no snapshot,
+// that reads under it takes it before the statement that takes its snapshot. The coverage read sends it in the settings
+// of its begin (store.Pool.BeginSet), in front of the statement that on a request pool gives the transaction its reader;
+// the counts fill sends it as a statement of its own before its first read (fillCounts). lock table takes no snapshot,
 // so what the transaction then reads is no older than the last removal, where a query that waited would read from
 // before it.
 const HoldUpkeepSwitchSQL = `lock table public.search_upkeep_switched in row share mode`

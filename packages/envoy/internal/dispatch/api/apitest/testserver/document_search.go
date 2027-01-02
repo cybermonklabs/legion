@@ -24,7 +24,13 @@ func DocumentSearchSeen() []any {
 
 func RelatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked searchkit.RelatedTerms) searchkit.RelatedMatches {
 	t.Helper()
-	matches, err := searchkit.RelatedMatchKeywordsForTest(context.Background(), database.Pool, project, viewer, picked)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the match of %s in %q: %v", picked.TSQuery, project, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	matches, err := searchkit.RelatedMatchKeywordsForTest(ctx, tx, project, viewer, picked)
 	if err != nil {
 		t.Fatalf("match %s in %q: %v", picked.TSQuery, project, err)
 	}

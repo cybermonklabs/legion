@@ -2339,7 +2339,6 @@ The six share one module, which pins their dependency versions, and one image; t
   Each file carries the id that it was read under to the last check, which gives no lines of another id than the evidence names.
   The database holds what each read learned, because a process that knew it alone could stop before it asks again.
   Each route that runs the related-item check or the near-copy check declares `store.OwnerWeighsRelatedTerms`, because those checks weigh the words of the caller's text by the counts of `search_items`, which no request may read; the read takes only those words, in a project that the caller reads.
-  Each route that reaches the keyword candidates of a search, their count or the match of the related-item check declares `store.OwnerPicksSearchCandidates`, because those reads pick in `search_items` and the tables that only its writes keep, which no request may read; they take the caller's projects as their filter and answer no text, and the page reads each candidate again at its source row.
 
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.
@@ -2405,6 +2404,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A boot that finds the extension, or creates it, ranks with BM25 at once, and an answer is marked `indexes_building` while a search index is not built, other than `search_items_author`, whose lack leaves nothing out, and the `search_items_project_kind_*` ones, which only the lists and the counts of a filtered meaning search read, unless the question holds stop words alone or the answer's meaning half already marked it.
   So a database moves from one ranking to the other with no state of its own: the mark says what an answer can miss, as in every other index build.
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
+  Each route that reaches the keyword candidates of a search, their count or the match of the related-item check declares `store.OwnerPicksSearchCandidates`, so that those reads still pick in `search_items` and the tables that only its writes keep once they are closed to requests; they take the caller's projects as their filter and answer no text, and the page reads each candidate again at its source row.
+  The page itself still reads `search_items` for an issue that the search names by its key, for the words that a candidate of the meaning list must hold (`searchkit/search_bm25_page.go`), and for an exact phrase (`searchkit/search_exact_number.go`).
 
 - Each search of the present turns `pg_textsearch`'s shared cache of an index's unwritten rows off for its whole transaction (`pg_textsearch.memtable_cache_enabled`), because a search that finds a row which the cache lacks waits there for every other search that reads the index.
   The search then reads those rows from the index's own pages, with the same scores.

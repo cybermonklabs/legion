@@ -63,9 +63,9 @@ func TestEveryRouteThatPicksSearchCandidatesDeclaresTheirRule(t *testing.T) {
 	}
 }
 
-func candidatesPicked(ctx context.Context, tx pgx.Tx, how store.SearchRead, login string, viewer model.Viewer) (string, error) {
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: candidatesOwnerWord,
-		Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: login}, Viewer: viewer, MissingIndexes: how.Missing})
+func candidatesPicked(ctx context.Context, tx pgx.Tx, how store.SearchRead, scope candidatesScope, login string, viewer model.Viewer) (string, error) {
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: candidatesOwnerWord, Lists: scope.lists,
+		Projects: scope.projects, Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: login}, Viewer: viewer, MissingIndexes: how.Missing})
 	*searchkit.SearchParametersBuiltinForTest(&parameters) = how.Builtin
 	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForAPI)
 	if err != nil {
@@ -98,7 +98,7 @@ func candidatesPicked(ctx context.Context, tx pgx.Tx, how store.SearchRead, logi
 	return fmt.Sprintf("candidates %v, count %s, related %v", picked, counted, related), nil
 }
 
-func candidatesOnRequests(ctx context.Context, requests *store.Store, how store.SearchRead, login string, viewer model.Viewer) (string, error) {
+func candidatesOnRequests(ctx context.Context, requests *store.Store, how store.SearchRead, scope candidatesScope, login string, viewer model.Viewer) (string, error) {
 	var picked string
 	ctx = store.WithViewer(ctx, store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open})
 	err := pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
@@ -110,18 +110,26 @@ func candidatesOnRequests(ctx context.Context, requests *store.Store, how store.
 			return fmt.Errorf("the request transaction runs as %s, want %s", role, store.RequestRole)
 		}
 		var err error
-		picked, err = candidatesPicked(ctx, tx, how, login, viewer)
+		picked, err = candidatesPicked(ctx, tx, how, scope, login, viewer)
 		return err
 	})
 	return picked, err
 }
 
-// TestTheSearchCandidatesArePickedAsTheOwnerUnderEachRouteThatSearches: with search_items and the tables that only its
-// writes keep closed to requests, each route that reaches the candidates of a search reads on a request store what the
-// owner's own read gives: the same candidates, the same count and the same related matches. It holds for alice, who
-// reads every project, erin, a full member, and carol, a restricted member of BRK. erin gets no candidate of PRIV,
-// where alice gets one. Under a route's rules without this one the read is refused.
-func TestTheSearchCandidatesArePickedAsTheOwnerUnderEachRouteThatSearches(t *testing.T) {
+type candidatesScope struct {
+	name     string
+	lists    searchkit.SearchKeywordLists
+	projects []string
+}
+
+// TestTheSearchCandidatesArePickedAsTheOwnerInEachKindOfList: with search_items and the tables that only its writes keep
+// closed to requests, a read under the rules of GET /api/v1/search on a request store gives what the owner's own read
+// gives: the same candidates, the same count and the same related matches. It holds with the lists of each kind and with
+// the one keyword list, over every project and over BRK and PRIV named, where the one list reads search_word_projects and
+// search_items_unwritten; and for alice, who reads every project, erin, a full member, and carol, a restricted member of
+// BRK. erin and carol get no candidate of PRIV, where alice gets one. Under the route's rules without this one the read is
+// refused.
+func TestTheSearchCandidatesArePickedAsTheOwnerInEachKindOfList(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -138,6 +146,9 @@ func TestTheSearchCandidatesArePickedAsTheOwnerUnderEachRouteThatSearches(t *tes
 	if err != nil {
 		t.Fatalf("read how the database finds candidates: %v", err)
 	}
+	if how.Builtin {
+		t.Fatal("control: the database ranks with the built-in search, where no search reads the one keyword list")
+	}
 	readers := map[string]model.Viewer{}
 	for _, login := range []string{apitest.BrokerTestPerson, termsOwnerOutsider, termsOwnerLimited} {
 		viewer, err := access.Resolve(ctx, rig.Database.Pool, model.BrowserActor(login))
@@ -149,6 +160,10 @@ func TestTheSearchCandidatesArePickedAsTheOwnerUnderEachRouteThatSearches(t *tes
 	routes := map[string]core.ApiRoute{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		routes[route.Method+" "+route.Pattern] = route
+	}
+	search, ok := routes["GET /api/v1/search"]
+	if !ok {
+		t.Fatal("the route table holds no GET /api/v1/search")
 	}
 	requests := storetest.Request(t, rig.Database)
 	apitest.SeedExec(t, rig.Database, "close the tables of a search's candidates to requests",
@@ -162,43 +177,46 @@ func TestTheSearchCandidatesArePickedAsTheOwnerUnderEachRouteThatSearches(t *tes
 		t.Fatalf("control: a request's own read of search_items answered %v, want it refused", closed)
 	}
 
-	for login, viewer := range readers {
-		var owned string
-		err := pgx.BeginFunc(ctx, rig.Database.Pool, func(tx pgx.Tx) error {
-			var err error
-			owned, err = candidatesPicked(ctx, tx, how, login, viewer)
-			return err
-		})
-		if err != nil {
-			t.Fatalf("pick the candidates as the owner for %s: %v", login, err)
-		}
-		switch seen := strings.Contains(owned, "issue "+hidden); {
-		case login == termsOwnerOutsider && seen:
-			t.Errorf("erin, who does not read PRIV, gets its issue %s: %s", hidden, owned)
-		case login == apitest.BrokerTestPerson && !seen:
-			t.Errorf("control: alice, who reads PRIV, does not get its issue %s: %s", hidden, owned)
-		}
-		for _, name := range candidatesOwnerRoutes {
-			route, ok := routes[name]
-			if !ok {
-				t.Fatalf("the route table holds no %s", name)
-			}
-			picked, err := candidatesOnRequests(requestkit.RouteOwnerRulesForTest(route)(ctx), requests, how, login, viewer)
+	named := []string{home, priv}
+	scopes := []candidatesScope{
+		{"the lists of each kind over every project", searchkit.SearchKindLists, nil},
+		{"the lists of each kind over BRK and PRIV", searchkit.SearchKindLists, named},
+		{"the one keyword list over every project", searchkit.SearchOneKeywordList, nil},
+		{"the one keyword list over BRK and PRIV", searchkit.SearchOneKeywordList, named},
+	}
+	for _, scope := range scopes {
+		for login, viewer := range readers {
+			var owned string
+			err := pgx.BeginFunc(ctx, rig.Database.Pool, func(tx pgx.Tx) error {
+				var err error
+				owned, err = candidatesPicked(ctx, tx, how, scope, login, viewer)
+				return err
+			})
 			if err != nil {
-				t.Errorf("%s as %s for %s: %v", name, store.RequestRole, login, err)
+				t.Fatalf("%s, pick the candidates as the owner for %s: %v", scope.name, login, err)
+			}
+			switch seen := strings.Contains(owned, "issue "+hidden); {
+			case login != apitest.BrokerTestPerson && seen:
+				t.Errorf("%s, %s, who does not read PRIV, gets its issue %s: %s", scope.name, login, hidden, owned)
+			case login == apitest.BrokerTestPerson && !seen:
+				t.Errorf("control: %s, alice, who reads PRIV, does not get its issue %s: %s", scope.name, hidden, owned)
+			}
+			picked, err := candidatesOnRequests(requestkit.RouteOwnerRulesForTest(search)(ctx), requests, how, scope, login, viewer)
+			if err != nil {
+				t.Errorf("%s, GET /api/v1/search as %s for %s: %v", scope.name, store.RequestRole, login, err)
 				continue
 			}
 			if picked != owned {
-				t.Errorf("%s as %s for %s picks\n%s\nwant the owner's\n%s", name, store.RequestRole, login, picked, owned)
+				t.Errorf("%s, GET /api/v1/search as %s for %s picks\n%s\nwant the owner's\n%s", scope.name, store.RequestRole, login, picked, owned)
 			}
 		}
 	}
 
 	var heard atomic.Int64
-	without := routes["GET /api/v1/search"]
+	without := search
 	without.OwnerRules = slices.DeleteFunc(slices.Clone(without.OwnerRules), func(rule store.OwnerRule) bool { return rule == store.OwnerPicksSearchCandidates })
 	refusedCtx := testserver.ExpectUndeclaredRules(requestkit.RouteOwnerRulesForTest(without)(ctx), &heard)
-	if _, err := candidatesOnRequests(refusedCtx, requests, how, termsOwnerOutsider, readers[termsOwnerOutsider]); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || !strings.Contains(err.Error(), string(store.OwnerPicksSearchCandidates)) {
+	if _, err := candidatesOnRequests(refusedCtx, requests, how, scopes[3], termsOwnerOutsider, readers[termsOwnerOutsider]); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || !strings.Contains(err.Error(), string(store.OwnerPicksSearchCandidates)) {
 		t.Errorf("a read under the rules of GET /api/v1/search without %q answered %v, want %v", store.OwnerPicksSearchCandidates, err, store.ErrOwnerRuleNotDeclared)
 	}
 	if heard.Load() == 0 {

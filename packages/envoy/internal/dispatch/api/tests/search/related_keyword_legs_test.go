@@ -91,11 +91,7 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 	}
 	match := func(word string) searchkit.RelatedMatches {
 		t.Helper()
-		matches, err := searchkit.RelatedMatchKeywordsForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, viewer, terms(word))
-		if err != nil {
-			t.Fatalf("match %q: %v", word, err)
-		}
-		return matches
+		return testserver.RelatedMatchesOver(t, rig.Database, apitest.BrokerTestProject, viewer, terms(word))
 	}
 	if !offered(match(visibleWord)) {
 		t.Errorf("the match of %q does not offer the status comment %s, whose projection holds it", visibleWord, comment)
