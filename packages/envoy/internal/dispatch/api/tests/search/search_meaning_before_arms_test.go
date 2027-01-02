@@ -492,6 +492,7 @@ func requireMainsSearches(t *testing.T, past bool) {
 		var cut asof.Cut
 		if past {
 			cut = beforeArmsCut(t, database, mode.served)
+			keepMainsWords(t, database)
 		}
 		for _, form := range beforeArmsForms() {
 			if form.past != past {
