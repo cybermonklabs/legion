@@ -653,16 +653,16 @@ func populatedPodHolds(s *seeding) {
 	}
 }
 
+// populatedIntake seeds the intake's give-ups through the record store. The intake, not the record,
+// queues the give-up notice to an issue's agent (intake.queueGiveUpNotice), so these records have
+// none to publish; the state route serves the records alone.
 func populatedIntake(s *seeding) {
-	publish := func(given record.IntakeFailure, at time.Time) {
+	requireGivenUp := func(failure record.IntakeFailure) {
 		s.t.Helper()
-		if given.NoticeID == 0 {
-			s.t.Fatalf("seed the give-up of %s's message %d: no notice told its issue's architect of it", given.Consumer, given.StreamSeq)
+		if !failure.GivenUp() || failure.NoticeID != 0 {
+			s.t.Fatalf("seed the give-up of %s's message %d: got %+v, want it given up with no notice linked to its record",
+				failure.Consumer, failure.StreamSeq, failure)
 		}
-		row := s.lease(given.NoticeID, at, time.Minute)
-		s.in("the publish of the give-up notice", func(ctx context.Context, tx pgx.Tx) error {
-			return s.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
-		})
 	}
 
 	bound := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-dispatch",
@@ -686,7 +686,7 @@ func populatedIntake(s *seeding) {
 		boundGiven = given
 		return err
 	})
-	publish(boundGiven, at(22, 7, 32, 5))
+	requireGivenUp(boundGiven)
 
 	passed := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-github",
 		Subject: "notifications.github.acme.widgets.pr.1247.review", StreamSeq: 812004, StoredAt: at(22, 6, 2, 0),
@@ -732,7 +732,7 @@ func populatedIntake(s *seeding) {
 		undecodableGiven = given
 		return err
 	})
-	publish(undecodableGiven, at(22, 8, 41, 14))
+	requireGivenUp(undecodableGiven)
 }
 
 func seedPaused(s *seeding) composition {
