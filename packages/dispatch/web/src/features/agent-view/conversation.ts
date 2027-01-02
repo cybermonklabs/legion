@@ -1033,7 +1033,13 @@ interface PostTurn {
 }
 
 /** A turn that a Dispatch post started: in the post's own words, or by the card of the event that announced it. */
-export type DispatchTurn = PostTurn | { readonly dispatchMessageId: string; readonly via: "event" };
+export type DispatchTurn =
+  | PostTurn
+  | {
+      readonly dispatchMessageId: string;
+      readonly takeBack?: string | undefined;
+      readonly via: "event";
+    };
 
 function bodyPictures(body: string): Map<string, number> {
   const written = new Map<string, number>();
@@ -1113,7 +1119,8 @@ export function dispatchTurns(
     const { dispatchMessageId, takeBackCursor: takeBack } = message;
     if (typeof dispatchMessageId !== "string") {
       const post = announcedPost(message);
-      if (post !== undefined) turns.set(message.id, { dispatchMessageId: post, via: "event" });
+      if (post !== undefined)
+        turns.set(message.id, { dispatchMessageId: post, takeBack, via: "event" });
       continue;
     }
     if (message.sender === undefined) {

@@ -109,7 +109,7 @@ func TestDispatchMarksTheMessagesThatWereTakenBack(t *testing.T) {
 	t.Parallel()
 	var gone []string
 	source := rewindSource{Source: agentstream.NewMemory(), takeBack: func(context.Context) ([]string, error) { return gone, nil }}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: withdrawalListenerURL(t)})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: apitest.WithdrawalListenerURL(t)})
 	first := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	second := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	stays := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
@@ -132,9 +132,9 @@ func TestAMarkThatDispatchCannotStoreIsSaid(t *testing.T) {
 	t.Parallel()
 	var gone []string
 	source := rewindSource{Source: agentstream.NewMemory(), takeBack: func(context.Context) ([]string, error) { return gone, nil }}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: withdrawalListenerURL(t)})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: apitest.WithdrawalListenerURL(t)})
 	gone = []string{testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID}
-	apitest.SeedExec(t, database, "refuse every mark", `alter table message_deliveries add check (withdrawn_at is null)`)
+	apitest.SeedExec(t, database, "refuse every mark", `alter table comment_deliveries add constraint test_withdrawal_refused check (withdrawn_at is null) not valid`)
 	response := takeBack(t, handler, backFrom("before:1", 1))
 	got := apitest.DecodeBody[conversations.AgentRewindResponseForTest](t, response)
 	if response.Code != http.StatusOK || got.Outcome != "taken_back" || !strings.Contains(got.Reason, "could not mark") {
