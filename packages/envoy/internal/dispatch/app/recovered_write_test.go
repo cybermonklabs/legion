@@ -166,9 +166,13 @@ func (served *keptRemarks) exec(t *testing.T, statement string) {
 }
 
 func (served *keptRemarks) send(ctx context.Context, body io.Reader) *httptest.ResponseRecorder {
+	return served.sendWith(ctx, identity.UserHeader, "alice", body)
+}
+
+func (served *keptRemarks) sendWith(ctx context.Context, credential, value string, body io.Reader) *httptest.ResponseRecorder {
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/projects/ACME/kept-remarks", body)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(identity.UserHeader, "alice")
+	request.Header.Set(credential, value)
 	request.Header.Set(contracts.IdempotencyKeyHeader, remarkKey)
 	response := httptest.NewRecorder()
 	served.server.Mux.ServeHTTP(response, request)
@@ -268,20 +272,23 @@ func TestARefusedReplayIsMarkedAsOneUnlessItsCallerMayNotWrite(t *testing.T) {
 	t.Parallel()
 	gone := apicode.Refuse(apicode.NotFound, "the remark is gone")
 	for _, reader := range []string{byTheDecoder, byHuma} {
-		for mark, refusal := range map[string]error{"?1": gone, "": routing.NotAsReplay{Err: gone}} {
+		for _, c := range []struct {
+			mark    string
+			refusal error
+		}{{"?1", gone}, {"", routing.NotAsReplay{Err: gone}}, {"", &routing.NotAsReplay{Err: gone}}} {
 			for _, lost := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s, marked %q, its answer lost: %t", reader, mark, lost), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s, %T, marked %q, its answer lost: %t", reader, c.refusal, c.mark, lost), func(t *testing.T) {
 					t.Parallel()
 					served := newKeptRemarks(t, reader, routing.ReplaysEach)
-					served.refuses = refusal
+					served.refuses = c.refusal
 					served.text(t.Context(), "first")
 					if lost {
 						apitest.LoseAnswer(t, served.database, remarkKey)
 					}
 					repeat := served.text(t.Context(), "first")
 					refusedAs(t, "the repeat", repeat, apicode.NotFound)
-					if got := repeat.Header().Get(contracts.IdempotencyReplayedHeader); got != mark {
-						t.Errorf("the refusal is marked %q as a replay, want %q", got, mark)
+					if got := repeat.Header().Get(contracts.IdempotencyReplayedHeader); got != c.mark {
+						t.Errorf("the refusal is marked %q as a replay, want %q", got, c.mark)
 					}
 					served.wroteOnce(t, "after the repeat")
 				})
@@ -391,6 +398,50 @@ func TestTheJudgeDecidesEachKeptSuccessWithNoPoint(t *testing.T) {
 					t.Errorf("the judge ran %d times and the replay %d, want %d and %d", judges, replays, form.judged, form.replayed)
 				}
 			})
+		}
+	}
+}
+
+func TestARepeatOfAnotherAgentOfThePerson(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []string{byTheDecoder, byHuma} {
+		for _, judges := range []bool{true, false} {
+			for _, lost := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, judged: %t, its answer lost: %t", reader, judges, lost), func(t *testing.T) {
+					t.Parallel()
+					served := newKeptRemarks(t, reader, routing.ReplaysEach, func(policy *routing.Policy, hooks *routing.Hooks) {
+						policy.KeptAnswer = routing.KeptNoProject
+						if judges {
+							judgesRemarks(policy, hooks)
+						}
+					})
+					writer := apitest.MintListingToken(t, served.server.Mux, "alice", "the writer", []string{"ACME"})
+					another := apitest.MintListingToken(t, served.server.Mux, "alice", "another agent", []string{"ACME"})
+					sendAs := func(token string) *httptest.ResponseRecorder {
+						return served.sendWith(t.Context(), "Authorization", "Bearer "+token, strings.NewReader(`{"text":"first"}`))
+					}
+					var written keptRemark
+					if first := sendAs(writer); json.Unmarshal(first.Body.Bytes(), &written) != nil || first.Code != http.StatusCreated {
+						t.Fatalf("the write answered %d %s, want 201 and the remark", first.Code, first.Body)
+					}
+					code, status := apicode.AnswerNotKept, http.StatusCreated
+					if lost {
+						apitest.LoseAnswer(t, served.database, remarkKey)
+						code, status = apicode.KeyCommitted, http.StatusConflict
+					}
+					refused := sendAs(another)
+					if body := refused.Body.String(); refused.Code != status || !strings.Contains(body, `"code":"`+code.Name()+`"`) || strings.Contains(body, written.ID) {
+						t.Errorf("the repeat of another agent: answered %d %s, want %d %s without the remark", refused.Code, body, status, code.Name())
+					}
+					if replays := served.replayed.Load(); replays != 0 {
+						t.Errorf("the replay ran %d times for another agent, want none", replays)
+					}
+					want := keptRemark{ID: written.ID, Text: "first"}
+					repeatAnswered(t, "the repeat of the writer", sendAs(writer), http.StatusCreated, want, true)
+					repeatAnswered(t, "the repeat of the person", served.text(t.Context(), "first"), http.StatusCreated, want, true)
+					served.wroteOnce(t, "after the repeats")
+				})
+			}
 		}
 	}
 }
@@ -612,8 +663,8 @@ func (body *heldBody) Read(into []byte) (int, error) {
 	return body.Reader.Read(into)
 }
 
-// TestARepeatSentDuringTheFirstRequestReachesTheReplay: the server found the first request still running,
-// and the first one ends while the repeat's body arrives.
+// TestARepeatSentDuringTheFirstRequestReachesTheReplay: the first request answers between the start of the
+// repeat's body and its end.
 func TestARepeatSentDuringTheFirstRequestReachesTheReplay(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []string{byTheDecoder, byHuma} {

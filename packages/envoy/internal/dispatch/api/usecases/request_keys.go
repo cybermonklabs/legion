@@ -218,7 +218,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
 			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
-			NeedsPoint:              route.NeedsPoint && route.AuthorizeStoredSuccess == nil,
+			NeedsPoint:              route.NeedsPoint,
 		})
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
@@ -453,7 +453,7 @@ func (s *Server) answerHeldKey(
 		return true
 	}
 	answered := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered
-	if answered && !s.seesKept(w, r, mounted, route, held) {
+	if answered && !s.seesKept(w, r, mounted, route, held, state) {
 		held.NoteChargedSession(r.Context())
 		return true
 	}

@@ -886,7 +886,7 @@ func (s *Server) SettleRequestKey(
 	}); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
-	if route, mounted := core.MountedRoute(r.Context()); mounted && pointless && settlement.NeedsPoint && status/100 == 2 {
+	if route, mounted := core.MountedRoute(r.Context()); mounted && pointless && settlement.NeedsPoint && status/100 == 2 && headers[storedProblemRepresentation] == nil {
 		s.Log().Error("dispatch: a write that its Recovery answers kept no recovery point", "method", route.Method, "route", route.Pattern)
 	}
 }

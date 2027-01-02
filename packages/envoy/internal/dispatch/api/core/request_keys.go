@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"encoding/json"
+	"errors"
 
 	"fmt"
 
@@ -95,6 +96,10 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 	var current map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &current); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read a replayed resource: %w", err))
+		return
+	}
+	if current == nil {
+		s.WriteHandlerError(w, r, errors.New("a replayed resource is null"))
 		return
 	}
 	var answer map[string]json.RawMessage
@@ -189,7 +194,7 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyReused
 	case held.Problem != nil && held.atSuccessStatus():
 		return KeyAnswered
-	case route.NeedsPoint && held.Succeeded() && held.Recovery == nil && !route.JudgesStoredSuccess(held):
+	case route.NeedsPoint && held.Succeeded() && held.Recovery == nil:
 		return KeyCommitted
 	case route.Resumes:
 		return held.resumedState()

@@ -7,16 +7,18 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"slices"
 )
 
 // Recovery answers the repeat of a write that was committed under the same Idempotency-Key, from the point
 // that the write kept with its rows. Recover makes one.
 //
 // Refuse writes each refusal of the request's key and each error of Answer, and the server's own form of a
-// refusal goes out where it is nil. Its point is nil where the server read none. Where the operation's policy
-// Resumes, a repeat with no kept answer runs the handler again in place of Answer, unless the point says that
-// the write is finished (core.PointFinished).
+// refusal goes out where it is nil. Its point is nil where the server read none. The point can be of another
+// request of this caller under the key, since the refusal of a request still in flight goes out before its body
+// is compared: the answer shows of it only what this caller may see.
+//
+// Where the operation's policy Resumes, which stands with ReplaysEach alone, a repeat with no kept answer runs the
+// handler again in place of Answer, unless the point says that the write is finished (core.PointFinished).
 type Recovery struct {
 	Replays Replays
 	Answer  func(ctx context.Context, request *Request, point []byte) (Recovered, error)
@@ -35,7 +37,8 @@ type Recovered struct {
 // Replays says which repeats of a write that kept a point its Recovery answers, and what becomes of the
 // first answer where the server still keeps it. A Recovery answers no repeat of a write that kept no point:
 // such a repeat gets the kept answer as it was kept, and under ReplaysEach it is refused. Under ReplaysEach a
-// binding can give AuthorizeStoredSuccess too: that judge then decides each such repeat.
+// binding can give AuthorizeStoredSuccess too: that judge then decides each such repeat. So a write that forgets
+// its point is not logged there, and its repeat gets the first answer as the judge cuts it.
 type Replays int
 
 const (
@@ -99,6 +102,10 @@ func (recovery *Recovery) fits(binding Binding) error {
 		return errors.New("its Recovery has no replay")
 	case recovery.Replays < ReplaysLost || recovery.Replays > ReplaysMerged:
 		return fmt.Errorf("its Recovery says %d of the repeats that it answers, which is no Replays", recovery.Replays)
+	case !binding.facts.takesKey():
+		return errors.New("it has a Recovery, and it takes no Idempotency-Key")
+	case binding.facts.Policy.Resumes && recovery.Replays != ReplaysEach:
+		return errors.New("its policy Resumes beside a Recovery, and both stand together under ReplaysEach alone")
 	case binding.hooks.AuthorizeStoredSuccess != nil && recovery.Replays != ReplaysEach:
 		return errors.New("its binding gives a Recovery and AuthorizeStoredSuccess, and both stand together under ReplaysEach alone")
 	case recovery.output != binding.output:
@@ -112,8 +119,25 @@ func (recovery *Recovery) fits(binding Binding) error {
 }
 
 func writesObject(typ reflect.Type) bool {
+	zero := reflect.Zero(typ)
 	for typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
+		zero = reflect.New(typ)
 	}
-	return slices.Contains([]reflect.Kind{reflect.Struct, reflect.Map, reflect.Interface}, typ.Kind())
+	if typ.Kind() != reflect.Struct {
+		return typ.Kind() == reflect.Map || typ.Kind() == reflect.Interface
+	}
+	written, err := json.Marshal(zero.Interface())
+	return err != nil || written[0] == '{'
+}
+
+func (facts OperationFacts) takesKey() bool {
+	_, atV2 := facts.At(2)
+	switch facts.Ref.Method {
+	case http.MethodPost, http.MethodPatch:
+		return !facts.Policy.NoRequestKey
+	case http.MethodPut, http.MethodDelete:
+		return !facts.Policy.NoRequestKey && atV2
+	}
+	return false
 }

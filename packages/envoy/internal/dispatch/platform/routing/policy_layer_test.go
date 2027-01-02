@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -22,6 +23,8 @@ type generatedOutput struct {
 		Marked string `json:"marked"`
 	}
 }
+
+type recoveredTime struct{ Body time.Time }
 
 func layeredChain(built *int, written *int) chainOf {
 	return func(facts OperationFacts) func(http.Handler) http.Handler {
@@ -117,6 +120,10 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 	silent := Declare(set, Operation[BoundInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/silent"}})
 	raw := Declare(set, Operation[BoundInput, Raw]{Huma: huma.Operation{Method: http.MethodPost, Path: "/raw"}})
 	word := Declare(set, Operation[BoundInput, recoveredPaint]{Huma: huma.Operation{Method: http.MethodPost, Path: "/word"}})
+	hour := Declare(set, Operation[BoundInput, recoveredTime]{Huma: huma.Operation{Method: http.MethodPost, Path: "/hour"}})
+	keyless := Declare(set, Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/keyless"}, Policy: Policy{NoRequestKey: true}})
+	read := Declare(set, Operation[generatedInput, boundOutput]{Huma: huma.Operation{Method: http.MethodGet, Path: "/read"}})
+	resuming := Declare(set, Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/resuming"}, Policy: Policy{Resumes: true}})
 	fit := Declare(set, boundOperation("/fit"))
 	handler := func(context.Context, *BoundInput) (*boundOutput, error) { return nil, nil }
 	lookup := func(context.Context, PathValues) (string, bool, error) { return "", false, nil }
@@ -153,6 +160,15 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 		{"a Recovery that merges into a word", Bind(word, func(context.Context, *BoundInput) (*recoveredPaint, error) { return nil, nil }, Hooks{
 			Recovery: Recover(recoverNothing[recoveredPaint], ReplaysMerged),
 		}), nil, "no JSON object"},
+		{"a Recovery that merges into a time", Bind(hour, func(context.Context, *BoundInput) (*recoveredTime, error) { return nil, nil }, Hooks{
+			Recovery: Recover(recoverNothing[recoveredTime], ReplaysMerged),
+		}), nil, "no JSON object"},
+		{"a Recovery of a write that takes no key", Bind(keyless, handler, Hooks{Recovery: Recover(recoverNothing[boundOutput], ReplaysEach)}), nil, "no Idempotency-Key"},
+		{"a Recovery of a read", Bind(read, func(context.Context, *generatedInput) (*boundOutput, error) { return nil, nil }, Hooks{
+			Recovery: Recover(recoverNothing[boundOutput], ReplaysEach),
+		}), nil, "no Idempotency-Key"},
+		{"a Recovery of lost answers of a write that resumes", Bind(resuming, handler, Hooks{Recovery: Recover(recoverNothing[boundOutput], ReplaysLost)}), nil, "Resumes"},
+		{"a Recovery that merges the kept answer of a write that resumes", Bind(resuming, handler, Hooks{Recovery: Recover(recoverNothing[boundOutput], ReplaysMerged)}), nil, "Resumes"},
 		{"a Recovery that does not say which repeats it answers", Bind(scoped, handler, Hooks{Recovery: Recover(recoverNothing[boundOutput], 0)}), nil, "no Replays"},
 		{"a Recovery with a value after the last", Bind(scoped, handler, Hooks{Recovery: Recover(recoverNothing[boundOutput], ReplaysMerged+1)}), nil, "no Replays"},
 		{"a Recovery with no replay", Bind(scoped, handler, Hooks{Recovery: Recover[keptPoint, boundOutput](nil, ReplaysEach)}), nil, "no replay"},

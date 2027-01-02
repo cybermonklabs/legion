@@ -150,7 +150,9 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
 // before the server answers it from what it stored under the key. The first runs before the key is
 // looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing,
+// but for a Recovery under ReplaysEach: there a stored success with no recovery point is answered again only by
+// AuthorizeStoredSuccess, and is refused where that is nil.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
