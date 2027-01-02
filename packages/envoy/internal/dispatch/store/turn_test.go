@@ -59,11 +59,6 @@ func newTracedTurnProcess(t *testing.T, database *Store, name string, limits Tur
 	if tracer != nil {
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
 	}
-	return openTurnProcess(t, config, name, limits)
-}
-
-func openTurnProcess(t *testing.T, config *pgxpool.Config, name string, limits TurnLimits) *turnProcess {
-	t.Helper()
 	config.MaxConns, config.MinConns, config.MinIdleConns = turnTestPool, 0, 0
 	config.ConnConfig.RuntimeParams["application_name"] = name
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)

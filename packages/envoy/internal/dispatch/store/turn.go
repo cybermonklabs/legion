@@ -615,8 +615,6 @@ func (w *turnWriter) standAt(ctx context.Context, tx *turnTx, wants []turnWant) 
 	return err
 }
 
-const endWaitOfLostServer = `set local client_connection_check_interval = '1s'`
-
 func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) (busy turnLock, err error) {
 	left, limited := w.lineLeft(len(wants))
 	if limited && left <= 0 {
@@ -627,7 +625,6 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 		statement, args = lineStatement(wants)
 	}
 	batch := &LockBatch{}
-	batch.Queue(endWaitOfLostServer)
 	var line *pgx.QueuedQuery
 	if limited {
 		restore := QueueStatementTimeout(&batch.batch, left)
